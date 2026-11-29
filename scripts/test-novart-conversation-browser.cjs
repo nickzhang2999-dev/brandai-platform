@@ -305,7 +305,7 @@ createRoot(document.getElementById('root')!).render(<Fixture/>);`);
   check('adding-references-does-not-silently-pin-an-edit-target');
   await targetChoice().click();await input().fill('光影自然一点，阳光洒下');await saved();
   await page.reload();await ready();assert.equal(await targetCard().getByText('图片1',{exact:true}).count(),1);assert.equal(draft.quickEditTargetId,references[0].referenceId);
-  assert.equal(await input().getAttribute('placeholder'),'描述这张图片要怎么修改');
+  assert.equal(await input().getAttribute('placeholder'),'写明要改哪里，以及需要保留哪些内容');
   check('explicit-composer-target-restores-from-server-draft-after-refresh');
   const targetPosts=postInputs.length;await button('发送').click();await until(()=>postInputs.length>targetPosts);await saved();
   assert.equal(messages.at(-1).intent.action,'modify');assert.equal(messages.at(-1).intent.targetReferenceId,references[0].referenceId);
