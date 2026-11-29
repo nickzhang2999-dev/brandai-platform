@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { StudioEditReviewInput, StudioEditReviewView } from "@brandai/contracts";
 import { StudioGenerationInput, StudioGenerationView, StudioGenerationComplianceView, StudioMaterial, StudioMaterialUploadView, StudioWorkflowView, StudioWorkflowAssets, StudioWorkflowSaveInput, StudioGeneratedPsdView } from "@brandai/contracts";
 import { createDocumentSession, createNovartApiClient, NovartApiError } from "../../lib/novart-api-client";
 import { StudioDecompositionInput, StudioDecompositionView } from "../../../../../packages/contracts/src/studio-decomposition";
@@ -109,6 +110,16 @@ export function createOwnedEditorApi(workspaceId: string, projectId: string, use
     return value;
   };
   return {
+    async editReview(requestId: string, versionId: string, outputSha256: string, input?: z.infer<typeof StudioEditReviewInput>) {
+      const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(projectId)}/edit-review/${encodeURIComponent(versionId)}`;
+      const receipt = await request(path, StudioEditReviewView, input ? {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+      } : {});
+      if (receipt.requestId !== requestId || receipt.versionId !== versionId || receipt.outputSha256 !== outputSha256)
+        throw new NovartApiError("核对记录与当前图片不一致，请重新读取。", 409);
+      return { ...receipt, sourceUrl: receipt.source
+        ? `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(receipt.source.assetId)}/raw` : null };
+    },
     async readProjectContext() {
       const value = await request(`/api/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(projectId)}/studio-project-context`, StudioProjectContextView);
       if (value.projectId !== projectId) throw new NovartApiError("项目资料不属于当前项目。", 422);

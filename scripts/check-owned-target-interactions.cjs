@@ -64,6 +64,18 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   assert.equal(state().conversationPosts.length,0);
   await opener.click(); await page.unroute(receiptUrl);
   check('sol-edit-locks-before-task-read-and-binds-the-selected-archived-image-after-recovery');
+  setStage('reopened-draft-has-stale-target');
+  const storedTarget=()=>state().conversationDraft.references.find(ref=>ref.referenceId==='shape:target-b');
+  const correctHash=storedTarget().assetSha256;
+  storedTarget().assetSha256='0'.repeat(64);
+  await page.reload();await ready();
+  await input().fill('只改变背景颜色，保留产品和标题'); await saved();
+  await page.getByRole('button',{name:'发送',exact:true}).click();
+  await page.getByRole('alert').filter({hasText:'底图版本已变化'}).waitFor();
+  assert.equal(state().conversationPosts.length,0);
+  storedTarget().assetSha256=correctHash;
+  await page.reload();await ready();await target('b');
+  check('stale-saved-edit-target-cannot-submit-after-project-reopen');
   setStage('programmatic-insertion-keeps-target');
   await page.getByRole('button',{name:'项目内容',exact:true}).click();const sidebar=page.getByTestId('owned-project-content');
   await sidebar.getByRole('tab',{name:'素材',exact:true}).click();

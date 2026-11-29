@@ -1065,6 +1065,8 @@ model StudioGeneratedMaterial {
   height Int?
   assetId String? @unique
   asset Asset? @relation(fields: [assetId], references: [id], onDelete: SetNull)
+  editReview Json?
+  editReviewRevision Int @default(0)
   error String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

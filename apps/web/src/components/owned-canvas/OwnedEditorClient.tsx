@@ -3,7 +3,7 @@
 import { useBoundedTaskPoll, TASK_POLL_PAUSED_MESSAGE } from "../../lib/use-bounded-task-poll";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { StudioMaterial, resolveGenerationSize, type EditorDocumentView } from "@brandai/contracts";
+import { StudioMaterial, resolveGenerationSize, type EditorDocumentView, type StudioConversationReference } from "@brandai/contracts";
 import { NovartApiError } from "../../lib/novart-api-client";
 import { ownedCanvasEngine } from "../../lib/owned-canvas-engine";
 import { assignOwnedImageNames, ownedImageName, type OwnedCanvasDocument, type OwnedCanvasItem } from "../../lib/owned-canvas-model";
@@ -275,8 +275,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       setPanel("generate");
     } catch (error) {
       if (alive.current && apiRef.current === api && choice === targetChoice.current) {
-        if (typeof target !== "string") setTargetError(messageOf(error));
-        else { targetSendBlocked.current = false; setNotice(messageOf(error)); }
+        setTargetError(messageOf(error));
       }
     }
     finally { if (alive.current && apiRef.current === api && choice === targetChoice.current) setTargetResolving(false); }
@@ -658,7 +657,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       throw new Error("商品或项目已变化，请重新选择。");
     return { target: { shapeId: item.id, assetSha256: item.assetSha256 }, documentRevision: saved.revision, contextRevision: state.server.revision };
   }
-  async function prepareConversation() {
+  async function prepareConversation(target?: StudioConversationReference) {
     if (targetSendBlocked.current) throw new Error("请先确认本轮修改对象。");
     const saved = await prepareLayers(), workflow = workflowRef.current;
     if (!workflow) throw new Error("素材设置尚未读取，请稍后再试。");
@@ -667,6 +666,9 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
     const state = workflow.snapshot();
     if (!writableRef.current || state.dirty || state.busy || state.status !== "ready" || !state.server) throw new Error("素材设置尚未确认，请读取最新设置。");
     if (targetSendBlocked.current) throw new Error("请先确认本轮修改对象。");
+    if (target && !saved.document.items.some(item => item.kind === "image" && item.id === target.shapeId
+      && item.assetId === target.assetId && item.assetSha256 === target.assetSha256
+      && (!item.versionId || item.versionId === target.versionId))) throw new Error("底图版本已变化，请重新选择要修改的图片。");
     return { documentRevision: saved.revision, workflowRevision: state.server.revision, ...(outputFrameId ? { outputFrameId } : {}) };
   }
   async function prepareProjectContext() {

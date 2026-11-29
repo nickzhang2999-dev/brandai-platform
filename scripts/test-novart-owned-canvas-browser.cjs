@@ -255,6 +255,19 @@ async function fixtureSettled(condition) {const deadline=Date.now()+10000;while(
   stage='open-owned-editor';await page.goto(origin+'/studio-editor');
   await page.getByTestId('owned-canvas').waitFor();
   const surface=page.getByTestId('owned-canvas');
+  if (process.env.SOL_EDIT_REVIEW_REPLAY_DIR) {
+    stage='edit-review-archive-replay';
+    await require('./check-owned-edit-review-replay.cjs').run({page,fixture,check,
+      seed:async(items,message)=>{
+        const document=contracts.emptyOwnedDocument();
+        document.items=items;
+        canvas=await contracts.encodeOwnedCanvas(document); revision++;
+        conversationMessages=[contracts.StudioConversationMessage.parse(message)];
+      }});
+    assert.equal(conversationPosts.length,0); assert.equal(generationPosts,0);
+    assert.deepEqual(report.externalRequests,[]); assert.deepEqual(report.errors,[]);
+    report.passed=true;return;
+  }
   if(process.env.NOVART_OWNED_FOREGROUND_ONLY === '1') {
     stage='generation-foreground-recovery';
     for (const id of ['one','two']) generations.set(id,{mode:'generate',requestId:id,mutationId:crypto.randomUUID(),projectId:fixture.projectId,generationId:'gen-'+id,status:'RUNNING',progress:null,expiresAt:'2099-01-01T00:00:00.000Z',archiveExpiresAt:null,archiveProcessingExpiresAt:null,displayText:'fixture '+id,resultState:'NOT_REQUESTED',results:[],error:null,archiveError:null,canRetryArchive:false});

@@ -17,7 +17,7 @@ type Input = z.infer<typeof StudioConversationInput>;
 export type OwnedConversationHandle = { ready(): boolean; flush(): Promise<void>; confirmed(): boolean; chooseCanvasTarget(reference: StudioConversationReference | null): void; addReferences(refs: StudioConversationReference[], quickEditTargetId?: string): void; configureReferences(refs: StudioConversationReference[], managedHashes: string[], targetId?: string): void; restoreText(text: string): void; stageWritingPrompt(text: string): void; sizeSelection(): Draft["sizeSelection"]; quickEdit(ref: StudioConversationReference, text: string): Promise<void>; startHome(text: string, mutationId: string, refs: StudioConversationReference[]): Promise<void> };
 type Props = { workspaceId: string; projectId: string; userId: string; readOnly: boolean;
   api: ReturnType<typeof createOwnedEditorApi> | null;
-  prepare(): Promise<{ documentRevision: number; workflowRevision: number; outputFrameId?: string }>;
+  prepare(target?: StudioConversationReference): Promise<{ documentRevision: number; workflowRevision: number; outputFrameId?: string }>;
   projectContext?: { enabled: boolean; available: boolean; blocked: boolean; onChange(value: boolean): void; onOpen(): void; prepare(): Promise<number | undefined> };
   selectedReferenceIds?(references: StudioConversationReference[]): string[];
   isImagePlaced?(image: PersistentImage): boolean; onNotice(message: string): void; onGeneration(task: GenerationTask): void; onInsert(image: PersistentImage, sourceShapeId?: string): Promise<void>;
@@ -130,13 +130,16 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
       if (!operation) {
         await flush();
         if (!mounted.current || api.current !== context) return;
-        const prepared = await latest.current.prepare();
+        const target = decision ? undefined : draftRef.current.references.find(r => r.referenceId === draftRef.current.quickEditTargetId);
+        const prepared = await latest.current.prepare(target);
         if (!mounted.current || api.current !== context) return;
         const projectContextRevision = !decision && latest.current.projectContext?.enabled ? await latest.current.projectContext.prepare() : undefined;
         if (!mounted.current || api.current !== context || latest.current.readOnly) return;
         const source = decision ? messagesRef.current.find(message => message.messageId === decision.messageId) : undefined;
         if (decision && !source) throw new Error("原任务暂不可用，请读取最新对话。");
         const references = source?.originalInput?.references ?? draftRef.current.references;
+        const activeTarget = references.find(r => r.referenceId === draftRef.current.quickEditTargetId);
+        if (!decision && !same(target ?? null, activeTarget ?? null)) throw new Error("修改对象已变化，请核对底图后重新发送。");
         const selectedReferenceIds = latest.current.selectedReferenceIds?.(references) ?? [];
         operation = decision && source
           ? ownedConversationDecisionInput(source, decision.optionId, decision.kind, prepared, crypto.randomUUID(), selectedReferenceIds)
@@ -308,7 +311,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
             {message.intent?.imagePrompt && <details className="rounded-xl border border-border p-3 text-xs" data-testid="conversation-image-prompt"><summary className="cursor-pointer">实际生成描述</summary><p className="mt-2 text-muted-foreground">生成使用此需求描述，并应用当前品牌和尺寸规则。</p><p className="mt-2 whitespace-pre-wrap break-words leading-6">{message.intent.imagePrompt}</p></details>}
             {message.error && !message.generation && <p role="alert" className="p-2 text-xs leading-6">{message.error}</p>}
             {active(message) && !message.generation && <p className="p-2 text-xs text-muted-foreground">{Date.now() >= deadline(message) ? "等待较久，请读取任务确认；不会重复调用模型。" : "需求已提交，正在核对图片和尺寸…"}</p>}
-            {message.generation && <OwnedGenerationCard compact isImagePlaced={props.isImagePlaced} activityNotice={active(message) && Date.now() >= deadline(message) ? "等待较久，请读取任务确认；不会重复调用模型。" : undefined} task={message.generation} api={props.api} canEdit={!props.readOnly} recoveryDisabled={locked} onReedit={() => reedit(message)} onTask={task => acceptGeneration(message.messageId, task)} onNotice={props.onNotice} onInsert={image => props.onInsert(image, message.intent?.action === "modify" ? message.references.find(ref => ref.referenceId === message.intent?.targetReferenceId)?.shapeId : undefined)} onInsertLayers={props.onInsertLayers} />}
+            {message.generation && <OwnedGenerationCard compact editInstruction={message.text} isImagePlaced={props.isImagePlaced} activityNotice={active(message) && Date.now() >= deadline(message) ? "等待较久，请读取任务确认；不会重复调用模型。" : undefined} task={message.generation} api={props.api} canEdit={!props.readOnly} recoveryDisabled={locked} onReedit={() => reedit(message)} onTask={task => acceptGeneration(message.messageId, task)} onNotice={props.onNotice} onInsert={image => props.onInsert(image, message.intent?.action === "modify" ? message.references.find(ref => ref.referenceId === message.intent?.targetReferenceId)?.shapeId : undefined)} onInsertLayers={props.onInsertLayers} />}
             {ownedConversationChoices(message, "correction").length > 0 && <details className="rounded-xl border border-border p-3 text-xs" data-testid="conversation-correction-options"><summary className="cursor-pointer">判断错了</summary><p className="my-2 leading-6 text-muted-foreground">选择下面的处理方式会重新生成并消耗额度，原图和当前输入都会保留。</p><div className="flex flex-wrap gap-2">{ownedConversationChoices(message, "correction").map(option => <button key={option.id} type="button" className={button} disabled={locked} onClick={() => void send(undefined, { messageId: message.messageId, optionId: option.id, kind: "correction" }).catch(() => undefined)}>{option.label}</button>)}</div></details>}
           </div>
         </div>
@@ -345,8 +348,10 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
       <div className="overflow-hidden rounded-2xl border border-border bg-background focus-within:border-primary/50">
         <section aria-label="本轮修改对象" data-testid="conversation-target" className="px-3 pt-2.5">
           {target ? <div className="flex items-center gap-2 rounded-xl bg-muted px-2 py-1.5">
-            <img src={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(target.assetId)}/raw`} alt="" className="h-7 w-9 shrink-0 rounded object-contain" loading="lazy" />
-            <span className="min-w-0 flex-1"><span className="block truncate text-xs">{target.name}</span></span>
+            <a href={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(target.assetId)}/raw`} target="_blank" rel="noreferrer" aria-label="查看本轮底图原图">
+              <img src={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(target.assetId)}/raw`} alt="本轮底图" className="h-12 w-14 shrink-0 rounded object-contain" />
+            </a>
+            <span className="min-w-0 flex-1"><strong className="block truncate text-xs">本轮底图 · {target.name}</strong><span className="block text-xs text-muted-foreground">{target.width} × {target.height} · 图像指纹 {target.assetSha256.slice(0, 8)}</span></span>
             <button type="button" className="shrink-0 rounded-full px-1 text-muted-foreground disabled:opacity-40" aria-label="取消修改对象" disabled={locked} onClick={() => { try { chooseCanvasTarget(null); } catch (failure) { setError(explain(failure)); } }}>×</button>
           </div> : <p className="text-[11px] leading-5 text-muted-foreground">选中画布图片，或直接描述</p>}
         </section>
@@ -357,7 +362,8 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
           {value.shapeId && <button type="button" className="block truncate text-[10px] text-primary disabled:opacity-40" aria-label={`设为修改对象 ${value.name}`} title={value.purpose === "EXACT" ? "请先在素材用途中明确调整严格保留规则" : undefined} disabled={locked || value.purpose === "EXACT"} onClick={() => { try { chooseCanvasTarget(value); } catch (failure) { setError(explain(failure)); } }}>设为修改对象</button>}
         </div>)}</div></section>}
         <div className="relative">
-          <textarea ref={input} aria-label="对话设计需求" className="block max-h-56 min-h-[88px] w-full resize-none bg-transparent px-3 pb-6 pt-3 text-sm leading-6 outline-none" placeholder={draft.quickEditTargetId ? "描述这张图片要怎么修改" : "输入想法，或添加图片作为参考"} value={draft.text} maxLength={4000} disabled={locked} onChange={event => edit({ text: event.target.value })} onCompositionStart={() => { composing.current = true; if (timer.current) clearTimeout(timer.current); }} onCompositionEnd={() => { composing.current = false; if (timer.current) clearTimeout(timer.current); timer.current = setTimeout(() => void flush().catch(() => undefined), 700); }} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !composing.current) { event.preventDefault(); if (draftRef.current.text.trim()) void send().catch(() => undefined); } }} />
+          {target && <span className="block px-3 pt-2 text-xs font-medium">修改与保留要求</span>}
+          <textarea ref={input} aria-label="对话设计需求" className="block max-h-56 min-h-[88px] w-full resize-none bg-transparent px-3 pb-6 pt-3 text-sm leading-6 outline-none" placeholder={draft.quickEditTargetId ? "写明要改哪里，以及需要保留哪些内容" : "输入想法，或添加图片作为参考"} value={draft.text} maxLength={4000} disabled={locked} onChange={event => edit({ text: event.target.value })} onCompositionStart={() => { composing.current = true; if (timer.current) clearTimeout(timer.current); }} onCompositionEnd={() => { composing.current = false; if (timer.current) clearTimeout(timer.current); timer.current = setTimeout(() => void flush().catch(() => undefined), 700); }} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !composing.current) { event.preventDefault(); if (draftRef.current.text.trim()) void send().catch(() => undefined); } }} />
           <span aria-hidden="true" className="pointer-events-none absolute bottom-1.5 right-3 text-[10px] text-muted-foreground">{draft.text.length}/4000</span>
         </div>
         {props.projectContext && <div className="mx-3 mb-2 space-y-1 rounded-xl bg-muted px-2.5 py-2 text-xs" data-testid="conversation-project-context">

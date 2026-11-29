@@ -79,6 +79,31 @@ class StudioGenerationRetryInput(StrictModel):
 
 StudioGenerationArchiveRetryInput = StudioGenerationRetryInput
 
+
+class StudioEditReviewInput(StrictModel):
+    requestId: ProjectId
+    sourceAssetId: ProjectId
+    sourceSha256: Sha256
+    outputSha256: Sha256
+    revision: int = Field(ge=0)
+    decision: Literal["ACCEPTED", "NEEDS_CHANGES"]
+
+
+class StudioEditReviewSource(StrictModel):
+    assetId: ProjectId
+    sha256: Sha256
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+
+
+class StudioEditReviewView(StrictModel):
+    requestId: ProjectId
+    versionId: ProjectId
+    outputSha256: Sha256
+    revision: int = Field(ge=0)
+    source: StudioEditReviewSource | None
+    decision: Literal["ACCEPTED", "NEEDS_CHANGES"] | None
+
 class StudioGenerationResult(StrictModel):
     versionId: ProjectId
     assetId: ProjectId
