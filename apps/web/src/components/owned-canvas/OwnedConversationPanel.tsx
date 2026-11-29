@@ -351,7 +351,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
             <a href={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(target.assetId)}/raw`} target="_blank" rel="noreferrer" aria-label="查看本轮底图原图">
               <img src={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(target.assetId)}/raw`} alt="本轮底图" className="h-12 w-14 shrink-0 rounded object-contain" />
             </a>
-            <span className="min-w-0 flex-1"><strong className="block truncate text-xs">本轮底图 · {target.name}</strong><span className="block text-xs text-muted-foreground">{target.width} × {target.height} · 图像指纹 {target.assetSha256.slice(0, 8)}</span></span>
+            <span className="min-w-0 flex-1"><strong className="block truncate text-xs"><span>本轮底图 · </span><span>{target.name}</span></strong><span className="block text-xs text-muted-foreground">{target.width} × {target.height} · 图像指纹 {target.assetSha256.slice(0, 8)}</span></span>
             <button type="button" className="shrink-0 rounded-full px-1 text-muted-foreground disabled:opacity-40" aria-label="取消修改对象" disabled={locked} onClick={() => { try { chooseCanvasTarget(null); } catch (failure) { setError(explain(failure)); } }}>×</button>
           </div> : <p className="text-[11px] leading-5 text-muted-foreground">选中画布图片，或直接描述</p>}
         </section>
