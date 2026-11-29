@@ -1,0 +1,30 @@
+import {createHash} from "node:crypto";
+import sharp from "sharp";
+import {beforeEach,expect,it,vi} from "vitest";
+import {inspectSelectedImage} from "../src/lib/sol-agent-work";
+
+vi.mock("../src/lib/api",()=>({ApiException:class extends Error{constructor(public status:number,message:string){super(message);}}}));
+const mock=vi.hoisted(()=>({check:vi.fn(),bytes:vi.fn()}));
+vi.mock("../src/lib/ai",()=>({ai:{complianceCheck:mock.check}}));
+vi.mock("../src/lib/studio-generation-compliance",()=>({requireStudioVlm:async()=>{}}));
+vi.mock("../src/lib/studio-brand-materials",()=>({requireTrustedStudioBrandProjectMaterial:async()=>({storageKey:"test",imageUrl:"/raw",generationVersionId:null})}));
+vi.mock("../src/lib/rules",()=>({getConfirmedRules:async()=>[]}));
+vi.mock("../src/lib/compliance",()=>({loadTermLib:async()=>[]}));
+vi.mock("../src/lib/studio-generation-artifacts-image",async load=>({...await load<object>(),readArtifactImageBytes:mock.bytes}));
+beforeEach(()=>vi.resetAllMocks());
+
+it("sends only verified bytes, refuses an unperformed check, and never resubmits it",async()=>{
+  const bytes=await sharp({create:{width:32,height:32,channels:3,background:"#777777"}}).png().toBuffer();
+  mock.bytes.mockResolvedValue(bytes);
+  const sha=createHash("sha256").update(bytes).digest("hex");
+  const inspect=(hash:string)=>inspectSelectedImage("ws","project","asset",hash,new AbortController().signal);
+  await expect(inspect("f".repeat(64))).rejects.toMatchObject({status:409});
+  expect(mock.check).not.toHaveBeenCalled();
+  const report={overall:"RISK",checkedAt:new Date().toISOString(),visualResults:[{level:"RISK",reason:"标题对比度不足"}]};
+  mock.check.mockResolvedValueOnce({results:[],report,visualCheckPerformed:false});
+  await expect(inspect(sha)).rejects.toMatchObject({status:502});
+  expect(mock.check).toHaveBeenCalledTimes(1);
+  mock.check.mockResolvedValueOnce({results:[],report,visualCheckPerformed:true});
+  expect(await inspect(sha)).toEqual({checkedHash:sha,versionId:null,evidence:["RISK · 标题对比度不足"]});
+  expect(mock.check.mock.lastCall?.[0]).toMatchObject({imageUrl:"data:image/png;base64,"+bytes.toString("base64"),providerRetryPolicy:"never"});
+});

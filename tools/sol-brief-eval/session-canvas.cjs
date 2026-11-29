@@ -68,7 +68,7 @@ async function verify(){
       }
       if(selectProduct){await img.waitFor();await img.click();}
       await page.waitForFunction(()=>document.querySelector('[data-testid="owned-editor"]')?.dataset.saveState==="saved");
-      const title=page.getByText("Sol 海报简报",{exact:true}),panel=title.locator("..");
+      const title=page.getByText(/^(Sol 海报简报|Sol 设计助手)$/),panel=title.locator("..");
       await title.click();
       await panel.getByLabel("设计需求").waitFor();
       return panel;
@@ -90,7 +90,7 @@ async function verify(){
       if(answer) await panel.getByLabel("这张海报主要给谁看？").fill(answer);
       const [res] = await Promise.all([
         page.waitForResponse(r=>r.url()===api(f,"sol-poster-brief") && r.request().method()==="POST"),
-        panel.getByRole("button",{name:"生成海报简报"}).click(),
+        panel.getByRole("button",{name:/^(生成海报简报|发送给 Sol)$/}).click(),
       ]);
       assert.equal(res.status(),202,"Brief submission HTTP " + res.status());
       const receipt=await res.json();
@@ -234,7 +234,7 @@ async function verify(){
     stage = "submit brief after changing product";
     const [change]=await Promise.all([
       page.waitForResponse(r=>r.url()===api(shirt,"sol-poster-brief") && r.request().method()==="POST"),
-      panel.getByRole("button",{name:"生成海报简报"}).click(),
+      panel.getByRole("button",{name:/^(生成海报简报|发送给 Sol)$/}).click(),
     ]);
     assert.equal(change.status(),202,"Changed product brief HTTP " + change.status());
     const changed=await change.json();

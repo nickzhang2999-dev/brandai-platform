@@ -1,16 +1,18 @@
-import { randomUUID } from "node:crypto";
+import { createHash,randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { prisma } from "@brandai/db";
+import { studioComplianceTaskId } from "../src/lib/studio-generation-compliance";
 import { SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { listPosterBriefs, stopPosterWork, createPosterBrief, runPosterBrief, confirmPosterSet } from "../src/lib/sol-poster-brief";
+import { listPosterBriefs, stopPosterWork, createPosterBrief, runPosterBrief, returnSolResults, confirmSolEdit, confirmPosterSet, prepareSolCanvas } from "../src/lib/sol-poster-brief";
 
 // The service entry receives an authenticated user ID. Membership and all writes use PostgreSQL.
 vi.mock("@/lib/api", () => ({
+  requireUser:async()=>({id:owner}),
   ApiException: class extends Error { constructor(public status: number, message: string) { super(message); } },
 }));
 // External generation stays disconnected. The original PostgreSQL intake and quota run in full.
@@ -40,6 +42,20 @@ const expiresAt=new Date(Date.now()+300000);
     }
   });
 
+  async function designProject(){
+      const p=await prisma.project.create({data:{workspaceId:ws,name:"DSH简报联调"}});
+      const assetId=id(), assetSha256="a".repeat(64), shapeId="shape:fan", raw="/api/workspaces/"+ws+"/assets/"+assetId+"/raw";
+      await prisma.asset.create({data:{id:assetId,workspaceId:ws,category:"PRODUCT",fileName:"办公风扇.png",url:raw,
+        mimeType:"image/png",storageKey:assetId,sizeBytes:100,projectLinks:{create:{projectId:p.id}}}});
+      const upload=await prisma.asyncTask.create({data:{workspaceId:ws,kind:"STUDIO_UPLOAD",status:"SUCCEEDED"}});
+      await prisma.studioMaterialUpload.create({data:{workspaceId:ws,projectId:p.id,userId:owner,taskId:upload.id,mutationId:randomUUID(),
+        assetId,sha256:assetSha256,width:100,height:100,fileName:"办公风扇.png",mimeType:"image/png",sizeBytes:100,objectKey:assetId,expiresAt}});
+      const store={"page:main":{id:"page:main",typeName:"page"},[shapeId]:{id:shapeId,parentId:"page:main",index:"a1",x:0,y:0,rotation:0,type:"c-image",typeName:"shape",props:{url:raw,w:100,h:100}}};
+      const canvas="SHAKKERDATA://"+gzipSync(JSON.stringify({tldrawSnapshot:{document:{schema:{},store}}})).toString("base64");
+      await prisma.editorDocument.create({data:{workspaceId:ws,projectId:p.id,canvas,checksum:id(),mutationId:randomUUID(),updatedById:owner}});
+      const scope={target:{shapeId,assetSha256},documentRevision:1,contextRevision:0};
+    return {p,scope,assetId,assetSha256,shapeId};
+  }
   async function fixture() {
     const briefId="spb_"+id()+id(), ids={appearance:"sgr_"+id(),scene:"sgr_"+id(),detail:"sgr_"+id()};
     const genIds:string[]=[];
@@ -94,7 +110,150 @@ const expiresAt=new Date(Date.now()+300000);
     expect(next.some(r=>pages.some(p=>p.id===r.id))).toBe(false);
     await expect(listPosterBriefs(ws,project,owner,"spb_"+id()+id())).rejects.toMatchObject({status:404});
   });
-  it.skipIf(!process.env.SOL_DSH_EXECUTABLE)("resumes a real DSH session, approves the revised plan once and reopens its cancelled children",async()=>{
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each([
+    ["product-imagery","main-image"],["product-detail","detail-modules"],["brand-campaign","channel-series"],
+    ["brand-guidance","rule-conflicts"],["design-research","campaign-history"],["targeted-revision","layer-edit"],
+  ])("runs the native %s skill through the project service",async(skill,scene)=>{
+    const produced=["product-imagery","product-detail","brand-campaign"].includes(skill);
+    const {p,scope}=await designProject();
+    const term="样本"+id().slice(0,8);
+    if(skill==="design-research" || skill==="brand-campaign")await prisma.project.create({data:{workspaceId:ws,name:term,tags:["留白"],startDate:new Date(2025,1)}});
+    const home=await mkdtemp(join(tmpdir(),"sol-library-check-"));
+    const server=createServer(async(req,res)=>{
+      const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
+      const messages=JSON.parse(Buffer.concat(chunks).toString()).messages as {role:string;content:unknown}[];
+      const recent=messages.slice(messages.map(m=>m.role).lastIndexOf("user")+1);
+      const i=recent.filter(m=>m.role==="tool").length;
+      const prompt=JSON.stringify(messages.filter(m=>m.role==="user").at(-1)?.content);
+      const reviewing=skill==="brand-campaign" && prompt.includes("本轮设计需求（仅作设计参考）：读取刚才获准执行的任务结果");
+      const revising=skill==="brand-campaign" && prompt.includes("本轮设计需求（仅作设计参考）：只改动第二项的墙色");
+      const steps:[string,object][]=[];
+      if(skill==="brand-campaign")steps.push(["skill",{name:"design-research"}],["skill",{name:"brand-guidance"}]);
+      steps.push(["skill",{name:skill}],["read_skill_reference",{skill,scene}]);
+      const reads=produced?["get_brand_context","get_selected_product","prepare_generation"]:
+        skill==="targeted-revision"?["observe_canvas","read_work_result","inspect_visual","prepare_edit"]:
+        skill==="brand-guidance"?["get_brand_context","get_selected_product"]:["get_project_context"];
+      steps.push(...reads.map((name):[string,object]=>[name,{}]));
+      if(reviewing || revising){
+        steps.length=0;
+        steps.push(["skill",{name:revising?"targeted-revision":"design-critique"}],["observe_canvas",{}],["read_work_result",{}],["inspect_visual",{}]);
+        if(revising)steps.push(["prepare_edit",{}]);
+      }
+      const step=steps[i];
+      const items=[{title:"第一项",direction:"商品正面，保留标志",scene,ratio:"4:5"},{title:"第二项",direction:"细节特写",scene,ratio:"16:9"}];
+      const result=reviewing?{recommendation:"两份已归档，尚未视觉核验",editInstruction:null}:
+        revising?{recommendation:"核对墙色与主体",editInstruction:"只改动第二项的墙色，保留商品"}:
+        produced?{primarySkill:skill,design:{items},...(skill==="brand-campaign" && {search:{kind:"campaign",query:term,year:null}})}:{primarySkill:skill,recommendation:"检查留白与主体关系",editInstruction:null,
+        ...(skill==="targeted-revision" && {layerChange:{kind:"opacity",value:0.6}}),
+        ...(skill==="design-research" && {search:{kind:"campaign",query:term,year:null}})};
+      const delta=step?{role:"assistant",tool_calls:[{index:0,id:"tool_"+i,type:"function",function:{name:step[0],arguments:JSON.stringify(step[1])}}]}:
+        {role:"assistant",content:JSON.stringify(result)};
+      res.writeHead(200,{"Content-Type":"text/event-stream"});
+      for(const choice of [{delta,finish_reason:null},{delta:{},finish_reason:step?"tool_calls":"stop"}])
+        res.write("data: "+JSON.stringify({id:"fixture",model:"protocol",object:"chat.completion.chunk",created:1,choices:[{index:0,...choice}]})+"\n\n");
+      res.end("data: [DONE]\n\n");
+    });
+    await new Promise<void>(done=>server.listen(0,"127.0.0.1",done));
+    try{
+      const address=server.address();if(!address || typeof address==="string")throw new Error("missing port");
+      vi.stubEnv("SOL_DSH_HOME",home);vi.stubEnv("SOL_DSH_ENABLED","1");vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","1");
+      vi.stubEnv("SOL_DSH_MODEL_URL","http://127.0.0.1:"+address.port+"/v1");vi.stubEnv("SOL_DSH_MODEL","protocol");
+      const access=skill==="targeted-revision"?"prepare-edit":produced?"suggest":"review";
+      const start=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message:"审阅本项目设计需求 "+term,audience:"办公人群",access}});
+      await runPosterBrief(start.id);
+      const row=(await listPosterBriefs(ws,p.id,owner))[0]!;
+      expect(row.status,row.error??skill).toBe("SUCCEEDED");
+      expect(row.planningRecord?.skill).toBe(skill+"/v1");
+      expect(row.planningRecord?.toolReads).toContain("read_skill_reference");
+      if(skill==="brand-campaign")expect(row.planningRecord?.skills).toEqual(["design-research","brand-guidance","brand-campaign"]);
+      expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(0);
+      if(produced){
+        expect(row.design?.items.map(item=>item.ratio)).toEqual(["4:5","16:9"]);
+        const cmd={...scope,briefId:row.id,action:"confirm-set",returnResult:skill==="brand-campaign"};
+        const first=await confirmPosterSet(ws,p.id,owner,cmd), again=await confirmPosterSet(ws,p.id,owner,cmd);
+        expect(first.requests.map(r=>r.requestId)).toEqual(again.requests.map(r=>r.requestId));
+        const current=(await listPosterBriefs(ws,p.id,owner))[0]!;
+        expect(current.deliveries).toHaveLength(2);
+        const jobs=await prisma.studioGenerationRequest.findMany({where:{projectId:p.id}});
+        expect(jobs.map(j=>(j.sizeSelection as {ratioKey:string}).ratioKey).sort()).toEqual(["16:9","4:5"]);
+        if(skill==="product-detail" || skill==="brand-campaign"){
+          const assemble={...scope,briefId:row.id,action:"prepare-canvas"};
+          await expect(prepareSolCanvas(ws,p.id,owner,assemble)).rejects.toMatchObject({status:409});
+          for(const [index,job] of first.requests.entries()){
+            const outputId=id(),assetId=id(),versionId=id(),url="/api/workspaces/"+ws+"/assets/"+assetId+"/raw";
+            await prisma.studioGenerationRequest.update({where:{id:job.requestId},data:{status:"SUCCEEDED"}});
+            await prisma.generationVersion.create({data:{id:versionId,generationId:job.generationId,imageUrl:url,width:100,height:100,params:{}}});
+            await prisma.asset.create({data:{id:assetId,workspaceId:ws,category:"PRODUCT",mimeType:"image/png",fileName:"module.png",sizeBytes:100,url,storageKey:assetId,generationVersionId:versionId,projectLinks:{create:{projectId:p.id}}}});
+            await prisma.studioGenerationOutput.create({data:{id:outputId,requestId:job.requestId,workspaceId:ws,projectId:p.id,index:0,widthHint:100,heightHint:100,params:{studioPostprocess:{brandRules:[],watermarkOverlays:[]}},expiresAt}});
+            await prisma.studioGeneratedMaterial.create({data:{outputId,requestId:job.requestId,workspaceId:ws,projectId:p.id,userId:owner,status:"SUCCEEDED",objectKey:assetId,assetId,versionId,sha256:(index?"b":"c").repeat(64),width:100,height:100,mimeType:"image/png",expiresAt}});
+          }
+          if(skill==="product-detail"){
+            expect(await prepareSolCanvas(ws,p.id,owner,assemble)).toMatchObject({kind:"detail",modules:[{title:"第一项"},{title:"第二项"}]});
+            if(process.env.TEST_CHROME){
+              const {GET,POST}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+              const handler=(r:Request)=>(r.method==="POST"?POST:GET)(r,{params:Promise.resolve({wsId:ws,projectId:p.id})});
+              await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope,detail:true,
+                endpoint:"/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief",handler});
+            }
+          }else{
+            expect(row.references?.selected?.title).toBe(term);
+            await returnSolResults();
+            const feedback=(await listPosterBriefs(ws,p.id,owner))[0]!;
+            expect(feedback.conversation?.resumed).toBe(true);
+            await runPosterBrief(feedback.id);
+            const reviewed=(await listPosterBriefs(ws,p.id,owner))[0]!;
+            expect(reviewed.planningRecord?.skill).toBe("design-critique/v1");
+            expect(reviewed.review?.checkedHash).toBeNull();
+            const second=await prisma.studioGeneratedMaterial.findFirstOrThrow({where:{requestId:current.deliveries![1]}});
+            const asset=await prisma.asset.findUniqueOrThrow({where:{id:second.assetId!}});
+            const shape="shape:second",store={"page:main":{id:"page:main",typeName:"page"},[shape]:{id:shape,parentId:"page:main",index:"a1",x:0,y:0,rotation:0,type:"c-image",typeName:"shape",props:{url:asset.url,w:100,h:100}}};
+            const canvas="SHAKKERDATA://"+gzipSync(JSON.stringify({tldrawSnapshot:{document:{schema:{},store}}})).toString("base64");
+            await prisma.editorDocument.update({where:{projectId:p.id},data:{canvas,revision:{increment:1}}});
+            const selected={...scope,target:{shapeId:shape,assetSha256:second.sha256!},documentRevision:2};
+            const suggestion=await createPosterBrief(ws,p.id,owner,{...selected,mutationId:randomUUID(),
+              conversation:{message:"只改动第二项的墙色",access:"prepare-edit",parentId:reviewed.id}});
+            await runPosterBrief(suggestion.id);
+            const revision=(await listPosterBriefs(ws,p.id,owner))[0]!;
+            expect(revision.planningRecord?.skill,revision.error??"改稿").toBe("targeted-revision/v1");
+            expect(revision.conversation?.resumed).toBe(true);
+            const cmd={...selected,action:"confirm-edit",briefId:revision.id};
+            const campaign=revision.references?.selected;
+            expect(campaign?.title).toBe(term);
+            await prisma.project.update({where:{id:campaign!.id},data:{archivedAt:new Date()}});
+            await expect(confirmSolEdit(ws,p.id,owner,cmd)).rejects.toMatchObject({status:409});
+            expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(2);
+            await prisma.project.update({where:{id:campaign!.id},data:{archivedAt:null}});
+            const edited=await confirmSolEdit(ws,p.id,owner,cmd);
+            expect(edited).toMatchObject({mode:"modify",sourceShapeId:shape});
+            const {claimStudioGeneration,assertStudioGenerationReady}=await import("../src/lib/studio-generation-lifecycle");
+            const job=await prisma.studioGenerationRequest.findUniqueOrThrow({where:{id:edited.requestId}});
+            const claimed=await claimStudioGeneration(job);
+            expect(claimed).toBeTruthy();
+            await prisma.project.update({where:{id:campaign!.id},data:{archivedAt:new Date()}});
+            await expect(assertStudioGenerationReady(claimed!)).rejects.toThrow("参考来源已更新或撤回");
+            await stopPosterWork(ws,p.id,owner,{action:"stop-session",briefId:revision.id});
+            expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(3);
+          }
+        }
+      } else if(skill==="targeted-revision"){
+        const cmd={...scope,briefId:row.id,action:"prepare-canvas"};
+        expect(await prepareSolCanvas(ws,p.id,owner,cmd)).toEqual({kind:"layer",change:{kind:"opacity",value:0.6}});
+        await expect(prepareSolCanvas(ws,p.id,other,cmd)).rejects.toThrow();
+      } else if(skill==="design-research"){
+        expect(row.references?.selected?.title).toBe(term);
+        await prisma.project.update({where:{id:row.references!.selected!.id},data:{archivedAt:new Date()}});
+        for(const count of [0,2]){
+          if(count)await prisma.project.createMany({data:[1,2].map(i=>({workspaceId:ws,name:term+i,tags:["留白"],startDate:new Date(2025,1)}))});
+          const probe=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message:"查找历史案例 "+term,access:"review"}});
+          await runPosterBrief(probe.id);
+          const actual=(await listPosterBriefs(ws,p.id,owner))[0]!;
+          expect(actual.references?.candidates).toHaveLength(count);
+          expect(actual.review?.recommendation).toContain(count?"请选择要分析的案例":"没有找到可引用的案例");
+        }
+      }
+    }finally{server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));await rm(home,{recursive:true,force:true});}
+  },60000);
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE)("resumes DSH, approves three posters, reviews their returned receipts, edits once and stops the session",async()=>{
     const textTurns:string[]=[];
     const server=createServer(async(req,res)=>{
       if(req.url!=="/v1/chat/completions"){res.writeHead(404).end();return;}
@@ -103,7 +262,16 @@ const expiresAt=new Date(Date.now()+300000);
       textTurns.push(JSON.stringify(body.messages));
       const choices={appearance:"正面主视",scene:"陈列台",detail:"局部放大",nextStep:textTurns.length===1?"ask_audience":"ready"};
       res.writeHead(200,{"Content-Type":"text/event-stream"});
-      for(const choice of [{delta:{role:"assistant",content:JSON.stringify(choices)},finish_reason:null},{delta:{},finish_reason:"stop"}])
+      const messages=body.messages;
+      const since=messages.slice(messages.findLastIndex((m:{role:string})=>m.role==="user")+1);
+      const completed=since.filter((m:{role:string})=>m.role==="tool").length;
+      const review=JSON.stringify(messages.filter((m:{role:string})=>m.role==="user").at(-1)).includes("仅审阅") ||
+        JSON.stringify(messages.filter((m:{role:string})=>m.role==="user").at(-1)).includes("准备所选作品");
+      const steps=review ? [["skill",{name:"design-critique"}],["observe_canvas",{}],["read_work_result",{}],["inspect_visual",{}],["prepare_edit",{}]] as const : [["skill",{name:"brand-poster"}],["read_work_result",{}],["prepare_generation",{}]] as const;
+      const step=steps[completed];
+      const delta=step ? {role:"assistant",tool_calls:[{index:0,id:"call_"+textTurns.length,type:"function",function:{name:step[0],arguments:JSON.stringify(step[1])}}]} :
+        {role:"assistant",content:JSON.stringify(review ? {recommendation:"核对背景与商品的对比度。",editInstruction:"仅将背景改为暖黄色，保留商品与标题。"} : choices)};
+      for(const choice of [{delta,finish_reason:null},{delta:{},finish_reason:step?"tool_calls":"stop"}])
         res.write("data: "+JSON.stringify({id:"fixture",model:"protocol",object:"chat.completion.chunk",created:1,choices:[{index:0,...choice}]})+"\n\n");
       res.end("data: [DONE]\n\n");
     });
@@ -113,17 +281,7 @@ const expiresAt=new Date(Date.now()+300000);
       const address=server.address();if(!address || typeof address==="string") throw new Error("missing loopback port");
       vi.stubEnv("SOL_DSH_HOME",home); vi.stubEnv("SOL_DSH_ENABLED","1");vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","1");
       vi.stubEnv("SOL_DSH_MODEL_URL","http://127.0.0.1:"+address.port+"/v1");vi.stubEnv("SOL_DSH_MODEL","protocol");
-      const p=await prisma.project.create({data:{workspaceId:ws,name:"DSH简报联调"}});
-      const assetId=id(), assetSha256="a".repeat(64), shapeId="shape:fan", raw="/api/workspaces/"+ws+"/assets/"+assetId+"/raw";
-      await prisma.asset.create({data:{id:assetId,workspaceId:ws,category:"PRODUCT",fileName:"办公风扇.png",url:raw,
-        mimeType:"image/png",storageKey:assetId,sizeBytes:100,projectLinks:{create:{projectId:p.id}}}});
-      const upload=await prisma.asyncTask.create({data:{workspaceId:ws,kind:"STUDIO_UPLOAD",status:"SUCCEEDED"}});
-      await prisma.studioMaterialUpload.create({data:{workspaceId:ws,projectId:p.id,userId:owner,taskId:upload.id,mutationId:randomUUID(),
-        assetId,sha256:assetSha256,width:100,height:100,fileName:"办公风扇.png",mimeType:"image/png",sizeBytes:100,objectKey:assetId,expiresAt}});
-      const store={[shapeId]:{id:shapeId,type:"c-image",typeName:"shape",props:{url:raw,w:100,h:100}}};
-      const canvas="SHAKKERDATA://"+gzipSync(JSON.stringify({tldrawSnapshot:{document:{schema:{},store}}})).toString("base64");
-      await prisma.editorDocument.create({data:{workspaceId:ws,projectId:p.id,canvas,checksum:id(),mutationId:randomUUID(),updatedById:owner}});
-      const scope={target:{shapeId,assetSha256},documentRevision:1,contextRevision:0};
+      const {p,scope,assetId,assetSha256,shapeId}=await designProject();
       const history=()=>listPosterBriefs(ws,p.id,owner);
       const start=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message:"为办公风扇规划三张海报"}});
       await runPosterBrief(start.id);
@@ -138,15 +296,65 @@ const expiresAt=new Date(Date.now()+300000);
       expect(next.conversation).toMatchObject({resumed:true,question:null,audience:"办公室人群"});
       expect(next.planningRecord).toMatchObject({planner:"dsh",parentId:first.id,skill:"brand-poster/v1"});
       expect(next.planningRecord?.lastSequence).toBeGreaterThan(0);
-      const command={...scope,briefId:next.id,action:"confirm-set"};
+      const command={...scope,briefId:next.id,action:"confirm-set",returnResult:true};
       const accepted=await confirmPosterSet(ws,p.id,owner,command);
       const replay=await confirmPosterSet(ws,p.id,owner,command);
       expect(new Set(accepted.requests.map(r=>r.requestId)).size).toBe(3);
       expect(replay.requests.map(r=>r.requestId)).toEqual(accepted.requests.map(r=>r.requestId));
-      await stopPosterWork(ws,p.id,owner,{action:"withdraw-brief",briefId:next.id});
-      expect((await history())[0]).toMatchObject({withdrawnAt:expect.any(String),imageSet:{scene:accepted.requests[1]!.requestId}});
-      expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id,error:SOL_QUEUED_IMAGE_CANCELLED,providerStartedAt:null}})).toBe(3);
-      expect(textTurns).toHaveLength(2);
+      expect(textTurns).toHaveLength(8);
+      // Terminal failures are real receipts too. Replanning must see them and never replay them.
+      const ids=accepted.requests.map(r=>r.requestId);
+      await prisma.studioGenerationRequest.updateMany({where:{id:{in:ids}},data:{status:"FAILED",error:"fixture provider unavailable"}});
+      // One confirmed output has a version. The other two failed.
+      const outputId=id(), versionId=id(), imageAsset=id(), sha="b".repeat(64), imageUrl="/api/workspaces/"+ws+"/assets/"+imageAsset+"/raw";
+      await prisma.studioGenerationRequest.update({where:{id:ids[1]},data:{status:"SUCCEEDED",error:null}});
+      const visionJob=id(), checkId=studioComplianceTaskId(versionId), rulesHash=createHash("sha256").update("[]").digest("hex");
+      await prisma.asyncTask.create({data:{id:checkId,workspaceId:ws,refId:versionId,kind:"STUDIO_COMPLIANCE",jobId:visionJob,status:"SUCCEEDED"}});
+      await prisma.generationVersion.create({data:{id:versionId,generationId:accepted.requests[1]!.generationId,imageUrl,
+        params:{studioCompliance:{taskId:checkId,jobId:visionJob,imageSha256:sha,rulesHash}},
+        complianceReport:{overall:"RISK",checkedAt:new Date().toISOString(),visualResults:[{level:"RISK",reason:"标题与背景对比不足"}]}}});
+      await prisma.asset.create({data:{id:imageAsset,workspaceId:ws,category:"PRODUCT",fileName:"scene.png",mimeType:"image/png",url:imageUrl,storageKey:imageAsset,
+        generationVersionId:versionId,projectLinks:{create:{projectId:p.id}}}});
+      await prisma.studioGenerationOutput.create({data:{id:outputId,requestId:ids[1]!,workspaceId:ws,projectId:p.id,index:0,widthHint:100,heightHint:100,params:{studioPostprocess:{brandRules:[]}},expiresAt}});
+      await prisma.studioGeneratedMaterial.create({data:{outputId,requestId:ids[1]!,workspaceId:ws,projectId:p.id,userId:owner,status:"SUCCEEDED",
+        objectKey:imageAsset,assetId:imageAsset,versionId,sha256:sha,width:100,height:100,mimeType:"image/png",expiresAt}});
+      await returnSolResults();
+      await returnSolResults();
+      const follow=(await history())[0]!;
+      expect(follow.id).not.toBe(next.id);
+      expect(follow.conversation?.resumed).toBe(true);
+      await runPosterBrief(follow.id);
+      const review=(await history())[0]!;
+      expect(review.status,review.error??"review").toBe("SUCCEEDED");
+      expect(review.planningRecord?.skill).toBe("design-critique/v1");
+      expect(review.review).toMatchObject({editInstruction:null,evidence:["RISK · 标题与背景对比不足"],checkedHash:sha,versionId});
+      expect(textTurns.slice(8).some(body=>ids.every(id=>body.includes(id)) && body.includes("FAILED") && body.includes(versionId))).toBe(true);
+      await expect(confirmSolEdit(ws,p.id,owner,{...scope,action:"confirm-edit",briefId:review.id})).rejects.toMatchObject({status:409});
+      const proposal=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),
+        conversation:{parentId:review.id,access:"prepare-edit",message:"只改这张的背景颜色"}});
+      await runPosterBrief(proposal.id);
+      const edit=(await history())[0]!;
+      expect(edit.status,edit.error??"proposal").toBe("SUCCEEDED");
+      expect(edit.review?.editInstruction).toContain("暖黄色");
+      const confirm={...scope,action:"confirm-edit",briefId:edit.id};
+      await expect(confirmSolEdit(ws,p.id,owner,{...confirm,target:{...scope.target,assetSha256:"c".repeat(64)}})).rejects.toMatchObject({status:409});
+      let browserRequest:string|undefined;
+      if(process.env.TEST_CHROME){
+        const {GET,POST}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+        const handler=(request:Request)=>(request.method==="POST"?POST:GET)(request,{params:Promise.resolve({wsId:ws,projectId:p.id})});
+        browserRequest=await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope,
+          endpoint:"/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief",handler});
+      }
+      const task=await confirmSolEdit(ws,p.id,owner,confirm);
+      const again=await confirmSolEdit(ws,p.id,owner,confirm);
+      expect(again.requestId).toBe(task.requestId);
+      if(browserRequest)expect(browserRequest).toBe(task.requestId);
+      expect(task.mode).toBe("modify");
+      expect(task.sourceShapeId).toBe(scope.target.shapeId);
+      expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(4);
+      await stopPosterWork(ws,p.id,owner,{action:"stop-session",briefId:edit.id});
+      expect((await history())[0]).toMatchObject({sessionStopped:true,editRequestId:task.requestId});
+      await expect(createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{parentId:edit.id,message:"继续"}})).rejects.toMatchObject({status:409});
     } finally {
       server.closeAllConnections(); await new Promise<void>(resolve=>server.close(()=>resolve()));
       if(dirname(resolve(home))===resolve(tmpdir())) await rm(home,{recursive:true,force:true});

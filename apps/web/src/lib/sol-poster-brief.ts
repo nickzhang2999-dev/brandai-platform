@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
-import { SolImageSet, type SolImageRole, SolPosterConfirm, SolPosterInput, SolPosterModelInput, SolPosterModelReply, SolPosterReceipt, StudioGenerationInput } from "@brandai/contracts";
+import { SolDesignPlan, SolSkillVersion, SolImageSet, type SolImageRole, SolPosterConfirm, SolPosterInput, SolPosterModelInput, SolPosterModelReply, SolPosterReceipt, StudioGenerationInput, StudioGenerationView } from "@brandai/contracts";
 import { acceptStudioGeneration, readStudioGeneration, expireStudioGenerations, runStudioGenerationIntake } from "./studio-generation";
 import { hashStudioPayload, requireStudioGenerationServices } from "./studio-generation-policy";
 import { lockStudioIntake } from "./studio-intake-lock";
@@ -18,17 +18,20 @@ import { getConfirmedRules } from "./rules";
 import { enqueueStudioCopywriting } from "./studio-copywriting-queue";
 import { recordUsage } from "./usage";
 import { z } from "zod";
+import { workflowAssets } from "./studio-workflow-codec";
+import { listStudioProjectMaterials } from "./studio-project-materials";
 import { posterCopyPolicy } from "./sol-poster-copy";
 import { PosterSources, asSourceKey, searchPosterSources, sourceView, requireSelectedSource, sameSource } from "./sol-poster-references";
 import { planSessionBrief, SessionBinding, SolSessionReplyError } from "./sol-brief-session";
-import { SolPosterStop, SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
+import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, sessionWork, resultIds } from "./sol-agent-work";
+import { StudioConversationPixels,SolReadTool, SolConfirmEdit, SolPosterStop, SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
 
-const kind = "SOL_POSTER_BRIEF_V1";
+const kind = SOL_TASK_KIND;
 const waitMs = 6 * 60_000;
 const active = ["PENDING", "RUNNING"] as const;
 const expired = "简报等待超时。模型回执可能尚未到达，请核对后再提交。";
 const Stored = z.object({ userId: z.string(), input: SolPosterInput, assetId: z.string(), facts: SolPosterModelInput,
-  withdrawnAt: z.string().datetime().optional(),
+  returnedRequests:z.array(z.string()).max(4).optional(),sessionStopped:z.boolean().optional(), withdrawnAt: z.string().datetime().optional(),
   skill: z.literal("brand-poster/v1").optional(),
   inheritedSources: PosterSources.optional(),
   planner: z.enum(["dsh", "company"]).optional(),
@@ -45,29 +48,37 @@ function savedSources(row:Row) {
 }
 
 function receipt(row: Row) {
-  const { input, facts, session, withdrawnAt, skill, planner } = Stored.parse(row.inputJson);
-  const saved = row.status==="SUCCEEDED" ? SolPosterModelReply.extend({
+  const { input, facts, session, sessionStopped,withdrawnAt, skill, planner } = Stored.parse(row.inputJson);
+  const reviewed=row.status==="SUCCEEDED" ? ReviewResult.safeParse(row.resultJson) : null;
+  const review=reviewed?.success ? reviewed.data : null;
+  const saved = row.status==="SUCCEEDED" && !review ? SolPosterModelReply.partial({choices:true}).extend({
+    design:SolDesignPlan.optional(),deliveries:SolPosterReceipt.shape.deliveries,
+    returnState:SolPosterReceipt.shape.returnState,returnStarted:z.string().datetime().optional(),
     imageRequestId: SolPosterReceipt.shape.imageRequestId, imageSet: SolPosterReceipt.shape.imageSet, sources:PosterSources.optional(),
     audit:z.object({nextStep:z.enum(["ask_audience","ready"]).optional()}).passthrough().optional(),
   }).parse(row.resultJson) : null;
-  const result=saved;
+  const choices=saved?.choices;
+  if(saved && !choices && !saved.design)throw new Error("Missing design result");
   const copy=posterCopyPolicy(session?.designNotes??"",facts.approvedCopy);
   const trace = z.object({ seq: z.number().int().nonnegative(), reads: z.array(z.object({
-    name: z.enum(["get_brand_context","get_project_context","get_selected_product"]), source:z.enum(["agent","snapshot"]),
-  })) }).safeParse(saved?.audit);
+    name: SolReadTool, source:z.enum(["agent","snapshot"]),
+  })) }).safeParse(review?.audit??saved?.audit);
+  const loaded=review?.audit.skill ?? SolSkillVersion.optional().parse(saved?.audit?.skill) ?? skill;
   return SolPosterReceipt.parse({ id: row.id, withdrawnAt, mutationId: input.mutationId, target: input.target,
-    planningRecord: skill && planner ? { skill, planner, parentId: input.conversation?.parentId ?? null,
+    returnState:(row.resultJson as Prisma.JsonObject|null)?.returnState,review:review?.review,editRequestId:review?.editRequestId,sessionStopped,
+    design:saved?.design,deliveries:saved?.deliveries,
+    planningRecord: loaded && planner ? { skill:loaded,libraryRevision:(review?.audit??saved?.audit)?.libraryRevision,skills:(review?.audit??saved?.audit)?.skills, planner, parentId: input.conversation?.parentId ?? null,
       lastSequence: trace.success ? trace.data.seq : null,
       toolReads: trace.success ? trace.data.reads.filter(r=>r.source==="agent").map(r=>r.name) : [] } : undefined,
     product: facts.product, brand: facts.brand, createdAt: row.createdAt.toISOString(), status: row.status, imageRequestId: saved?.imageRequestId, imageSet:saved?.imageSet,
     styleReference: input.styleAssetId && facts.styleReferenceName ? { assetId: input.styleAssetId, name: facts.styleReferenceName } : undefined,
     conversation: session && input.conversation && {message:input.conversation.message, audience:session.audience,
       designNotes:session.designNotes,
-      question:saved && (saved.audit?.nextStep==="ask_audience" || (!saved.audit?.nextStep && !session.audience)) ? "这张海报主要给谁看？" : null,resumed:session.resume,
+      question:saved && (saved.audit?.nextStep==="ask_audience" || (!saved.audit?.nextStep && !session.audience)) ? (saved.design?"这组设计主要给谁看？":"这张海报主要给谁看？") : null,resumed:session.resume,
       reusedDirection:!!input.conversation.direction},
     contextRevision: input.contextRevision, documentRevision: input.documentRevision, error: row.error,
-    result: result && { choices: result.choices, approvedCopy: copy.copy, excludedCopy:copy.excluded, rules: facts.rules,
-      visualRequirements: facts.visualRequirements } });
+    result: choices ? { choices, approvedCopy: copy.copy, excludedCopy:copy.excluded, rules: facts.rules,
+      visualRequirements: facts.visualRequirements } : null });
 }
 
 function permit(workspaceId: string, writing: boolean) {
@@ -95,7 +106,7 @@ export async function listPosterBriefs(workspaceId: string, projectId: string, u
   }));
 }
 
-export async function createPosterBrief(workspaceId: string, projectId: string, userId: string, raw: unknown) {
+export async function createPosterBrief(workspaceId: string, projectId: string, userId: string, raw: unknown, requiredSession?:string) {
   permit(workspaceId, true);
   await requireStudioMaterialProject(workspaceId, userId, projectId, true);
   const input = SolPosterInput.parse(raw);
@@ -106,7 +117,9 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     await requireArtifactWrite(tx, workspaceId, projectId, userId);
     const previous = await tx.asyncTask.findUnique({ where: { id } });
     if (previous) {
-      if (JSON.stringify(Stored.parse(previous.inputJson).input) !== JSON.stringify(input)) throw new ApiException(409, "同一次提交的商品或版本已经变化。");
+      const prior=Stored.parse(previous.inputJson);
+      if(requiredSession && prior.session?.id===requiredSession && prior.returnedRequests?.length)return previous;
+      if (JSON.stringify(prior.input) !== JSON.stringify(input)) throw new ApiException(409, "同一次提交的商品或版本已经变化。");
       return previous;
     }
     const now = new Date();
@@ -137,9 +150,11 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       rules: rules.map(rule => rule.summary) });
     if (!parsed.success) throw new ApiException(422, "已确认的项目或品牌资料超过本次简报的容量，请检查资料。");
     const brandRulesHash = hashBrandRules(rules);
+    let returnedRequests:string[]|undefined;
     let session: SessionBinding | undefined;
     let inheritedSources: PosterSources | undefined;
     const planner = posterPlanner(workspaceId);
+    if((input.conversation?.access || input.conversation?.inspectImage) && planner!=="dsh")throw new ApiException(409,"当前规划器未开放作品审阅。");
     if (input.conversation) {
       if (!planner) throw new ApiException(503, "当前环境未启用 Sol 连续对话。");
       const last = await tx.asyncTask.findFirst({where:{kind,workspaceId,refId:projectId,
@@ -149,10 +164,23 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       const affinity = createHash("sha256").update(JSON.stringify([workspaceId,projectId,userId,assetId,
         input.target.assetSha256,input.target.shapeId,input.contextRevision,parsed.data,brandRulesHash,
         ...(style ? [style.assetId, style.assetSha256] : []), ...(planner === "company" ? [planner] : [])])).digest("hex");
+      if(last && input.conversation.parentId && Stored.parse(last.inputJson).sessionStopped)
+        throw new ApiException(409,"这项任务已终止，请从新需求开始。");
       const previous = last?.status==="SUCCEEDED" && input.conversation.parentId
         ? Stored.parse(last.inputJson) : undefined;
       const previousSession = previous?.session;
-      const resume = !previous?.withdrawnAt && previousSession?.affinity===affinity;
+      const chain=previousSession ? await sessionWork(tx,workspaceId,projectId,userId,previousSession.id) : null;
+      if(chain?.stopped)throw new ApiException(409,"这项设计任务已终止。请从新需求开始。");
+      const descendant=planner==="dsh" && previous?.planner===planner && previous.brandRulesHash===brandRulesHash &&
+        previous.input.contextRevision===input.contextRevision && previous.styleHash===style?.assetSha256 && !!chain?.ids.length &&
+        await tx.studioGeneratedMaterial.findFirst({where:{workspaceId,projectId,userId,assetId,sha256:input.target.assetSha256,
+          requestId:{in:chain.ids},status:"SUCCEEDED"},select:{versionId:true}});
+      const resume = !!previousSession && !previous?.withdrawnAt && (previousSession.affinity===affinity || previousSession.rootAffinity===affinity || !!descendant);
+      if(requiredSession && (!resume || previousSession?.id!==requiredSession || planner!=="dsh"))throw new ApiException(409,"原任务会话或资料已经变化。");
+      if(input.conversation.inspectImage && resume && chain!.rows.filter(item=>Stored.parse(item.inputJson).input.conversation?.inspectImage).length>=2)
+        throw new ApiException(429,"本任务的两次视觉检查额度已用完。");
+      if(planner==="dsh" && resume && chain!.rows.length>=8)throw new ApiException(429,"此任务已达到八轮上限，可查看已有结果或开始新任务。");
+      if(requiredSession && last)returnedRequests=resultIds(last.resultJson);
       if(resume && last)inheritedSources=savedSources(last);
       const pick=input.conversation.reference;
       if(pick){
@@ -168,11 +196,11 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       const message = input.conversation.message;
       const designNotes = history && !history.endsWith("\n" + message) && history !== message ? history + "\n" + message : history || message;
       if (designNotes.length > 4000) throw new ApiException(422, "累计需求过长，请选择「从新需求开始」，提交整理后的要求。");
-      session = {id:resume ? previousSession!.id : id.slice(4),affinity,resume,designNotes,
+      session = {id:resume ? previousSession!.id : id.slice(4),affinity,resume,designNotes,...(planner==="dsh" && {rootAffinity:resume ? previousSession!.rootAffinity??previousSession!.affinity : affinity,turnNumber:resume ? chain!.rows.length+1 : 1}),
         audience:input.conversation.audience || (resume ? previousSession?.audience : "") || parsed.data.audience};
     }
     return tx.asyncTask.create({ data: { id, jobId: id, kind, workspaceId, refId: projectId,
-      inputJson: { userId, input, assetId, facts: parsed.data, skill:"brand-poster/v1", ...(inheritedSources && {inheritedSources}), brandRulesHash,
+      inputJson: { userId, input, assetId,...(returnedRequests && {returnedRequests}), facts: parsed.data, ...(planner!=="dsh" && {skill:"brand-poster/v1"}), ...(inheritedSources && {inheritedSources}), brandRulesHash,
         ...(style && {styleHash: style.assetSha256}), ...(session && planner && {session, planner}) }, expiresAt: new Date(+now + waitMs) } });
   });
   return receipt(row);
@@ -182,19 +210,23 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
 async function confirmPosterImages(workspaceId:string, projectId:string, userId:string, raw:unknown) {
   permit(workspaceId,false);
   const confirmation=SolPosterConfirm.parse(raw);
-  const roles:SolImageRole[]=confirmation.action==="confirm-set"?["appearance","scene","detail"]:["appearance"];
+  const orderedRoles:SolImageRole[]=["appearance","scene","detail"];
   await requireStudioMaterialProject(workspaceId,userId,projectId,true);
   const scope={kind,workspaceId,refId:projectId,inputJson:{path:["userId"],equals:userId}};
   const briefWhere={...scope,id:confirmation.briefId};
   function savedIds(row:Row|null){
     if(!row)return null;
     const view=receipt(row);
+    if(view.design)return view.deliveries??null;
     if(view.imageSet)return roles.map(role=>view.imageSet![role]);
     return roles.length===1 && view.imageRequestId ? [view.imageRequestId] : null;
   }
   const read=(ids:string[])=>Promise.all(ids.map(requestId=>readStudioGeneration(workspaceId,userId,{projectId,requestId})));
   const initial=await prisma.asyncTask.findFirst({where:briefWhere});
   if(!initial)throw new ApiException(404,"找不到这份简报。");
+  const design=receipt(initial).design;
+  if(design && confirmation.action!=="confirm-set")throw new ApiException(422,"请确认设计方案中的交付清单。");
+  const roles=design ? orderedRoles.slice(0,design.items.length) : confirmation.action==="confirm-set"?orderedRoles:orderedRoles.slice(0,1);
   const replay=savedIds(initial);
   if(replay)return read(replay);
   if (receipt(initial).withdrawnAt) throw new ApiException(409, "方案已撤回，请提交新方案后确认。");
@@ -213,7 +245,7 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
     const view=receipt(row);
     if (view.withdrawnAt) throw new ApiException(409, "方案已撤回，请提交新方案后确认。");
     const { input, assetId, facts, session, brandRulesHash, styleHash } = Stored.parse(row.inputJson);
-    if (view.status !== "SUCCEEDED" || !view.result || !session?.audience || view.conversation?.question)
+    if (view.status !== "SUCCEEDED" || (!view.result && !view.design) || !session?.audience || view.conversation?.question)
       throw new ApiException(409, "请先完成简报并确认受众。");
     const latest = await tx.asyncTask.findFirst({ where: scope, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true } });
     if (latest?.id !== row.id) throw new ApiException(409, "简报已有更新，请确认最新一版。");
@@ -237,12 +269,16 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
     const workflow = await tx.workbenchProjectState.findUnique({ where: { projectId }, select: { workflowRevision: true } });
     const ids:Partial<Record<SolImageRole,string>>={};
     if(view.imageRequestId)ids.appearance=view.imageRequestId;
+    const ledger=await sessionWork(tx,workspaceId,projectId,userId,session.id);
+    if(ledger.stopped || (view.planningRecord?.planner==="dsh" && ledger.ids.length+roles.filter(role=>!ids[role]).length>SOL_IMAGE_LIMIT))
+      throw new ApiException(409,"任务已终止或已用完四次出图额度。");
     const jobs:{id:string;job:GenerateJobData}[]=[];
     const copy=posterCopyPolicy(session.designNotes??input.conversation?.message??"",facts.approvedCopy);
-    const descriptors={appearance:["商品外观海报",view.result.choices.appearance],scene:["商品使用场景海报",view.result.choices.scene],detail:["商品卖点细节海报",view.result.choices.detail]};
+    const descriptors=view.result && {appearance:["商品外观海报",view.result.choices.appearance],scene:["商品使用场景海报",view.result.choices.scene],detail:["商品卖点细节海报",view.result.choices.detail]};
     for(const role of roles){
       if(ids[role])continue;
-      const [label,composition]=descriptors[role];
+      const item=view.design?.items[orderedRoles.indexOf(role)];
+      const [label,composition]=item?[item.title,item.direction]:descriptors![role];
       const prompt = [
       "品牌：" + facts.brand, "商品：" + facts.product, "受众：" + session.audience,
       facts.goal && "项目目标：" + facts.goal,
@@ -254,7 +290,7 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
       style && "第二张图片仅参考构图、用光与氛围。商品、商标和文案以第一张商品图和本次要求为准。",
     ].filter(Boolean).join("\n");
     if (prompt.length > 4000) throw new ApiException(422, "已确认内容超出单次生图容量，请精简项目资料后重新生成简报。");
-    const sizeSelection = { ratioKey: "1:1", resolutionTier: "1K" } as const;
+    const sizeSelection = { ratioKey:item?.ratio ?? "1:1", resolutionTier: "1K" } as const;
     const request = StudioGenerationInput.parse({ projectId, mutationId: randomUUID(), prompt, sizeSelection,
       documentRevision: doc.revision, workflowRevision: workflow?.workflowRevision ?? 0 });
     const native = await acceptStudioGeneration(tx, { workspaceId, userId, projectId, mutationId: request.mutationId }, request,
@@ -268,9 +304,9 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
       ids[role]=native.id;
       jobs.push({id:native.id,job:native.jobData as unknown as GenerateJobData});
     }
-    const imageSet=roles.length===3 ? SolImageSet.parse(ids) : undefined;
+    const imageSet=!design && roles.length===3 ? SolImageSet.parse(ids) : undefined;
     await tx.asyncTask.update({where:{id:row.id},data:{resultJson:{...(row.resultJson as Prisma.JsonObject),
-      imageRequestId:ids.appearance!,...(imageSet && {imageSet})} as Prisma.InputJsonValue}});
+      ...(design?{deliveries:roles.map(role=>ids[role]!)}:{imageRequestId:ids.appearance!}),...(confirmation.returnResult && view.planningRecord?.planner==="dsh" && {returnState:"waiting",returnStarted:new Date().toISOString()}),...(imageSet && {imageSet})} as Prisma.InputJsonValue}});
     return {ids:roles.map(role=>ids[role]!),jobs};
   }).catch(async error=>{
     const persisted=savedIds(await prisma.asyncTask.findFirst({where:briefWhere}));
@@ -288,6 +324,98 @@ export async function confirmPosterSet(workspaceId:string,projectId:string,userI
   return {requests:await confirmPosterImages(workspaceId,projectId,userId,raw)};
 }
 
+export async function confirmSolEdit(workspaceId:string,projectId:string,userId:string,raw:unknown){
+  const cmd=SolConfirmEdit.parse(raw);
+  await requireStudioMaterialProject(workspaceId,userId,projectId,true);
+  const where={id:cmd.briefId,kind,workspaceId,refId:projectId,inputJson:{path:["userId"],equals:userId}};
+  const read=(requestId:string)=>readStudioGeneration(workspaceId,userId,{projectId,requestId});
+  const initial=await prisma.asyncTask.findFirst({where});
+  if(!initial)throw new ApiException(404,"找不到这项修改建议。");
+  const replay=receipt(initial).editRequestId;
+  if(replay)return read(replay);
+  permit(workspaceId,true);
+  if(!nativeDispatchEnabled(workspaceId) || posterPlanner(workspaceId)!=="dsh")throw new ApiException(503,"当前工作区尚未开放 Sol 改图。");
+  await requireStudioGenerationServices();
+  const accepted=await runStudioGenerationIntake(async tx=>{
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${workspaceId}))::text`;
+    await requireArtifactWrite(tx,workspaceId,projectId,userId);
+    const row=await tx.asyncTask.findFirstOrThrow({where});
+    const view=receipt(row);
+    if(view.editRequestId)return {id:view.editRequestId,job:null};
+    const saved=Stored.parse(row.inputJson);
+    if(!saved.session || saved.planner!=="dsh" || saved.input.conversation?.access!=="prepare-edit" || !view.review?.editInstruction || view.withdrawnAt)
+      throw new ApiException(409,"本轮没有可确认的修改建议。");
+    const latest=await tx.asyncTask.findFirst({where:{kind,workspaceId,refId:projectId,inputJson:where.inputJson},orderBy:[{createdAt:"desc"},{id:"desc"}],select:{id:true}});
+    if(latest?.id!==row.id)throw new ApiException(409,"请确认最新版本的建议。");
+    const chain=await sessionWork(tx,workspaceId,projectId,userId,saved.session.id);
+    if(chain.stopped || chain.ids.length>=SOL_IMAGE_LIMIT)throw new ApiException(409,"任务已终止或已用完四次出图额度。");
+    const doc=await tx.editorDocument.findUniqueOrThrow({where:{projectId}});
+    if(doc.workspaceId!==workspaceId || doc.revision!==cmd.documentRevision || cmd.target.shapeId!==view.target.shapeId ||
+      cmd.target.assetSha256!==view.target.assetSha256 || cmd.contextRevision!==view.contextRevision)
+      throw new ApiException(409,"作品或项目资料已有变化，请重新审阅后确认。");
+    const context=await freezeStudioProjectContext(tx,workspaceId,projectId,cmd.contextRevision);
+    const rules=await getConfirmedRules(workspaceId,{respectKitAvailability:true,client:tx});
+    if(hashBrandRules(rules)!==saved.brandRulesHash)throw new ApiException(409,"品牌规范已更新，请重新审阅。");
+    const source=await requireSelectedSource(tx,workspaceId,projectId,savedSources(row));
+    const {assetId}=await resolveStudioSelectedMaterial(tx,workspaceId,projectId,cmd.target,doc.canvas);
+    if(assetId!==saved.assetId)throw new ApiException(409,"所选作品已经替换。");
+    const material=await requireTrustedStudioBrandProjectMaterial(tx,workspaceId,projectId,assetId,cmd.target.assetSha256);
+    if(view.review.versionId && view.review.versionId!==material.generationVersionId)throw new ApiException(409,"所选作品版本已经变化。");
+    const state=await tx.workbenchProjectState.findUnique({where:{projectId},select:{workflowRevision:true}});
+    const size=StudioConversationPixels.safeParse({width:material.width,height:material.height});
+    if(!size.success)throw new ApiException(422,"原图尺寸超出整图修改支持范围，请先调整尺寸。");
+    const prompt=view.review.editInstruction;
+    const input=StudioGenerationInput.parse({projectId,mutationId:randomUUID(),prompt,documentRevision:doc.revision,workflowRevision:state?.workflowRevision??0,sizeSelection:{ratioKey:"1:1",resolutionTier:"1K"}});
+    const request=await acceptStudioGeneration(tx,{workspaceId,projectId,userId,mutationId:input.mutationId},input,hashStudioPayload({briefId:row.id,input}),{
+      canvas:doc.canvas,projectContext:context,...(source && {solReference:asSourceKey(source)}),
+      references:[{referenceId:assetId,assetId,...cmd.target,name:material.fileName,width:material.width,height:material.height,
+        purpose:"REFERENCE",...(material.generationVersionId && {versionId:material.generationVersionId})}],
+      intent:{action:"modify",prompt,targetReferenceId:assetId,referenceIds:[],requestedSize:size.data,sizeSource:"target",
+        sizeSelection:input.sizeSelection,parser:"safe-rules-v1",clarification:null}});
+    await tx.asyncTask.update({where:{id:row.id},data:{resultJson:{...(row.resultJson as Prisma.JsonObject),editRequestId:request.id,...(cmd.returnResult && {returnState:"waiting",returnStarted:new Date().toISOString()})}}});
+    return {id:request.id,job:request.jobData as unknown as GenerateJobData};
+  });
+  if(accepted.job)await enqueueStudioGeneration(accepted.id,accepted.job);
+  return read(accepted.id);
+}
+
+/** Prepare an explicit local canvas command using fresh, scoped receipts. The editor
+ * applies it through the same revision-checked save path as a manual edit. */
+export async function prepareSolCanvas(workspaceId:string,projectId:string,userId:string,raw:unknown){
+  permit(workspaceId,true);
+  const cmd=SolPosterConfirm.omit({action:true,returnResult:true}).extend({action:z.literal("prepare-canvas")}).strict().parse(raw);
+  await requireStudioMaterialProject(workspaceId,userId,projectId,true);
+  const output=await prisma.$transaction(async tx=>{
+    await requireArtifactWrite(tx,workspaceId,projectId,userId);
+    const scope={kind,workspaceId,refId:projectId,inputJson:{path:["userId"],equals:userId}};
+    const row=await tx.asyncTask.findFirst({where:{...scope,id:cmd.briefId}});
+    if(!row || row.status!=="SUCCEEDED")throw new ApiException(409,"请打开当前任务的最新方案。");
+    const view=receipt(row), stored=Stored.parse(row.inputJson);
+    if(view.withdrawnAt || view.sessionStopped || !stored.session || stored.planner!=="dsh" || posterPlanner(workspaceId)!=="dsh" ||
+      (await sessionWork(tx,workspaceId,projectId,userId,stored.session.id)).stopped)throw new ApiException(409,"这项任务已经结束。");
+    const doc=await tx.editorDocument.findUniqueOrThrow({where:{projectId}});
+    if(doc.workspaceId!==workspaceId || doc.revision!==cmd.documentRevision || cmd.target.shapeId!==view.target.shapeId ||
+       cmd.target.assetSha256!==view.target.assetSha256 || cmd.contextRevision!==stored.input.contextRevision)throw new ApiException(409,"画布或作品已变化。");
+    const selected=await resolveStudioSelectedMaterial(tx,workspaceId,projectId,cmd.target,doc.canvas);
+    if(selected.assetId!==stored.assetId)throw new ApiException(409,"请重新选择作品。");
+    await freezeStudioProjectContext(tx,workspaceId,projectId,cmd.contextRevision);
+    if(hashBrandRules(await getConfirmedRules(workspaceId,{respectKitAvailability:true,client:tx}))!==stored.brandRulesHash)throw new ApiException(409,"品牌规范已更新。");
+    await requireSelectedSource(tx,workspaceId,projectId,savedSources(row));
+    if(view.planningRecord?.skill==="targeted-revision/v1" && stored.input.conversation?.access==="prepare-edit" && view.review?.layerChange){
+      const latest=await tx.asyncTask.findFirst({where:scope,orderBy:[{createdAt:"desc"},{id:"desc"}],select:{id:true}});
+      if(latest?.id!==row.id || cmd.documentRevision!==view.documentRevision)throw new ApiException(409,"图层已编辑，请重新准备修改。");
+      return {layerChange:view.review.layerChange};
+    }
+    if(view.planningRecord?.skill!=="product-detail/v1" || !view.design || view.deliveries?.length!==view.design.items.length)
+      throw new ApiException(409,"请先生成详情页模块。");
+    return {design:view.design,ids:view.deliveries!};
+  });
+  if(output.layerChange)return {kind:"layer",change:output.layerChange};
+  const images=await Promise.all(output.ids!.map(async requestId=>StudioGenerationView.parse(await readStudioGeneration(workspaceId,userId,{projectId,requestId}))));
+  if(images.some(task=>task.status!=="SUCCEEDED" || task.results.length!==1))throw new ApiException(409,"请等待所有模块完成归档。");
+  return {kind:"detail",modules:output.design!.items.map((item,i)=>({title:item.title,image:images[i]!.results[0]!}))};
+}
+
 export async function stopPosterWork(workspaceId: string, projectId: string, userId: string, raw: unknown) {
   permit(workspaceId, false);
   const command = SolPosterStop.parse(raw);
@@ -299,8 +427,25 @@ export async function stopPosterWork(workspaceId: string, projectId: string, use
       inputJson: { path: ["userId"], equals: userId } } });
     if (!row) throw new ApiException(404, "找不到这份简报。");
     const view = receipt(row);
-    const children = view.imageSet ?? { appearance: view.imageRequestId, scene: undefined, detail: undefined };
-    const ids = command.action === "withdraw-brief" ? Object.values(children) : [children[command.role]];
+    if(command.action==="stop-session"){
+      const session=Stored.parse(row.inputJson).session;
+      if(!session)throw new ApiException(409,"该记录没有关联会话。");
+      const chain=await sessionWork(tx,workspaceId,projectId,userId,session.id);
+      for(const item of chain.rows){
+        const inputJson={...(item.inputJson as Prisma.JsonObject),sessionStopped:true,withdrawnAt:new Date().toISOString()};
+        await tx.asyncTask.update({where:{id:item.id},data:{inputJson}});
+        await tx.asyncTask.updateMany({where:{id:item.id,status:{in:[...active]}},data:{status:"FAILED",error:"设计任务已终止。"}});
+      }
+      const queued=await tx.studioGenerationRequest.findMany({where:{workspaceId,projectId,userId,id:{in:chain.ids},status:"PENDING",providerStartedAt:null},
+        select:{id:true,generationId:true}});
+      for(const job of queued){
+        const stopped=await tx.studioGenerationRequest.updateMany({where:{id:job.id,status:"PENDING",providerStartedAt:null},data:{status:"FAILED",error:SOL_QUEUED_IMAGE_CANCELLED}});
+        if(stopped.count)await tx.generation.update({where:{id:job.generationId},data:{status:"FAILED",finishedAt:new Date(),error:SOL_QUEUED_IMAGE_CANCELLED}});
+      }
+      return receipt(await tx.asyncTask.findUniqueOrThrow({where:{id:row.id}}));
+    }
+    const children = view.deliveries ? {appearance:view.deliveries[0],scene:view.deliveries[1],detail:view.deliveries[2]} : view.imageSet ?? { appearance: view.imageRequestId, scene: undefined, detail: undefined };
+    const ids = command.action === "withdraw-brief" ? resultIds(row.resultJson) : [children[command.role]];
     if (command.action === "cancel-queued-image" && !ids[0]) throw new ApiException(409, "该作品尚未提交。");
     for (const requestId of ids) {
       if (!requestId) continue;
@@ -322,9 +467,54 @@ export async function stopPosterWork(workspaceId: string, projectId: string, use
   });
 }
 
+/** The user's confirmation can request one bounded, read-only follow-up. The
+ * stable mutation id survives a crash between writing the child and its receipt. */
+export async function returnSolResults(){
+  const rows=await prisma.asyncTask.findMany({where:{kind,status:"SUCCEEDED",resultJson:{path:["returnState"],equals:"waiting"}},
+    orderBy:{updatedAt:"asc"},take:8});
+  for(const row of rows){
+    const result=row.resultJson as Prisma.JsonObject;
+    const where={id:row.id,status:"SUCCEEDED" as const,resultJson:{equals:result as Prisma.InputJsonObject}};
+    const finish=(state:"attention"|"queued")=>prisma.asyncTask.updateMany({where,data:{resultJson:{...result,returnState:state}}});
+    try{
+      const projectId=row.refId, saved=Stored.parse(row.inputJson);
+      if(!projectId || !saved.session || saved.withdrawnAt || Date.now()-Date.parse(String(result.returnStarted))>3600000){
+        await finish("attention");continue;
+      }
+      const {userId,input,session}=saved,ids=resultIds(result);
+      const jobs=await prisma.studioGenerationRequest.findMany({where:{id:{in:ids},workspaceId:row.workspaceId,projectId,userId},
+        select:{status:true,artifacts:{select:{status:true,assetId:true,sha256:true}},_count:{select:{outputs:true}}}});
+      if(!ids.length || jobs.length!==ids.length){await finish("attention");continue;}
+      if(jobs.some(job=>job.status==="PENDING" || job.status==="RUNNING" || job.status==="SUCCEEDED" &&
+        (!job._count.outputs || job.artifacts.length<job._count.outputs || job.artifacts.some(a=>a.status==="PENDING" || a.status==="RUNNING")))){
+        await prisma.asyncTask.updateMany({where,data:{updatedAt:new Date()}});continue;
+      }
+      const doc=await prisma.editorDocument.findFirst({where:{workspaceId:row.workspaceId,projectId},select:{canvas:true,revision:true}});
+      if(!doc){await finish("attention");continue;}
+      let target=input.target;
+      const outputs=jobs.flatMap(job=>job.artifacts.filter(a=>a.status==="SUCCEEDED" && a.assetId && a.sha256));
+      if(outputs.length===1){
+        const material=await listStudioProjectMaterials(prisma,row.workspaceId,projectId,undefined,outputs[0]!.sha256!);
+        const shapes=workflowAssets(projectId,doc.canvas,material.filter(m=>m.assetId===outputs[0]!.assetId)).assets.filter(shape=>shape.valid && shape.assetSha256===outputs[0]!.sha256);
+        if(shapes.length===1)target={shapeId:shapes[0]!.shapeId!,assetSha256:shapes[0]!.assetSha256};
+      }
+      const digest=createHash("sha256").update(JSON.stringify([row.id,ids])).digest("hex");
+      const uuid=[digest.slice(0,8),digest.slice(8,12),"4"+digest.slice(13,16),"8"+digest.slice(17,20),digest.slice(20,32)].join("-");
+      await createPosterBrief(row.workspaceId,projectId,userId,{mutationId:uuid,target,documentRevision:doc.revision,
+        contextRevision:input.contextRevision,styleAssetId:input.styleAssetId,conversation:{access:"review",parentId:row.id,
+          message:"读取刚才获准执行的任务结果，区分已归档、失败和未核验，给出下一步建议。仅审阅。"}},session.id);
+      await finish("queued");
+    }catch(err){
+      if(err instanceof ApiException && (err.status!==429 || !err.message.includes("本分钟"))){await finish("attention");}
+      else await prisma.asyncTask.updateMany({where,data:{updatedAt:new Date()}});
+    }
+  }
+}
+
 export async function dispatchPosterBriefs() {
   await prisma.asyncTask.updateMany({ where: { kind, status: { in: [...active] }, expiresAt: { lte: new Date() } },
     data: { status: "FAILED", error: expired } });
+  await returnSolResults();
   const pending = await prisma.asyncTask.findMany({ where: { kind, status: "PENDING", expiresAt: { gt: new Date() } },
     select: { id: true }, orderBy: { createdAt: "asc" }, take: 30 });
   await Promise.all(pending.map(row => enqueueStudioCopywriting(row.id, "sol-poster-brief")));
@@ -339,7 +529,7 @@ export async function runPosterBrief(id: string) {
   const claim = await prisma.asyncTask.updateMany({ where: { ...live, status: "PENDING" }, data: { status: "RUNNING" } });
   if (!claim.count) return;
   try {
-    const { userId, input, facts, assetId, session, planner = "dsh", styleHash, inheritedSources } = Stored.parse(row.inputJson);
+    const { userId, input, facts, assetId, session, planner = "dsh", styleHash, inheritedSources, returnedRequests } = Stored.parse(row.inputJson);
     const validate = async () => {
       permit(row.workspaceId, true);
       const planning = await prisma.asyncTask.count({ where: { id, kind, status: "RUNNING", expiresAt: { gt: new Date() } } });
@@ -348,6 +538,12 @@ export async function runPosterBrief(id: string) {
         throw new ApiException(403, "账号已停用。");
       await requireStudioMaterialProject(row.workspaceId, userId, projectId, true);
       await requireTrustedStudioBrandProjectMaterial(prisma, row.workspaceId, projectId, assetId, input.target.assetSha256);
+      if(session && planner==="dsh"){
+        const doc=await prisma.editorDocument.findUnique({where:{projectId},select:{workspaceId:true,revision:true,canvas:true}});
+        if(!doc || doc.workspaceId!==row.workspaceId || doc.revision!==input.documentRevision ||
+          (await resolveStudioSelectedMaterial(prisma,row.workspaceId,projectId,input.target,doc.canvas)).assetId!==assetId)
+          throw new ApiException(409,"画布或所选作品已变化，请重新读取。");
+      }
       if (input.styleAssetId && styleHash) {
         const context = await freezeStudioProjectContext(prisma, row.workspaceId, projectId, input.contextRevision);
         if (!context.materials.some(item => item.role === "STYLE" && item.assetId === input.styleAssetId && item.assetSha256 === styleHash))
@@ -363,6 +559,27 @@ export async function runPosterBrief(id: string) {
     if (session && input.conversation) {
       if (posterPlanner(row.workspaceId) !== planner) throw new ApiException(503,"简报模型配置已变更，请重新核对。");
       const turn=input.conversation;
+      async function reserveModelSteps(){
+        return prisma.$transaction(async tx=>{
+          await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${row!.workspaceId}))::text`;
+          const chain=await sessionWork(tx,row!.workspaceId,projectId,userId,session!.id);
+          const current=await tx.asyncTask.findFirst({where:{id,status:"RUNNING",expiresAt:{gt:new Date()}}});
+          if(!current || chain.stopped)throw new ApiException(409,"设计任务已终止。");
+          const spent=(value:unknown)=>z.object({modelSteps:z.number().int().nonnegative().default(0)}).parse(value).modelSteps;
+          const remaining=32-chain.rows.reduce((sum,item)=>sum+spent(item.inputJson),0);
+          const reserved=Math.min(remaining,8);
+          if(reserved<1)throw new ApiException(429,"这项任务的模型调用预算已用完。");
+          await tx.asyncTask.update({where:{id},data:{inputJson:{...(current.inputJson as Prisma.JsonObject),modelSteps:spent(current.inputJson)+reserved}}});
+          return reserved;
+        });
+      }
+      const observation=planner==="dsh" ? await observeSolWork(row.workspaceId,projectId,userId,session.id,assetId,{
+        shapeId:input.target.shapeId,assetSha256:input.target.assetSha256,name:facts.product,revision:input.documentRevision},returnedRequests) : null;
+      if(observation && turn.inspectImage && !observation.vision.checkedHash){
+        await validate();
+        observation.vision=await inspectSelectedImage(row.workspaceId,projectId,assetId,input.target.assetSha256,signal);
+        await recordUsage({workspaceId:row.workspaceId,userId,kind:"SOL_IMAGE_INSPECTION",status:"SUCCEEDED"});
+      }
       async function plan(referenceStyle:string[]|undefined, referencePlanning:boolean, resume = session!.resume) {
         const request=SolPosterModelInput.parse({...facts,audience:session!.audience,designNotes:session!.designNotes,
           referencePlanning,referenceDate:row!.createdAt.toISOString().slice(0,10),referenceStyle});
@@ -370,21 +587,54 @@ export async function runPosterBrief(id: string) {
           const reply=SolPosterModelReply.parse(await ai.solPosterBrief(request,signal));
           return {reply:{...reply,choices:turn.direction??reply.choices},audit:{planner,nextStep:session!.audience?"ready":"ask_audience"}};
         }
-        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()));
+        const budget=await reserveModelSteps();
+        const abort=new AbortController();
+        let checking=false;
+        const monitor=setInterval(async()=>{
+          if(checking)return;
+          checking=true;
+          try{if(!await prisma.asyncTask.count({where:{id,status:"RUNNING",expiresAt:{gt:new Date()}}}))abort.abort();}
+          catch{abort.abort();}finally{checking=false;}
+        },1000);
+        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal)
+          .finally(()=>clearInterval(monitor));
+        const unused=budget-dsh.audit.providerCalls;
+        if(unused>0)await prisma.$transaction(async tx=>{
+          await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${row!.workspaceId}))::text`;
+          const current=await tx.asyncTask.findFirst({where:{id,status:"RUNNING"}});
+          if(current){const data=current.inputJson as Prisma.JsonObject;
+            await tx.asyncTask.update({where:{id},data:{inputJson:{...data,modelSteps:Number(data.modelSteps)-unused}}});}
+        });
+        if(dsh.kind==="review")return {review:dsh.review,model:dsh.model,audit:dsh.audit,search:dsh.search};
+        if(dsh.kind==="design")return {reply:{design:dsh.design,model:dsh.model,search:dsh.search,totalTokens:undefined},audit:dsh.audit};
         return {reply:SolPosterModelReply.parse({choices:dsh.choices,model:dsh.model,search:dsh.search}),audit:dsh.audit};
       }
       const chosen=sources?.selected ? await requireSelectedSource(prisma,row.workspaceId,projectId,sources) : null;
       let pass=await plan(chosen?.style, !chosen && !sources?.currentOnly);
-      const modelSearch=!chosen && !sources?.currentOnly ? pass.reply.search : null;
+      async function saveReview(pass:Extract<Awaited<ReturnType<typeof plan>>,{review:unknown}>){
+        await validate();
+        await recordUsage({workspaceId:row!.workspaceId,userId,kind,status:"SUCCEEDED",model:pass.model});
+        const needsSource=pass.audit.skill==="design-research/v1" && sources && !sources.currentOnly && !sources.selected;
+        const review=needsSource ? {...pass.review,recommendation:sources!.candidates.length
+          ? "找到候选参考。请选择要分析的案例，或仅使用当前项目资料。" : "没有找到可引用的案例。请调整检索线索，或仅使用当前项目资料。"} : pass.review;
+        if(sources?.selected)await requireSelectedSource(prisma,row!.workspaceId,projectId,sources);
+        await prisma.asyncTask.updateMany({where:{id,kind,status:"RUNNING",expiresAt:{gt:new Date()}},
+          data:{status:"SUCCEEDED",progress:100,resultJson:{review,model:pass.model,audit:pass.audit,...(sources && {sources})} as Prisma.InputJsonValue}});
+      }
+      const modelSearch=!chosen && !sources?.currentOnly ? (pass.review?pass.search:pass.reply.search) : null;
       if(modelSearch){
         sources=await searchPosterSources(row.workspaceId,projectId,modelSearch,row.createdAt);
         if(sources.selected){
-          await recordUsage({workspaceId:row.workspaceId,userId,kind,status:"SUCCEEDED",model:pass.reply.model,totalTokens:pass.reply.totalTokens});
+          await recordUsage({workspaceId:row.workspaceId,userId,kind,status:"SUCCEEDED",model:pass.review?pass.model:pass.reply.model,totalTokens:pass.reply?.totalTokens});
           await validate();
           const found=await requireSelectedSource(prisma,row.workspaceId,projectId,sources);
+          const searchSkills="skills" in pass.audit ? pass.audit.skills : [];
           pass=await plan(found!.style,false,true);
+          if("skills" in pass.audit)pass.audit.skills=[...new Set([...searchSkills,...pass.audit.skills])];
+          if(pass.review){await saveReview(pass);return;}
         }
       }
+      if(pass.review){await saveReview(pass);return;}
       result=pass.reply;
       audit={...pass.audit,...(modelSearch && {referenceSearch:modelSearch}),referenceDecision:modelSearch?"model-search":sources?"resumed":"draft"};
     } else { result=SolPosterModelReply.parse(await ai.solPosterBrief(facts,signal)); }
@@ -396,7 +646,7 @@ export async function runPosterBrief(id: string) {
   } catch (err) {
     await prisma.asyncTask.updateMany({ where: { id, kind, status: "RUNNING" }, data: { status: "FAILED",
       error: err instanceof ApiException ? err.message : err instanceof SolSessionReplyError
-        ? "文本模型回复的构图格式有误，本次简报未保存。"
-        : "简报未取得有效模型回执，请检查模型连接。系统不会自动重发。" } });
+        ? "Sol 未能按所选技能完成这轮操作，未提交新的图片任务。"
+        : "本轮未取得完整执行回执。可以查看已有任务，系统不会自动重复提交。" } });
   }
 }

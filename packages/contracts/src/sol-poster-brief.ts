@@ -24,8 +24,23 @@ export const SolImageRole = z.enum(["appearance","scene","detail"]);
 export type SolImageRole = z.infer<typeof SolImageRole>;
 const imageId = z.string().regex(/^sgr_[a-f0-9]{32}$/);
 export const SolImageSet = z.object({appearance: imageId, scene: imageId, detail: imageId}).strict();
+export const SolSkillName=z.enum(["brand-poster","product-imagery","product-detail","brand-campaign","design-research","design-critique","targeted-revision","brand-guidance"]);
+export const SolSkillVersion=z.enum(["brand-poster/v1","product-imagery/v1","product-detail/v1","brand-campaign/v1","design-research/v1","design-critique/v1","targeted-revision/v1","brand-guidance/v1"]);
+export const SolDesignPlan=z.object({items:z.array(z.object({
+  scene:z.string().regex(/^[a-z-]{1,48}$/),title:z.string().trim().min(1).max(60),direction:z.string().trim().min(1).max(480),
+  ratio:z.enum(["1:1","4:5","9:16","16:9","3:4"])
+}).strict()).min(1).max(3)}).strict();
+export type SolDesignPlan=z.infer<typeof SolDesignPlan>;
+export const SolReadTool = z.enum(["read_skill_reference","get_brand_context","get_project_context","get_selected_product","observe_canvas","inspect_visual","read_work_result","prepare_generation","prepare_edit"]);
+export const SolLayerChange=z.discriminatedUnion("kind",[z.object({kind:z.literal("opacity"),value:z.number().min(0.05).max(1)}).strict(),z.object({kind:z.literal("flip-horizontal"),value:z.boolean()}).strict()]);
+export const SolReview = z.object({
+  recommendation: z.string().trim().min(1).max(800), editInstruction: z.string().trim().min(1).max(600).nullable(),
+  layerChange:SolLayerChange.optional(), evidence: z.array(z.string().max(320)).max(8), versionId:z.string().nullable(), checkedHash:z.string().nullable(),
+}).strict();
 const SolSessionTurn = z.object({
   message: z.string().trim().min(1).max(600),
+  inspectImage:z.literal(true).optional(),
+  access: z.enum(["suggest","review","prepare-edit"]).optional(),
   parentId: z.string().regex(/^spb_[0-9a-f]{64}$/).optional(),
   direction: SolPosterChoices.optional(),
   reference: z.union([SolReferenceKey,z.literal("current-only")]).optional(),
@@ -42,15 +57,17 @@ export type SolPosterInput = z.infer<typeof SolPosterInput>;
 
 const briefId = z.string().regex(/^spb_[0-9a-f]{64}$/);
 export const SolPosterStop = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("stop-session"), briefId }).strict(),
   z.object({ action: z.literal("withdraw-brief"), briefId }).strict(),
   z.object({ action: z.literal("cancel-queued-image"), briefId, role: SolImageRole }).strict(),
 ]);
 export const SOL_QUEUED_IMAGE_CANCELLED = "已取消排队，未提交生图。";
 
 export const SolPosterConfirm = SolPosterInput.pick({ target: true, documentRevision: true, contextRevision: true }).extend({
-  action: z.enum(["confirm-appearance","confirm-set"]), briefId: z.string().regex(/^spb_[0-9a-f]{64}$/),
+  returnResult:z.boolean().optional(), action: z.enum(["confirm-appearance","confirm-set"]), briefId: z.string().regex(/^spb_[0-9a-f]{64}$/),
 }).strict();
 
+export const SolConfirmEdit = SolPosterConfirm.omit({action:true}).extend({action:z.literal("confirm-edit")}).strict();
 export const SolPosterModelInput = z.object({
   product: z.string().min(1).max(512), brand: z.string().max(512),
   goal: z.string().max(1000), audience: z.string().max(1000), visualRequirements: z.string().max(2000),
@@ -66,10 +83,12 @@ export const SolPosterModelReply = z.object({
 export const SolPosterReceipt = z.object({
   withdrawnAt: z.string().datetime().optional(),
   planningRecord: z.object({
-    skill: z.literal("brand-poster/v1"), planner: z.enum(["dsh","company"]),
+    skill:SolSkillVersion,libraryRevision:z.string().regex(/^[a-f0-9]{64}$/).optional(), skills:z.array(SolSkillName).optional(), planner: z.enum(["dsh","company"]),
     parentId: briefId.nullable(), lastSequence: z.number().int().nonnegative().nullable(),
-    toolReads: z.array(z.enum(["get_brand_context","get_project_context","get_selected_product"])),
+    toolReads: z.array(SolReadTool),
   }).optional(),
+  returnState:z.enum(["waiting","queued","attention"]).optional(), review: SolReview.optional(), editRequestId:imageId.optional(), sessionStopped:z.boolean().optional(),
+  design:SolDesignPlan.optional(),deliveries:z.array(imageId).min(1).max(3).optional(),
   imageRequestId: imageId.optional(), imageSet: SolImageSet.optional(),
   references: z.object({ search: SolReferenceSearch, candidates: z.array(SolReferenceCard), selected: SolReferenceCard.nullable(), stale: z.boolean(), currentOnly: z.boolean() }).optional(),
   conversation: z.object({message:z.string(), designNotes:z.string().optional(), audience:z.string(), question:z.string().nullable(),

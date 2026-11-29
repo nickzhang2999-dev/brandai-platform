@@ -7,10 +7,17 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const TOOLS: [&str; 3] = [
+const TOOLS: [&str; 10] = [
     "get_brand_context",
     "get_project_context",
     "get_selected_product",
+    "inspect_visual",
+    "observe_canvas",
+    "prepare_edit",
+    "prepare_generation",
+    "read_skill_reference",
+    "read_work_result",
+    "skill",
 ];
 
 fn scoped_read(scope: &str, facts: &Value, params: &Value) -> Result<Value> {
@@ -25,6 +32,11 @@ fn scoped_read(scope: &str, facts: &Value, params: &Value) -> Result<Value> {
         Some("get_project_context") => {
             json!({"goal":facts["goal"],"audience":facts["audience"],"visualRequirements":facts["visualRequirements"]})
         }
+        Some("prepare_edit") => json!({"mayPropose": facts["access"] == "prepare-edit", "target":facts["canvas"], "approvalRequired":true, "executed":false}),
+        Some("prepare_generation") => json!({"mayPropose": facts["access"] == "suggest", "target":facts["canvas"], "approvalRequired":true, "executed":false}),
+        Some("observe_canvas") => facts["canvas"].clone(),
+        Some("read_work_result") => facts["work"].clone(),
+        Some("inspect_visual") => facts["vision"].clone(),
         _ => return Err("unapproved tool".into()),
     })
 }
@@ -40,6 +52,8 @@ struct Runtime {
     events: Vec<Value>,
     answer: Option<String>,
     terminal: bool,
+    skill_calls: std::collections::HashMap<String, String>,
+    loaded: Vec<String>,
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
@@ -55,8 +69,33 @@ impl Runtime {
         Ok(())
     }
     fn read_tool(&mut self, p: &Value) -> Result<Value> {
-        if self.calls.len() >= 12 {
+        if self.calls.len() >= 24 {
             return Err("tool budget exceeded".into());
+        }
+        if p["name"] == "read_skill_reference" {
+            let token = |s: &str| !s.is_empty() && s.len() <= 48 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+            let skill = p["args"]["skill"].as_str().unwrap_or("");
+            let scene = p["args"]["scene"].as_str().unwrap_or("");
+            if p["sessionId"] != self.scope || !token(skill) || !token(scene) || !self.loaded.iter().any(|s| s == skill) {
+                return Err("scene outside the loaded skill".into());
+            }
+            let root = PathBuf::from(env::var("SOL_DSH_SIDECAR")?).canonicalize()?;
+            let root = root.parent().ok_or("no skill root")?.join("skills").join(skill).join("references");
+            let path = root.join(format!("{scene}.md")).canonicalize()?;
+            if !path.starts_with(root.canonicalize()?) || fs::metadata(&path)?.len() > 8192 {
+                return Err("invalid scene document".into());
+            }
+            let content = fs::read_to_string(path)?;
+            self.calls.push(json!({"name":"read_skill_reference","source":"agent","skill":skill,"scene":scene}));
+            return Ok(json!({"skill":skill,"scene":scene,"content":content}));
+        }
+        let allowed: &[&str] = match p["name"].as_str() {
+            Some("prepare_generation") => &["brand-poster", "product-imagery", "product-detail", "brand-campaign"],
+            Some("prepare_edit") => &["design-critique", "targeted-revision"],
+            _ => &[],
+        };
+        if !allowed.is_empty() && !self.loaded.iter().any(|skill| allowed.contains(&skill.as_str())) {
+            return Err("proposal outside the loaded skill".into());
         }
         let data = scoped_read(&self.scope, &self.facts, p)?;
         self.calls
@@ -78,9 +117,34 @@ impl Runtime {
             return Err("session event limit".into());
         }
         self.events.push(json!({"seq":seq,"kind":kind}));
+        if kind == "tool/result" {
+            let msg = &e["data"]["message"];
+            if let Some(name) = msg["toolCallId"].as_str().and_then(|id| self.skill_calls.remove(id))
+            {
+                let prefix = format!("<skill_content name=\"{}\">", name);
+                if msg.pointer("/content/0/text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.starts_with(&prefix))
+                {
+                    self.loaded.push(name);
+                }
+            }
+        }
         if kind == "assistant/message" {
             let blocks = e.pointer("/data/message/content").and_then(Value::as_array);
             if let Some(blocks) = blocks {
+                for block in blocks {
+                    if block["type"] == "tool-call" && block["name"] == "skill" {
+                        if let (Some(id), Some(args)) =
+                            (block["id"].as_str(), block["arguments"].as_str())
+                        {
+                            let args: Value = serde_json::from_str(args).unwrap_or(Value::Null);
+                            if let Some(name) = args["name"].as_str() {
+                                self.skill_calls.insert(id.into(), name.into());
+                            }
+                        }
+                    }
+                }
                 let text: String = blocks
                     .iter()
                     .filter(|b| b["type"] == "text")
@@ -124,7 +188,7 @@ impl Runtime {
 }
 fn run() -> Result<Value> {
     let mut line = String::new();
-    io::stdin().take(40 * 1024).read_to_string(&mut line)?;
+    io::stdin().take(64 * 1024).read_to_string(&mut line)?;
     let v: Value = serde_json::from_str(&line)?;
     let scope = v["sessionId"].as_str().ok_or("session missing")?;
     if scope.len() != 64 || !scope.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -160,6 +224,11 @@ fn run() -> Result<Value> {
             cmd.env(key, value);
         }
     }
+    let budget = v["callBudget"].as_u64().unwrap_or(8);
+    if !(1..=8).contains(&budget) {
+        return Err("invalid model budget".into());
+    }
+    cmd.env("SOL_DSH_CALL_BUDGET", budget.to_string());
     cmd.env("HOME", &dir)
         .env("USERPROFILE", &dir)
         .env("DSH_HOME", &dir)
@@ -180,6 +249,8 @@ fn run() -> Result<Value> {
         events: vec![],
         answer: None,
         terminal: false,
+        skill_calls: Default::default(),
+        loaded: vec![],
     };
     let model = env::var("SOL_DSH_MODEL")?;
     let hello = rt.rpc(
@@ -209,6 +280,12 @@ fn run() -> Result<Value> {
         }
         return Ok(json!({"sessionId":scope,"recoveryToolCalls":0,"events":rt.events}));
     }
+    // A resumed session may replay old events. Only this turn may authorize a proposal.
+    rt.loaded.clear();
+    rt.skill_calls.clear();
+    rt.answer = None;
+    rt.terminal = false;
+    rt.events.clear();
     let prompt = v["prompt"].as_str().ok_or("no admitted prompt")?;
     let accepted = rt.rpc(
         3,
@@ -216,7 +293,7 @@ fn run() -> Result<Value> {
         json!({"sessionId":scope,"contentBlocks":[{"type":"text","text":prompt}]}),
     )?;
     rt.rpc(4, "session/wait", session)?;
-    rt.rpc(5, "shutdown", json!({}))?;
+    let shutdown = rt.rpc(5, "shutdown", json!({}))?;
     if !rt.child.wait()?.success() {
         return Err("sidecar shutdown failed".into());
     }
@@ -224,8 +301,8 @@ fn run() -> Result<Value> {
         return Err("no completed assistant reply".into());
     }
     Ok(
-        json!({"sessionId":scope,"version":hello["version"],"messageId":accepted["messageId"],
-        "seq":rt.sequence,"events":rt.events,"reads":rt.calls,"text":rt.answer,"model":model}),
+        json!({"sessionId":scope,"version":hello["version"],"libraryRevision":hello["libraryRevision"],"messageId":accepted["messageId"],
+        "seq":rt.sequence,"events":rt.events,"reads":rt.calls,"skills":rt.loaded,"providerCalls":shutdown["providerCalls"],"text":rt.answer,"model":model}),
     )
 }
 fn main() {
@@ -244,7 +321,7 @@ mod tests {
     #[test]
     fn reads_only_admitted_fields_in_current_session() {
         let facts = json!({"brand":"B","product":"P","private":"hidden"});
-        for op in TOOLS {
+        for op in TOOLS.into_iter().filter(|op| !matches!(*op, "skill" | "read_skill_reference")) {
             let value = scoped_read(
                 "current",
                 &facts,

@@ -1,0 +1,61 @@
+// Run the real Studio panel in Chromium, serving requests through the Next route handler.
+const path=require("node:path");
+const assert=require("node:assert/strict");
+const {createRequire}=require("node:module");
+const {chromium}=require("playwright");
+const web=path.resolve(__dirname,"..");
+const fromWeb=createRequire(path.join(web,"package.json"));
+const fromVite=createRequire(createRequire(fromWeb.resolve("vitest/package.json")).resolve("vite/package.json"));
+module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false}){
+  const entry=[
+    'import React from "react"; import {createRoot} from "react-dom/client";',
+    'import {SolPosterBriefPanel} from "./src/components/owned-canvas/SolPosterBriefPanel";',
+    'import {placeSolDesign} from "./src/components/owned-canvas/sol-design-placement";',
+    'import {emptyOwnedDocument,parseOwnedDocument,serializeOwnedDocument} from "./src/lib/owned-canvas-model";',
+    'const config='+JSON.stringify({workspaceId,projectId,userId,scope})+';',
+    'async function applyCanvas(row,command){const doc=localStorage.detail?parseOwnedDocument(JSON.parse(localStorage.detail)):emptyOwnedDocument();if(!doc.items.length)doc.items.push({id:row.target.shapeId,assetSha256:row.target.assetSha256,kind:"image",url:"/source",parentId:doc.pageId,x:0,y:0,w:100,h:100,rotation:0,opacity:1});localStorage.detail=JSON.stringify(serializeOwnedDocument(placeSolDesign(doc,config.workspaceId,row,command)));window.headings=parseOwnedDocument(JSON.parse(localStorage.detail)).items.filter(i=>i.kind==="text").map(i=>i.text);}',
+    'createRoot(document.getElementById("root")).render(<SolPosterBriefPanel {...config} name="测试作品" selectionId={config.scope.target.shapeId} selectionHash={config.scope.target.assetSha256} prepare={async()=>config.scope} readOnly={false} styleOptions={[]} generations={[]} onReadTasks={async()=>{}} onApplyCanvas={applyCanvas} onGeneration={t=>window.accepted=t.requestId} onOpenTask={id=>window.opened=id}/>);'
+  ].join("\n");
+  const bundle=await fromVite("esbuild").build({stdin:{contents:entry,resolveDir:web,loader:"tsx"},bundle:true,write:false,jsx:"automatic",
+    define:{"process.env.NODE_ENV":JSON.stringify("production")},logLevel:"silent",platform:"browser"});
+  const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROME});
+  try{
+    const page=await browser.newPage();
+    page.setDefaultTimeout(8000);
+    const base="http://127.0.0.1:26490";
+    const requests=[];
+    await page.route(base+"/**",async route=>{
+      const req=route.request(),pathname=new URL(req.url()).pathname;
+      if(pathname==="/")return route.fulfill({contentType:"text/html",body:'<meta charset="utf-8"><div id="root"></div><script src="/bundle.js"></script>'});
+      if(pathname==="/bundle.js")return route.fulfill({contentType:"application/javascript",body:Buffer.from(bundle.outputFiles[0].contents)});
+      if(pathname!==endpoint)return route.fulfill({status:404});
+      const isPost=req.method()==="POST";
+      if(isPost)requests.push(req.postDataJSON());
+      const response=await handler(new Request(req.url(),{method:req.method(),headers:{...await req.allHeaders(),origin:base},body:isPost?req.postData():undefined}));
+      await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
+    });
+    await page.goto(base);
+    await page.locator("summary").first().click();
+    if(detail){
+      const place=()=>page.getByRole("button",{name:"将已归档模块排成可编辑详情页"}).click();
+      await place();
+      await page.waitForFunction(()=>window.headings?.length===2);
+      assert.deepEqual(await page.evaluate(()=>window.headings),["第一项","第二项"]);
+      await page.reload();await page.locator("summary").first().click();
+      await place();
+      await page.waitForFunction(()=>window.headings?.length===2);
+      assert.deepEqual(requests.map(r=>r.action),["prepare-canvas","prepare-canvas"]);
+      return;
+    }
+    await page.getByRole("button",{name:"确认对所选作品改图一次"}).click();
+    await page.waitForFunction(()=>!!window.accepted);
+    const accepted=await page.evaluate(()=>window.accepted);
+    assert.equal(requests.length,1);
+    assert.deepEqual(requests[0].target,scope.target);
+    await page.reload();await page.locator("summary").first().click();
+    await page.getByRole("button",{name:"打开改稿任务"}).click();
+    assert.equal(await page.evaluate(()=>window.opened),accepted);
+    assert.equal(requests.length,1);
+    return accepted;
+  }finally{await browser.close();}
+};

@@ -16,7 +16,7 @@ vi.mock("../src/lib/studio-generation", async load => ({ ...await load<object>()
 vi.mock("../src/lib/studio-generation-policy", async load => ({ ...await load<object>(), requireStudioGenerationServices: vi.fn() }));
 vi.mock("../src/lib/studio-materials", () => ({ requireStudioMaterialProject: vi.fn() }));
 vi.mock("../src/lib/studio-generation-artifacts", () => ({ requireArtifactWrite: vi.fn() }));
-vi.mock("../src/lib/studio-generation-edit", () => ({ resolveStudioSelectedMaterial: async () => ({ assetId: "product" }) }));
+vi.mock("../src/lib/studio-generation-edit", async load => ({ ...await load<object>(), resolveStudioSelectedMaterial: async () => ({ assetId: "product" }) }));
 vi.mock("../src/lib/studio-brand-materials", () => ({ requireTrustedStudioBrandProjectMaterial: async () => ({ fileName: "shirt", width: 100, height: 100 }) }));
 vi.mock("../src/lib/studio-project-context", () => ({ freezeStudioProjectContext: f.context }));
 vi.mock("../src/lib/rules", () => ({ getConfirmedRules: f.rules }));
@@ -37,7 +37,7 @@ beforeEach(() => {
   vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH", "1");
   vi.stubEnv("SOL_DSH_ENABLED", "1");
   f.context.mockResolvedValue({ materials: [], facts: { goal: "", audience: "students" } });
-  const tx = { $queryRaw: vi.fn(), asyncTask: { count: async () => 0, findUnique: vi.fn(), findFirst: f.find, create: f.create, update: f.update },
+  const tx = { $queryRaw: vi.fn(), asyncTask: { findMany:async()=>[], count: async () => 0, findUnique: vi.fn(), findFirst: f.find, create: f.create, update: f.update },
     editorDocument: { findUnique: async () => ({ workspaceId: "ws", revision: 1, canvas: "canvas" }) },
     workbenchProjectState: { findUnique: async () => null }, brandWorkspace: { findUniqueOrThrow: async () => ({ name: "brand" }) } };
   f.transaction.mockImplementation(callback => callback(tx));

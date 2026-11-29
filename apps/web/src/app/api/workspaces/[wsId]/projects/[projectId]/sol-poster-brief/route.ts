@@ -1,7 +1,7 @@
 import { ApiException, requireUser } from "@/lib/api";
 import { isWorkbenchSameOrigin } from "@/lib/workbench-origin";
 import { readWorkbenchJson } from "@/lib/workbench-request";
-import { listPosterBriefs, createPosterBrief, confirmPosterAppearance, confirmPosterSet, stopPosterWork } from "@/lib/sol-poster-brief";
+import { listPosterBriefs, createPosterBrief, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, prepareSolCanvas, stopPosterWork } from "@/lib/sol-poster-brief";
 import { ZodError } from "zod";
 import { nativeDispatchEnabled, posterPlanner } from "@/lib/deepflare-v2/feature";
 type Context = { params: Promise<{ wsId: string; projectId: string }> };
@@ -12,16 +12,20 @@ async function handle(req: Request, ctx: Context) {
     const { wsId, projectId } = await ctx.params;
     if (req.method === "GET") return Response.json(await listPosterBriefs(wsId, projectId, user.id, new URL(req.url).searchParams.get("before")), { headers: {
       "Cache-Control": "no-store", "X-Sol-Conversation":posterPlanner(wsId) ? "1" : "0",
+      "X-Sol-Agent":posterPlanner(wsId)==="dsh" ? "1":"0",
       "X-Sol-Appearance": nativeDispatchEnabled(wsId) ? "1" : "0" } });
     if (!isWorkbenchSameOrigin(req)) throw new ApiException(403, "请求来源无效。");
     const input = await readWorkbenchJson(req, 8192);
     if (typeof input === "object" && input !== null && "action" in input &&
-        (input.action === "withdraw-brief" || input.action === "cancel-queued-image"))
+        (input.action === "stop-session" || input.action === "withdraw-brief" || input.action === "cancel-queued-image"))
       return Response.json(await stopPosterWork(wsId, projectId, user.id, input));
     if (typeof input === "object" && input !== null && "action" in input && input.action === "confirm-appearance")
       return Response.json(await confirmPosterAppearance(wsId, projectId, user.id, input), { status: 202 });
     if (typeof input === "object" && input !== null && "action" in input && input.action === "confirm-set")
       return Response.json(await confirmPosterSet(wsId, projectId, user.id, input), { status: 202 });
+    if (typeof input === "object" && input !== null && "action" in input && input.action==="confirm-edit")
+      return Response.json(await confirmSolEdit(wsId,projectId,user.id,input),{status:202});
+    if (typeof input==="object" && input!==null && "action" in input && input.action==="prepare-canvas")return Response.json(await prepareSolCanvas(wsId,projectId,user.id,input));
     return Response.json(await createPosterBrief(wsId, projectId, user.id, input), { status: 202 });
   } catch (e) {
     return Response.json({ error: e instanceof ApiException ? e.message : e instanceof ZodError ? "请重新选择已保存的商品图片。" : "暂时无法读取简报。" },

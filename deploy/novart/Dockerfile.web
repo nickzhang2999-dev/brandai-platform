@@ -31,6 +31,7 @@ WORKDIR /opt/sol
 COPY apps/sol-session/runtime/package*.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 COPY apps/sol-session/sidecar.mjs ./
+COPY apps/sol-session/skills ./skills
 COPY --from=sol-native /build/target/release/sol-session ./
 COPY tools/sol-brief-eval/session-protocol.py /tmp/session-protocol.py
 RUN apt-get update && apt-get install -y --no-install-recommends python3 \

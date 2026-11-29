@@ -20,6 +20,7 @@ import { OwnedConversationPanel, type OwnedConversationHandle } from "./OwnedCon
 import { ownedConversationSelectedIds } from "./owned-conversation-decisions";
 import { selectedOwnedConversationReferences } from "./owned-conversation-references";
 import { OwnedBrandMaterialsDrawer } from "./OwnedBrandMaterialsDrawer";
+import { placeSolDesign } from "./sol-design-placement";
 import { SolPosterBriefPanel } from "./SolPosterBriefPanel";
 import { OwnedProjectSidebar } from "./OwnedProjectSidebar";
 import { OwnedImageResize } from "./OwnedImageResize";
@@ -1065,6 +1066,17 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
               generationPoll.resume(); setPollPaused(false);
             }}
             generations={generations}
+            onApplyCanvas={async (row,command,expectedRevision)=>{
+              const doc=docRef.current;
+              if(!doc || !alive.current || !writableRef.current || saveBlocked.current || saveBusy.current || pendingSave.current ||
+                viewRef.current?.revision!==expectedRevision || sequence.current!==savedSequence.current ||
+                selectedForBrief.current.length!==1 || selectedForBrief.current[0]!==row.target.shapeId)
+                throw new Error("画布或选区已变化，请待保存后重新确认。");
+              const next=placeSolDesign(doc,workspaceId,row,command);
+              if(next===doc)return;
+              changeDocument(next);
+              if(!await save())throw new Error("请重新打开项目核对保存结果。");
+            }}
             onReadTasks={async ids => {
               const api=apiRef.current;
               if (!api) throw new Error("画布还在恢复，请稍后再读。");
