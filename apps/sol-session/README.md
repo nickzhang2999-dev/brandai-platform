@@ -21,6 +21,12 @@
 
 ## 复验
 
+### Sol 独立预览镜像
+
+`df-2-sol` 使用 Web Dockerfile 的 `sol-pilot` 构建目标。该目标包含 Linux Rust 程序、独立 Node 24 和按 npm lockfile 安装的 DSH SDK。构建时在回环端口验证工具调用、恢复已有会话和拒绝未知会话。其他分支沿用 `web` 目标。
+
+运行时通过原有的工作区开关选择规划路径。启用 DSH 的 Web 和文案 Worker 设置 `SOL_DSH_ENABLED=1`，文案 Worker 还要配置 `SOL_DSH_HOME` 的专用持久卷、`SOL_DSH_MODEL_URL` 的回环推理服务以及 `SOL_DSH_MODEL`。同一会话的后续任务需要能读取同一份会话目录。四个程序路径由镜像提供。首次启用前用试点账号核对方案记录中的实际规划路径。模型配置与试点授权由部署环境管理。
+
 - `cargo test --locked` 检查 Rust 权限和字段投影。
 - 设置上述 Worker 变量后执行 `python tools/sol-brief-eval/session-protocol.py`。它在本机启动可控的文本协议端点，验证 DSH 发出工具请求、读取结果、重启恢复和拒绝不存在的会话。
 - 独立测试栈使用本机 26490 端口。预置测试用户和两份 fixture 对应的虚构品牌，商品样本位于 `tools/sol-brief-eval/fixtures`。设置 `TEST_CHROME` 和 `SOL_TEST_DATABASE_URL` 后执行 `node tools/sol-brief-eval/session-canvas.cjs`。它只接受本机 26488 端口的 brief 测试库，核对两品牌归属，每次新建测试项目，实际上传素材、保存资料并提交简报。

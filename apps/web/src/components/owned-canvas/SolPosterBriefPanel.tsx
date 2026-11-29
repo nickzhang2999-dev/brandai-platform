@@ -2,15 +2,19 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
+import { SolPosterStop } from "@brandai/contracts";
+import { posterFollowUp, posterRoles, posterRoleLabels, posterTaskLabel } from "./sol-poster-work";
 import { SolImageSet, SolPosterChoices, SolPosterConfirm, SolPosterInput, SolPosterReceipt, StudioGenerationView } from "@brandai/contracts";
 
 type Props = {
   workspaceId: string; projectId: string; userId: string; readOnly: boolean;
-  name?: string; selectionId?: string; prepare: () => Promise<Omit<SolPosterInput, "mutationId">>;
+  name?: string; selectionId?: string; selectionAssetId?: string; selectionHash?: string; prepare: () => Promise<Omit<SolPosterInput, "mutationId">>;
   styleOptions: {assetId: string; name: string}[];
   onOpenProjectMaterials: () => void;
   onGeneration: (task: z.infer<typeof StudioGenerationView>) => void;
-  onEditTask: (requestId:string) => Promise<void>;
+  generations: z.infer<typeof StudioGenerationView>[];
+  onReadTasks: (ids: string[]) => Promise<void>;
+  onEditTask: (requestId:string, instruction?: string) => Promise<void>;
   onOpenTask: (requestId: string) => void;
 };
 const list = z.array(SolPosterReceipt);
@@ -24,10 +28,13 @@ export function SolPosterBriefPanel(props: Props) {
   const endpoint = `/api/workspaces/${encodeURIComponent(props.workspaceId)}/projects/${encodeURIComponent(props.projectId)}/sol-poster-brief`;
   const journal = "sol-brief/v1/" + JSON.stringify([props.userId, props.workspaceId, props.projectId]);
   const [open,setOpen] = useState(false), [rows,setRows] = useState<SolPosterReceipt[]>([]);
+  const [older,setOlder] = useState<SolPosterReceipt[]>([]), [historyEnd,setHistoryEnd] = useState(false);
+  const visibleRows=[...rows,...older.filter(old=>!rows.some(current=>current.id===old.id))];
   const [error,setError] = useState(""), [ready,setReady] = useState(false), [busy,setBusy] = useState(false);
   const [pending,setPending] = useState<SolPosterInput | null>(null);
   const lifetime = useRef<AbortController | null>(null), locked = useRef(false);
   const revision = useRef(0);
+  const historyBoundary = useRef<string | undefined>(undefined);
   const [sessionMode,setSessionMode] = useState(false), [message,setMessage]=useState(""), [audience,setAudience]=useState("");
   const [direction,setDirection]=useState<z.infer<typeof SolPosterChoices> | null>(null);
   const [reuse,setReuse]=useState(false);
@@ -35,10 +42,15 @@ export function SolPosterBriefPanel(props: Props) {
   const [styleChoice, setStyleChoice] = useState<string | null>(null);
   const [sourceChoice,setSourceChoice]=useState<NonNullable<SolPosterInput["conversation"]>["reference"]>();
   const selectedSourceKey=sourceChoice==="current-only" ? sourceChoice : sourceChoice?.id;
-  const lastForProduct = rows[0]?.target.shapeId === props.selectionId ? rows[0] : undefined;
+  const lastForProduct = rows[0]?.target.shapeId === props.selectionId && rows[0]?.target.assetSha256 === props.selectionHash ? rows[0] : undefined;
   const selectedStyleId = styleChoice ?? (startFresh ? "" : lastForProduct?.styleReference?.assetId ?? "");
-  const question=rows[0]?.target.shapeId===props.selectionId ? rows[0]?.conversation?.question : null;
-  useEffect(()=>{setAudience(""); setStyleChoice(null); setSourceChoice(undefined);},[props.selectionId]);
+  const question=lastForProduct?.withdrawnAt ? null : lastForProduct?.conversation?.question;
+  const latest = rows[0];
+  const intent = posterFollowUp(message);
+  const followUp = !pending && !startFresh && sessionMode && latest && (latest.imageSet || intent.kind==="stop" || intent.kind==="status")
+    ? intent : { kind: "plan" as const };
+  const [notice, setNotice] = useState("");
+  useEffect(()=>{setAudience(""); setStyleChoice(null); setSourceChoice(undefined);},[props.selectionId,props.selectionHash]);
   const styleKey="sol-composition/v1/"+props.userId;
   useEffect(()=>{
     try {const saved=SolPosterChoices.safeParse(JSON.parse(sessionStorage.getItem(styleKey) ?? "null"));
@@ -53,6 +65,11 @@ export function SolPosterBriefPanel(props: Props) {
     if (!res.ok) throw new HistoryError(res.status, data.error || "暂时无法读取简报。");
     const values = list.parse(data);
     if (signal.aborted || revision.current !== token) return false;
+    const boundary = values.at(-1)?.id;
+    if (boundary !== historyBoundary.current) {
+      historyBoundary.current = boundary;
+      setOlder([]); setHistoryEnd(false);
+    }
     setSessionMode(res.headers.get("X-Sol-Conversation")==="1");
     setCanGenerate(res.headers.get("X-Sol-Appearance")==="1");
     const saved = localStorage.getItem(journal);
@@ -82,6 +99,7 @@ export function SolPosterBriefPanel(props: Props) {
         setError(errorText(e));
         if (e instanceof HistoryError && [401,403,404,409].includes(e.status)) {
           setRows([]);
+          setOlder([]); setHistoryEnd(false);
           setPending(null);
           return;
         }
@@ -98,6 +116,24 @@ export function SolPosterBriefPanel(props: Props) {
     locked.current = true; setBusy(true); setError("");
     try {
       const last=rows[0];
+      if (followUp.kind !== "plan" && last) {
+        if (followUp.kind === "stop") {
+          setNotice("请在目标简报旁点「撤回方案并取消排队项」，或在某张图旁点「取消排队」。"); return;
+        }
+        if (followUp.kind === "status") {
+          await props.onReadTasks(last.imageSet ? Object.values(last.imageSet) : last.imageRequestId ? [last.imageRequestId] : []);
+          if (!scope.signal.aborted) { setRefresh(v => v + 1); setNotice("已读取当前方案与作品进度。"); } return;
+        }
+        if (followUp.kind === "clarify") throw new Error("请点明要改外观图、场景图还是卖点图；也可以在对应任务旁点「修改这张图」。");
+        if (followUp.kind === "edit" && last.imageSet) {
+          const inSet=props.generations.some(task=>Object.values(last.imageSet!).includes(task.requestId) &&
+            task.results.some(image=>image.assetId===props.selectionAssetId));
+          if (props.selectionId && !lastForProduct && !inSet) throw new Error("选区已变化，请在目标方案的作品旁点「修改这张图」。");
+          await props.onEditTask(last.imageSet[followUp.role], message.trim());
+          if (!scope.signal.aborted) { setMessage(""); setNotice("修改要求已放入对话框，看过底图后即可发送。"); }
+          return;
+        }
+      }
       const prior=direction ?? last?.result?.choices;
       const carry=(reuse || /沿用|按刚才的方案|按上次的构图/.test(message)) && prior ? prior : undefined;
       const request = pending ?? SolPosterInput.parse({ ...await props.prepare(), mutationId: crypto.randomUUID(),
@@ -143,9 +179,48 @@ export function SolPosterBriefPanel(props: Props) {
     } finally { locked.current = false; if (!scope.signal.aborted) setBusy(false); }
   }
   function canConfirm(row:SolPosterReceipt){
-    return !props.readOnly && ready && !busy && !pending && !message.trim() && !reuse && !startFresh && !sourceChoice &&
-      props.selectionId===row.target.shapeId && selectedStyleId===(row.styleReference?.assetId??"") &&
+    return !row.withdrawnAt && !props.readOnly && ready && !busy && !pending && !message.trim() && !reuse && !startFresh && !sourceChoice &&
+      props.selectionId===row.target.shapeId && props.selectionHash===row.target.assetSha256 && selectedStyleId===(row.styleReference?.assetId??"") &&
       (!row.references || row.references.currentOnly || !!row.references.selected);
+  }
+  async function readOlder() {
+    const scope=lifetime.current, cursor=visibleRows.at(-1)?.id;
+    const boundary = historyBoundary.current;
+    if (!scope || scope.signal.aborted || locked.current || !cursor) return;
+    locked.current=true; setBusy(true);
+    try {
+      const response=await fetch(endpoint+"?before="+encodeURIComponent(cursor),{headers:{"X-Novart-User":props.userId},cache:"no-store",
+        signal:AbortSignal.any([scope.signal,AbortSignal.timeout(10000)])});
+      const data=await response.json();
+      if (!response.ok) {
+        if ([401,403,404].includes(response.status)) { setRows([]); setOlder([]); setReady(false); }
+        throw new Error(data.error || "读取历史方案失败。");
+      }
+      const page=list.parse(data);
+      if (!scope.signal.aborted && historyBoundary.current === boundary) {
+        setOlder(previous=>[...previous,...page.filter(row=>!previous.some(p=>p.id===row.id))]); setHistoryEnd(page.length<20);
+      }
+    } catch(e) { if (!scope.signal.aborted) setError(errorText(e)); }
+    finally { locked.current=false; if (!scope.signal.aborted) setBusy(false); }
+  }
+  async function stop(command: z.infer<typeof SolPosterStop>) {
+    const scope=lifetime.current;
+    if (!scope || scope.signal.aborted || locked.current || props.readOnly) return;
+    locked.current=true; setBusy(true); setError(""); setNotice("");
+    try {
+      const response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json","X-Novart-User":props.userId},
+        body:JSON.stringify(command),signal:AbortSignal.any([scope.signal,AbortSignal.timeout(12000)])});
+      const data=await response.json();
+      if (!response.ok) throw new Error(data.error || "请刷新记录核对取消结果。");
+      const updated=SolPosterReceipt.parse(data);
+      if (scope.signal.aborted) return;
+      revision.current++;
+      setRows(current=>current.map(row=>row.id===updated.id?updated:row));
+      setOlder(current=>current.map(row=>row.id===updated.id?updated:row));
+      setNotice(command.action==="withdraw-brief" ? "方案已撤回。已开始的任务可继续查看，已完成的作品仍可下载。" : "该作品已取消排队。");
+      await props.onReadTasks(updated.imageSet ? Object.values(updated.imageSet) : updated.imageRequestId ? [updated.imageRequestId] : []);
+    } catch(e) { if (!scope.signal.aborted) setError(errorText(e)); }
+    finally { locked.current=false; if (!scope.signal.aborted) setBusy(false); }
   }
   return <details className="max-h-72 shrink-0 overflow-auto rounded-xl border border-border p-2 text-xs" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary className="cursor-pointer font-medium">Sol 海报简报</summary>
@@ -180,12 +255,15 @@ export function SolPosterBriefPanel(props: Props) {
           onChange={e=>setReuse(e.target.checked)}/>沿用{direction ? "已记住" : "上一份"}的构图</label>}
       </> : <p className="text-muted-foreground">使用素材名称和已保存的项目、品牌资料，规划三张海报。</p>}
       <button type="button" className="rounded-xl bg-primary px-3 py-2 text-primary-foreground disabled:opacity-40"
-        disabled={props.readOnly || !ready || busy || (!pending && (!props.name || rows.some(active)))} onClick={()=>void submit()}>
-        {busy ? "提交中…" : pending ? "确认上次提交" : "生成海报简报"}</button>
+        disabled={props.readOnly || !ready || busy || (!pending && followUp.kind==="plan" && (!props.name || rows.some(active)))} onClick={()=>void submit()}>
+        {busy ? "提交中…" : pending ? "确认上次提交" : followUp.kind==="edit" ? "准备修改这张图" : followUp.kind==="status" ? "查看本组进度" : followUp.kind==="stop" ? "选择要取消的任务" : followUp.kind==="clarify" ? "核对修改对象" : "生成海报简报"}</button>
       <button type="button" className="ml-2 underline" onClick={()=>setRefresh(v=>v+1)}>刷新记录</button>
       {error && <p role="alert">{error}</p>}
-      {rows.map(row=><article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
+      {notice && <p role="status">{notice}</p>}
+      {visibleRows.map(row=><article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
         <h4 className="font-semibold">{row.product} · {row.brand}</h4>
+        {row.withdrawnAt ? <p>方案已撤回</p> : !props.readOnly && (active(row) || row.result) &&
+          <button type="button" disabled={busy} className="underline" onClick={()=>void stop({action:"withdraw-brief",briefId:row.id})}>撤回方案并取消排队项</button>}
         {row.references?.selected && <p>风格依据 · <a className="text-primary underline" target="_blank" rel="noreferrer" href={row.references.selected.url}>{row.references.selected.title}</a>
           {row.references.selected.style.length ? " · "+row.references.selected.style.join("、") : ""}。文案沿用当前项目。</p>}
         {row.styleReference && <p>风格参考 · {row.styleReference.name}</p>}
@@ -193,6 +271,10 @@ export function SolPosterBriefPanel(props: Props) {
           <details><summary className="cursor-pointer">查看累计设计需求</summary><p className="whitespace-pre-wrap">{row.conversation.designNotes}</p></details>}
         {row.conversation && <p>{row.conversation.message}{row.conversation.audience && " · 受众："+row.conversation.audience}</p>}
         <p className="text-muted-foreground">画布版本 {row.documentRevision} · 项目资料版本 {row.contextRevision}</p>
+        {row.planningRecord && <details><summary>查看规划记录</summary>
+          <p>{row.planningRecord.planner==="dsh" ? "DSH 会话" : "公司文本模型"} · {row.planningRecord.skill}</p>
+          {row.planningRecord.lastSequence!==null && <p>会话事件序号 {row.planningRecord.lastSequence} · 模型主动读取工具 {row.planningRecord.toolReads.length} 次</p>}
+        </details>}
         {row.result ? <><ol className="list-decimal pl-4">
           <li>外观图 · {row.result.choices.appearance}</li><li>场景图 · {row.result.choices.scene}</li>
           <li>卖点图 · {row.result.choices.detail}</li></ol>
@@ -207,10 +289,15 @@ export function SolPosterBriefPanel(props: Props) {
           {row.result.visualRequirements && <p>视觉要求 · {row.result.visualRequirements}</p>}
           {row.conversation?.reusedDirection && <p>已沿用构图，商品与品牌资料取自本次选区。</p>}
           {row.result.rules.map((rule,i)=><p key={i}>品牌规范 · {rule}</p>)}
-          {row.imageSet && <ol className="space-y-1">{(["appearance","scene","detail"] as const).map((role,index)=><li key={role}>
-            {["外观图","场景图","卖点图"][index]} · <button type="button" className="underline" onClick={()=>props.onOpenTask(row.imageSet![role])}>查看任务</button>
-            {!props.readOnly && <button type="button" className="ml-2 underline" onClick={()=>void props.onEditTask(row.imageSet![role]).catch(e=>setError(errorText(e)))}>修改这张图</button>}
-          </li>)}</ol>}
+          {row.imageSet && <><p>{posterRoles.every(role=>props.generations.some(t=>t.requestId===row.imageSet![role]))
+            ? "已归档 "+posterRoles.filter(role=>props.generations.some(t=>t.requestId===row.imageSet![role] && t.results.length)).length+" / 3 张"
+            : <button type="button" className="underline" onClick={()=>void props.onReadTasks(Object.values(row.imageSet!)).catch(e=>setError(errorText(e)))}>读取三张作品的进度</button>}</p>
+            <ol className="space-y-1">{posterRoles.map(role=>{
+              const id=row.imageSet![role], task=props.generations.find(t=>t.requestId===id);
+              return <li key={role}>{posterRoleLabels[role]} · {posterTaskLabel(task)} · <button type="button" className="underline" onClick={()=>props.onOpenTask(id)}>查看任务</button>
+                {!props.readOnly && task?.status==="PENDING" && <button type="button" disabled={busy} className="ml-2 underline" onClick={()=>void stop({action:"cancel-queued-image",briefId:row.id,role})}>取消排队</button>}
+                {!props.readOnly && (!task || !!task.results.length) && <button type="button" className="ml-2 underline" onClick={()=>void props.onEditTask(id).catch(e=>setError(errorText(e)))}>修改这张图</button>}
+              </li>;})}</ol></>}
           {!row.imageSet && row.imageRequestId ? <button type="button" className="underline" onClick={() => props.onOpenTask(row.imageRequestId!)}>已提交外观图 · 查看任务记录</button>
             : !row.imageSet && canGenerate && row.id === rows[0]?.id && row.conversation?.audience && !row.conversation.question && <button type="button"
               className="rounded-xl bg-primary px-3 py-2 text-primary-foreground disabled:opacity-40"
@@ -219,6 +306,7 @@ export function SolPosterBriefPanel(props: Props) {
           {canGenerate && row.id===rows[0]?.id && !row.imageSet && row.conversation?.audience && !row.conversation.question && <button type="button" className="ml-2 rounded-xl border px-3 py-2 disabled:opacity-40" disabled={!canConfirm(row)} onClick={()=>void confirmAppearance(row,true)}>{row.imageRequestId?"补齐场景图和卖点图（2 张）":"确认生成一组三张（外观、场景、卖点）"}</button>}</>
         : <p role="status">{row.error ?? (row.status==="RUNNING" ? "正在规划…" : "已排队")}</p>}
       </article>)}
+      {ready && !historyEnd && rows.length===20 && <button type="button" className="underline" disabled={busy} onClick={()=>void readOlder()}>查看更早的方案</button>}
     </div>}
   </details>;
 }

@@ -40,6 +40,13 @@ export const SolPosterInput = z.object({
 }).strict();
 export type SolPosterInput = z.infer<typeof SolPosterInput>;
 
+const briefId = z.string().regex(/^spb_[0-9a-f]{64}$/);
+export const SolPosterStop = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("withdraw-brief"), briefId }).strict(),
+  z.object({ action: z.literal("cancel-queued-image"), briefId, role: SolImageRole }).strict(),
+]);
+export const SOL_QUEUED_IMAGE_CANCELLED = "已取消排队，未提交生图。";
+
 export const SolPosterConfirm = SolPosterInput.pick({ target: true, documentRevision: true, contextRevision: true }).extend({
   action: z.enum(["confirm-appearance","confirm-set"]), briefId: z.string().regex(/^spb_[0-9a-f]{64}$/),
 }).strict();
@@ -57,6 +64,12 @@ export const SolPosterModelReply = z.object({
   search: SolReferenceSearch.nullable().optional(), choices: SolPosterChoices, model: z.string().min(1), totalTokens: z.number().int().nonnegative().optional(),
 }).strict();
 export const SolPosterReceipt = z.object({
+  withdrawnAt: z.string().datetime().optional(),
+  planningRecord: z.object({
+    skill: z.literal("brand-poster/v1"), planner: z.enum(["dsh","company"]),
+    parentId: briefId.nullable(), lastSequence: z.number().int().nonnegative().nullable(),
+    toolReads: z.array(z.enum(["get_brand_context","get_project_context","get_selected_product"])),
+  }).optional(),
   imageRequestId: imageId.optional(), imageSet: SolImageSet.optional(),
   references: z.object({ search: SolReferenceSearch, candidates: z.array(SolReferenceCard), selected: SolReferenceCard.nullable(), stale: z.boolean(), currentOnly: z.boolean() }).optional(),
   conversation: z.object({message:z.string(), designNotes:z.string().optional(), audience:z.string(), question:z.string().nullable(),

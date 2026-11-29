@@ -37,7 +37,11 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
     createdAt:now, target:{shapeId:product.shapeId,assetSha256:product.assetSha256}, contextRevision:1, documentRevision:1,
     status:'SUCCEEDED', error:null, imageSet:{appearance:ids[0],scene:ids[1],detail:ids[2]},
     result:{choices:{appearance:'正面主视',scene:'陈列台',detail:'局部放大'},approvedCopy:'',visualRequirements:'',rules:[]} };
-  await page.route('**/sol-poster-brief',route=>route.fulfill({json:[brief]}));
+  let briefPosts=0;
+  await page.route('**/sol-poster-brief',route=>{
+    if(route.request().method()!=='GET') briefPosts++;
+    return route.fulfill({headers:{'X-Sol-Conversation':'1'},json:[brief]});
+  });
   const opener=page.getByText('Sol 海报简报',{exact:true});
   await opener.click();
   let release;
@@ -62,6 +66,19 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   await selectScene.click(); await target('b'); assert.equal(await input().isEnabled(),true);
   assert.equal(await page.getByTestId('conversation-target').locator('img').getAttribute('src'),assetUrl);
   assert.equal(state().conversationPosts.length,0);
+  await image('a').click(); await target('a');
+  const followUp=page.getByRole('textbox',{name:'设计需求',exact:true});
+  const prepareEdit=page.getByRole('button',{name:'准备修改这张图'});
+  const instruction='把第二张的墙色改暖，保留商品、桌面和文字';
+  await followUp.fill(instruction); await prepareEdit.click();
+  assert.equal(await input().inputValue(),'测试夹具：保留草稿，不调用模型');
+  await page.getByRole('alert').filter({hasText:'请先处理'}).waitFor();
+  await cancel.click();
+  await input().fill(''); await saved();
+  await prepareEdit.click(); await target('b'); await saved();
+  assert.equal(await input().inputValue(),instruction);
+  assert.equal(briefPosts,0);assert.equal(state().conversationPosts.length,0);
+  check('sol-named-edit-stages-instruction-and-scene-together-without-overwriting-a-draft');
   await opener.click(); await page.unroute(receiptUrl);
   check('sol-edit-locks-before-task-read-and-binds-the-selected-archived-image-after-recovery');
   setStage('reopened-draft-has-stale-target');

@@ -9,6 +9,7 @@ import { OwnedLayerResolution } from "./OwnedLayerResolution";
 import { GenerationBrandRuleReceipt } from "./GenerationBrandRuleReceipt";
 import { GenerationVisualFidelity } from "./GenerationVisualFidelity";
 import { OwnedEditReview } from "./OwnedEditReview";
+import { SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
 
 type Props = { task: GenerationTask; api: ReturnType<typeof createOwnedEditorApi> | null; canEdit: boolean; editInstruction?: string;
   isImagePlaced?(image: PersistentImage): boolean; compact?: boolean; activityNotice?: string; recoveryDisabled?: boolean; onReedit?(): void;
@@ -110,7 +111,7 @@ export function OwnedGenerationCard({ task, api, canEdit, onTask, onNotice, onIn
   return <section className="space-y-2 rounded-2xl border border-border p-3" data-task-id={task.requestId} data-task-mode={task.mode}>
     {!compact && <h3 className="line-clamp-2 text-xs font-semibold">{task.displayText}</h3>}
     {!compact && task.mode === "modify" && <p className="text-xs text-muted-foreground">整图修改 · 原图保留</p>}
-    {compact && task.status === "FAILED" ? <div className="space-y-2">
+    {task.status === "FAILED" && task.error === SOL_QUEUED_IMAGE_CANCELLED ? <p role="status">{SOL_QUEUED_IMAGE_CANCELLED}</p> : compact && task.status === "FAILED" ? <div className="space-y-2">
       <p role="alert" className="text-xs leading-6">{task.error?.startsWith("生成服务") ? task.error.split("。")[0] + "。" : "本次" + (task.mode === "modify" ? "修改" : "生成") + "未完成。"}{task.mode === "modify" ? "原图已保留。" : "需求已保留。"}</p>
       <div className="flex flex-wrap items-start gap-3 text-xs"><details className="min-w-0 flex-1"><summary className="cursor-pointer text-muted-foreground">查看详情</summary><p className="mt-2 break-words leading-6 text-muted-foreground">{task.error || "具体原因尚未确认，请查看任务状态。"}</p></details>{onReedit && <button type="button" className="rounded-full text-primary disabled:opacity-40" disabled={!canEdit || recoveryDisabled} onClick={onReedit}>重新编辑</button>}</div>
     </div> : <p role={task.resultState === "FAILED" ? "alert" : undefined} className="text-xs leading-5 text-muted-foreground">{task.status === "FAILED" ? task.error : task.resultState === "READY" ? "图片已生成并保存" : task.resultState === "FAILED" ? task.archiveError || "生成结果保存失败" : activityNotice ? activityNotice : task.status === "SUCCEEDED" ? "生成完成，正在保存图片" : compact && task.status === "RUNNING" ? (task.progress === null ? "正在创作…" : `正在创作 · ${task.progress}%`) : task.status === "RUNNING" ? "正在生成…" : "已提交，排队中"}</p>}

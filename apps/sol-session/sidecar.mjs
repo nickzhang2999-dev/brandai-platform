@@ -9,7 +9,7 @@ async function pkg(name) {
   const path = requireDsh.resolve("@deepseek-ai/" + name);
   return import(pathToFileURL(path).href);
 }
-const version = JSON.parse(readFileSync(requireDsh.resolve("@deepseek-ai/dsh/package.json"), "utf8")).version;
+const version = JSON.parse(readFileSync(requireDsh.resolve("@deepseek-ai/dsh-sdk-jsonrpc-server/package.json"), "utf8")).version;
 if (version !== "0.2.1-rc.2") throw new Error("Unsupported DSH version");
 const { Context } = await pkg("cordis");
 const { HarnessSdkJsonRpcServer } = await pkg("dsh-sdk-jsonrpc-server");

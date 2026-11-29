@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim
+FROM node:22-bookworm-slim AS web-base
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && npm install --global pnpm@9.15.0
@@ -19,3 +19,28 @@ ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 CDS_COMMIT_SHA=${COMMIT_SHA}
 EXPOSE 3000 3001
 ENTRYPOINT ["sh", "/app/apps/web/scripts/image-entrypoint.sh"]
 CMD ["sh", "/app/deploy/novart/start-web.sh"]
+
+FROM rust:1.85-bookworm AS sol-native
+WORKDIR /build
+COPY apps/sol-session/Cargo.toml apps/sol-session/Cargo.lock ./
+COPY apps/sol-session/src ./src
+RUN cargo test --locked && cargo build --release --locked
+
+FROM node:24-bookworm-slim AS sol-sdk
+WORKDIR /opt/sol
+COPY apps/sol-session/runtime/package*.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+COPY apps/sol-session/sidecar.mjs ./
+COPY --from=sol-native /build/target/release/sol-session ./
+COPY tools/sol-brief-eval/session-protocol.py /tmp/session-protocol.py
+RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+    && SOL_DSH_EXECUTABLE=/opt/sol/sol-session SOL_DSH_SIDECAR=/opt/sol/sidecar.mjs \
+       SOL_DSH_NODE=/usr/local/bin/node SOL_DSH_MODULE_ROOT=/opt/sol python3 /tmp/session-protocol.py
+
+FROM web-base AS sol-pilot
+COPY --from=sol-sdk /opt/sol /opt/sol
+COPY --from=sol-sdk /usr/local/bin/node /opt/sol/node
+ENV SOL_DSH_EXECUTABLE=/opt/sol/sol-session SOL_DSH_SIDECAR=/opt/sol/sidecar.mjs \
+    SOL_DSH_NODE=/opt/sol/node SOL_DSH_MODULE_ROOT=/opt/sol
+
+FROM web-base AS web

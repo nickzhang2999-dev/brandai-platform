@@ -248,7 +248,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
     if (!saveBusy.current && !pendingSave.current) setSaveState("dirty");
   }, []);
 
-  const chooseCanvasTarget = useCallback(async (target: string | { requestId: string }) => {
+  const chooseCanvasTarget = useCallback(async (target: string | { requestId: string }, instruction?: string) => {
     const choice = ++targetChoice.current, api = apiRef.current;
     if (!api || !docRef.current || !writableRef.current) return;
     targetSendBlocked.current = true;
@@ -268,11 +268,12 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       if (!alive.current || apiRef.current !== api || choice !== targetChoice.current || !docRef.current) return;
       const reference = selectedOwnedConversationReferences(docRef.current, [id], asset ? [asset] : materials ?? [])[0];
       if (!reference || !conversationRef.current) throw new Error("图片或对话尚未准备好，请稍后再选择。");
-      conversationRef.current.chooseCanvasTarget(reference);
+      conversationRef.current.chooseCanvasTarget(reference, instruction);
       if (materials) setMaterials(materials);
       if (task) setFocusImageId(id);
       targetSendBlocked.current = false;
       setPanel("generate");
+      return true;
     } catch (error) {
       if (alive.current && apiRef.current === api && choice === targetChoice.current) {
         setTargetError(messageOf(error));
@@ -1063,10 +1064,20 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
               setGenerations(current => mergeTask(current, task, value => value.requestId));
               generationPoll.resume(); setPollPaused(false);
             }}
-            onEditTask={requestId => chooseCanvasTarget({ requestId })}
+            generations={generations}
+            onReadTasks={async ids => {
+              const api=apiRef.current;
+              if (!api) throw new Error("画布还在恢复，请稍后再读。");
+              const tasks=await Promise.all(ids.map(id=>api.getGeneration(id)));
+              if (alive.current && apiRef.current===api)
+                setGenerations(current=>tasks.reduce((list,task)=>mergeTask(list,task,value=>value.requestId),current));
+            }}
+            onEditTask={async (requestId, instruction) => {
+              if (!await chooseCanvasTarget({ requestId }, instruction)) throw new Error("底图尚未确认，请查看画布提示并重新选择。");
+            }}
             styleOptions={projectContextState?.server?.materials.filter(item => item.role === "STYLE" && item.assetId !== briefImage?.assetId) ?? []}
             onOpenProjectMaterials={() => setProjectContentOpen(true)}
-            selectionId={briefImage?.id} name={briefImage ? ownedImageName(briefImage) : undefined} prepare={preparePosterBrief} />}
+            selectionId={briefImage?.id} selectionHash={briefImage?.assetSha256} selectionAssetId={briefImage?.assetId} name={briefImage ? ownedImageName(briefImage) : undefined} prepare={preparePosterBrief} />}
           {targetResolving && <p role="status" className="text-xs text-muted-foreground">正在读取选中图片，确认后可发送修改…</p>}
           {targetError && <div role="alert" className="text-xs">{targetError} 请重新选择图片，或<button type="button" className="underline" onClick={() => {
             targetSendBlocked.current = false; setTargetError("");

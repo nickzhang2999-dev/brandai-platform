@@ -1,7 +1,7 @@
 import { ApiException, requireUser } from "@/lib/api";
 import { isWorkbenchSameOrigin } from "@/lib/workbench-origin";
 import { readWorkbenchJson } from "@/lib/workbench-request";
-import { listPosterBriefs, createPosterBrief, confirmPosterAppearance, confirmPosterSet } from "@/lib/sol-poster-brief";
+import { listPosterBriefs, createPosterBrief, confirmPosterAppearance, confirmPosterSet, stopPosterWork } from "@/lib/sol-poster-brief";
 import { ZodError } from "zod";
 import { nativeDispatchEnabled, posterPlanner } from "@/lib/deepflare-v2/feature";
 type Context = { params: Promise<{ wsId: string; projectId: string }> };
@@ -10,11 +10,14 @@ async function handle(req: Request, ctx: Context) {
     const user = await requireUser();
     if (req.headers.get("X-Novart-User") !== user.id) throw new ApiException(409, "账号已切换，请刷新。");
     const { wsId, projectId } = await ctx.params;
-    if (req.method === "GET") return Response.json(await listPosterBriefs(wsId, projectId, user.id), { headers: {
+    if (req.method === "GET") return Response.json(await listPosterBriefs(wsId, projectId, user.id, new URL(req.url).searchParams.get("before")), { headers: {
       "Cache-Control": "no-store", "X-Sol-Conversation":posterPlanner(wsId) ? "1" : "0",
       "X-Sol-Appearance": nativeDispatchEnabled(wsId) ? "1" : "0" } });
     if (!isWorkbenchSameOrigin(req)) throw new ApiException(403, "请求来源无效。");
     const input = await readWorkbenchJson(req, 8192);
+    if (typeof input === "object" && input !== null && "action" in input &&
+        (input.action === "withdraw-brief" || input.action === "cancel-queued-image"))
+      return Response.json(await stopPosterWork(wsId, projectId, user.id, input));
     if (typeof input === "object" && input !== null && "action" in input && input.action === "confirm-appearance")
       return Response.json(await confirmPosterAppearance(wsId, projectId, user.id, input), { status: 202 });
     if (typeof input === "object" && input !== null && "action" in input && input.action === "confirm-set")
