@@ -42,7 +42,7 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
     if(route.request().method()!=='GET') briefPosts++;
     return route.fulfill({headers:{'X-Sol-Conversation':'1'},json:[brief]});
   });
-  const opener=page.getByText('Sol 海报简报',{exact:true});
+  const opener=page.getByText('Sol 设计助手',{exact:true});
   await opener.click();
   let release;
   const hold = new Promise(resolve => {release=resolve;});
