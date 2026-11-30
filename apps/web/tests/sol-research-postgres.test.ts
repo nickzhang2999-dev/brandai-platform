@@ -7,9 +7,8 @@ import { createSnapshotImport, syncSnapshotTick } from "../src/lib/inspiration/s
 import { requireSelectedSource, searchPosterSources, sourceView } from "../src/lib/sol-poster-references";
 import { bytes, fixture, keys, recipient, replaceParts } from "./helpers/inspiration-snapshot-fixture";
 
-vi.mock("@/lib/api", () => ({
-  ApiException: class extends Error { constructor(public status: number, message: string) { super(message); } },
-}));
+const { login } = vi.hoisted(() => ({login:vi.fn()}));
+vi.mock("../src/auth", () => ({auth:login}));
 
 const database = process.env.SOL_AGENT_TEST_DB;
 it.skipIf(!database)("reads signed Omni cases through Sol's project search and invalidates a withdrawn selection", async () => {
@@ -17,7 +16,7 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
   if (url.hostname !== "127.0.0.1" || url.pathname !== "/sol_agent_test" || database !== process.env.DATABASE_URL) {
     throw new Error("Requires dedicated loopback Sol test database");
   }
-  const owner = randomUUID(), workspace = randomUUID(), project = randomUUID();
+  const owner = randomUUID(), outsider=randomUUID(), workspace = randomUUID(), project = randomUUID();
   const library = { id: "research-" + randomUUID(), ownerId: owner, kind: "SHARED" as const, legacyWorkspaceId: null };
   const receiver = { ...recipient, library_id: library.id };
   vi.stubEnv("INSPIRATION_ENABLED", "true");
@@ -29,7 +28,7 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
   vi.stubEnv("INSPIRATION_SNAPSHOT_BOOTSTRAP", "");
   vi.stubGlobal("fetch", () => { throw new Error("This scenario must remain offline"); });
   try {
-    await prisma.user.create({ data: { id: owner, email: owner + "@example.invalid" } });
+    await prisma.user.createMany({data:[owner,outsider].map(id=>({id,email:id+"@example.invalid"}))});
     await prisma.brandWorkspace.create({ data: { id: workspace, name: "研究测试", ownerId: owner } });
     await prisma.project.create({ data: { id: project, name: "案例参考", workspaceId: workspace } });
     await prisma.inspirationLibraryIdentity.create({ data: { id: library.id, ownerId: owner } });
@@ -65,9 +64,25 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     expect(card).toMatchObject({ id: "synthetic-000000", libraryId: library.id, style: expect.arrayContaining(["poster"]) });
     expect(card?.thumbnail).toContain("/api/workspaces/" + workspace + "/inspiration/cases/synthetic-000000/");
 
+    const page = new URL(card!.url,"http://127.0.0.1");
+    expect(page.pathname).toBe("/inspiration");
+    const wsId=page.searchParams.get("workspaceId")!, caseId=page.searchParams.get("caseId")!;
+    const query=new URLSearchParams({libraryId:page.searchParams.get("libraryId")!});
+    const {GET}=await import("../src/app/api/workspaces/[wsId]/inspiration/cases/[caseId]/route");
+    const open=()=>GET(new Request(page.origin+"/api/workspaces/"+wsId+"/inspiration/cases/"+caseId+"?"+query),
+      {params:Promise.resolve({wsId,caseId})});
+    login.mockResolvedValue({user:{id:owner}});
+    const detail=await open();
+    expect(detail.status).toBe(200);
+    expect(await detail.json()).toMatchObject({caseId:card!.id,title:card!.title});
+    login.mockResolvedValue({user:{id:outsider}});
+    expect([403,404]).toContain((await open()).status);
+    login.mockResolvedValue({user:{id:owner}});
+
     await prisma.inspirationState.update({ where: { libraryId: library.id }, data: { withdrawn: ["synthetic-000000"], withdrawalSequence: 1 } });
     expect(await sourceView(prisma, workspace, project, results)).toMatchObject({ stale: true, selected: null, candidates: [] });
     await expect(requireSelectedSource(prisma, workspace, project, results)).rejects.toMatchObject({ status: 409 });
+    expect((await open()).status).toBe(404);
   } finally {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
@@ -80,6 +95,6 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     await prisma.inspirationLibraryIdentity.deleteMany({ where: { id: library.id } });
     await prisma.project.deleteMany({ where: { id: project } });
     await prisma.brandWorkspace.deleteMany({ where: { id: workspace } });
-    await prisma.user.deleteMany({ where: { id: owner } });
+    await prisma.user.deleteMany({ where: { id: {in:[owner,outsider]} } });
   }
 }, 20_000);

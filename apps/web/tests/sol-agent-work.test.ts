@@ -1,9 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { posterFollowUp, posterTaskLabel } from "../src/components/owned-canvas/sol-poster-work";
+import { designFormatEdit, posterFollowUp, posterTaskLabel } from "../src/components/owned-canvas/sol-poster-work";
 import { SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
 import type { GenerationTask } from "../src/components/owned-canvas/owned-editor-api";
 
 describe("Sol poster follow-up", () => {
+  it("binds an explicit format to its delivered request and asks for a choice when ambiguous",()=>{
+    const formats=[{ratio:"16:9"},{ratio:"4:5"}], ids=["landscape","portrait"];
+    expect(designFormatEdit("只改横版，把背景改暖",formats,ids)).toEqual({kind:"edit-delivery",requestId:"landscape"});
+    expect(designFormatEdit("请只修改竖版标题",formats,ids)).toEqual({kind:"edit-delivery",requestId:"portrait"});
+    expect(designFormatEdit("只改横版",[{ratio:"16:9"},{ratio:"4:3"}],ids)).toEqual({kind:"choose-delivery"});
+    expect(designFormatEdit("只改横版和竖版",formats,ids)).toEqual({kind:"choose-delivery"});
+    expect(designFormatEdit("只改方图",formats,ids)).toEqual({kind:"choose-delivery"});
+    expect(designFormatEdit("只改横版",formats,[])).toEqual({kind:"choose-delivery"});
+    expect(designFormatEdit("先看看横版有什么能改",formats,ids)).toBeNull();
+  });
   it.each([
     ["把第二张的墙色调暖，保留标题", {kind:"edit",role:"scene"}],
     ["修改卖点图的文字", {kind:"edit",role:"detail"}],

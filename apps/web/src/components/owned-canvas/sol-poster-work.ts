@@ -4,6 +4,20 @@ import type { GenerationTask } from "./owned-editor-api";
 export const posterRoles = ["appearance", "scene", "detail"] as const;
 export const posterRoleLabels = { appearance: "外观图", scene: "场景图", detail: "卖点图" } as const;
 
+// A ratio identifies a delivered slot only when exactly one item has that orientation.
+export function designFormatEdit(text: string, items: readonly {ratio:string}[], requests: readonly string[]) {
+  const match = /^(?:请)?只(?:修改|改动|改)(横版|竖版|方图)/.exec(text.trim());
+  if (!match) return null;
+  const clarify = {kind:"choose-delivery" as const};
+  if (/横版|竖版|方图|第.{1,3}[张项]/.test(text.trim().slice(match[0].length)) || items.length !== requests.length) return clarify;
+  const ids = items.flatMap(({ratio},index) => {
+    const [w,h] = ratio.split(":").map(Number);
+    if (!w || !h) return [];
+    return (w>h?"横版":w<h?"竖版":"方图") === match[1] ? [requests[index]!] : [];
+  });
+  return ids.length === 1 ? {kind:"edit-delivery" as const,requestId:ids[0]!} : clarify;
+}
+
 // Only resolve explicit references. An ambiguous edit stays in the composer for clarification.
 export function posterFollowUp(text: string): { kind: "plan" | "clarify" | "status" | "stop" } | { kind: "edit"; role: SolImageRole } {
   const value = text.trim();

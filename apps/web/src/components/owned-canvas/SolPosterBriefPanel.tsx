@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { SolCanvasCommand } from "./sol-design-placement";
 import { SolPosterStop } from "@brandai/contracts";
-import { posterFollowUp, posterRoles, posterRoleLabels, posterTaskLabel } from "./sol-poster-work";
+import { designFormatEdit, posterFollowUp, posterRoles, posterRoleLabels, posterTaskLabel } from "./sol-poster-work";
 import { SolImageSet, SolPosterChoices, SolPosterConfirm, SolPosterInput, SolPosterReceipt, StudioGenerationView } from "@brandai/contracts";
 
 type Props = {
@@ -53,8 +53,10 @@ export function SolPosterBriefPanel(props: Props) {
   const question=lastForProduct?.withdrawnAt ? null : lastForProduct?.conversation?.question;
   const latest = rows[0];
   const intent = posterFollowUp(message);
-  const followUp = (!agentMode || intent.kind==="status" || intent.kind==="stop") && !pending && !startFresh && sessionMode && latest && (latest.imageSet || intent.kind==="stop" || intent.kind==="status")
-    ? intent : { kind: "plan" as const };
+  const formatEdit = sessionMode && access!=="review" && !pending && !startFresh && latest?.design
+    ? designFormatEdit(message,latest.design.items,latest.deliveries ?? []) : null;
+  const followUp = formatEdit ?? ((!agentMode || intent.kind==="status" || intent.kind==="stop") && !pending && !startFresh && sessionMode && latest && (latest.imageSet || intent.kind==="stop" || intent.kind==="status")
+    ? intent : { kind: "plan" as const });
   const [notice, setNotice] = useState("");
   useEffect(()=>{setAudience(""); setStyleChoice(null); setSourceChoice(undefined); setInspectImage(false); setReturnResult(false);},[props.selectionId,props.selectionHash]);
   const styleKey="sol-composition/v1/"+props.userId;
@@ -124,6 +126,16 @@ export function SolPosterBriefPanel(props: Props) {
     try {
       const last=rows[0];
       if (followUp.kind !== "plan" && last) {
+        if (followUp.kind === "choose-delivery") throw new Error(last.deliveries
+          ? "请在要改的作品旁点「修改这张图」，确认具体版本。" : "这个方案还没有已生成的作品。");
+        if (followUp.kind === "edit-delivery") {
+          const inSet = props.generations.some(task=>last.deliveries?.includes(task.requestId) &&
+            task.results.some(image=>image.assetId===props.selectionAssetId && image.assetSha256===props.selectionHash));
+          if (props.selectionId && !lastForProduct && !inSet) throw new Error("选区已变化，请在要改的作品旁点「修改这张图」。");
+          await props.onEditTask(followUp.requestId,message.trim());
+          if (!scope.signal.aborted) { setMessage(""); setNotice("已将修改要求放入对话框，请核对底图后发送。"); }
+          return;
+        }
         if (followUp.kind === "stop") {
           setNotice("请在目标简报旁点「撤回方案并取消排队项」，或在某张图旁点「取消排队」。"); return;
         }
@@ -300,7 +312,7 @@ export function SolPosterBriefPanel(props: Props) {
       </> : <p className="text-muted-foreground">使用素材名称和已保存的项目、品牌资料，规划三张海报。</p>}
       <button type="button" className="rounded-xl bg-primary px-3 py-2 text-primary-foreground disabled:opacity-40"
         disabled={props.readOnly || !ready || busy || (!pending && followUp.kind==="plan" && (!props.name || rows.some(active)))} onClick={()=>void submit()}>
-        {busy ? "提交中…" : pending ? "确认上次提交" : followUp.kind==="edit" ? "准备修改这张图" : followUp.kind==="status" ? "查看本组进度" : followUp.kind==="stop" ? "选择要取消的任务" : followUp.kind==="clarify" ? "核对修改对象" : agentMode ? "发送给 Sol" : "生成海报简报"}</button>
+        {busy ? "提交中…" : pending ? "确认上次提交" : followUp.kind==="edit" || followUp.kind==="edit-delivery" ? "准备修改这张图" : followUp.kind==="status" ? "查看本组进度" : followUp.kind==="stop" ? "选择要取消的任务" : followUp.kind==="clarify" || followUp.kind==="choose-delivery" ? "核对修改对象" : agentMode ? "发送给 Sol" : "生成海报简报"}</button>
       <button type="button" className="ml-2 underline" onClick={()=>setRefresh(v=>v+1)}>刷新记录</button>
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
@@ -328,11 +340,14 @@ export function SolPosterBriefPanel(props: Props) {
           const id=row.deliveries?.[i], task=props.generations.find(t=>t.requestId===id);
           return <li key={i}><strong>{item.title}</strong> · {item.ratio}<p>{item.direction}</p>{id && <>
             {posterTaskLabel(task)} · <button type="button" className="underline" onClick={()=>props.onOpenTask(id)}>查看作品</button>
+            {!props.readOnly && (!task || task.results.length>0) && <button type="button" className="ml-2 underline" onClick={()=>void props.onEditTask(id,
+              row.id===latest?.id && followUp.kind==="choose-delivery" ? message.trim() : undefined).catch(e=>setError(errorText(e)))}>修改这张图</button>}
             {!props.readOnly && task?.status==="PENDING" && <button type="button" className="ml-2 underline" disabled={busy}
               onClick={()=>void stop({action:"cancel-queued-image",briefId:row.id,role:posterRoles[i]!})}>取消排队</button>}</>}</li>;
           })}</ol>
           {row.deliveries ? <><button type="button" className="underline" onClick={()=>void props.onReadTasks(row.deliveries!).catch(e=>setError(errorText(e)))}>读取作品进度</button>
-            {row.planningRecord?.skill==="product-detail/v1" && !props.readOnly && <button type="button" className="ml-2 underline" disabled={!canConfirm(row)} onClick={()=>void applyCanvas(row)}>将已归档模块排成可编辑详情页</button>}</>
+            {row.planningRecord?.skill==="product-detail/v1" && !props.readOnly && <><button type="button" className="ml-2 underline" disabled={!canConfirm(row)} onClick={()=>void applyCanvas(row)}>将已归档模块排成可编辑详情页</button>
+              <p>模块标题可以直接编辑。每张模块图可移动或替换，图内文字随图片一起更换。</p></>}</>
             : canGenerate && row.id===rows[0]?.id && <button type="button" className="underline" disabled={!canConfirm(row) || !!row.conversation?.question} onClick={()=>void confirmAppearance(row,true)}>确认生成这 {row.design.items.length} 张图</button>}
           </div> : row.review ? <div><p>{row.planningRecord?.skill==="brand-guidance/v1"?"品牌规范":row.planningRecord?.skill==="design-research/v1"?"创意研究":"作品审阅"}{row.review.versionId ? " · 归档版本 "+row.review.versionId : " · "+row.product}</p>
           {row.review.checkedHash && <p>已核验图片 · {row.review.checkedHash.slice(0,12)}</p>}
