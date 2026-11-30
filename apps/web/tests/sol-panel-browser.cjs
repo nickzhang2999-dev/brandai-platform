@@ -14,7 +14,7 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     'import {emptyOwnedDocument,parseOwnedDocument,serializeOwnedDocument} from "./src/lib/owned-canvas-model";',
     'const config='+JSON.stringify({workspaceId,projectId,userId,scope})+';',
     'async function applyCanvas(row,command){const doc=localStorage.detail?parseOwnedDocument(JSON.parse(localStorage.detail)):emptyOwnedDocument();if(!doc.items.length)doc.items.push({id:row.target.shapeId,assetSha256:row.target.assetSha256,kind:"image",url:"/source",parentId:doc.pageId,x:0,y:0,w:100,h:100,rotation:0,opacity:1});localStorage.detail=JSON.stringify(serializeOwnedDocument(placeSolDesign(doc,config.workspaceId,row,command)));window.headings=parseOwnedDocument(JSON.parse(localStorage.detail)).items.filter(i=>i.kind==="text").map(i=>i.text);}',
-    'createRoot(document.getElementById("root")).render(<SolPosterBriefPanel {...config} name="测试作品" selectionId={config.scope.target.shapeId} selectionHash={config.scope.target.assetSha256} prepare={async()=>config.scope} readOnly={false} styleOptions={[]} generations={[]} onReadTasks={async()=>{}} onEditTask={async(id,text)=>{window.editTarget={id,text};}} onApplyCanvas={applyCanvas} onGeneration={t=>window.accepted=t.requestId} onOpenTask={id=>window.opened=id}/>);'
+    'createRoot(document.getElementById("root")).render(<SolPosterBriefPanel {...config} name="测试作品" selectionId={config.scope.target.shapeId} selectionHash={config.scope.target.assetSha256} prepare={async()=>config.scope} readOnly={false} styleOptions={[]} generations={[]} onReadTasks={async()=>{}} onEditTask={async id=>{window.editTarget=id;return config.scope.target;}} onApplyCanvas={applyCanvas} onGeneration={t=>window.accepted=t.requestId} onOpenTask={id=>window.opened=id}/>);'
   ].join("\n");
   const bundle=await fromVite("esbuild").build({stdin:{contents:entry,resolveDir:web,loader:"tsx"},bundle:true,write:false,jsx:"automatic",
     define:{"process.env.NODE_ENV":JSON.stringify("production")},logLevel:"silent",platform:"browser"});
@@ -60,7 +60,8 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
       const briefs=await handler(new Request(base+endpoint,{headers:{"X-Novart-User":userId}}));
       const {deliveries}= (await briefs.json()).find(row=>row.design && row.deliveries);
       await page.getByRole("button",{name:"修改这张图",exact:true}).first().click();
-      assert.equal(await page.evaluate(()=>window.editTarget.id),deliveries[0]);
+      assert.equal(await page.evaluate(()=>window.editTarget),deliveries[0]);
+      await page.reload();await page.locator("summary").first().click();
       await place();
       await page.waitForFunction(()=>window.headings?.length===2);
       assert.deepEqual(await page.evaluate(()=>window.headings),["第一项","第二项"]);
@@ -71,8 +72,9 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
       const instruction="只改横版，把标题颜色调暖";
       await page.getByRole("textbox",{name:"设计需求",exact:true}).fill(instruction);
       await page.getByRole("button",{name:"准备修改这张图",exact:true}).click();
-      await page.waitForFunction(()=>!!window.editTarget?.text);
-      assert.deepEqual(await page.evaluate(()=>window.editTarget),{id:deliveries[1],text:instruction});
+      await page.waitForFunction(id=>window.editTarget===id,deliveries[1]);
+      assert.equal(await page.getByLabel("设计需求",{exact:true}).inputValue(),instruction);
+      assert.equal(await page.getByLabel("这次要 Sol 做什么").inputValue(),"prepare-edit");
       assert.equal(requests.length,2);
       return;
     }

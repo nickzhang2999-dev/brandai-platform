@@ -114,6 +114,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
   const [targetResolving, setTargetResolving] = useState(false);
   const targetSendBlocked = useRef(false);
   const [targetError, setTargetError] = useState("");
+  const [focusRequest,setFocusRequest] = useState(0);
   const [focusImageId, setFocusImageId] = useState<string>();
   const placementBusy = useRef(false), failedPlacements = useRef(new Set<string>());
   const [placementRetry, setPlacementRetry] = useState(0), [placementFailed, setPlacementFailed] = useState(false);
@@ -249,7 +250,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
     if (!saveBusy.current && !pendingSave.current) setSaveState("dirty");
   }, []);
 
-  const chooseCanvasTarget = useCallback(async (target: string | { requestId: string }, instruction?: string) => {
+  const chooseCanvasTarget = useCallback(async (target: string | { requestId: string }) => {
     const choice = ++targetChoice.current, api = apiRef.current;
     if (!api || !docRef.current || !writableRef.current) return;
     targetSendBlocked.current = true;
@@ -269,12 +270,12 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       if (!alive.current || apiRef.current !== api || choice !== targetChoice.current || !docRef.current) return;
       const reference = selectedOwnedConversationReferences(docRef.current, [id], asset ? [asset] : materials ?? [])[0];
       if (!reference || !conversationRef.current) throw new Error("图片或对话尚未准备好，请稍后再选择。");
-      conversationRef.current.chooseCanvasTarget(reference, instruction);
+      if (!task) conversationRef.current.chooseCanvasTarget(reference);
       if (materials) setMaterials(materials);
-      if (task) setFocusImageId(id);
+      if (task) { setFocusImageId(id); setFocusRequest(n=>n+1); }
       targetSendBlocked.current = false;
       setPanel("generate");
-      return true;
+      return { shapeId:id, assetSha256:reference.assetSha256 };
     } catch (error) {
       if (alive.current && apiRef.current === api && choice === targetChoice.current) {
         setTargetError(messageOf(error));
@@ -1043,7 +1044,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
           onResolveConflict: choice => { try { projectContextRef.current?.resolveConflict(choice); } catch (error) { setNotice(messageOf(error)); } } }}
         onInsert={material => insertImage(material)} onNotice={setNotice} onBrandRules={() => { setPanel("settings"); if (!workflowRef.current?.snapshot().dirty) void refreshWorkflow(); }} />}
       <main className="relative min-h-0 min-w-0 flex-1">
-        {document ? <OwnedCanvas key={projectId} document={document} focusImageId={focusImageId} clipboardScope={`${userId}:${workspaceId}:${projectId}`} onChange={changeDocument} readOnly={!canEdit} onUploadFiles={uploadFiles} onOpenMaterials={() => setPanel("materials")} onReplaceImage={replaceImage} pngExportControl={pngExportControl} originalDownloadUrl={item => item.assetId ? `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(item.assetId)}/raw` : undefined} onExport={(format, scope) => exportDocument(format, scope)} onSelectionChange={ids => { selectedForBrief.current = ids; if (ids.length !== 1) { targetChoice.current++; setTargetResolving(false); targetSendBlocked.current = false; setTargetError(""); } setSelectedIds(ids); }} onImageSelect={id => void chooseCanvasTarget(id)} onImageAction={(action, ids) => void imageAction(action, ids)} imageTools={imageTools} /> : <div className="grid h-full place-content-center text-sm text-muted-foreground">{saveError ? "画布未能打开，原数据没有被修改。" : "正在读取项目…"}</div>}
+        {document ? <OwnedCanvas key={projectId} document={document} focusImageId={focusImageId} focusRequest={focusRequest} clipboardScope={`${userId}:${workspaceId}:${projectId}`} onChange={changeDocument} readOnly={!canEdit} onUploadFiles={uploadFiles} onOpenMaterials={() => setPanel("materials")} onReplaceImage={replaceImage} pngExportControl={pngExportControl} originalDownloadUrl={item => item.assetId ? `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(item.assetId)}/raw` : undefined} onExport={(format, scope) => exportDocument(format, scope)} onSelectionChange={ids => { selectedForBrief.current = ids; if (ids.length !== 1) { targetChoice.current++; setTargetResolving(false); targetSendBlocked.current = false; setTargetError(""); } setSelectedIds(ids); }} onImageSelect={id => void chooseCanvasTarget(id)} onImageAction={(action, ids) => void imageAction(action, ids)} imageTools={imageTools} /> : <div className="grid h-full place-content-center text-sm text-muted-foreground">{saveError ? "画布未能打开，原数据没有被修改。" : "正在读取项目…"}</div>}
         {resizingImage && document && <OwnedImageResize document={document} item={resizingImage} readOnly={!canEdit} onClose={() => setResizingImage(null)} onStore={async (file, sourceShapeId) => { if (!writableRef.current || uploadOperation.current || uploadBusy.current) throw new Error("请先确认正在上传的图片。"); uploadOperation.current = { file, sourceShapeId, mutationId: crypto.randomUUID() }; setPendingUpload(true); const completed = await runUpload(); if (!completed) throw new Error("上传结果尚未确认，图片文件仍保留，请在任务中继续读取。"); }} />}
         {maskingImage && <OwnedImageMask key={`${maskingImage.item.id}:${maskingImage.material.assetSha256}:${maskingImage.decompositionRequestId ?? "general"}`} source={maskingImage.material} name={`图片${maskingImage.item.imageNumber ?? ""}`} readOnly={!canEdit}
           {...(maskingImage.decompositionRequestId ? { title: "修复分层原图背景", initialInstruction: OWNED_LAYER_REPAIR_INSTRUCTION,
@@ -1084,8 +1085,10 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
               if (alive.current && apiRef.current===api)
                 setGenerations(current=>tasks.reduce((list,task)=>mergeTask(list,task,value=>value.requestId),current));
             }}
-            onEditTask={async (requestId, instruction) => {
-              if (!await chooseCanvasTarget({ requestId }, instruction)) throw new Error("底图尚未确认，请查看画布提示并重新选择。");
+            onEditTask={async requestId => {
+              const target = await chooseCanvasTarget({ requestId });
+              if (!target) throw new Error("底图尚未确认，请查看画布提示并重新选择。");
+              return target;
             }}
             styleOptions={projectContextState?.server?.materials.filter(item => item.role === "STYLE" && item.assetId !== briefImage?.assetId) ?? []}
             onOpenProjectMaterials={() => setProjectContentOpen(true)}

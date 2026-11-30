@@ -14,7 +14,7 @@ import type { createOwnedEditorApi, DecompositionTask, GenerationTask, Persisten
 
 type Draft = Omit<StudioConversationDraftInput, "revision">;
 type Input = z.infer<typeof StudioConversationInput>;
-export type OwnedConversationHandle = { ready(): boolean; flush(): Promise<void>; confirmed(): boolean; chooseCanvasTarget(reference: StudioConversationReference | null, instruction?: string): void; addReferences(refs: StudioConversationReference[], quickEditTargetId?: string): void; configureReferences(refs: StudioConversationReference[], managedHashes: string[], targetId?: string): void; restoreText(text: string): void; stageWritingPrompt(text: string): void; sizeSelection(): Draft["sizeSelection"]; quickEdit(ref: StudioConversationReference, text: string): Promise<void>; startHome(text: string, mutationId: string, refs: StudioConversationReference[]): Promise<void> };
+export type OwnedConversationHandle = { ready(): boolean; flush(): Promise<void>; confirmed(): boolean; chooseCanvasTarget(reference: StudioConversationReference | null): void; addReferences(refs: StudioConversationReference[], quickEditTargetId?: string): void; configureReferences(refs: StudioConversationReference[], managedHashes: string[], targetId?: string): void; restoreText(text: string): void; stageWritingPrompt(text: string): void; sizeSelection(): Draft["sizeSelection"]; quickEdit(ref: StudioConversationReference, text: string): Promise<void>; startHome(text: string, mutationId: string, refs: StudioConversationReference[]): Promise<void> };
 type Props = { workspaceId: string; projectId: string; userId: string; readOnly: boolean;
   api: ReturnType<typeof createOwnedEditorApi> | null;
   prepare(target?: StudioConversationReference): Promise<{ documentRevision: number; workflowRevision: number; outputFrameId?: string }>;
@@ -52,14 +52,11 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
   const ownedTargetId = useRef<string | null>(null);
   const updateDraft = useCallback((value: Draft) => { draftRef.current = value; setDraft(value); }, []);
   const edit = (value: Partial<Draft>) => updateDraft({ ...draftRef.current, ...value });
-  const chooseCanvasTarget = useCallback((reference: StudioConversationReference | null, instruction?: string) => {
+  const chooseCanvasTarget = useCallback((reference: StudioConversationReference | null) => {
     requireOwnedConversationTargetEditable({ ready: readyRef.current, readOnly: latest.current.readOnly, submitting: sendBusy.current, uncertain: !!pending.current || unknown });
-    if (instruction && (composing.current || (draftRef.current.text.trim() && draftRef.current.text !== instruction)))
-      throw new Error("对话框还有未发送的需求，请先处理，再选这张稿。");
     const next = chooseOwnedConversationTarget(draftRef.current, reference, ownedTargetId.current);
     ownedTargetId.current = next.ownedTargetId;
-    const value = { ...draftRef.current, references: next.references, quickEditTargetId: next.quickEditTargetId, ...(instruction && { text: instruction }) };
-    if (instruction) { setComposerCollapsed(false); requestAnimationFrame(() => input.current?.focus()); }
+    const value = { ...draftRef.current, references: next.references, quickEditTargetId: next.quickEditTargetId };
     if (!same(value, draftRef.current)) updateDraft(value);
   }, [unknown, updateDraft]);
   const accept = useCallback((message: Message, order = ++requestOrder.current) => {

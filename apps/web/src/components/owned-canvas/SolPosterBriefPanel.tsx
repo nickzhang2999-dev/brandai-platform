@@ -17,7 +17,7 @@ type Props = {
   generations: z.infer<typeof StudioGenerationView>[];
   onApplyCanvas:(row:SolPosterReceipt,command:z.infer<typeof SolCanvasCommand>,revision:number)=>Promise<void>;
   onReadTasks: (ids: string[]) => Promise<void>;
-  onEditTask: (requestId:string, instruction?: string) => Promise<void>;
+  onEditTask: (requestId:string) => Promise<SolPosterInput["target"]>;
   onOpenTask: (requestId: string) => void;
 };
 const list = z.array(SolPosterReceipt);
@@ -42,6 +42,7 @@ export function SolPosterBriefPanel(props: Props) {
   const [returnResult,setReturnResult]=useState(false);
   const [pilotReady,setPilotReady]=useState(false);
   const [agentMode,setAgentMode]=useState(false);
+  const [editTarget,setEditTarget]=useState<SolPosterInput["target"] | null>(null);
   const [access,setAccess]=useState<"suggest"|"review"|"prepare-edit">("suggest");
   const [sessionMode,setSessionMode] = useState(false), [message,setMessage]=useState(""), [audience,setAudience]=useState("");
   const [direction,setDirection]=useState<z.infer<typeof SolPosterChoices> | null>(null);
@@ -57,7 +58,7 @@ export function SolPosterBriefPanel(props: Props) {
   const intent = posterFollowUp(message);
   const formatEdit = sessionMode && access!=="review" && !pending && !startFresh && latest?.design
     ? designFormatEdit(message,latest.design.items,latest.deliveries ?? []) : null;
-  const followUp = formatEdit ?? ((!agentMode || intent.kind==="status" || intent.kind==="stop") && !pending && !startFresh && sessionMode && latest && (latest.imageSet || intent.kind==="stop" || intent.kind==="status")
+  const followUp = formatEdit ?? ((!agentMode || intent.kind==="status" || intent.kind==="stop" || (intent.kind==="edit" && access!=="review")) && !pending && !startFresh && sessionMode && latest && (latest.imageSet || intent.kind==="stop" || intent.kind==="status")
     ? intent : { kind: "plan" as const });
   const [notice, setNotice] = useState("");
   useEffect(()=>{setAudience(""); setStyleChoice(null); setSourceChoice(undefined); setInspectImage(false); setReturnResult(false);},[props.selectionId,props.selectionHash]);
@@ -122,6 +123,17 @@ export function SolPosterBriefPanel(props: Props) {
     return () => { ctrl.abort(); clearTimeout(timer); };
   },[read,open,refresh]);
 
+  async function stageSolEdit(requestId: string, instruction?: string) {
+    if (!agentMode || !pilotReady || !ready || pending || props.readOnly) throw new Error("当前无法在 Sol 中准备改稿。");
+    const scope = lifetime.current;
+    const target = await props.onEditTask(requestId);
+    if (!scope || scope.signal.aborted) return;
+    setEditTarget(target);
+    setAccess("prepare-edit");
+    setStartFresh(true);
+    if (instruction !== undefined) setMessage(instruction);
+    setNotice("已选中归档作品。请在 Sol 中核对需求，再发送改稿建议。");
+  }
   async function submit() {
     const scope = lifetime.current;
     if (!scope || scope.signal.aborted || locked.current || props.readOnly || !ready) return;
@@ -135,8 +147,7 @@ export function SolPosterBriefPanel(props: Props) {
           const inSet = props.generations.some(task=>last.deliveries?.includes(task.requestId) &&
             task.results.some(image=>image.assetId===props.selectionAssetId && image.assetSha256===props.selectionHash));
           if (props.selectionId && !lastForProduct && !inSet) throw new Error("选区已变化，请在要改的作品旁点「修改这张图」。");
-          await props.onEditTask(followUp.requestId,message.trim());
-          if (!scope.signal.aborted) { setMessage(""); setNotice("已将修改要求放入对话框，请核对底图后发送。"); }
+          await stageSolEdit(followUp.requestId,message.trim());
           return;
         }
         if (followUp.kind === "stop") {
@@ -151,8 +162,7 @@ export function SolPosterBriefPanel(props: Props) {
           const inSet=props.generations.some(task=>Object.values(last.imageSet!).includes(task.requestId) &&
             task.results.some(image=>image.assetId===props.selectionAssetId));
           if (props.selectionId && !lastForProduct && !inSet) throw new Error("选区已变化，请在目标方案的作品旁点「修改这张图」。");
-          await props.onEditTask(last.imageSet[followUp.role], message.trim());
-          if (!scope.signal.aborted) { setMessage(""); setNotice("修改要求已放入对话框，看过底图后即可发送。"); }
+          await stageSolEdit(last.imageSet[followUp.role], message.trim());
           return;
         }
       }
@@ -163,6 +173,9 @@ export function SolPosterBriefPanel(props: Props) {
         ...(sessionMode && {conversation:{...(agentMode && {access,...(inspectImage && {inspectImage:true})}),message:message.trim() || (sourceChoice ? "按选定的资料更新简报。" : "为选中的商品规划一张推广海报。"),
           parentId:startFresh ? undefined : last?.id, reference:startFresh?undefined:sourceChoice, direction:carry, audience:question && !startFresh ? audience.trim() || undefined : undefined}}) });
       if (scope.signal.aborted) return;
+      if (!pending && editTarget && access==="prepare-edit" &&
+          (request.target.shapeId!==editTarget.shapeId || request.target.assetSha256!==editTarget.assetSha256))
+        throw new Error("画布选区或底图版本已变化，请重新选择要修改的作品。");
       localStorage.setItem(journal,JSON.stringify(request)); setPending(request);
       const res = await fetch(endpoint, { method:"POST", headers:{ "Content-Type":"application/json","X-Novart-User":props.userId },
         body: JSON.stringify(request), signal: AbortSignal.any([scope.signal,AbortSignal.timeout(12000)]) });
@@ -174,7 +187,7 @@ export function SolPosterBriefPanel(props: Props) {
       }
       const row = SolPosterReceipt.parse(data);
       revision.current++; setRows(old=>[row,...old.filter(r=>r.id!==row.id)]);setInspectImage(false);
-      localStorage.removeItem(journal); setPending(null); setMessage(""); setSourceChoice(undefined); setAudience(""); setReuse(false); setStartFresh(false); setRefresh(v=>v+1);
+      localStorage.removeItem(journal); setPending(null); setEditTarget(null); setMessage(""); setSourceChoice(undefined); setAudience(""); setReuse(false); setStartFresh(false); setRefresh(v=>v+1);
     } catch(e) { if (!scope.signal.aborted) setError(errorText(e)); }
     finally { locked.current=false; if (!scope.signal.aborted) setBusy(false); }
   }
@@ -296,7 +309,7 @@ export function SolPosterBriefPanel(props: Props) {
         </label>
         <button type="button" className="underline" onClick={props.onOpenProjectMaterials}>在项目资料中添加风格参考</button>
         {agentMode && <label className="block">这次要 Sol 做什么
-          <select className="block w-full rounded border p-2" value={access} onChange={e=>setAccess(e.target.value as typeof access)}>
+          <select className="block w-full rounded border p-2" value={access} onChange={e=>{setAccess(e.target.value as typeof access); setEditTarget(null);}}>
             <option value="suggest">根据需求选择技能</option><option value="review">只看作品，给建议</option>
             <option value="prepare-edit">准备所选作品的改稿，确认后执行</option>
           </select></label>}
@@ -351,7 +364,7 @@ export function SolPosterBriefPanel(props: Props) {
           const id=row.deliveries?.[i], task=props.generations.find(t=>t.requestId===id);
           return <li key={i}><strong>{item.title}</strong> · {item.ratio}<p>{item.direction}</p>{id && <>
             {posterTaskLabel(task)} · <button type="button" className="underline" onClick={()=>props.onOpenTask(id)}>查看作品</button>
-            {!props.readOnly && (!task || task.results.length>0) && <button type="button" className="ml-2 underline" onClick={()=>void props.onEditTask(id,
+            {!props.readOnly && ready && pilotReady && agentMode && !pending && (!task || task.results.length>0) && <button type="button" className="ml-2 underline" onClick={()=>void stageSolEdit(id,
               row.id===latest?.id && followUp.kind==="choose-delivery" ? message.trim() : undefined).catch(e=>setError(errorText(e)))}>修改这张图</button>}
             {!props.readOnly && task?.status==="PENDING" && <button type="button" className="ml-2 underline" disabled={busy}
               onClick={()=>void stop({action:"cancel-queued-image",briefId:row.id,role:posterRoles[i]!})}>取消排队</button>}</>}</li>;
@@ -391,7 +404,7 @@ export function SolPosterBriefPanel(props: Props) {
               const id=row.imageSet![role], task=props.generations.find(t=>t.requestId===id);
               return <li key={role}>{posterRoleLabels[role]} · {posterTaskLabel(task)} · <button type="button" className="underline" onClick={()=>props.onOpenTask(id)}>查看任务</button>
                 {!props.readOnly && task?.status==="PENDING" && <button type="button" disabled={busy} className="ml-2 underline" onClick={()=>void stop({action:"cancel-queued-image",briefId:row.id,role})}>取消排队</button>}
-                {!props.readOnly && (!task || !!task.results.length) && <button type="button" className="ml-2 underline" onClick={()=>void props.onEditTask(id).catch(e=>setError(errorText(e)))}>修改这张图</button>}
+                {!props.readOnly && ready && pilotReady && agentMode && !pending && (!task || !!task.results.length) && <button type="button" className="ml-2 underline" onClick={()=>void stageSolEdit(id).catch(e=>setError(errorText(e)))}>修改这张图</button>}
               </li>;})}</ol></>}
           {!row.imageSet && row.imageRequestId ? <button type="button" className="underline" onClick={() => props.onOpenTask(row.imageRequestId!)}>已提交外观图 · 查看任务记录</button>
             : !row.imageSet && canGenerate && row.id === rows[0]?.id && row.conversation?.audience && !row.conversation.question && <button type="button"

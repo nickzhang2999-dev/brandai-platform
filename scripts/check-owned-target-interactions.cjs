@@ -40,7 +40,7 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   let briefPosts=0;
   await page.route('**/sol-poster-brief',route=>{
     if(route.request().method()!=='GET') briefPosts++;
-    return route.fulfill({headers:{'X-Sol-Conversation':'1'},json:[brief]});
+    return route.fulfill({headers:{'X-Sol-Conversation':'1','X-Sol-Pilot':'1','X-Sol-Agent':'1','X-Sol-Appearance':'1'},json:[brief]});
   });
   const opener=page.getByText('Sol 设计助手',{exact:true});
   await opener.click();
@@ -63,25 +63,26 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
     generationId:'generation-fixture',status:'SUCCEEDED',progress:null,expiresAt:now,archiveExpiresAt:null,
     archiveProcessingExpiresAt:null,displayText:'场景图',resultState:'READY',results:[{versionId:'version-b',assetId:'target-b',
       assetSha256:product.assetSha256,width:192,height:128,mimeType:"image/png",url:assetUrl}],error:null,archiveError:null,canRetryArchive:false}}));
-  await selectScene.click(); await target('b'); assert.equal(await input().isEnabled(),true);
-  assert.equal(await page.getByTestId('conversation-target').locator('img').getAttribute('src'),assetUrl);
+  const selectedScene=page.locator('[data-owned-id="shape:target-b"][data-selected="true"]');
+  await selectScene.click(); await selectedScene.waitFor(); assert.equal(await input().isEnabled(),true);
+  assert.equal(state().conversationDraft.quickEditTargetId,'shape:target-a');
   assert.equal(state().conversationPosts.length,0);
   await image('a').click(); await target('a');
+  await page.getByLabel('从新需求开始').uncheck();
   const followUp=page.getByRole('textbox',{name:'设计需求',exact:true});
-  const prepareEdit=page.getByRole('button',{name:'准备修改这张图'});
   const instruction='把第二张的墙色改暖，保留商品、桌面和文字';
-  await followUp.fill(instruction); await prepareEdit.click();
+  await followUp.fill(instruction); await page.getByRole('button',{name:'准备修改这张图'}).click();
+  await selectedScene.waitFor();
+  assert.equal(await followUp.inputValue(),instruction);
+  assert.equal(await page.getByLabel('这次要 Sol 做什么').inputValue(),'prepare-edit');
   assert.equal(await input().inputValue(),'测试夹具：保留草稿，不调用模型');
-  await page.getByRole('alert').filter({hasText:'请先处理'}).waitFor();
-  await cancel.click();
-  await input().fill(''); await saved();
-  await prepareEdit.click(); await target('b'); await saved();
-  assert.equal(await input().inputValue(),instruction);
+  assert.equal(state().conversationDraft.quickEditTargetId,'shape:target-a');
   assert.equal(briefPosts,0);assert.equal(state().conversationPosts.length,0);
-  check('sol-named-edit-stages-instruction-and-scene-together-without-overwriting-a-draft');
+  check('sol-edit-pins-archived-scene-and-keeps-instruction-in-scoped-agent-without-changing-studio-draft');
   await opener.click(); await page.unroute(receiptUrl);
   check('sol-edit-locks-before-task-read-and-binds-the-selected-archived-image-after-recovery');
   setStage('reopened-draft-has-stale-target');
+  await image('b').click(); await target('b');
   const storedTarget=()=>state().conversationDraft.references.find(ref=>ref.referenceId==='shape:target-b');
   const correctHash=storedTarget().assetSha256;
   storedTarget().assetSha256='0'.repeat(64);

@@ -23,6 +23,7 @@ export type OwnedCanvasProps = {
   onReplaceImage?: (itemId: string, files: File[]) => Promise<Pick<OwnedCanvasItem, "url" | "assetId" | "assetSha256" | "versionId"> | null>;
   clipboardScope?: string;
   focusImageId?: string;
+  focusRequest?: number;
   onSelectionChange?: (ids: string[]) => void;
   /** Explicit single-image user selection only; programmatic focus never changes the draft target. */
   onImageSelect?: (id: string) => void;
@@ -68,7 +69,7 @@ const CanvasNode = memo(function CanvasNode({ item, selected, locked, culled, zI
 });
 function textStyle(item: OwnedCanvasItem) { const layout = getOwnedTextLayout(item); return { color: item.fill ?? "#202027", fontFamily: layout.fontFamily, fontSize: layout.fontSize, fontWeight: layout.fontWeight, fontStyle: layout.fontStyle, textAlign: layout.textAlign, lineHeight: layout.lineHeight }; }
 
-export function OwnedCanvas({ document: incoming, onChange, readOnly = false, onUploadFiles, onOpenMaterials, onExport, pngExportControl, originalDownloadUrl, onReplaceImage, onSelectionChange, onImageSelect, onImageAction, onQuickEdit, imageTools, clipboardScope, focusImageId }: OwnedCanvasProps) {
+export function OwnedCanvas({ document: incoming, onChange, readOnly = false, onUploadFiles, onOpenMaterials, onExport, pngExportControl, originalDownloadUrl, onReplaceImage, onSelectionChange, onImageSelect, onImageAction, onQuickEdit, imageTools, clipboardScope, focusImageId, focusRequest = 0 }: OwnedCanvasProps) {
   const scene = useRef(new OwnedCanvasScene());
   const world = useRef<HTMLDivElement>(null), grid = useRef<HTMLDivElement>(null), cameraFrame = useRef<number | null>(null);
   const [view, setView] = useState(incoming), live = useRef(incoming), emitted = useRef<OwnedCanvasDocument | null>(null);
@@ -165,14 +166,15 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
   }, [incoming, clipboardScope, choose, updateView, selectable]);
   const lastFocused = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!focusImageId || lastFocused.current === focusImageId || gesture.current) return;
+    const key = JSON.stringify([focusImageId,focusRequest]);
+    if (!focusImageId || lastFocused.current === key || gesture.current) return;
     const item = live.current.items.find(value => value.id === focusImageId), node = root.current;
     if (!item || !node) return;
     const box = bounds([item])!;
     const zoom = Math.max(0.05, Math.min(live.current.camera.zoom, (node.clientWidth - 96) / box.w, (node.clientHeight - 160) / box.h));
-    lastFocused.current = focusImageId; choose([focusImageId]);
+    lastFocused.current = key; choose([focusImageId]);
     emit({ ...live.current, camera: { zoom, x: node.clientWidth / 2 - (box.x + box.w / 2) * zoom, y: node.clientHeight / 2 - (box.y + box.h / 2) * zoom } });
-  }, [focusImageId, incoming, choose, emit]);
+  }, [focusImageId, focusRequest, incoming, choose, emit]);
   useEffect(() => { if (scopeRef.current !== clipboardScope) { scopeRef.current = clipboardScope; clipboard.current = null; history.current.clear(); gesture.current = null; setCropDraft(null); setMenu(null); choose([]); setHistoryVersion(v => v + 1); } }, [clipboardScope, choose]);
   useEffect(() => {
     if (!locked) return;
