@@ -137,6 +137,7 @@ const expiresAt=new Date(Date.now()+300000);
         skill==="targeted-revision"?["observe_canvas","read_work_result","inspect_visual","prepare_edit"]:
         skill==="brand-guidance"?["get_brand_context","get_selected_product"]:["get_project_context"];
       steps.push(...reads.map((name):[string,object]=>[name,{}]));
+      if(skill==="design-research" || skill==="brand-campaign")steps.push(["search_references",{kind:"campaign",query:term}]);
       if(reviewing || revising){
         steps.length=0;
         steps.push(["skill",{name:revising?"targeted-revision":"design-critique"}],["observe_canvas",{}],["read_work_result",{}],["inspect_visual",{}]);
@@ -149,7 +150,8 @@ const expiresAt=new Date(Date.now()+300000);
         produced?{primarySkill:skill,design:{items},...(skill==="brand-campaign" && {search:{kind:"campaign",query:term,year:null}})}:{primarySkill:skill,recommendation:"检查留白与主体关系",editInstruction:null,
         ...(skill==="targeted-revision" && {layerChange:{kind:"opacity",value:0.6}}),
         ...(skill==="design-research" && {search:{kind:"campaign",query:term,year:null}})};
-      const delta=step?{role:"assistant",tool_calls:[{index:0,id:"tool_"+i,type:"function",function:{name:step[0],arguments:JSON.stringify(step[1])}}]}:
+      const batch=step ? steps.slice(i,i+(produced && step[0]==="get_brand_context"?2:1)) : [];
+      const delta=step?{role:"assistant",tool_calls:batch.map(([name,args],index)=>({index,id:"tool_"+(i+index),type:"function",function:{name,arguments:JSON.stringify(args)}}))}:
         {role:"assistant",content:JSON.stringify(result)};
       res.writeHead(200,{"Content-Type":"text/event-stream"});
       for(const choice of [{delta,finish_reason:null},{delta:{},finish_reason:step?"tool_calls":"stop"}])
@@ -168,11 +170,12 @@ const expiresAt=new Date(Date.now()+300000);
       expect(row.status,row.error??skill).toBe("SUCCEEDED");
       expect(row.planningRecord?.skill).toBe(skill+"/v1");
       expect(row.planningRecord?.toolReads).toContain("read_skill_reference");
+      if(skill==="design-research"){expect(row.references?.selected?.title).toBe(term);expect(row.planningRecord?.toolReads).toContain("search_references");}
       if(skill==="brand-campaign"){
         expect(row.planningRecord?.skills).toEqual(["design-research","brand-guidance","brand-campaign"]);
         const persisted=await prisma.asyncTask.findUniqueOrThrow({where:{id:start.id}});
         const {modelSteps,tracePasses}=persisted.inputJson as unknown as {modelSteps:number;tracePasses:{calls:number;tools:string[]}[]};
-        expect(tracePasses).toHaveLength(2);
+        expect(tracePasses).toHaveLength(1);
         expect(tracePasses.reduce((sum,pass)=>sum+pass.calls,0)).toBe(modelSteps);
         expect(tracePasses.every(pass=>pass.tools.includes("prepare_generation"))).toBe(true);
       }

@@ -31,9 +31,11 @@ export const SolDesignPlan=z.object({items:z.array(z.object({
   ratio:z.enum(["1:1","4:5","9:16","16:9","3:4"])
 }).strict()).min(1).max(3)}).strict();
 export type SolDesignPlan=z.infer<typeof SolDesignPlan>;
-export const SolReadTool = z.enum(["read_skill_reference","get_brand_context","get_project_context","get_selected_product","observe_canvas","inspect_visual","read_work_result","prepare_generation","prepare_edit"]);
+export const SolReadTool = z.enum(["search_references","read_skill_reference","get_brand_context","get_project_context","get_selected_product","observe_canvas","inspect_visual","read_work_result","prepare_generation","prepare_edit"]);
 export const SolLayerChange=z.discriminatedUnion("kind",[z.object({kind:z.literal("opacity"),value:z.number().min(0.05).max(1)}).strict(),z.object({kind:z.literal("flip-horizontal"),value:z.boolean()}).strict()]);
 export const SolReview = z.object({
+  directions:z.object({requested:z.number().int().min(1).max(12),
+    items:z.array(z.object({title:z.string().trim().min(1).max(80),idea:z.string().trim().min(1).max(400)})).min(1).max(12)}).optional(),
   recommendation: z.string().trim().min(1).max(800), editInstruction: z.string().trim().min(1).max(600).nullable(),
   layerChange:SolLayerChange.optional(), evidence: z.array(z.string().max(320)).max(8), versionId:z.string().nullable(), checkedHash:z.string().nullable(),
 }).strict();
@@ -81,6 +83,7 @@ export const SolPosterModelReply = z.object({
   search: SolReferenceSearch.nullable().optional(), choices: SolPosterChoices, model: z.string().min(1), totalTokens: z.number().int().nonnegative().optional(),
 }).strict();
 export const SolPosterReceipt = z.object({
+  goalStatus:z.enum(["delivered","waiting_user","partial"]).optional(),
   withdrawnAt: z.string().datetime().optional(),
   planningRecord: z.object({
     skill:SolSkillVersion,libraryRevision:z.string().regex(/^[a-f0-9]{64}$/).optional(), skills:z.array(SolSkillName).optional(), planner: z.enum(["dsh","company"]),

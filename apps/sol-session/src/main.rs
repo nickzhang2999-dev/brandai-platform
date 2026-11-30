@@ -7,7 +7,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const TOOLS: [&str; 10] = [
+const TOOLS: [&str; 11] = [
     "get_brand_context",
     "get_project_context",
     "get_selected_product",
@@ -17,6 +17,7 @@ const TOOLS: [&str; 10] = [
     "prepare_generation",
     "read_skill_reference",
     "read_work_result",
+    "search_references",
     "skill",
 ];
 
@@ -71,6 +72,20 @@ impl Runtime {
     fn read_tool(&mut self, p: &Value) -> Result<Value> {
         if self.calls.len() >= 24 {
             return Err("tool budget exceeded".into());
+        }
+        if p["name"] == "search_references" {
+            if p["sessionId"] != self.scope || !self.loaded.iter().any(|s| s == "design-research") {
+                return Ok(json!({"status":"denied"}));
+            }
+            self.calls.push(json!({"name":"search_references","source":"agent"}));
+            if self.facts["referencePlanning"] != true {
+                return Ok(json!({"status":"disabled"}));
+            }
+            println!("{}", json!({"op":"search_references","args":p["args"]}));
+            io::stdout().flush()?;
+            let mut line = String::new();
+            io::stdin().lock().take(32 * 1024).read_line(&mut line)?;
+            return Ok(serde_json::from_str(&line)?);
         }
         if p["name"] == "read_skill_reference" {
             let token = |s: &str| !s.is_empty() && s.len() <= 48 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
@@ -188,7 +203,7 @@ impl Runtime {
 }
 fn run() -> Result<Value> {
     let mut line = String::new();
-    io::stdin().take(64 * 1024).read_to_string(&mut line)?;
+    io::stdin().lock().take(64 * 1024).read_line(&mut line)?;
     let v: Value = serde_json::from_str(&line)?;
     let scope = v["sessionId"].as_str().ok_or("session missing")?;
     if scope.len() != 64 || !scope.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -328,7 +343,7 @@ mod tests {
     #[test]
     fn reads_only_admitted_fields_in_current_session() {
         let facts = json!({"brand":"B","product":"P","private":"hidden"});
-        for op in TOOLS.into_iter().filter(|op| !matches!(*op, "skill" | "read_skill_reference")) {
+        for op in TOOLS.into_iter().filter(|op| !matches!(*op, "skill" | "read_skill_reference" | "search_references")) {
             let value = scoped_read(
                 "current",
                 &facts,

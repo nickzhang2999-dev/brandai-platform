@@ -343,6 +343,7 @@ export function SolPosterBriefPanel(props: Props) {
       {agentMode && canGenerate && <label className="flex gap-2"><input type="checkbox" checked={returnResult} onChange={e=>setReturnResult(e.target.checked)}/>确认出图时，让 Sol 在结果返回后再审阅一轮（使用本任务文字额度）</label>}
       {visibleRows.map(row=><article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
         <h4 className="font-semibold">{row.product} · {row.brand}</h4>
+        {row.goalStatus && <p>{({waiting_user:"等待你补充或确认信息",partial:"已有建议，目标完成情况待确认",delivered:"已交付本轮设计方案"})[row.goalStatus]}</p>}
         {row.returnState && <p>{row.returnState==="waiting"?"等待任务回执后继续审阅":row.returnState==="queued"?"结果已交回 Sol，请查看后续审阅记录":"自动回读已停止，可选中作品继续询问"}</p>}
         {row.withdrawnAt ? <p>方案已撤回</p> : !props.readOnly && (active(row) || row.result || row.design) &&
           <button type="button" disabled={busy} className="underline" onClick={()=>void stop({action:"withdraw-brief",briefId:row.id})}>撤回方案并取消排队项</button>}
@@ -375,6 +376,7 @@ export function SolPosterBriefPanel(props: Props) {
             : canGenerate && row.id===rows[0]?.id && <button type="button" className="underline" disabled={!canConfirm(row) || !!row.conversation?.question} onClick={()=>void confirmAppearance(row,true)}>确认生成这 {row.design.items.length} 张图</button>}
           </div> : row.review ? <div><p>{row.planningRecord?.skill==="brand-guidance/v1"?"品牌规范":row.planningRecord?.skill==="design-research/v1"?"创意研究":"作品审阅"}{row.review.versionId ? " · 归档版本 "+row.review.versionId : " · "+row.product}</p>
           {row.review.checkedHash && <p>已核验图片 · {row.review.checkedHash.slice(0,12)}</p>}
+          {row.review.directions && <ol>{row.review.directions.items.map((item,i)=><li key={i}><strong>{item.title}</strong> · {item.idea}</li>)}</ol>}
           {row.review.evidence.length ? row.review.evidence.map((item,i)=><p key={i}>{row.planningRecord?.skill==="brand-guidance/v1"?"已确认规范":"视觉检查"} · {item}</p>) : row.planningRecord?.skill==="design-critique/v1" && <p>这张图暂无可引用的视觉检查结果。</p>}
           <p>建议 · {row.review.recommendation}</p>
           {row.planningRecord?.skill==="design-research/v1" && row.references && <div className="grid grid-cols-2 gap-2">{row.references.candidates.map(c=><a key={c.id} href={c.url} target="_blank" rel="noreferrer">

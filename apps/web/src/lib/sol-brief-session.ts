@@ -1,3 +1,4 @@
+import { createInterface } from "node:readline";
 import { execFile } from "node:child_process";
 import { z } from "zod";
 import { SolLayerChange,SolSkillName, SolSkillVersion, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolPosterModelInput, type SolPosterInput } from "@brandai/contracts";
@@ -27,7 +28,7 @@ export type SolObservation = {
 export class SolSessionReplyError extends Error {}
 
 export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullable<SolPosterInput["conversation"]>,
-  binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:import("./sol-pilot-binding").PilotModel) {
+  binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:import("./sol-pilot-binding").PilotModel, searchReferences?:(args:unknown)=>Promise<unknown>) {
   const exe=process.env.SOL_DSH_EXECUTABLE;
   if (!exe) throw new Error("Sol session runtime unavailable");
   const nextStep=binding.audience ? "ready" : "ask_audience";
@@ -36,7 +37,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
     turn.audience ? "用户对上次受众问题的答复：" + turn.audience : "",
     turn.direction ? "已确认沿用的构图：" + JSON.stringify(turn.direction) : "",
-    facts.referencePlanning ? "当前没有已选参考。若创意研究是本轮主要技能，或用户要求引用历史活动或外部灵感，请在 JSON 中提供 search。kind 写 campaign 或 inspiration，query 是主题词，year 为指定年份或 null。当前日期 "+facts.referenceDate+"。" : "",
+    facts.referencePlanning ? "当前没有已选参考。若创意研究是本轮主要技能，或用户要求引用历史活动或外部灵感，请先加载 design-research 并调用 search_references。读到结果后再决定下一步。仅将已核实的资料用于用户要求的交付。kind 写 campaign 或 inspiration，query 是主题词，year 为指定年份或 null。当前日期 "+facts.referenceDate+"。" : "",
     facts.referenceStyle?.length ? "已核实参考的标签，仅借鉴视觉风格："+JSON.stringify(facts.referenceStyle) : "",
     binding.designNotes ? "同一商品的累计要求："+binding.designNotes : "",
     "按需求用 skill 依次加载相关技能。需要品牌约束、检索或复核时可组合辅助技能。读取交付场景的资料，最后以实际加载的主要技能为 primarySkill，按它规定的 JSON 格式回答。同一轮可并列请求相互独立的工具。用户只要求查看时只作审阅。",
@@ -54,9 +55,22 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   }
   const raw=await new Promise<string>((resolve,reject)=>{
     const child=execFile(exe,[],{env,timeout,signal,windowsHide:true,maxBuffer:256*1024,encoding:"utf8"},
-      (error,stdout)=>error ? reject(new Error("Sol session did not complete")) : resolve(stdout));
+      (error,stdout)=>error ? reject(new Error("Sol session did not complete")) : resolve(stdout.trimEnd().split("\n").at(-1) ?? ""));
     child.stdin?.on("error",()=>{/* Completion callback owns the error. */});
-    child.stdin?.end(JSON.stringify(payload));
+    if (!searchReferences || !child.stdout || !child.stdin) {
+      child.stdin?.end(JSON.stringify(payload));
+      return;
+    }
+    const input=child.stdin;
+    createInterface({input:child.stdout}).on("line",line=>{
+      let frame;
+      try { frame=JSON.parse(line); } catch { return; }
+      if(frame?.op!=="search_references")return;
+      void searchReferences(frame.args).then(result=>{
+        if(!input.destroyed)input.write(JSON.stringify(result)+"\n");
+      }).catch(()=>child.kill());
+    });
+    input.write(JSON.stringify(payload)+"\n");
   });
   const r=reply.parse(JSON.parse(raw));
   if(r.sessionId!==binding.id || r.events.at(-1)?.kind!=="turn/end" || r.events.at(-1)?.seq!==r.seq)
@@ -66,6 +80,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   try { parsed=JSON.parse(json); } catch { throw new SolSessionReplyError(); }
   const primary=z.object({primarySkill:SolSkillName.optional()}).parse(parsed).primarySkill;
   const skill=primary ?? r.skills.at(-1)!;
+  if(searchReferences && !r.reads.some(read=>read.name==="search_references" && read.source==="agent") &&
+     (skill==="design-research" || (parsed as Record<string,unknown>).search))throw new SolSessionReplyError();
   if(!r.skills.includes(skill))throw new SolSessionReplyError();
   const output={...(parsed as Record<string,unknown>)};
   delete output.primarySkill;
@@ -81,11 +97,11 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   if(skill!=="brand-poster"){
     const research=skill==="design-research", guidance=skill==="brand-guidance";
     const needed=research?["get_project_context"]:guidance?["get_brand_context","get_selected_product"]:["observe_canvas","read_work_result","inspect_visual"];
-    const proposal=SolReview.pick({recommendation:true,editInstruction:true}).extend({search:SolReferenceSearch.nullable().optional(),layerChange:SolLayerChange.optional()}).safeParse(output);
+    const proposal=SolReview.pick({recommendation:true,editInstruction:true,directions:true}).extend({search:SolReferenceSearch.nullable().optional(),layerChange:SolLayerChange.optional()}).safeParse(output);
     if(!proposal.success || !needed.every(name=>called(SolReadTool.parse(name)))) throw new SolSessionReplyError();
-    if(research && facts.referencePlanning && !proposal.data.search)throw new SolSessionReplyError();
+    if(research && facts.referencePlanning && !proposal.data.search && !called("search_references"))throw new SolSessionReplyError();
     const editInstruction=!research && !guidance && turn.access==="prepare-edit" && called("prepare_edit") ? proposal.data.editInstruction : null;
-    return {kind:"review" as const,search:research && facts.referencePlanning ? proposal.data.search : undefined,review:SolReview.parse({recommendation:proposal.data.recommendation,editInstruction:proposal.data.layerChange?null:editInstruction,...(skill==="targeted-revision" && turn.access==="prepare-edit" && called("prepare_edit") && {layerChange:proposal.data.layerChange}),...(research || guidance ? {versionId:null,checkedHash:null,evidence:guidance?facts.rules.slice(0,8).map(rule=>rule.slice(0,320)):[]} : observation.vision)}),model:r.model,audit:trace};
+    return {kind:"review" as const,search:research && facts.referencePlanning ? proposal.data.search : undefined,review:SolReview.parse({recommendation:proposal.data.recommendation,...(research && proposal.data.directions && {directions:proposal.data.directions}),editInstruction:proposal.data.layerChange?null:editInstruction,...(skill==="targeted-revision" && turn.access==="prepare-edit" && called("prepare_edit") && {layerChange:proposal.data.layerChange}),...(research || guidance ? {versionId:null,checkedHash:null,evidence:guidance?facts.rules.slice(0,8).map(rule=>rule.slice(0,320)):[]} : observation.vision)}),model:r.model,audit:trace};
   }
   if((turn.access && turn.access!=="suggest") || !called("prepare_generation")) throw new SolSessionReplyError();
   const answer=SolPosterChoices.extend({nextStep:z.enum(["ready","ask_audience"]).optional(),search:SolReferenceSearch.nullable().optional()}).safeParse(output);

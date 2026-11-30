@@ -1,3 +1,4 @@
+import { createReferenceTool } from "./sol-reference-tool";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
 import { SolDesignPlan, SolSkillVersion, SolImageSet, type SolImageRole, SolPosterConfirm, SolPosterInput, SolPosterModelInput, SolPosterModelReply, SolPosterReceipt, StudioGenerationInput, StudioGenerationView } from "@brandai/contracts";
@@ -67,7 +68,16 @@ function receipt(row: Row) {
     name: SolReadTool, source:z.enum(["agent","snapshot"]),
   })) }).safeParse(review?.audit??saved?.audit);
   const loaded=review?.audit.skill ?? SolSkillVersion.optional().parse(saved?.audit?.skill) ?? skill;
-  return SolPosterReceipt.parse({ id: row.id, withdrawnAt, mutationId: input.mutationId, target: input.target,
+  const sources=savedSources(row);
+  const needsInput=sources && !sources.currentOnly && !sources.selected;
+  const directions=review?.review.directions;
+  const allDirections=directions && directions.items.length===directions.requested &&
+    new Set(directions.items.map(item=>item.title)).size===directions.requested &&
+    new Set(directions.items.map(item=>item.idea)).size===directions.requested;
+  const goalStatus=row.status!=="SUCCEEDED" ? undefined : needsInput ? "waiting_user" :
+    saved && session && (saved.audit?.nextStep==="ask_audience" || (!saved.audit?.nextStep && !session.audience)) ? "waiting_user" :
+    saved?.design || saved?.choices || allDirections ? "delivered" : "partial";
+  return SolPosterReceipt.parse({ goalStatus,id: row.id, withdrawnAt, mutationId: input.mutationId, target: input.target,
     returnState:(row.resultJson as Prisma.JsonObject|null)?.returnState,review:review?.review,editRequestId:review?.editRequestId,sessionStopped,
     design:saved?.design,deliveries:saved?.deliveries,
     planningRecord: loaded && planner ? { skill:loaded,libraryRevision:(review?.audit??saved?.audit)?.libraryRevision,skills:(review?.audit??saved?.audit)?.skills, planner, parentId: input.conversation?.parentId ?? null,
@@ -570,6 +580,12 @@ export async function runPosterBrief(id: string) {
     if (+expiresAt <= Date.now()) throw new Error("expired");
     const signal = AbortSignal.timeout(Math.max(1, Math.min(90_000, +expiresAt - Date.now())));
     let sources=inheritedSources;
+    const referenceTool=createReferenceTool(validate,async query=>{
+      const found=await searchPosterSources(row.workspaceId,projectId,query,row.createdAt);
+      const view=await sourceView(prisma,row.workspaceId,projectId,found);
+      if(view.stale || view.candidates.length!==found.candidates.length)throw new ApiException(409,"参考已变更");
+      return {sources:found,cards:view.candidates};
+    });
     let audit;
     let result;
     if (session && input.conversation) {
@@ -618,7 +634,7 @@ export async function runPosterBrief(id: string) {
           try{if(!await prisma.asyncTask.count({where:{id,status:"RUNNING",expiresAt:{gt:new Date()}}}))abort.abort();}
           catch{abort.abort();}finally{checking=false;}
         },1000);
-        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal,pilotModel(pilot,"text"))
+        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal,pilotModel(pilot,"text"),referencePlanning ? referenceTool.search : undefined)
           .finally(()=>clearInterval(monitor));
         const unused=budget-dsh.audit.providerCalls;
         await prisma.$transaction(async tx=>{
@@ -641,14 +657,15 @@ export async function runPosterBrief(id: string) {
       async function saveReview(pass:Extract<Awaited<ReturnType<typeof plan>>,{review:unknown}>){
         await validate();
         await recordUsage({workspaceId:row!.workspaceId,userId,kind,status:"SUCCEEDED",model:pass.model});
-        const needsSource=pass.audit.skill==="design-research/v1" && sources && !sources.currentOnly && !sources.selected;
-        const review=needsSource ? {...pass.review,recommendation:sources!.candidates.length
-          ? "找到候选参考。请选择要分析的案例，或仅使用当前项目资料。" : "没有找到可引用的案例。请调整检索线索，或仅使用当前项目资料。"} : pass.review;
+        const needsSource=sources && !sources.currentOnly && !sources.selected;
+        const review=needsSource ? {...pass.review,directions:undefined,recommendation:sources!.candidates.length
+          ? "找到候选参考。请选择要分析的案例，或仅使用当前项目资料。" : referenceTool.issue ? "部分资料未能读取。请补充获准使用的参考，或确认仅用当前项目资料。" : "没有找到可引用的案例。请调整检索线索，或确认仅使用当前项目资料。"} : pass.review;
         if(sources?.selected)await requireSelectedSource(prisma,row!.workspaceId,projectId,sources);
         await prisma.asyncTask.updateMany({where:{id,kind,status:"RUNNING",expiresAt:{gt:new Date()}},
           data:{status:"SUCCEEDED",progress:100,resultJson:{review,model:pass.model,audit:pass.audit,...(sources && {sources})} as Prisma.InputJsonValue}});
       }
-      const modelSearch=!chosen && !sources?.currentOnly ? (pass.review?pass.search:pass.reply.search) : null;
+      if(referenceTool.sources)sources=referenceTool.sources;
+      const modelSearch=!referenceTool.sources && !chosen && !sources?.currentOnly ? (pass.review?pass.search:pass.reply.search) : null;
       if(modelSearch){
         sources=await searchPosterSources(row.workspaceId,projectId,modelSearch,row.createdAt);
         if(sources.selected){
