@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { SolCanvasCommand } from "./sol-design-placement";
+import { SolDesignMemory } from "./SolDesignMemory";
 import { SolPosterStop } from "@brandai/contracts";
 import { designFormatEdit, posterFollowUp, posterRoles, posterRoleLabels, posterTaskLabel } from "./sol-poster-work";
 import { SolImageSet, SolPosterChoices, SolPosterConfirm, SolPosterInput, SolPosterReceipt, StudioGenerationView } from "@brandai/contracts";
@@ -277,6 +278,13 @@ export function SolPosterBriefPanel(props: Props) {
     {open && <div className="space-y-2 pt-2">
       <p>{props.name ? "当前选中 · "+props.name : "在画布上选一张已保存的商品图。"}</p>
       {sessionMode ? <>
+        <SolDesignMemory key={journal} endpoint={endpoint.replace(/sol-poster-brief$/, "sol-design-memory")} userId={props.userId} readOnly={props.readOnly}
+          proposal={lastForProduct?.withdrawnAt ? undefined : lastForProduct?.review?.recommendation ?? lastForProduct?.result?.choices.appearance}
+          onUse={note=>{
+            const next=[message.trim(),note].filter(Boolean).join("\n");
+            if(next.length>600)throw Error("加入后会超过 600 字，请先精简本次需求。");
+            setMessage(next);
+          }}/>
         <label className="block">风格参考
           <select className="block w-full rounded border p-2" value={selectedStyleId} onChange={e => setStyleChoice(e.target.value)}>
             <option value="">仅使用商品图</option>
@@ -290,7 +298,7 @@ export function SolPosterBriefPanel(props: Props) {
             <option value="prepare-edit">准备所选作品的改稿，确认后执行</option>
           </select></label>}
         {agentMode && <label className="flex gap-2"><input type="checkbox" checked={inspectImage} onChange={e=>setInspectImage(e.target.checked)}/>缺少视觉报告时，允许模型检查本次选中的图片一次</label>}
-        <label className="block">设计需求<textarea className="block w-full rounded border p-2" maxLength={600}
+        <label className="block">设计需求<textarea aria-label="设计需求" className="block w-full rounded border p-2" maxLength={600}
           value={message} onChange={e=>setMessage(e.target.value)} placeholder="例如，为新品设计一张夏季海报，保留标志和商品颜色" /></label>
         {lastForProduct?.references && !startFresh && <fieldset className="space-y-1"><legend>参考来源</legend>
           <p>{lastForProduct.references.stale ? "原参考已更新或撤回，请重新查找或只用当前资料。" :

@@ -17,8 +17,13 @@ it("sends only verified bytes, refuses an unperformed check, and never resubmits
   const bytes=await sharp({create:{width:32,height:32,channels:3,background:"#777777"}}).png().toBuffer();
   mock.bytes.mockResolvedValue(bytes);
   const sha=createHash("sha256").update(bytes).digest("hex");
-  const inspect=(hash:string)=>inspectSelectedImage("ws","project","asset",hash,new AbortController().signal);
+  const beforeSend=vi.fn(async()=>{});
+  const inspect=(hash:string)=>inspectSelectedImage("ws","project","asset",hash,new AbortController().signal,beforeSend);
   await expect(inspect("f".repeat(64))).rejects.toMatchObject({status:409});
+  expect(mock.check).not.toHaveBeenCalled();
+  expect(beforeSend).not.toHaveBeenCalled();
+  beforeSend.mockRejectedValueOnce(new Error("已撤销"));
+  await expect(inspect(sha)).rejects.toThrow("已撤销");
   expect(mock.check).not.toHaveBeenCalled();
   const report={overall:"RISK",checkedAt:new Date().toISOString(),visualResults:[{level:"RISK",reason:"标题对比度不足"}]};
   mock.check.mockResolvedValueOnce({results:[],report,visualCheckPerformed:false});

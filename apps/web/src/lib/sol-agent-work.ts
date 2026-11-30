@@ -64,7 +64,7 @@ export async function observeSolWork(workspaceId:string,projectId:string,userId:
 }
 
 /** Invoked once by the claimed turn, after the user authorized image inspection. */
-export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal){
+export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal,beforeSend?:()=>Promise<void>){
   await requireStudioVlm();
   const material=await requireTrustedStudioBrandProjectMaterial(prisma,workspaceId,projectId,assetId,sha);
   const bytes=await readArtifactImageBytes({imageUrl:material.imageUrl,objectKey:material.storageKey},signal);
@@ -72,6 +72,8 @@ export async function inspectSelectedImage(workspaceId:string,projectId:string,a
   if(meta.sha256!==sha)throw new ApiException(409,"作品内容已变化，无法核验。");
   const [brandRules,termLib]=await Promise.all([getConfirmedRules(workspaceId,{respectKitAvailability:true}),loadTermLib(workspaceId)]);
   const request=ComplianceCheckRequest.parse({imageUrl:"data:"+meta.mimeType+";base64,"+bytes.toString("base64"),brandRules,termLib,referenceImages:[],providerRetryPolicy:"never"});
+  signal.throwIfAborted();
+  await beforeSend?.();
   signal.throwIfAborted();
   const raw=await ai.complianceCheck(request,{signal,maxResponseBytes:4*1024*1024,requireRealVlmProvider:true});
   const report=ComplianceCheckResponse.parse(raw);

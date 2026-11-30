@@ -165,7 +165,14 @@ const expiresAt=new Date(Date.now()+300000);
       expect(row.status,row.error??skill).toBe("SUCCEEDED");
       expect(row.planningRecord?.skill).toBe(skill+"/v1");
       expect(row.planningRecord?.toolReads).toContain("read_skill_reference");
-      if(skill==="brand-campaign")expect(row.planningRecord?.skills).toEqual(["design-research","brand-guidance","brand-campaign"]);
+      if(skill==="brand-campaign"){
+        expect(row.planningRecord?.skills).toEqual(["design-research","brand-guidance","brand-campaign"]);
+        const persisted=await prisma.asyncTask.findUniqueOrThrow({where:{id:start.id}});
+        const {modelSteps,tracePasses}=persisted.inputJson as unknown as {modelSteps:number;tracePasses:{calls:number;tools:string[]}[]};
+        expect(tracePasses).toHaveLength(2);
+        expect(tracePasses.reduce((sum,pass)=>sum+pass.calls,0)).toBe(modelSteps);
+        expect(tracePasses.every(pass=>pass.tools.includes("prepare_generation"))).toBe(true);
+      }
       expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(0);
       if(produced){
         expect(row.design?.items.map(item=>item.ratio)).toEqual(["4:5","16:9"]);

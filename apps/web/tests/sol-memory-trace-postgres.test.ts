@@ -1,0 +1,68 @@
+import {randomUUID} from "node:crypto";
+import {prisma} from "@brandai/db";
+import {expect,it,vi} from "vitest";
+import {GET,POST} from "../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-design-memory/route";
+import {solTrace} from "../src/lib/sol-trace";
+const {login}=vi.hoisted(()=>({login:vi.fn()}));
+vi.mock("../src/auth",()=>({auth:login}));
+const db=process.env.SOL_AGENT_TEST_DB;
+it.skipIf(!db)("scopes confirmed memory and replays a full Sol trace only for admins",async()=>{
+  if(db!==process.env.DATABASE_URL || new URL(db!).hostname!=="127.0.0.1" || new URL(db!).pathname!=="/sol_agent_test")throw Error("isolated DB required");
+  const ws=randomUUID(), owner=randomUUID(),editor=randomUUID(),viewer=randomUUID(),admin=randomUUID(),p=randomUUID(),other=randomUUID();
+  const rows=[owner,editor,viewer,admin];
+  const uri="http://127.0.0.1:26490";
+  let actor=owner;
+  login.mockImplementation(async()=>({user:{id:actor}}));
+  vi.stubEnv("DEEPFLARE_V2_ENABLED","1");vi.stubEnv("DEEPFLARE_V2_WORKSPACE_IDS",ws);vi.stubEnv("ADMIN_EMAILS","");
+  vi.stubEnv("AUTH_URL",uri);
+  const call=(id:string,body?:object)=> {
+    const request=new Request(uri+"/api/workspaces/"+ws+"/projects/"+id+"/sol-design-memory",{method:body?"POST":"GET",
+      headers:{"X-Novart-User":actor,"Content-Type":"application/json",origin:uri},body:body?JSON.stringify(body):undefined});
+    return (body?POST:GET)(request,{params:Promise.resolve({wsId:ws,projectId:id})});
+  };
+  try{
+    await prisma.user.createMany({data:rows.map(id=>({id,email:id+"@example.invalid",isAdmin:id===admin}))});
+    await prisma.brandWorkspace.create({data:{id:ws,name:"测试品牌",ownerId:owner}});
+    await prisma.project.createMany({data:[p,other].map(id=>({id,workspaceId:ws,name:id}))});
+    await prisma.membership.createMany({data:[{workspaceId:ws,userId:editor,role:"EDITOR"},{workspaceId:ws,userId:viewer,role:"VIEWER"}]});
+    const personal={action:"confirm",mutationId:randomUUID(),scope:"personal",category:"构图",note:"标题左侧留白"};
+    const project={...personal,mutationId:randomUUID(),scope:"project",note:"上市主图保留规格信息"};
+    const first=await call(p,personal);expect(first.status).toBe(200);
+    const [{id}]=await first.json();
+    expect(await (await call(p,personal)).json()).toHaveLength(1);
+    expect(await (await call(p,project)).json()).toHaveLength(2);
+    expect(await (await call(other)).json()).toHaveLength(1);
+    actor=editor;
+    const shared=await (await call(p)).json();
+    expect(shared).toHaveLength(1);expect(shared[0]).toMatchObject({scope:"项目经验",mine:false,note:project.note});
+    expect((await call(p,{action:"withdraw",id:shared[0].id})).status).toBe(404);
+    expect(await (await call(other)).json()).toEqual([]);
+    actor=viewer;expect((await call(p,personal)).status).toBe(403);
+    actor=owner;expect(await (await call(p,{action:"withdraw",id})).json()).toHaveLength(1);
+    expect((await call(p,personal)).status).toBe(409);
+    expect(await (await call(other)).json()).toEqual([]);
+    if(process.env.TEST_CHROME){
+      await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:other,userId:owner,scope:{target:{shapeId:"shape:p",assetSha256:"a".repeat(64)}},
+        endpoint:"/api/workspaces/"+ws+"/projects/"+other+"/sol-poster-brief",
+        handler:()=>Response.json([],{headers:{"X-Sol-Conversation":"1","X-Sol-Agent":"0"}}),
+        memoryHandler:(r:Request)=>(r.method==="GET"?GET:POST)(r,{params:Promise.resolve({wsId:ws,projectId:other})})});
+    }
+    const session="e".repeat(64), brief="spb_"+randomUUID().replaceAll("-","").repeat(2);
+    const data={kind:"SOL_POSTER_BRIEF_V1",workspaceId:ws,refId:p};
+    await prisma.asyncTask.create({data:{...data,id:brief,status:"SUCCEEDED",inputJson:{userId:owner,session:{id:session},modelSteps:6,
+      tracePasses:[{calls:2,skills:["design-research"],tools:["get_project_context"],model:"fixture"},{calls:4,skills:["brand-campaign"],tools:["prepare_generation"],model:"fixture"}]}}});
+    await prisma.asyncTask.create({data:{...data,status:"FAILED",error:"超过预算上限",inputJson:{userId:owner,session:{id:session},modelSteps:8}}});
+    await prisma.asyncTask.create({data:{...data,status:"SUCCEEDED",inputJson:{userId:editor,session:{id:session}}}});
+    await expect(solTrace(brief)).rejects.toMatchObject({status:403});
+    actor=admin;
+    const trace=await solTrace(brief);
+    expect(trace.turns).toHaveLength(2);
+    expect(trace.turns.find(t=>t.id===brief)).toMatchObject({calls:6,reserved:6,passes:[{skills:["design-research"]},{skills:["brand-campaign"]}]});
+    expect(trace.turns.find(t=>t.status==="FAILED")).toMatchObject({calls:null,reserved:8,stop:"达到执行限制"});
+  }finally{
+    await prisma.asyncTask.deleteMany({where:{workspaceId:ws}});
+    await prisma.brandWorkspace.deleteMany({where:{id:ws}});
+    await prisma.user.deleteMany({where:{id:{in:rows}}});
+    vi.unstubAllEnvs();
+  }
+},45000);

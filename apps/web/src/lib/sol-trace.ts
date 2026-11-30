@@ -1,0 +1,49 @@
+import {prisma} from "@brandai/db";
+import {SolReadTool,SolSkillName} from "@brandai/contracts";
+import {z} from "zod";
+import {requireAdmin} from "./admin";
+import {SOL_TASK_KIND,resultIds} from "./sol-agent-work";
+
+const pass=z.object({skills:z.array(SolSkillName),tools:z.array(SolReadTool),calls:z.number().int().nonnegative(),model:z.string().max(160)});
+const meta=z.object({userId:z.string(),session:z.object({id:z.string()}).optional(),sessionStopped:z.boolean().optional(),
+  withdrawnAt:z.string().optional(),modelSteps:z.number().int().nonnegative().optional(),tracePasses:z.array(pass).optional(),
+  visualAttempt:z.enum(["requested","confirmed"]).optional()});
+const audit=z.object({skills:z.array(SolSkillName).optional(),reads:z.array(z.object({name:SolReadTool,source:z.string()})).optional()});
+function cause(error:string|null){
+  if(!error)return null;
+  if(/取消|撤回|终止/.test(error))return "已停止或撤回";
+  if(/超时|过期/.test(error))return "超过任务时限";
+  if(/权限|授权|许可/.test(error))return "权限或授权不满足";
+  if(/限额|预算|配额|上限/.test(error))return "达到执行限制";
+  if(/更新|变化|版本/.test(error))return "上下文或版本已变化";
+  if(/技能/.test(error))return "技能返回内容无法执行";
+  return "缺少可确认的结果或进一步归因";
+}
+export async function solTrace(brief?:string){
+  await requireAdmin();
+  const recent=await prisma.asyncTask.findMany({where:{kind:SOL_TASK_KIND},orderBy:[{createdAt:"desc"},{id:"desc"}],take:30,
+    select:{id:true,status:true,createdAt:true}});
+  if(!brief || !/^spb_[0-9a-f]{64}$/.test(brief))return {recent,turns:[]};
+  const anchor=await prisma.asyncTask.findFirst({where:{id:brief,kind:SOL_TASK_KIND}});
+  const actor=meta.safeParse(anchor?.inputJson);
+  if(!anchor?.refId || !actor.success)return {recent,turns:[]};
+  const {userId,session}=actor.data;
+  const rows=await prisma.asyncTask.findMany({where:{kind:SOL_TASK_KIND,workspaceId:anchor.workspaceId,refId:anchor.refId,
+    ...(session?{AND:[{inputJson:{path:["session","id"],equals:session.id}},{inputJson:{path:["userId"],equals:userId}}]}:{id:anchor.id})},
+    orderBy:[{createdAt:"asc"},{id:"asc"}]});
+  const requests=await prisma.studioGenerationRequest.findMany({where:{workspaceId:anchor.workspaceId,projectId:anchor.refId,userId,
+    id:{in:rows.flatMap(row=>resultIds(row.resultJson))}},select:{id:true,status:true,error:true,providerStartedAt:true,
+    artifacts:{select:{versionId:true,status:true}}}});
+  const turns=rows.map(row=>{
+    const input=meta.parse(row.inputJson),result=z.object({audit:audit.optional(),model:z.string().optional(),totalTokens:z.number().optional(),
+      editRequestId:z.string().optional(),review:z.object({checkedHash:z.string().nullable().optional()}).optional()}).parse(row.resultJson??{});
+    const ids=resultIds(row.resultJson),passes=input.tracePasses??[];
+    return {id:row.id,status:row.status,when:row.createdAt,stop:input.sessionStopped?"用户终止任务":input.withdrawnAt?"方案已撤回":cause(row.error),
+      passes,reserved:input.modelSteps,legacySkills:result.audit?.skills??[],legacyTools:result.audit?.reads?.filter(r=>r.source==="agent").map(r=>r.name)??[],
+      // A reservation survives a lost receipt. Preserve this uncertainty, even for otherwise successful older turns.
+      calls:passes.length?passes.reduce((sum,p)=>sum+p.calls,0):null,tokens:result.totalTokens,visualAttempt:input.visualAttempt,visualEvidence:!!result.review?.checkedHash,
+      outputs:requests.filter(r=>ids.includes(r.id)).map(r=>({id:r.id,kind:r.id===result.editRequestId?"改图":"初稿",status:r.status,
+        submitted:!!r.providerStartedAt,versions:r.artifacts.filter(a=>a.status==="SUCCEEDED" && a.versionId).map(a=>a.versionId),reason:cause(r.error)}))};
+  });
+  return {recent,turns};
+}

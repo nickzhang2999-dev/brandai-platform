@@ -6,7 +6,7 @@ const {chromium}=require("playwright");
 const web=path.resolve(__dirname,"..");
 const fromWeb=createRequire(path.join(web,"package.json"));
 const fromVite=createRequire(createRequire(fromWeb.resolve("vitest/package.json")).resolve("vite/package.json"));
-module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false}){
+module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,memoryHandler}){
   const entry=[
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolPosterBriefPanel} from "./src/components/owned-canvas/SolPosterBriefPanel";',
@@ -28,14 +28,33 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
       const req=route.request(),pathname=new URL(req.url()).pathname;
       if(pathname==="/")return route.fulfill({contentType:"text/html",body:'<meta charset="utf-8"><div id="root"></div><script src="/bundle.js"></script>'});
       if(pathname==="/bundle.js")return route.fulfill({contentType:"application/javascript",body:Buffer.from(bundle.outputFiles[0].contents)});
-      if(pathname!==endpoint)return route.fulfill({status:404});
+      const dispatch=pathname===endpoint?handler:pathname===endpoint.replace(/sol-poster-brief$/,"sol-design-memory")?memoryHandler:null;
+      if(!dispatch)return route.fulfill({status:404});
       const isPost=req.method()==="POST";
       if(isPost)requests.push(req.postDataJSON());
-      const response=await handler(new Request(req.url(),{method:req.method(),headers:{...await req.allHeaders(),origin:base},body:isPost?req.postData():undefined}));
+      const response=await dispatch(new Request(req.url(),{method:req.method(),headers:{...await req.allHeaders(),origin:base},body:isPost?req.postData():undefined}));
       await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
     });
     await page.goto(base);
     await page.locator("summary").first().click();
+    if(memoryHandler){
+      const note="留白让包装成为视觉中心";
+      await page.getByText("设计记忆",{exact:true}).click();
+      await page.getByLabel("经验内容").fill(note);
+      await page.getByRole("button",{name:"确认保存经验"}).click();
+      await page.getByText("已确认保存。",{exact:true}).waitFor();
+      await page.reload();
+      await page.locator("summary").first().click();
+      await page.getByText("设计记忆",{exact:true}).click();
+      await page.getByRole("button",{name:"引用到本次需求"}).click();
+      await page.getByText("已放入本次需求，可继续编辑。",{exact:true}).waitFor();
+      assert.ok((await page.getByLabel("设计需求",{exact:true}).inputValue()).includes(note));
+      await page.getByRole("button",{name:"撤回经验"}).click();
+      await page.getByText("已撤回，以前写入需求的文字保留。",{exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"引用到本次需求"}).count(),0);
+      assert.deepEqual(requests.map(r=>r.action),["confirm","withdraw"]);
+      return;
+    }
     if(detail){
       const place=()=>page.getByRole("button",{name:"将已归档模块排成可编辑详情页"}).click();
       const briefs=await handler(new Request(base+endpoint,{headers:{"X-Novart-User":userId}}));

@@ -16,6 +16,7 @@ const TABS: { href: string; label: string }[] = [
   { href: "/admin/workspaces", label: "全部空间" },
   { href: "/admin/inspiration", label: "共享灵感库" },
   { href: "/admin/usage", label: "用量看板" },
+  { href: "/admin/sol-trace", label: "Sol 任务追踪" },
   { href: "/admin/activity", label: "运行日志" },
 ];
 

@@ -111,6 +111,7 @@ enum ReviewStatus {
 }
 
 model User {
+  solDesignMemories SolDesignMemory[]
   id            String           @id @default(cuid())
   email         String           @unique
   name          String?
@@ -196,6 +197,7 @@ model Membership {
 }
 
 model BrandWorkspace {
+  solDesignMemories SolDesignMemory[]
   legacyInspirationState LegacyInspirationState?
   legacyInspirationRelease LegacyInspirationRelease[]
   legacyInspirationRecord LegacyInspirationRecord[]
@@ -465,6 +467,7 @@ model ComplianceTerm {
 // Project = BrandAI **Campaign** 的物理底座（保留表名以零成本复用迁移过来的
 // 路由/worker/lib）。下列 BrandAI 业务字段 frozen-additive。
 model Project {
+  solDesignMemories SolDesignMemory[]
   deepflareWorkOrders DeepFlareWorkOrder[]
   studioWritingDocuments StudioWritingDocument[]
   id          String         @id @default(cuid())
@@ -509,6 +512,21 @@ model Project {
 // V0.0.13d — 工作台开放画布服务端持久化（对齐 prd_agent image_master_canvases）。
 // 只存可编辑结构化状态（元素引用/布局/相机/已删版本集），图片字节走 Asset 存储；
 // 刷新/换端后画布完整恢复（§0.7 服务端权威，禁 localStorage 双事实源）。
+model SolDesignMemory {
+  id String @id
+  workspaceId String
+  authorId String
+  projectId String?
+  workspace BrandWorkspace @relation(fields:[workspaceId], references:[id], onDelete:Cascade)
+  author User @relation(fields:[authorId], references:[id], onDelete:Cascade)
+  project Project? @relation(fields:[projectId], references:[id], onDelete:Cascade)
+  category String
+  note String
+  createdAt DateTime @default(now())
+  withdrawnAt DateTime?
+  @@index([workspaceId, projectId, authorId])
+}
+
 model ProjectCanvas {
   id                String   @id @default(cuid())
   workspaceId       String

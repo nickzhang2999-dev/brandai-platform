@@ -577,7 +577,13 @@ export async function runPosterBrief(id: string) {
         shapeId:input.target.shapeId,assetSha256:input.target.assetSha256,name:facts.product,revision:input.documentRevision},returnedRequests) : null;
       if(observation && turn.inspectImage && !observation.vision.checkedHash){
         await validate();
-        observation.vision=await inspectSelectedImage(row.workspaceId,projectId,assetId,input.target.assetSha256,signal);
+        observation.vision=await inspectSelectedImage(row.workspaceId,projectId,assetId,input.target.assetSha256,signal,async()=>{
+          const changed=await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{visualAttempt}','"requested"')
+            WHERE id=${id} AND status='RUNNING' AND "expiresAt">CURRENT_TIMESTAMP AND NOT ("inputJson" ? 'visualAttempt')`;
+          if(changed!==1)throw new ApiException(409,"视觉检查已提交或任务已终止，请核对原任务。");
+        });
+        await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{visualAttempt}','"confirmed"')
+          WHERE id=${id} AND "inputJson"->>'visualAttempt'='requested'`;
         await recordUsage({workspaceId:row.workspaceId,userId,kind:"SOL_IMAGE_INSPECTION",status:"SUCCEEDED"});
       }
       async function plan(referenceStyle:string[]|undefined, referencePlanning:boolean, resume = session!.resume) {
@@ -599,11 +605,14 @@ export async function runPosterBrief(id: string) {
         const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal)
           .finally(()=>clearInterval(monitor));
         const unused=budget-dsh.audit.providerCalls;
-        if(unused>0)await prisma.$transaction(async tx=>{
+        await prisma.$transaction(async tx=>{
           await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${row!.workspaceId}))::text`;
           const current=await tx.asyncTask.findFirst({where:{id,status:"RUNNING"}});
           if(current){const data=current.inputJson as Prisma.JsonObject;
-            await tx.asyncTask.update({where:{id},data:{inputJson:{...data,modelSteps:Number(data.modelSteps)-unused}}});}
+            const passes=Array.isArray(data.tracePasses)?data.tracePasses:[];
+            const tools=dsh.audit.reads.filter(read=>read.source==="agent").map(read=>read.name);
+            await tx.asyncTask.update({where:{id},data:{inputJson:{...data,modelSteps:Number(data.modelSteps)-unused,
+              tracePasses:[...passes,{skills:dsh.audit.skills,tools,calls:dsh.audit.providerCalls,model:dsh.model}]}}});}
         });
         if(dsh.kind==="review")return {review:dsh.review,model:dsh.model,audit:dsh.audit,search:dsh.search};
         if(dsh.kind==="design")return {reply:{design:dsh.design,model:dsh.model,search:dsh.search,totalTokens:undefined},audit:dsh.audit};
