@@ -25,7 +25,7 @@ export function snapshotScoreSql(query:string):Prisma.Sql {
   return scores.length?Prisma.sql`(${Prisma.join(scores,' + ')})`:Prisma.sql`0`;
 }
 /** Only the selected page's record bodies enter JS; all history stays in SQL. */
-export async function snapshotCatalogPage(libraryId:string,releaseId:string,filters:CatalogFilters={},page:CatalogPage={},options:{analysisOnly?:boolean}={}) {
+export async function snapshotCatalogPage(libraryId:string,releaseId:string,filters:CatalogFilters={},page:CatalogPage={},options:{analysisOnly?:boolean;exactTitle?:string;brand?:string}={}) {
   const rawSize=page.limit??CATALOG_PAGE_SIZE;
   const size=Number.isFinite(rawSize)?Math.min(Math.max(Math.trunc(rawSize),1),CATALOG_MAX_PAGE_SIZE):CATALOG_PAGE_SIZE;
   const query=filters.q?.trim()??'',cursor=page.cursor?.trim()||null;
@@ -41,7 +41,9 @@ export async function snapshotCatalogPage(libraryId:string,releaseId:string,filt
       ${options.analysisOnly?Prisma.sql`AND r.body->'permissions'->>'analysis'='allowed'
         AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements((r.body->'sources')||(r.body->'images')) entity
           WHERE entity->'permissions'->>'analysis' IS DISTINCT FROM 'allowed')`:Prisma.empty}`;
-  const filtersSql=Prisma.sql`${filters.kind?Prisma.sql`AND e."contentType"=${filters.kind}`:Prisma.empty}
+  const filtersSql=Prisma.sql`${options.exactTitle?Prisma.sql`AND lower(r.body->>'title')=lower(${options.exactTitle})`:Prisma.empty}
+    ${options.brand?Prisma.sql`AND lower(r.body->>'brand_or_team')=lower(${options.brand})`:Prisma.empty}
+    ${filters.kind?Prisma.sql`AND e."contentType"=${filters.kind}`:Prisma.empty}
     ${filters.industry?Prisma.sql`AND ${filters.industry}=ANY(e.industry)`:Prisma.empty}
     ${filters.medium?Prisma.sql`AND ${filters.medium}=ANY(e.medium)`:Prisma.empty}
     ${filters.task?Prisma.sql`AND ${filters.task}=ANY(e.task)`:Prisma.empty}`;

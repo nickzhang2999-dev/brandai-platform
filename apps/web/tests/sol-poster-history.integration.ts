@@ -37,6 +37,26 @@ async function run() {
     const updated=await search(ws.id,current.id,"橱窗");
     await prisma.project.update({where:{id:first.id},data:{archivedAt:new Date()}});
     assert.equal((await sourceView(prisma,ws.id,current.id,updated)).candidates.length,0);checks++;
+    const original="北岸灯具 春季上市 2025";
+    const selected=await prisma.project.create({data:{workspaceId:ws.id,name:original,product:"台灯",campaign:"春季上新",tags:["现代","极简"],startDate:new Date("2025-04-01")}});
+    await dated(original+" 延伸版","2025-08-01");
+    await prisma.project.update({where:{id:current.id},data:{product:"台灯"}});
+    const lookup=(query:Parameters<typeof searchPosterSources>[2])=>searchPosterSources(ws.id,current.id,query,now);
+    const special=await dated("Demo_50%","2025-02-01");
+    await dated("DemoX50Y","2025-03-01");
+    assert.equal((await lookup({mode:"exact",kind:"campaign",query:"Demo_50%",year:null})).selected?.id,special.id);checks++;
+    const title=await lookup({mode:"exact",kind:"campaign",query:original,year:null});
+    assert.equal(title.selected?.id,selected.id);checks++;
+    assert.equal((await lookup({mode:"exact",kind:"campaign",query:"没有这件作品",year:null})).candidates.length,0);checks++;
+    const discover=await lookup({mode:"structured",kind:"campaign",query:"",year:null});
+    assert.equal(discover.candidates[0]?.id,selected.id);checks++;
+    const filters={kind:"campaign",mode:"structured",brand:ws.name,product:"台灯",campaignType:"春季上新",year:2025,query:""} as const;
+    assert.equal((await lookup(filters)).selected?.id,selected.id);checks++;
+    assert.equal((await lookup({...filters,brand:other.name})).candidates.length,0);checks++;
+    assert.equal((await lookup({...filters,year:2024})).candidates.length,0);checks++;
+    assert.ok((await lookup({kind:"campaign",mode:"fuzzy",query:"现代 极简 场景",year:null})).candidates.some(c=>c.id===selected.id));checks++;
+    await prisma.project.update({where:{id:selected.id},data:{archivedAt:new Date()}});
+    await assert.rejects(requireSelectedSource(prisma,ws.id,current.id,title));checks++;
     const copy=posterCopyPolicy("保留商品原色，不要使用旧口号「旧夏」","旧夏\n夏日轻风");
     assert.deepEqual(copy.excluded,["旧夏"]);assert.equal(copy.copy,"夏日轻风");assert.ok(!copy.designNotes.includes("旧夏"));checks++;
   }

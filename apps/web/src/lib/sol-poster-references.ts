@@ -1,12 +1,12 @@
 import { prisma, type Prisma } from "@brandai/db";
-import { SolReferenceKey, SolReferenceSearch, type SolReferenceCard, type InspirationCaseCard } from "@brandai/contracts";
+import { SolReferenceKey, SolReferenceLookup, type SolReferenceCard, type InspirationCaseCard } from "@brandai/contracts";
 import { z } from "zod";
 import { hashStudioPayload } from "./studio-generation-policy";
 import { currentCases, keywordScore } from "./inspiration/service";
 import { ApiException } from "./api";
 
 export const PosterSources = z.object({
-  search: SolReferenceSearch, candidates: z.array(SolReferenceKey).max(6),
+  search: SolReferenceLookup, candidates: z.array(SolReferenceKey).max(6),
   selected: SolReferenceKey.nullable(), currentOnly: z.boolean(),
 });
 export type PosterSources = z.infer<typeof PosterSources>;
@@ -35,22 +35,59 @@ export function asSourceKey(c:SolReferenceCard){return SolReferenceKey.parse({ki
 export function sameSource(a:z.infer<typeof SolReferenceKey>,b:z.infer<typeof SolReferenceKey>){
   return a.kind===b.kind && a.id===b.id && a.libraryId===b.libraryId && a.version===b.version;
 }
+function referenceTerms(text:string) {
+  const words=Array.from(new Intl.Segmenter("zh",{granularity:"word"}).segment(text))
+    .filter(x=>x.isWordLike && x.segment.length>1).map(x=>x.segment);
+  return [...new Set([text,...words])].slice(0,9);
+}
 // The caller has checked active workspace membership. Only public-facing project metadata and active case tags are projected.
-export async function searchPosterSources(ws:string, projectId:string, search:SolReferenceSearch, now=new Date()):Promise<PosterSources> {
+export async function searchPosterSources(ws:string, projectId:string, search:SolReferenceLookup, now=new Date()):Promise<PosterSources> {
   let cards:SolReferenceCard[];
   if(search.kind==="campaign"){
     const term=search.query.trim();
     const year=search.year;
     const start=year ? new Date(Date.UTC(year,0,1)) : undefined;
     const end=year ? new Date(Math.min(+now, Date.UTC(year+1,0,1))) : now;
-    const matches=await prisma.project.findMany({where:{workspaceId:ws,id:{not:projectId},archivedAt:null,
-      AND:[{OR:[{name:{contains:term,mode:"insensitive"}},{campaign:{contains:term,mode:"insensitive"}},{tags:{has:term}}]},
-        {OR:[{startDate:null},{startDate:{lt:end},...(start && {OR:[{endDate:{gte:start}},{endDate:null,startDate:{gte:start}}]})}]}]},
-      select:projectFields(ws),orderBy:[{startDate:{sort:"desc",nulls:"last"}},{id:"asc"}],take:6});
-    cards=matches.map(p=>campaignCard(ws,p));
+    const literal=(s:string)=>s.replace(/[\\%_]/g,"\\$&");
+    const contains=(s:string)=>({contains:literal(s),mode:"insensitive" as const});
+    const equals=(s:string)=>({equals:literal(s),mode:"insensitive" as const});
+    const activeDate:Prisma.ProjectWhereInput={startDate:{lt:end},...(start && {OR:[{endDate:{gte:start}},{endDate:null,startDate:{gte:start}}]})};
+    const filters:Prisma.ProjectWhereInput[]=[
+      year && search.mode ? activeDate : {OR:[{startDate:null},activeDate]},
+    ];
+    if(search.brand)filters.push({workspace:{name:equals(search.brand)}});
+    if(search.product)filters.push({OR:[{product:contains(search.product)},{tags:{has:search.product}}]});
+    if(search.campaignType)filters.push({OR:[{campaign:contains(search.campaignType)},{tags:{has:search.campaignType}}]});
+    const find=(extra:Prisma.ProjectWhereInput,take:number)=>prisma.project.findMany({
+      where:{workspaceId:ws,id:{not:projectId},archivedAt:null,AND:[...filters,extra]},
+      select:projectFields(ws),orderBy:[{startDate:{sort:"desc",nulls:"last"}},{id:"asc"}],take});
+    // A title match outranks even more recent projects sharing the same words.
+    let matches=term ? await find({OR:[{name:equals(term)},{campaign:equals(term)}]},6) : [];
+    if(!matches.length && search.mode!=="exact" && term){
+      const terms=search.mode==="fuzzy" ? referenceTerms(term) : [term];
+      matches=await find({OR:terms.flatMap(t=>[{name:contains(t)},{campaign:contains(t)},{tags:{has:t}},
+        ...(search.mode==="fuzzy"?[{description:contains(t)},{product:contains(t)}]:[])])},48);
+      if(search.mode==="fuzzy"){
+        const score=(p:Campaign)=>terms.reduce((n,t)=>n+Number([p.name,p.campaign,...p.tags].join(" ").toLowerCase().includes(t.toLowerCase())),0);
+        matches.sort((a,b)=>score(b)-score(a));
+      }
+    }else if(!term && search.mode==="structured"){
+      const current=await prisma.project.findFirst({where:{id:projectId,workspaceId:ws,archivedAt:null},select:{product:true,tags:true}});
+      if(current){
+        const related:Prisma.ProjectWhereInput[]=[];
+        if(current.product)related.push({product:equals(current.product)});
+        if(current.tags.length)related.push({tags:{hasSome:current.tags}});
+        matches=related.length?await find({OR:related},6):[];
+        if(!matches.length)matches=await find({},6);
+      }
+    }
+    cards=matches.slice(0,6).map(p=>campaignCard(ws,p));
   } else {
-    const {cases}=await currentCases(ws,undefined,undefined,{query:search.query});
-    cards=cases.filter(c=>c.analysisAllowed).map(c=>({c,score:keywordScore(c,search.query)}))
+    const term=search.query.trim();
+    const terms=search.mode==="fuzzy"?referenceTerms(term):[term];
+    const {cases}=await currentCases(ws,undefined,undefined,{query:terms.join(" "),exactTitle:search.mode==="exact"?term:undefined,brand:search.brand});
+    cards=cases.filter(c=>c.analysisAllowed && (!search.brand || c.brandOrTeam?.toLowerCase()===search.brand.toLowerCase()))
+      .map(c=>({c,score:search.mode==="exact"?Number(c.title.toLowerCase()===term.toLowerCase()):keywordScore(c,terms.join(" "))}))
       .filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.c.caseId.localeCompare(b.c.caseId)).slice(0,6).map(x=>inspirationCard(ws,x.c));
   }
   const candidates=cards.map(asSourceKey);

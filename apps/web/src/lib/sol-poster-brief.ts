@@ -1,3 +1,4 @@
+import { completeDelivery, requestedQuantity } from "./sol-delivery-goal";
 import { createReferenceTool } from "./sol-reference-tool";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
@@ -71,13 +72,15 @@ function receipt(row: Row) {
   const sources=savedSources(row);
   const needsInput=sources && !sources.currentOnly && !sources.selected;
   const directions=review?.review.directions;
-  const allDirections=directions && directions.items.length===directions.requested &&
-    new Set(directions.items.map(item=>item.title)).size===directions.requested &&
-    new Set(directions.items.map(item=>item.idea)).size===directions.requested;
+  const words=session?.designNotes ?? input.conversation?.message ?? "";
+  const wanted=requestedQuantity(words);
+  const delivered=completeDelivery(words,directions,saved?.design,!!saved?.choices);
+  const deliveryCount=Number.isSafeInteger(wanted) && wanted!>0 && row.status==="SUCCEEDED" ?
+    {requested:wanted,provided:directions?.items.length ?? saved?.design?.items.length ?? 0}:undefined;
   const goalStatus=row.status!=="SUCCEEDED" ? undefined : needsInput ? "waiting_user" :
     saved && session && (saved.audit?.nextStep==="ask_audience" || (!saved.audit?.nextStep && !session.audience)) ? "waiting_user" :
-    saved?.design || saved?.choices || allDirections ? "delivered" : "partial";
-  return SolPosterReceipt.parse({ goalStatus,id: row.id, withdrawnAt, mutationId: input.mutationId, target: input.target,
+    delivered ? "delivered" : "partial";
+  return SolPosterReceipt.parse({ goalStatus,deliveryCount,id: row.id, withdrawnAt, mutationId: input.mutationId, target: input.target,
     returnState:(row.resultJson as Prisma.JsonObject|null)?.returnState,review:review?.review,editRequestId:review?.editRequestId,sessionStopped,
     design:saved?.design,deliveries:saved?.deliveries,
     planningRecord: loaded && planner ? { skill:loaded,libraryRevision:(review?.audit??saved?.audit)?.libraryRevision,skills:(review?.audit??saved?.audit)?.skills, planner, parentId: input.conversation?.parentId ?? null,
@@ -115,7 +118,9 @@ export async function listPosterBriefs(workspaceId: string, projectId: string, u
   const rows=await prisma.asyncTask.findMany({ where: {...where,...cutoff}, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 20 });
   return Promise.all(rows.map(async row=>{
     const r=receipt(row), sources=savedSources(row);
-    return sources ? {...r,references:await sourceView(prisma,workspaceId,projectId,sources)} : r;
+    if(!sources)return r;
+    const references=await sourceView(prisma,workspaceId,projectId,sources);
+    return {...r,references,goalStatus:references.stale?"waiting_user" as const:r.goalStatus};
   }));
 }
 
@@ -585,7 +590,7 @@ export async function runPosterBrief(id: string) {
       const view=await sourceView(prisma,row.workspaceId,projectId,found);
       if(view.stale || view.candidates.length!==found.candidates.length)throw new ApiException(409,"参考已变更");
       return {sources:found,cards:view.candidates};
-    });
+    },input.conversation?.message);
     let audit;
     let result;
     if (session && input.conversation) {

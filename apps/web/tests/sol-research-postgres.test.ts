@@ -64,6 +64,9 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     expect(card).toMatchObject({ id: "synthetic-000000", libraryId: library.id, style: expect.arrayContaining(["poster"]) });
     expect(card?.thumbnail).toContain("/api/workspaces/" + workspace + "/inspiration/cases/synthetic-000000/");
 
+    const exact=await searchPosterSources(workspace,project,{kind:"inspiration",mode:"exact",query:card!.title,year:null});
+    expect(exact.selected).toEqual(results.selected);
+    expect((await searchPosterSources(workspace,project,{kind:"inspiration",mode:"exact",query:"不存在的案例",year:null})).candidates).toEqual([]);
     const page = new URL(card!.url,"http://127.0.0.1");
     expect(page.pathname).toBe("/inspiration");
     const wsId=page.searchParams.get("workspaceId")!, caseId=page.searchParams.get("caseId")!;

@@ -344,6 +344,7 @@ export function SolPosterBriefPanel(props: Props) {
       {visibleRows.map(row=><article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
         <h4 className="font-semibold">{row.product} · {row.brand}</h4>
         {row.goalStatus && <p>{({waiting_user:"等待你补充或确认信息",partial:"已有建议，目标完成情况待确认",delivered:"已交付本轮设计方案"})[row.goalStatus]}</p>}
+        {row.deliveryCount && <p>要求 {row.deliveryCount.requested} 项 · 已列出 {row.deliveryCount.provided} 项</p>}
         {row.returnState && <p>{row.returnState==="waiting"?"等待任务回执后继续审阅":row.returnState==="queued"?"结果已交回 Sol，请查看后续审阅记录":"自动回读已停止，可选中作品继续询问"}</p>}
         {row.withdrawnAt ? <p>方案已撤回</p> : !props.readOnly && (active(row) || row.result || row.design) &&
           <button type="button" disabled={busy} className="underline" onClick={()=>void stop({action:"withdraw-brief",briefId:row.id})}>撤回方案并取消排队项</button>}

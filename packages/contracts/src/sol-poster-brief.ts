@@ -11,6 +11,13 @@ export const SolReferenceSearch = z.object({
   year: z.number().int().min(2000).max(2100).nullable(),
 }).strict();
 export type SolReferenceSearch = z.infer<typeof SolReferenceSearch>;
+// The native research tool also supports discovery without a title. Legacy model JSON keeps its own contract.
+export const SolReferenceLookup = SolReferenceSearch.extend({
+  query:z.string().trim().max(256), mode:z.enum(["exact","structured","fuzzy"]).optional(),
+  brand:z.string().trim().min(1).max(128).optional(), product:z.string().trim().min(1).max(128).optional(),
+  campaignType:z.string().trim().min(1).max(128).optional(),
+});
+export type SolReferenceLookup = z.infer<typeof SolReferenceLookup>;
 export const SolReferenceKey = z.object({
   kind: SolReferenceSearch.shape.kind, id: z.string().min(1).max(128), libraryId: z.string().max(128).optional(),
   version: z.string().regex(/^[a-f0-9]{64}$/),
@@ -83,6 +90,7 @@ export const SolPosterModelReply = z.object({
   search: SolReferenceSearch.nullable().optional(), choices: SolPosterChoices, model: z.string().min(1), totalTokens: z.number().int().nonnegative().optional(),
 }).strict();
 export const SolPosterReceipt = z.object({
+  deliveryCount:z.object({requested:z.number().int().positive(),provided:z.number().int().nonnegative()}).optional(),
   goalStatus:z.enum(["delivered","waiting_user","partial"]).optional(),
   withdrawnAt: z.string().datetime().optional(),
   planningRecord: z.object({
@@ -93,7 +101,7 @@ export const SolPosterReceipt = z.object({
   returnState:z.enum(["waiting","queued","attention"]).optional(), review: SolReview.optional(), editRequestId:imageId.optional(), sessionStopped:z.boolean().optional(),
   design:SolDesignPlan.optional(),deliveries:z.array(imageId).min(1).max(3).optional(),
   imageRequestId: imageId.optional(), imageSet: SolImageSet.optional(),
-  references: z.object({ search: SolReferenceSearch, candidates: z.array(SolReferenceCard), selected: SolReferenceCard.nullable(), stale: z.boolean(), currentOnly: z.boolean() }).optional(),
+  references: z.object({ search: SolReferenceLookup, candidates: z.array(SolReferenceCard), selected: SolReferenceCard.nullable(), stale: z.boolean(), currentOnly: z.boolean() }).optional(),
   conversation: z.object({message:z.string(), designNotes:z.string().optional(), audience:z.string(), question:z.string().nullable(),
     resumed:z.boolean(), reusedDirection:z.boolean()}).optional(),
   id: z.string(), mutationId: z.string().uuid(), product: z.string(), brand: z.string(), createdAt: z.string(),

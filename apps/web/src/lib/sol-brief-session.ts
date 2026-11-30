@@ -37,7 +37,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
     turn.audience ? "用户对上次受众问题的答复：" + turn.audience : "",
     turn.direction ? "已确认沿用的构图：" + JSON.stringify(turn.direction) : "",
-    facts.referencePlanning ? "当前没有已选参考。若创意研究是本轮主要技能，或用户要求引用历史活动或外部灵感，请先加载 design-research 并调用 search_references。读到结果后再决定下一步。仅将已核实的资料用于用户要求的交付。kind 写 campaign 或 inspiration，query 是主题词，year 为指定年份或 null。当前日期 "+facts.referenceDate+"。" : "",
+    facts.referencePlanning ? "当前没有已选参考。若创意研究是本轮主要技能，或用户要求引用历史活动或外部灵感，请先加载 design-research 并调用 search_references。读到结果后再决定下一步。仅将已核实的资料用于用户要求的交付。kind 写 campaign 或 inspiration，点名时保留完整原名；无名称的历史发现可省略 query；只传用户明确指定的筛选条件。当前日期 "+facts.referenceDate+"。" : "",
     facts.referenceStyle?.length ? "已核实参考的标签，仅借鉴视觉风格："+JSON.stringify(facts.referenceStyle) : "",
     binding.designNotes ? "同一商品的累计要求："+binding.designNotes : "",
     "按需求用 skill 依次加载相关技能。需要品牌约束、检索或复核时可组合辅助技能。读取交付场景的资料，最后以实际加载的主要技能为 primarySkill，按它规定的 JSON 格式回答。同一轮可并列请求相互独立的工具。用户只要求查看时只作审阅。",

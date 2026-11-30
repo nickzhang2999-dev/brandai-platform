@@ -92,6 +92,21 @@ const expiresAt=new Date(Date.now()+300000);
       expect((await prisma.generation.findUniqueOrThrow({where:{id:genIds[i]}})).status).toBe(request.status);
     }
   });
+  it("uses the saved user quantity when reading a completed model run",async()=>{
+    const {briefId}=await fixture();
+    const row=await prisma.asyncTask.findUniqueOrThrow({where:{id:briefId}});
+    const stored=JSON.parse(JSON.stringify(row.inputJson));
+    stored.input.conversation={message:"给我三个新品主图的创意方向"};
+    const result={model:"local-fixture",audit:{skill:"design-research/v1"},review:{recommendation:"设计方向",
+      editInstruction:null,versionId:null,checkedHash:null,evidence:[],directions:{requested:2,
+        items:[{title:"柔光",idea:"用散射光表现材质"},{title:"细节",idea:"特写呈现表面纹理"}]}}};
+    await prisma.asyncTask.update({where:{id:briefId},data:{inputJson:stored,resultJson:result}});
+    const read=async()=>(await listPosterBriefs(ws,project,owner)).find(r=>r.id===briefId);
+    expect(await read()).toMatchObject({status:"SUCCEEDED",goalStatus:"partial",deliveryCount:{requested:3,provided:2}});
+    result.review.directions.items.push({title:"日常",idea:"在书桌上呈现产品尺度"});
+    await prisma.asyncTask.update({where:{id:briefId},data:{resultJson:result}});
+    expect(await read()).toMatchObject({goalStatus:"delivered",deliveryCount:{requested:3,provided:3}});
+  });
   it("replays a single cancellation and refuses to cancel a claimed sibling",async()=>{
     const {briefId}=await fixture();
     const cancel=(role:string)=>stopPosterWork(ws,project,owner,{action:"cancel-queued-image",briefId,role});
