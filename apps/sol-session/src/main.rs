@@ -234,6 +234,9 @@ fn run() -> Result<Value> {
         .env("DSH_HOME", &dir);
     if let Ok(key) = env::var("SOL_PILOT_TEXT_KEY") {
         cmd.env("SOL_LOCAL_INFERENCE_KEY", key).env("SOL_PILOT_TEXT_BOUND", "1");
+        if let Ok(url) = env::var("SOL_LUNA_TOOLS_BASE_URL") {
+            cmd.env("SOL_LUNA_TOOLS_BASE_URL", url);
+        }
     } else {
         cmd.env("SOL_LOCAL_INFERENCE_KEY", "local-only");
     }

@@ -50,6 +50,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     env.SOL_DSH_MODEL_URL=pilot.baseUrl;
     env.SOL_DSH_MODEL=pilot.model;
     env.SOL_PILOT_TEXT_KEY=pilot.apiKey;
+    if (process.env.SOL_LUNA_TOOLS_BASE_URL) env.SOL_LUNA_TOOLS_BASE_URL=process.env.SOL_LUNA_TOOLS_BASE_URL;
   }
   const raw=await new Promise<string>((resolve,reject)=>{
     const child=execFile(exe,[],{env,timeout,signal,windowsHide:true,maxBuffer:256*1024,encoding:"utf8"},

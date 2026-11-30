@@ -1,3 +1,4 @@
+import { lunaToolEndpoint, lunaToolRequest } from "./luna-tool-request.mjs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -49,12 +50,17 @@ const transportFetch = globalThis.fetch;
 const limit=Number(process.env.SOL_DSH_CALL_BUDGET ?? 8);
 if(!Number.isInteger(limit) || limit<1 || limit>8)throw new Error("Invalid inference budget");
 let remaining = limit;
-globalThis.fetch = (input, init) => {
+const model = process.env.SOL_DSH_MODEL;
+const lunaEndpoint = lunaToolEndpoint(url, model, boundHttps, process.env.SOL_LUNA_TOOLS_BASE_URL);
+globalThis.fetch = async (input, init) => {
   const target = new URL(input instanceof Request ? input.url : input);
   if (target.origin !== url.origin || --remaining < 0) throw new Error("Sol inference scope or turn budget exceeded");
+  if (lunaEndpoint === target.href) {
+    const request = new Request(input, {...init, redirect:"error"});
+    return transportFetch(await lunaToolRequest(request));
+  }
   return transportFetch(input, {...init, redirect:"error"});
 };
-const model = process.env.SOL_DSH_MODEL;
 await mount("cordis-plugin-timer");
 for (const name of ["dsh-fs-local", "dsh-session-projection", "dsh-session","dsh-llm","dsh-tools","dsh-agent"])
   await mount(name);

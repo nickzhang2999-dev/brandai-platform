@@ -30,7 +30,9 @@ FROM node:24-bookworm-slim AS sol-sdk
 WORKDIR /opt/sol
 COPY apps/sol-session/runtime/package*.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
-COPY apps/sol-session/sidecar.mjs ./
+COPY apps/sol-session/sidecar.mjs apps/sol-session/luna-tool-request.mjs ./
+COPY apps/sol-session/tests/luna-tool-request.test.mjs ./tests/
+RUN node --test tests/luna-tool-request.test.mjs && rm tests/luna-tool-request.test.mjs
 COPY apps/sol-session/skills ./skills
 COPY --from=sol-native /build/target/release/sol-session ./
 COPY tools/sol-brief-eval/session-protocol.py /tmp/session-protocol.py
