@@ -231,8 +231,12 @@ fn run() -> Result<Value> {
     cmd.env("SOL_DSH_CALL_BUDGET", budget.to_string());
     cmd.env("HOME", &dir)
         .env("USERPROFILE", &dir)
-        .env("DSH_HOME", &dir)
-        .env("SOL_LOCAL_INFERENCE_KEY", "local-only");
+        .env("DSH_HOME", &dir);
+    if let Ok(key) = env::var("SOL_PILOT_TEXT_KEY") {
+        cmd.env("SOL_LOCAL_INFERENCE_KEY", key).env("SOL_PILOT_TEXT_BOUND", "1");
+    } else {
+        cmd.env("SOL_LOCAL_INFERENCE_KEY", "local-only");
+    }
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

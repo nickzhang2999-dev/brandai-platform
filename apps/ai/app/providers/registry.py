@@ -1,7 +1,7 @@
 """Provider selection by env. Defaults to mock so P0 runs with zero keys."""
 from functools import lru_cache
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 from ..config import settings
 from .base import ImageProvider, LayerProvider, VLMProvider
@@ -48,9 +48,21 @@ def get_vlm_provider() -> VLMProvider:
     )
 
 
+def _require_bound_override(request: Request, group: str) -> None:
+    marker = request.headers.get("X-DF-Sol-Binding")
+    if marker is None:
+        return
+    prefix = f"X-OV-{group}-"
+    if marker != group or request.headers.get(prefix + "Provider") != "openai" or not all(
+        request.headers.get(prefix + field, "").strip() for field in ("Key", "Model", "Base-Url")
+    ):
+        raise HTTPException(status_code=503, detail="Pilot model binding unavailable")
+
+
 def resolve_image_provider(request: Request) -> ImageProvider:
     """Per-request image provider from X-OV-Image-* headers; else env fallback."""
     h = request.headers
+    _require_bound_override(request, "Image")
     provider = (h.get("X-OV-Image-Provider") or "").strip()
     key = (h.get("X-OV-Image-Key") or "").strip()
     if not key or not provider or provider.lower() == "mock":
@@ -66,6 +78,7 @@ def resolve_image_provider(request: Request) -> ImageProvider:
 def resolve_vlm_provider(request: Request) -> VLMProvider:
     """Per-request VLM provider from X-OV-Vlm-* headers; else env fallback."""
     h = request.headers
+    _require_bound_override(request, "Vlm")
     provider = (h.get("X-OV-Vlm-Provider") or "").strip()
     key = (h.get("X-OV-Vlm-Key") or "").strip()
     if not key or not provider or provider.lower() == "mock":

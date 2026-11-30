@@ -65,7 +65,7 @@ export async function expireStudioGenerations(scope?: { workspaceId: string; pro
 /** Both native entry points reserve quota and create the durable request in the caller's transaction. */
 export async function acceptStudioGeneration(tx: Prisma.TransactionClient,
   identity: { workspaceId: string; userId: string; projectId: string; mutationId: string },
-  input: StudioGenerationInput, payloadHash: string, accepted?: StudioConversationAcceptance, lease?: StudioGenerationLease) {
+  input: StudioGenerationInput, payloadHash: string, accepted?: StudioConversationAcceptance, lease?: StudioGenerationLease, pilotBindingId?:string) {
   const { workspaceId, userId } = identity;
   await lockStudioIntake(tx, 2);
   if (lease) await requireConversationLease(tx, workspaceId, userId, input.projectId, lease);
@@ -77,7 +77,7 @@ export async function acceptStudioGeneration(tx: Prisma.TransactionClient,
   const unfinished: Prisma.StudioGenerationRequestWhereInput = { OR: [{ status: { in: ["PENDING", "RUNNING"] } }, { outputs: { some: { imageUrl: { not: null } } } }] };
   const [local, global] = await Promise.all([tx.studioGenerationRequest.count({ where: { ...unfinished, workspaceId } }), tx.studioGenerationRequest.count({ where: unfinished })]);
   assertStudioGenerationCapacity(local, global);
-  const prepared = await prepareStudioGeneration(tx, workspaceId, userId, input, accepted);
+  const prepared = await prepareStudioGeneration(tx, workspaceId, userId, input, accepted, pilotBindingId);
   if (lease) await requireConversationLease(tx, workspaceId, userId, input.projectId, lease);
   const generation = await reserveGenerationQuotaInTransaction(tx, { workspaceId, make: () => prepared.generationData });
   const id = "sgr_" + randomUUID().replace(/-/g, "");

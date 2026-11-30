@@ -27,7 +27,7 @@ export type SolObservation = {
 export class SolSessionReplyError extends Error {}
 
 export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullable<SolPosterInput["conversation"]>,
-  binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal) {
+  binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:import("./sol-pilot-binding").PilotModel) {
   const exe=process.env.SOL_DSH_EXECUTABLE;
   if (!exe) throw new Error("Sol session runtime unavailable");
   const nextStep=binding.audience ? "ready" : "ask_audience";
@@ -46,6 +46,11 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   const env:NodeJS.ProcessEnv={NODE_ENV:process.env.NODE_ENV};
   for (const name of ["SYSTEMROOT","WINDIR","SOL_DSH_NODE","SOL_DSH_SIDECAR","SOL_DSH_HOME","SOL_DSH_MODULE_ROOT","SOL_DSH_MODEL_URL","SOL_DSH_MODEL"])
     if (process.env[name]) env[name]=process.env[name];
+  if(pilot){
+    env.SOL_DSH_MODEL_URL=pilot.baseUrl;
+    env.SOL_DSH_MODEL=pilot.model;
+    env.SOL_PILOT_TEXT_KEY=pilot.apiKey;
+  }
   const raw=await new Promise<string>((resolve,reject)=>{
     const child=execFile(exe,[],{env,timeout,signal,windowsHide:true,maxBuffer:256*1024,encoding:"utf8"},
       (error,stdout)=>error ? reject(new Error("Sol session did not complete")) : resolve(stdout));

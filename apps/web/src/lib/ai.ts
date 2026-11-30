@@ -29,6 +29,8 @@ import type {
   StudioConversationModelResponse,
   SolPosterModelInput,
 } from "@brandai/contracts";
+import { reservePilotPost } from "./sol-pilot-budget";
+import { pilotOperation, pilotHeaders, type PilotScope } from "./sol-pilot-binding";
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolveAiService } from "@/lib/ai-service";
@@ -128,6 +130,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
   const requireSingleAttempt = path !== "/v1/diag";
   const requestId = options?.requestId;
   const studioImage = requestId && /^sgr_[a-f0-9]{32}$/.test(requestId) && (path === "/v1/generate" || requireStudioEdit);
+  const boundHeaders = options?.solPilot ? pilotHeaders(options.solPilot, path, !!(body as {imageUrl?: string}).imageUrl) : undefined;
   const setup = Promise.all([resolveAiService(requireVisualCheck || requireSingleAttempt ? {
     ...(studioImage ? { preferImageReceipts: true } : {}),
     ...(requireVisualCheck ? { requireVisualCheck: true } : {}), ...(requireSingleAttempt ? { requireSingleAttempt: true } : {}),
@@ -138,7 +141,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
     ...(requireStudioLayerPlan ? { requireStudioLayerPlan: true } : {}),
     ...(requireConversationIntent ? { requireStudioConversationIntent: true } : {}),
     ...(path === "/v1/studio/sol-poster-brief" ? { requireSolPosterBrief: true } : {}),
-  } : undefined), providerHeaders(
+  } : undefined), boundHeaders ?? providerHeaders(
     requireStudioEdit || (path === "/v1/generate" && options?.requireRealImageProvider === true),
     requireVisualCheck || requireStudioLayerPlan || requireConversationIntent || path === "/v1/studio/sol-poster-brief",
     requireStudioDecomposition || requireStudioDecompositionQueue,
@@ -163,9 +166,13 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
     // the paid POST. Enforce this also for its optional text precheck.
     body: JSON.stringify(requireSingleAttempt && !requireStudioEdit ? { ...body, providerRetryPolicy: "never" } : body),
     cache: "no-store",
-    ...(recovery ? { redirect: "error" } : {}),
+    ...(recovery || options?.solPilot ? { redirect: "error" } : {}),
     signal,
   };
+  if (options?.solPilot) {
+    await reservePilotPost(options.solPilot,pilotOperation(path,!!(body as {imageUrl?:string}).imageUrl));
+    signal.throwIfAborted();
+  }
   if (recovery && options?.beforeStudioImagePost) {
     await withinAiDeadline(options.beforeStudioImagePost(service.base, recovery["X-Novart-Recovery-Key"]), signal);
     signal.throwIfAborted();
@@ -186,8 +193,8 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
 }
 
 export const ai = {
-  solPosterBrief: (body: SolPosterModelInput, signal: AbortSignal) =>
-    call<typeof body, unknown>("/v1/studio/sol-poster-brief", body, { signal, requireRealVlmProvider: true, maxResponseBytes: 8192 }),
+  solPosterBrief: (body: SolPosterModelInput, signal: AbortSignal, solPilot: PilotScope) =>
+    call<typeof body, unknown>("/v1/studio/sol-poster-brief", body, { signal, solPilot, requireRealVlmProvider: true, maxResponseBytes: 8192 }),
   studioConversationIntent: (body: StudioConversationModelRequest, options?: AiCallOptions) =>
     call<StudioConversationModelRequest, StudioConversationModelResponse>("/v1/studio/conversation-intent", body, { ...options, requireRealVlmProvider: true }),
   studioLayerPlan: (b: StudioLayerPlanRequest, options?: AiCallOptions) =>

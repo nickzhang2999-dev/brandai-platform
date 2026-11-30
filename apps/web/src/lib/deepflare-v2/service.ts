@@ -1,3 +1,4 @@
+import { pilotAccount, pilotScope, pilotModel } from "../sol-pilot-binding";
 import { nativeDispatchEnabled } from "./feature";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, Prisma } from "@brandai/db";
@@ -20,7 +21,7 @@ async function receipt(db: Db, userId: string, id: string, scope: DeepFlareV2Sco
       where: { workOrderId_planVersion: { workOrderId: id, planVersion: state.planVersion } },
       select: { status: true, actorId: true, nativeRequestId: true, failureCode: true, executionKey: true },
     }) : null;
-  const available = nativeDispatchEnabled(scope.workspaceId) && state.status !== "CANCELLED"
+  const available = pilotAccount(scope.workspaceId,userId) && nativeDispatchEnabled(scope.workspaceId) && state.status !== "CANCELLED"
     && (state.status !== "READY" || Boolean(dispatch?.executionKey && dispatch.status !== "BLOCKED"));
   return DeepFlareV2Receipt.parse({ id, ...scope, state, executionAvailable: available,
     ...(dispatch?.executionKey && { nativeDispatch: { status: dispatch.status,
@@ -108,12 +109,14 @@ export async function commandWorkOrder(rawScope: DeepFlareV2Scope, userId: strin
       command: json(input.command), snapshot: json(state) } });
     if (state.status === "READY") {
       const enabled = nativeDispatchEnabled(scope.workspaceId);
+      const pilot=enabled ? pilotScope(scope.workspaceId,userId) : null;
+      if(pilot) pilotModel(pilot,"generate");
       const workflow = enabled ? await db.workbenchProjectState.findUnique({ where: { projectId: scope.projectId }, select: { workflowRevision: true, workflowMode: true } }) : null;
       const document = enabled ? await db.editorDocument.findUnique({ where: { projectId: scope.projectId }, select: { revision: true } }) : null;
       const modify = workflow?.workflowMode === "modify";
       await db.deepFlareWorkOrderDispatch.create({ data: {
         workOrderId: row.id, planVersion: state.planVersion, snapshot: json(state),
-        ...(enabled && { status: modify ? "BLOCKED" : "QUEUED", failureCode: modify ? "CANVAS_IN_EDIT_MODE" : null,
+        ...(enabled && { pilotBindingId:pilot!.bindingId, status: modify ? "BLOCKED" : "QUEUED", failureCode: modify ? "CANVAS_IN_EDIT_MODE" : null,
           actorId: userId, executionKey: randomUUID(), workflowRevision: workflow?.workflowRevision ?? 0, documentRevision: document?.revision ?? 0 }),
       } });
     }

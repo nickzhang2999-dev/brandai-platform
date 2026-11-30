@@ -1716,6 +1716,14 @@ model DeepFlareWorkOrderEvent {
   @@unique([workOrderId, revision])
 }
 
+model SolPilotUsage {
+  bindingId String
+  operation String
+  used      Int @default(0)
+
+  @@id([bindingId, operation])
+}
+
 model DeepFlareWorkOrderDispatch {
   id String @id @default(cuid())
   workOrderId String
@@ -1727,6 +1735,7 @@ model DeepFlareWorkOrderDispatch {
   executionKey String? @unique
   workflowRevision Int?
   documentRevision Int?
+  pilotBindingId String?
   nativeRequestId String? @unique
   nextAttemptAt DateTime @default(now())
   failureCode String?

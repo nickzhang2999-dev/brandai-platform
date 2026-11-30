@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { type Prisma } from "@brandai/db";
 import { CreateGenerationInput, EDITOR_DOCUMENT_PREFIX, EDITOR_DOCUMENT_MAX_DECODED_BYTES, StudioGenerationInput, StudioWorkflowSaveInput, resolveGenerationSize } from "@brandai/contracts";
+import { pilotModel, type PilotScope } from "./sol-pilot-binding";
 import { ApiException } from "./api";
 import { getEffectiveAiSettings, getEffectiveStorage } from "./settings";
 import { prepareGeneration } from "./generation-prepare";
@@ -18,7 +19,7 @@ import { assertStudioProjectContextSources } from "./studio-project-context";
 
 /** Only a server-persisted conversation may supply this snapshot. It is never
  * accepted as part of StudioGenerationInput or from browser JSON. */
-export type StudioConversationAcceptance = { solReference?: import("@brandai/contracts").SolReferenceKey; canvas: string; references: StudioConversationReference[]; intent: StudioConversationIntent; imageTool?: StudioImageToolSpec; imageToolInputHash?: string; layerRepair?: StudioLayerRepairContext; projectContext?: StudioProjectContextSnapshot };
+export type StudioConversationAcceptance = { solPilotBindingId?: string; solReference?: import("@brandai/contracts").SolReferenceKey; canvas: string; references: StudioConversationReference[]; intent: StudioConversationIntent; imageTool?: StudioImageToolSpec; imageToolInputHash?: string; layerRepair?: StudioLayerRepairContext; projectContext?: StudioProjectContextSnapshot };
 
 function canonical(value: unknown): unknown {
   if (value instanceof Date) return value.toISOString();
@@ -27,7 +28,13 @@ function canonical(value: unknown): unknown {
   return value;
 }
 export const hashStudioPayload = (value: unknown) => createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
-export async function requireStudioGenerationServices() {
+export async function requireStudioGenerationServices(pilot?: {scope:PilotScope;operation:"generate"|"edit"}) {
+  if (pilot) {
+    pilotModel(pilot.scope,pilot.operation);
+    pilotModel(pilot.scope,"text"); // The image worker runs a copy precheck.
+    if (!(await getEffectiveStorage()).configured) throw new ApiException(503,"对象存储尚未配置。");
+    return;
+  }
   const [settings, storage] = await Promise.all([getEffectiveAiSettings(), getEffectiveStorage()]);
   const provider = settings.image.provider.trim().toLowerCase();
   if (!provider || provider === "mock" || !settings.image.apiKey.trim()) throw new ApiException(503, "真实图片生成服务尚未配置，请联系管理员。演示模型不会用于产品生成。");
@@ -36,7 +43,7 @@ export async function requireStudioGenerationServices() {
 
 /** Read authoritative saved workflow and native shapes under the same Project
  * lock as document saves. SHA is only a consistency check, never an owner ID. */
-export async function prepareStudioGeneration(db: Prisma.TransactionClient, ws: string, user: string, input: StudioGenerationInput, accepted?: StudioConversationAcceptance) {
+export async function prepareStudioGeneration(db: Prisma.TransactionClient, ws: string, user: string, input: StudioGenerationInput, accepted?: StudioConversationAcceptance, pilotBindingId=accepted?.solPilotBindingId) {
   await requireArtifactWrite(db, ws, input.projectId, user);
   const [state, currentDocument] = await Promise.all([
     db.workbenchProjectState.findUnique({ where: { projectId: input.projectId } }),
@@ -110,7 +117,7 @@ export async function prepareStudioGeneration(db: Prisma.TransactionClient, ws: 
   if (usages.length > 8 || new Set(usages.map(item => item.assetId)).size !== usages.length) throw new ApiException(422, "改图参考与继承的严格保留素材重复或合计超过8张，请调整素材用途。");
   const prepared = await prepareGeneration(ws, { ...CreateGenerationInput.parse({ projectId: input.projectId, sceneType: "SOCIAL_POSTER", sellingPoint: input.prompt,
     scene: "", chatDisplayText: "", versionCount: 1, textMode: "direct", sizeSelection: input.sizeSelection, assetUsages: usages }), chatDisplayText: input.prompt }, { client: db, persistHardBlock: false });
-  const jobData = { ...prepared.jobData, ...(accepted?.solReference && {solReference:accepted.solReference}), ...(accepted ? { targets: [{ key: "conversation", label: "对话输出", width: size.width, height: size.height }],
+  const jobData = { ...prepared.jobData, ...(pilotBindingId && {solPilotBindingId:pilotBindingId}), ...(accepted?.solReference && {solReference:accepted.solReference}), ...(accepted ? { targets: [{ key: "conversation", label: "对话输出", width: size.width, height: size.height }],
     studioConversationSize: { requestedSize: { width: size.width, height: size.height }, sizeSource: accepted.intent.sizeSource, method: "deterministic-contain" } } : {}),
     ...generatedPsdIntent(input.psdLayerCount, input.psdLayerMode), ...(accepted?.imageTool ? { studioImageTool: accepted.imageTool, studioImageToolInputHash: accepted.imageToolInputHash } : {}),
     ...(accepted?.layerRepair ? { studioLayerRepair: accepted.layerRepair } : {}), ...(accepted?.projectContext ? { studioProjectContext: accepted.projectContext } : {}),

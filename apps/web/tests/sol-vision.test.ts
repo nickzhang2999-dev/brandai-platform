@@ -1,3 +1,4 @@
+import { bindTestPilot } from "./sol-pilot-fixture";
 import {createHash} from "node:crypto";
 import sharp from "sharp";
 import {beforeEach,expect,it,vi} from "vitest";
@@ -11,14 +12,14 @@ vi.mock("../src/lib/studio-brand-materials",()=>({requireTrustedStudioBrandProje
 vi.mock("../src/lib/rules",()=>({getConfirmedRules:async()=>[]}));
 vi.mock("../src/lib/compliance",()=>({loadTermLib:async()=>[]}));
 vi.mock("../src/lib/studio-generation-artifacts-image",async load=>({...await load<object>(),readArtifactImageBytes:mock.bytes}));
-beforeEach(()=>vi.resetAllMocks());
+beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("DEEPFLARE_V2_ENABLED","1");vi.stubEnv("DEEPFLARE_V2_WORKSPACE_IDS","ws");bindTestPilot("owner");});
 
 it("sends only verified bytes, refuses an unperformed check, and never resubmits it",async()=>{
   const bytes=await sharp({create:{width:32,height:32,channels:3,background:"#777777"}}).png().toBuffer();
   mock.bytes.mockResolvedValue(bytes);
   const sha=createHash("sha256").update(bytes).digest("hex");
   const beforeSend=vi.fn(async()=>{});
-  const inspect=(hash:string)=>inspectSelectedImage("ws","project","asset",hash,new AbortController().signal,beforeSend);
+  const inspect=(hash:string)=>inspectSelectedImage("ws","project","asset",hash,new AbortController().signal,beforeSend,{workspaceId:"ws",userId:"owner",bindingId:"test-binding"});
   await expect(inspect("f".repeat(64))).rejects.toMatchObject({status:409});
   expect(mock.check).not.toHaveBeenCalled();
   expect(beforeSend).not.toHaveBeenCalled();

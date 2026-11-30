@@ -40,8 +40,10 @@ async function mount(name, config) {
   await ctx.plugin(module.default ?? module, config).await();
 }
 const url = new URL(process.env.SOL_DSH_MODEL_URL);
-if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password)
-  throw new Error("Isolated pilot requires a local inference endpoint");
+const loopback = url.protocol === "http:" && url.hostname === "127.0.0.1";
+const boundHttps = url.protocol === "https:" && process.env.SOL_PILOT_TEXT_BOUND === "1";
+if (!(loopback || boundHttps) || url.username || url.password || url.search || url.hash)
+  throw new Error("Isolated pilot requires a bound inference endpoint");
 // Bound actual inference submissions, including tool-only model steps.
 const transportFetch = globalThis.fetch;
 const limit=Number(process.env.SOL_DSH_CALL_BUDGET ?? 8);

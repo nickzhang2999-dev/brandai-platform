@@ -26,11 +26,14 @@ import { planSessionBrief, SessionBinding, SolSessionReplyError } from "./sol-br
 import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, sessionWork, resultIds } from "./sol-agent-work";
 import { StudioConversationPixels,SolReadTool, SolConfirmEdit, SolPosterStop, SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
 
+import { reservePilotCalls, releaseUnusedPilotText } from "./sol-pilot-budget";
+import { pilotAccount, pilotModel, pilotScope } from "./sol-pilot-binding";
+
 const kind = SOL_TASK_KIND;
 const waitMs = 6 * 60_000;
 const active = ["PENDING", "RUNNING"] as const;
 const expired = "简报等待超时。模型回执可能尚未到达，请核对后再提交。";
-const Stored = z.object({ userId: z.string(), input: SolPosterInput, assetId: z.string(), facts: SolPosterModelInput,
+const Stored = z.object({ userId: z.string(), pilotBindingId:z.string().optional(), input: SolPosterInput, assetId: z.string(), facts: SolPosterModelInput,
   returnedRequests:z.array(z.string()).max(4).optional(),sessionStopped:z.boolean().optional(), withdrawnAt: z.string().datetime().optional(),
   skill: z.literal("brand-poster/v1").optional(),
   inheritedSources: PosterSources.optional(),
@@ -109,7 +112,10 @@ export async function listPosterBriefs(workspaceId: string, projectId: string, u
 export async function createPosterBrief(workspaceId: string, projectId: string, userId: string, raw: unknown, requiredSession?:string) {
   permit(workspaceId, true);
   await requireStudioMaterialProject(workspaceId, userId, projectId, true);
+  const pilot = pilotScope(workspaceId,userId);
   const input = SolPosterInput.parse(raw);
+  pilotModel(pilot,"text");
+  if(input.conversation?.inspectImage) pilotModel(pilot,"vision");
   const id = "spb_" + createHash("sha256").update(JSON.stringify([workspaceId, projectId, userId, input.mutationId])).digest("hex");
   const row = await prisma.$transaction(async tx => {
     // Serialize the per-workspace budget even when two projects submit simultaneously.
@@ -159,6 +165,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       if (!planner) throw new ApiException(503, "当前环境未启用 Sol 连续对话。");
       const last = await tx.asyncTask.findFirst({where:{kind,workspaceId,refId:projectId,
         inputJson:{path:["userId"],equals:userId}},orderBy:[{createdAt:"desc"},{id:"desc"}]});
+      if (input.conversation.parentId && last && Stored.parse(last.inputJson).pilotBindingId!==pilot.bindingId) throw new ApiException(409,"原会话的绑定已变更，请开始新需求。");
       if (input.conversation.parentId && input.conversation.parentId!==last?.id)
         throw new ApiException(409, "对话已有更新，请刷新记录后继续。");
       const affinity = createHash("sha256").update(JSON.stringify([workspaceId,projectId,userId,assetId,
@@ -200,7 +207,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
         audience:input.conversation.audience || (resume ? previousSession?.audience : "") || parsed.data.audience};
     }
     return tx.asyncTask.create({ data: { id, jobId: id, kind, workspaceId, refId: projectId,
-      inputJson: { userId, input, assetId,...(returnedRequests && {returnedRequests}), facts: parsed.data, ...(planner!=="dsh" && {skill:"brand-poster/v1"}), ...(inheritedSources && {inheritedSources}), brandRulesHash,
+      inputJson: { userId, pilotBindingId:pilot.bindingId, input, assetId,...(returnedRequests && {returnedRequests}), facts: parsed.data, ...(planner!=="dsh" && {skill:"brand-poster/v1"}), ...(inheritedSources && {inheritedSources}), brandRulesHash,
         ...(style && {styleHash: style.assetSha256}), ...(session && planner && {session, planner}) }, expiresAt: new Date(+now + waitMs) } });
   });
   return receipt(row);
@@ -209,6 +216,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
 /** All requested images and their quota reservations commit together. Queue recovery reads the same durable requests. */
 async function confirmPosterImages(workspaceId:string, projectId:string, userId:string, raw:unknown) {
   permit(workspaceId,false);
+  if(!pilotAccount(workspaceId,userId)) throw new ApiException(403,"此账号未获 Sol 试点调用权限。");
   const confirmation=SolPosterConfirm.parse(raw);
   const orderedRoles:SolImageRole[]=["appearance","scene","detail"];
   await requireStudioMaterialProject(workspaceId,userId,projectId,true);
@@ -232,7 +240,9 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
   if (receipt(initial).withdrawnAt) throw new ApiException(409, "方案已撤回，请提交新方案后确认。");
   permit(workspaceId,true);
   if(!nativeDispatchEnabled(workspaceId))throw new ApiException(503,"当前工作区仅开放简报，尚未开启生图。");
-  await requireStudioGenerationServices();
+  const pilot=pilotScope(workspaceId,userId);
+  if(Stored.parse(initial.inputJson).pilotBindingId!==pilot.bindingId) throw new ApiException(409,"方案的模型绑定已变更，请重新生成简报。");
+  await requireStudioGenerationServices({scope:pilot,operation:"generate"});
   await expireStudioGenerations();
   const accepted=await runStudioGenerationIntake(async tx=>{
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${workspaceId}))::text`;
@@ -294,7 +304,7 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
     const request = StudioGenerationInput.parse({ projectId, mutationId: randomUUID(), prompt, sizeSelection,
       documentRevision: doc.revision, workflowRevision: workflow?.workflowRevision ?? 0 });
     const native = await acceptStudioGeneration(tx, { workspaceId, userId, projectId, mutationId: request.mutationId }, request,
-      hashStudioPayload({ briefId: row.id, role, request }), { canvas: doc.canvas, ...(source && {solReference:asSourceKey(source)}),
+      hashStudioPayload({ briefId: row.id, role, request }), { solPilotBindingId:pilot.bindingId, canvas: doc.canvas, ...(source && {solReference:asSourceKey(source)}),
         references: [{ referenceId: assetId, assetId, ...input.target, name: material.fileName,
           width: material.width, height: material.height, purpose: "ADAPTIVE" },
           ...(style ? [{referenceId: style.assetId, assetId: style.assetId, assetSha256: style.assetSha256, name: style.name,
@@ -325,6 +335,7 @@ export async function confirmPosterSet(workspaceId:string,projectId:string,userI
 }
 
 export async function confirmSolEdit(workspaceId:string,projectId:string,userId:string,raw:unknown){
+  if(!pilotAccount(workspaceId,userId)) throw new ApiException(403,"此账号未获 Sol 试点调用权限。");
   const cmd=SolConfirmEdit.parse(raw);
   await requireStudioMaterialProject(workspaceId,userId,projectId,true);
   const where={id:cmd.briefId,kind,workspaceId,refId:projectId,inputJson:{path:["userId"],equals:userId}};
@@ -335,7 +346,9 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
   if(replay)return read(replay);
   permit(workspaceId,true);
   if(!nativeDispatchEnabled(workspaceId) || posterPlanner(workspaceId)!=="dsh")throw new ApiException(503,"当前工作区尚未开放 Sol 改图。");
-  await requireStudioGenerationServices();
+  const pilot=pilotScope(workspaceId,userId);
+  if(Stored.parse(initial.inputJson).pilotBindingId!==pilot.bindingId) throw new ApiException(409,"改图建议的模型绑定已变更，请重新生成建议。");
+  await requireStudioGenerationServices({scope:pilot,operation:"edit"});
   const accepted=await runStudioGenerationIntake(async tx=>{
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${workspaceId}))::text`;
     await requireArtifactWrite(tx,workspaceId,projectId,userId);
@@ -367,7 +380,7 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
     const prompt=view.review.editInstruction;
     const input=StudioGenerationInput.parse({projectId,mutationId:randomUUID(),prompt,documentRevision:doc.revision,workflowRevision:state?.workflowRevision??0,sizeSelection:{ratioKey:"1:1",resolutionTier:"1K"}});
     const request=await acceptStudioGeneration(tx,{workspaceId,projectId,userId,mutationId:input.mutationId},input,hashStudioPayload({briefId:row.id,input}),{
-      canvas:doc.canvas,projectContext:context,...(source && {solReference:asSourceKey(source)}),
+      solPilotBindingId:pilot.bindingId,canvas:doc.canvas,projectContext:context,...(source && {solReference:asSourceKey(source)}),
       references:[{referenceId:assetId,assetId,...cmd.target,name:material.fileName,width:material.width,height:material.height,
         purpose:"REFERENCE",...(material.generationVersionId && {versionId:material.generationVersionId})}],
       intent:{action:"modify",prompt,targetReferenceId:assetId,referenceIds:[],requestedSize:size.data,sizeSource:"target",
@@ -382,6 +395,7 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
 /** Prepare an explicit local canvas command using fresh, scoped receipts. The editor
  * applies it through the same revision-checked save path as a manual edit. */
 export async function prepareSolCanvas(workspaceId:string,projectId:string,userId:string,raw:unknown){
+  pilotScope(workspaceId,userId);
   permit(workspaceId,true);
   const cmd=SolPosterConfirm.omit({action:true,returnResult:true}).extend({action:z.literal("prepare-canvas")}).strict().parse(raw);
   await requireStudioMaterialProject(workspaceId,userId,projectId,true);
@@ -529,7 +543,9 @@ export async function runPosterBrief(id: string) {
   const claim = await prisma.asyncTask.updateMany({ where: { ...live, status: "PENDING" }, data: { status: "RUNNING" } });
   if (!claim.count) return;
   try {
-    const { userId, input, facts, assetId, session, planner = "dsh", styleHash, inheritedSources, returnedRequests } = Stored.parse(row.inputJson);
+    const { userId, pilotBindingId, input, facts, assetId, session, planner = "dsh", styleHash, inheritedSources, returnedRequests } = Stored.parse(row.inputJson);
+    const pilot=pilotScope(row.workspaceId,userId);
+    if(pilot.bindingId!==pilotBindingId) throw new ApiException(503,"原简报的试点模型绑定不可用。");
     const validate = async () => {
       permit(row.workspaceId, true);
       const planning = await prisma.asyncTask.count({ where: { id, kind, status: "RUNNING", expiresAt: { gt: new Date() } } });
@@ -567,7 +583,7 @@ export async function runPosterBrief(id: string) {
           if(!current || chain.stopped)throw new ApiException(409,"设计任务已终止。");
           const spent=(value:unknown)=>z.object({modelSteps:z.number().int().nonnegative().default(0)}).parse(value).modelSteps;
           const remaining=32-chain.rows.reduce((sum,item)=>sum+spent(item.inputJson),0);
-          const reserved=Math.min(remaining,8);
+          const reserved=await reservePilotCalls(tx,pilot,"text",Math.min(remaining,8));
           if(reserved<1)throw new ApiException(429,"这项任务的模型调用预算已用完。");
           await tx.asyncTask.update({where:{id},data:{inputJson:{...(current.inputJson as Prisma.JsonObject),modelSteps:spent(current.inputJson)+reserved}}});
           return reserved;
@@ -581,7 +597,7 @@ export async function runPosterBrief(id: string) {
           const changed=await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{visualAttempt}','"requested"')
             WHERE id=${id} AND status='RUNNING' AND "expiresAt">CURRENT_TIMESTAMP AND NOT ("inputJson" ? 'visualAttempt')`;
           if(changed!==1)throw new ApiException(409,"视觉检查已提交或任务已终止，请核对原任务。");
-        });
+        },pilot);
         await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{visualAttempt}','"confirmed"')
           WHERE id=${id} AND "inputJson"->>'visualAttempt'='requested'`;
         await recordUsage({workspaceId:row.workspaceId,userId,kind:"SOL_IMAGE_INSPECTION",status:"SUCCEEDED"});
@@ -590,7 +606,7 @@ export async function runPosterBrief(id: string) {
         const request=SolPosterModelInput.parse({...facts,audience:session!.audience,designNotes:session!.designNotes,
           referencePlanning,referenceDate:row!.createdAt.toISOString().slice(0,10),referenceStyle});
         if(planner==="company"){
-          const reply=SolPosterModelReply.parse(await ai.solPosterBrief(request,signal));
+          const reply=SolPosterModelReply.parse(await ai.solPosterBrief(request,signal,pilot));
           return {reply:{...reply,choices:turn.direction??reply.choices},audit:{planner,nextStep:session!.audience?"ready":"ask_audience"}};
         }
         const budget=await reserveModelSteps();
@@ -602,13 +618,15 @@ export async function runPosterBrief(id: string) {
           try{if(!await prisma.asyncTask.count({where:{id,status:"RUNNING",expiresAt:{gt:new Date()}}}))abort.abort();}
           catch{abort.abort();}finally{checking=false;}
         },1000);
-        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal)
+        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal,pilotModel(pilot,"text"))
           .finally(()=>clearInterval(monitor));
         const unused=budget-dsh.audit.providerCalls;
         await prisma.$transaction(async tx=>{
           await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${row!.workspaceId}))::text`;
           const current=await tx.asyncTask.findFirst({where:{id,status:"RUNNING"}});
-          if(current){const data=current.inputJson as Prisma.JsonObject;
+          if(current){
+            await releaseUnusedPilotText(tx,pilot,unused);
+            const data=current.inputJson as Prisma.JsonObject;
             const passes=Array.isArray(data.tracePasses)?data.tracePasses:[];
             const tools=dsh.audit.reads.filter(read=>read.source==="agent").map(read=>read.name);
             await tx.asyncTask.update({where:{id},data:{inputJson:{...data,modelSteps:Number(data.modelSteps)-unused,
@@ -646,7 +664,7 @@ export async function runPosterBrief(id: string) {
       if(pass.review){await saveReview(pass);return;}
       result=pass.reply;
       audit={...pass.audit,...(modelSearch && {referenceSearch:modelSearch}),referenceDecision:modelSearch?"model-search":sources?"resumed":"draft"};
-    } else { result=SolPosterModelReply.parse(await ai.solPosterBrief(facts,signal)); }
+    } else { result=SolPosterModelReply.parse(await ai.solPosterBrief(facts,signal,pilot)); }
     await recordUsage({ workspaceId: row.workspaceId, userId, kind, status: "SUCCEEDED", model: result.model, totalTokens: result.totalTokens });
     await validate();
     if(sources?.selected)await requireSelectedSource(prisma,row.workspaceId,projectId,sources);

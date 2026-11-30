@@ -1,6 +1,8 @@
+import { bindTestPilot } from "./sol-pilot-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const f = vi.hoisted(() => ({ service: vi.fn(), settings: vi.fn(), fetch: vi.fn() }));
+vi.mock("../src/lib/sol-pilot-budget",()=>({reservePilotPost:vi.fn()}));
 vi.mock("@/lib/ai-service", () => ({ resolveAiService: f.service }));
 vi.mock("@/lib/settings", () => ({ getEffectiveAiSettings: f.settings }));
 vi.mock("@/lib/ai-response", async () => import("../src/lib/ai-response"));
@@ -15,6 +17,22 @@ beforeEach(() => {
   f.fetch.mockImplementation(async () => Response.json({ versions: [] }));
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+it("a bound provider refusal never triggers a request with platform credentials",async()=>{
+  vi.stubEnv("DEEPFLARE_V2_ENABLED","1");
+  vi.stubEnv("DEEPFLARE_V2_WORKSPACE_IDS","workspace");
+  bindTestPilot("pilot");
+  try{
+    const solPilot={workspaceId:"workspace",userId:"pilot",bindingId:"test-binding"};
+    f.fetch.mockResolvedValue(new Response(null,{status:403}));
+    await expect(ai.generate(body,{solPilot})).rejects.toThrow();
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+    expect(f.fetch.mock.calls[0]?.[1].headers["X-OV-Image-Key"]).toBe("test-only-GENERATE");
+    vi.stubEnv("SOL_PILOT_GENERATE_BINDING","");
+    await expect(ai.generate(body,{solPilot})).rejects.toMatchObject({status:503});
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+    expect(f.settings).not.toHaveBeenCalled();
+  }finally{vi.unstubAllEnvs();}
+});
 // This isolated fixture checks transport only. No provider or DB is contacted.
 const body = {} as Parameters<typeof ai.generate>[0];
 

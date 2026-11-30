@@ -1,3 +1,4 @@
+import { bindTestPilot } from "./sol-pilot-fixture";
 import { randomUUID } from "node:crypto";
 import { beforeAll, afterAll, describe, it, expect, vi } from "vitest";
 import { prisma } from "@brandai/db";
@@ -150,6 +151,7 @@ describe("Sol to native Studio intake", () => {
   it("rejects direct work without an approved template and unsupported dimensions before reservation", async () => {
     vi.stubEnv("DEEPFLARE_V2_ENABLED", "1");
     vi.stubEnv("DEEPFLARE_V2_WORKSPACE_IDS", scope.workspaceId);
+    bindTestPilot(owner);
     vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH", "1");
     try {
       const direct = await createWorkOrder(scope, owner, { mutationId: randomUUID(), brief: { ...brief, mode: "DIRECT" } });
@@ -175,6 +177,7 @@ describe("Sol to native Studio intake", () => {
       const make = () => createWorkOrder(scope, editor, { mutationId: randomUUID(), brief: { ...brief, mode: "DIRECT" } });
       const old = await make();
       await command(old.id, 1, { type: "SUBMIT" }, editor);
+      bindTestPilot(editor);
       vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH", "1");
       const work = await make();
       expect((await command(work.id, 1, { type: "SUBMIT" }, editor)).nativeDispatch?.status).toBe("QUEUED");
@@ -192,6 +195,7 @@ describe("Sol to native Studio intake", () => {
   });
   it("recovers an interrupted link transaction, keeps ordinary intake independent and redelivers the same native identity", async () => {
     vi.stubEnv("DEEPFLARE_V2_ENABLED", "1");
+    bindTestPilot(owner);
     vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH", "1");
     vi.stubEnv("DEEPFLARE_V2_WORKSPACE_IDS", scope.workspaceId);
     try {

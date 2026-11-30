@@ -397,6 +397,10 @@ async def generate(
     provider: ImageProvider = Depends(resolve_image_provider),
     request: Request = None,
 ):
+    if request is not None and request.headers.get("X-DF-Sol-Binding") and req.aiConstraints:
+        override = (req.aiConstraints.machineRules or {}).get("model")
+        if override is not None and override != provider.model:
+            raise HTTPException(status_code=422, detail="Model differs from pilot binding")
     return await run_with_receipt(request, lambda: _generate(req, provider))
 
 
@@ -411,6 +415,10 @@ async def studio_edit(
     provider: ImageProvider = Depends(resolve_image_provider),
     request: Request = None,
 ):
+    if request is not None and request.headers.get("X-DF-Sol-Binding") and req.generation.aiConstraints:
+        override = (req.generation.aiConstraints.machineRules or {}).get("model")
+        if override is not None and override != provider.model:
+            raise HTTPException(status_code=422, detail="Model differs from pilot binding")
     if req.imageTool:
         return await run_with_receipt(request, lambda: run_studio_image_tool(req, provider))
     prepare_studio_edit(req, provider)

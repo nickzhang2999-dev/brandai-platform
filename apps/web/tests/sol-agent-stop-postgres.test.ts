@@ -1,3 +1,4 @@
+import { bindTestPilot } from "./sol-pilot-fixture";
 import { createHash,randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -29,14 +30,16 @@ const expiresAt=new Date(Date.now()+300000);
   beforeAll(async()=>{
     if (url!==process.env.DATABASE_URL || new URL(url!).hostname!=="127.0.0.1" || new URL(url!).pathname!=="/sol_agent_test")
       throw new Error("Requires dedicated loopback database");
+    bindTestPilot(owner,undefined,owner);
     vi.stubEnv("DEEPFLARE_V2_ENABLED","1"); vi.stubEnv("DEEPFLARE_V2_WORKSPACE_IDS",ws);
     await prisma.user.createMany({data:[owner,other].map(id=>({id,email:id+"@example.invalid"}))});
     await prisma.brandWorkspace.create({data:{id:ws,ownerId:owner,name:"试点"}});
     await prisma.project.create({data:{id:project,workspaceId:ws,name:"试点项目"}});
   });
-  afterAll(()=>vi.unstubAllEnvs());
+  afterAll(async()=>{await prisma.$executeRaw`DELETE FROM "SolPilotUsage" WHERE "bindingId"=${owner}`;vi.unstubAllEnvs();});
   afterEach(async()=>{
     if (url===process.env.DATABASE_URL && new URL(url!).hostname==="127.0.0.1" && new URL(url!).pathname==="/sol_agent_test") {
+      await prisma.$executeRaw`DELETE FROM "SolPilotUsage" WHERE "bindingId"=${owner}`;
       await prisma.generation.deleteMany({where:{workspaceId:ws}});
       await prisma.asyncTask.deleteMany({where:{workspaceId:ws,kind:"SOL_POSTER_BRIEF_V1"}});
     }
@@ -157,7 +160,7 @@ const expiresAt=new Date(Date.now()+300000);
     try{
       const address=server.address();if(!address || typeof address==="string")throw new Error("missing port");
       vi.stubEnv("SOL_DSH_HOME",home);vi.stubEnv("SOL_DSH_ENABLED","1");vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","1");
-      vi.stubEnv("SOL_DSH_MODEL_URL","http://127.0.0.1:"+address.port+"/v1");vi.stubEnv("SOL_DSH_MODEL","protocol");
+      bindTestPilot(owner,"http://127.0.0.1:"+address.port+"/v1",owner);vi.stubEnv("SOL_DSH_MODEL_URL","http://127.0.0.1:"+address.port+"/v1");vi.stubEnv("SOL_DSH_MODEL","protocol");
       const access=skill==="targeted-revision"?"prepare-edit":produced?"suggest":"review";
       const start=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message:"审阅本项目设计需求 "+term,audience:"办公人群",access}});
       await runPosterBrief(start.id);
@@ -287,7 +290,7 @@ const expiresAt=new Date(Date.now()+300000);
     try {
       const address=server.address();if(!address || typeof address==="string") throw new Error("missing loopback port");
       vi.stubEnv("SOL_DSH_HOME",home); vi.stubEnv("SOL_DSH_ENABLED","1");vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","1");
-      vi.stubEnv("SOL_DSH_MODEL_URL","http://127.0.0.1:"+address.port+"/v1");vi.stubEnv("SOL_DSH_MODEL","protocol");
+      bindTestPilot(owner,"http://127.0.0.1:"+address.port+"/v1",owner);vi.stubEnv("SOL_DSH_MODEL_URL","http://127.0.0.1:"+address.port+"/v1");vi.stubEnv("SOL_DSH_MODEL","protocol");
       const {p,scope,assetId,assetSha256,shapeId}=await designProject();
       const history=()=>listPosterBriefs(ws,p.id,owner);
       const start=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message:"为办公风扇规划三张海报"}});

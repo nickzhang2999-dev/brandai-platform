@@ -168,6 +168,7 @@ export interface GenerateJobData {
    * durable request jobData, never accepted from an HTTP caller. */
   studioExpectedAssetSha256?: Record<string, string>;
   studioExactLayout?: StudioExactSnapshot;
+  solPilotBindingId?: string;
   studioEdit?: StudioEditSourceSnapshot;
   studioImageTool?: StudioImageToolSpec;
   studioImageToolInputHash?: string;
@@ -381,7 +382,8 @@ export async function runGenerateJob(
     })();
   }
   const controller = new AbortController();
-  const transport = { signal: controller.signal, ...(studio ? { maxResponseBytes: 48 * 1024 * 1024, requireRealImageProvider: true, requestId: studio.id, deadlineAt: studio.expiresAt.getTime() } : {}) };
+  const solPilot = studio && job.data.solPilotBindingId ? {workspaceId:studio.workspaceId,userId:studio.userId,bindingId:job.data.solPilotBindingId} : undefined;
+  const transport = { ...(solPilot && {solPilot}), signal: controller.signal, ...(studio ? { maxResponseBytes: 48 * 1024 * 1024, requireRealImageProvider: true, requestId: studio.id, deadlineAt: studio.expiresAt.getTime() } : {}) };
   const { workspaceId, generationId, versionCount } = job.data;
   const attemptToken = job.data.generationAttemptToken;
   if (!studio && !attemptToken) {
@@ -564,7 +566,7 @@ export async function runGenerateJob(
         });
         if (pc.blocking) throw new PrecheckBlockError(pc);
       } catch (err) {
-        if (err instanceof PrecheckBlockError) throw err;
+        if (err instanceof PrecheckBlockError || solPilot) throw err;
         // Infra failure of the precheck itself shouldn't sink the job — log
         // and continue. The downstream generate will surface any real model
         // error; visual compliance still runs post-gen.

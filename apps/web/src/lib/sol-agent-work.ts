@@ -3,7 +3,7 @@ import { ComplianceCheckRequest,ComplianceCheckResponse,SolImageSet, SolSkillVer
 import { z } from "zod";
 import { ApiException } from "./api";
 import { loadStudioComplianceSource, studioComplianceReport, studioComplianceTaskId, studioFidelityReport } from "./studio-generation-compliance";
-import { requireStudioVlm } from "./studio-generation-compliance";
+import { pilotModel, type PilotScope } from "./sol-pilot-binding";
 import { requireTrustedStudioBrandProjectMaterial } from "./studio-brand-materials";
 import { getConfirmedRules } from "./rules";
 import { loadTermLib } from "./compliance";
@@ -64,8 +64,8 @@ export async function observeSolWork(workspaceId:string,projectId:string,userId:
 }
 
 /** Invoked once by the claimed turn, after the user authorized image inspection. */
-export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal,beforeSend?:()=>Promise<void>){
-  await requireStudioVlm();
+export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal,beforeSend:(()=>Promise<void>)|undefined, solPilot:PilotScope){
+  pilotModel(solPilot,"vision");
   const material=await requireTrustedStudioBrandProjectMaterial(prisma,workspaceId,projectId,assetId,sha);
   const bytes=await readArtifactImageBytes({imageUrl:material.imageUrl,objectKey:material.storageKey},signal);
   const meta=await inspectArtifactImage(bytes,signal);
@@ -75,7 +75,7 @@ export async function inspectSelectedImage(workspaceId:string,projectId:string,a
   signal.throwIfAborted();
   await beforeSend?.();
   signal.throwIfAborted();
-  const raw=await ai.complianceCheck(request,{signal,maxResponseBytes:4*1024*1024,requireRealVlmProvider:true});
+  const raw=await ai.complianceCheck(request,{signal,maxResponseBytes:4*1024*1024,requireRealVlmProvider:true,solPilot});
   const report=ComplianceCheckResponse.parse(raw);
   if(!report.visualCheckPerformed)throw new ApiException(502,"未收到有效的视觉模型检查回执。");
   return {versionId:material.generationVersionId??null,checkedHash:sha,evidence:report.report.visualResults.slice(0,8).map(item=>(item.level+" · "+item.reason).slice(0,320))};

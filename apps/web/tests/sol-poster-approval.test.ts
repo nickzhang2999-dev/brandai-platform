@@ -1,3 +1,4 @@
+import { bindTestPilot } from "./sol-pilot-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const f = vi.hoisted(() => ({
@@ -7,9 +8,7 @@ const f = vi.hoisted(() => ({
 vi.mock("@brandai/db", async load => ({ ...await load<object>(),
   prisma: { $transaction: f.transaction, asyncTask: { findFirst: f.find } },
 }));
-vi.mock("../src/lib/api", () => ({ ApiException: class extends Error {
-  constructor(public status: number, message: string) { super(message); }
-} }));
+vi.mock("../src/lib/api", async () => ({ requireUser:vi.fn(), ApiException:(await import("../src/lib/api-exception")).ApiException }));
 vi.mock("../src/lib/studio-generation", async load => ({ ...await load<object>(),
   acceptStudioGeneration: f.accept, readStudioGeneration: f.read, expireStudioGenerations: vi.fn(),
 }));
@@ -32,6 +31,7 @@ const imageRequestId = "sgr_" + "b".repeat(32);
 
 beforeEach(() => {
   vi.resetAllMocks();
+  bindTestPilot("author");
   vi.stubEnv("DEEPFLARE_V2_ENABLED", "1");
   vi.stubEnv("DEEPFLARE_V2_WORKSPACE_IDS", "ws");
   vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH", "1");
@@ -47,6 +47,19 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
+it("checks the authenticated user on direct HTTP requests even with a claimed pilot ID in the payload",async()=>{
+  const api=await import("../src/lib/api");
+  const handler=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+  vi.mocked(api.requireUser).mockResolvedValue({id:"colleague"} as Awaited<ReturnType<typeof api.requireUser>>);
+  const url="http://localhost:3000/api/workspaces/ws/projects/project/sol-poster-brief";
+  for(const action of ["plan","confirm-appearance","confirm-set","confirm-edit","prepare-canvas"]){
+    const req=new Request(url,{method:"POST",headers:{"Origin":"http://localhost:3000","X-Novart-User":"colleague","Content-Type":"application/json"},body:JSON.stringify({...input,action,userId:"author"})});
+    expect((await handler.POST(req,{params:Promise.resolve({wsId:"ws",projectId:"project"})})).status).toBe(403);
+  }
+  expect(f.transaction).not.toHaveBeenCalled();
+  expect(f.enqueue).not.toHaveBeenCalled();
+});
+
 async function completedBrief(styleAssetId?: string) {
   const brief = await createPosterBrief("ws", "project", "author", {...input, styleAssetId});
   const row = await f.create.mock.results[0]!.value;
@@ -58,6 +71,11 @@ async function completedBrief(styleAssetId?: string) {
 }
 
 describe("Sol approval binds the full rule set before reserving a generation", () => {
+  it("rejects a second member before accessing project data or reserving quota", async () => {
+    await expect(createPosterBrief("ws","project","colleague",input)).rejects.toMatchObject({status:403});
+    expect(f.transaction).not.toHaveBeenCalled();
+    expect(f.enqueue).not.toHaveBeenCalled();
+  });
   it("binds the configured preview planner and the explicitly selected style as the second image", async () => {
     vi.stubEnv("SOL_DSH_ENABLED", "");
     const style = {role:"STYLE", assetId:"style", assetSha256:"c".repeat(64), name:"夏季构图", width:100, height:100, versionId:null};

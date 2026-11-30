@@ -46,7 +46,13 @@ async function claimOnce(request: StudioRequest) {
 
 export async function claimStudioGeneration(request: StudioRequest): Promise<StudioRequest | null> {
   try {
-    await requireStudioGenerationServices();
+    const job = request.jobData as { solPilotBindingId?: string; studioEdit?: unknown };
+    if ("solPilotBindingId" in job) {
+      await requireStudioGenerationServices({
+        scope:{workspaceId:request.workspaceId,userId:request.userId,bindingId:job.solPilotBindingId!},
+        operation:job.studioEdit ? "edit" : "generate"
+      });
+    } else await requireStudioGenerationServices();
     for (let attempt = 0; ; attempt++) {
       try {
         return await claimOnce(request);

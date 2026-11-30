@@ -40,6 +40,7 @@ export function SolPosterBriefPanel(props: Props) {
   const historyBoundary = useRef<string | undefined>(undefined);
   const [inspectImage,setInspectImage]=useState(false);
   const [returnResult,setReturnResult]=useState(false);
+  const [pilotReady,setPilotReady]=useState(false);
   const [agentMode,setAgentMode]=useState(false);
   const [access,setAccess]=useState<"suggest"|"review"|"prepare-edit">("suggest");
   const [sessionMode,setSessionMode] = useState(false), [message,setMessage]=useState(""), [audience,setAudience]=useState("");
@@ -79,6 +80,7 @@ export function SolPosterBriefPanel(props: Props) {
       historyBoundary.current = boundary;
       setOlder([]); setHistoryEnd(false);
     }
+    setPilotReady(res.headers.get("X-Sol-Pilot")==="1");
     setAgentMode(res.headers.get("X-Sol-Agent")==="1");
     setSessionMode(res.headers.get("X-Sol-Conversation")==="1");
     setCanGenerate(res.headers.get("X-Sol-Appearance")==="1");
@@ -277,6 +279,7 @@ export function SolPosterBriefPanel(props: Props) {
     <summary className="cursor-pointer font-medium">Sol 设计助手</summary>
     {open && <div className="space-y-2 pt-2">
       <p>{props.name ? "当前选中 · "+props.name : "在画布上选一张已保存的商品图。"}</p>
+      {ready && !pilotReady && <p>当前账号尚未启用试点模型，可以查看已有方案。</p>}
       {sessionMode ? <>
         <SolDesignMemory key={journal} endpoint={endpoint.replace(/sol-poster-brief$/, "sol-design-memory")} userId={props.userId} readOnly={props.readOnly}
           proposal={lastForProduct?.withdrawnAt ? undefined : lastForProduct?.review?.recommendation ?? lastForProduct?.result?.choices.appearance}
@@ -319,7 +322,7 @@ export function SolPosterBriefPanel(props: Props) {
           onChange={e=>setReuse(e.target.checked)}/>沿用{direction ? "已记住" : "上一份"}的构图</label>}
       </> : <p className="text-muted-foreground">使用素材名称和已保存的项目、品牌资料，规划三张海报。</p>}
       <button type="button" className="rounded-xl bg-primary px-3 py-2 text-primary-foreground disabled:opacity-40"
-        disabled={props.readOnly || !ready || busy || (!pending && followUp.kind==="plan" && (!props.name || rows.some(active)))} onClick={()=>void submit()}>
+        disabled={props.readOnly || !ready || (!pilotReady && !["status","stop"].includes(followUp.kind)) || busy || (!pending && followUp.kind==="plan" && (!props.name || rows.some(active)))} onClick={()=>void submit()}>
         {busy ? "提交中…" : pending ? "确认上次提交" : followUp.kind==="edit" || followUp.kind==="edit-delivery" ? "准备修改这张图" : followUp.kind==="status" ? "查看本组进度" : followUp.kind==="stop" ? "选择要取消的任务" : followUp.kind==="clarify" || followUp.kind==="choose-delivery" ? "核对修改对象" : agentMode ? "发送给 Sol" : "生成海报简报"}</button>
       <button type="button" className="ml-2 underline" onClick={()=>setRefresh(v=>v+1)}>刷新记录</button>
       {error && <p role="alert">{error}</p>}

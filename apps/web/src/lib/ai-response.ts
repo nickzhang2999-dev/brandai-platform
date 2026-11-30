@@ -1,5 +1,6 @@
 /** Product generation transport limits share the worker's authoritative deadline. */
 export interface AiCallOptions {
+  solPilot?: import("./sol-pilot-binding").PilotScope;
   /** Server-owned task identity; forwarded only if its shape is valid. */
   requestId?: string;
   /** Original Studio deadline (Unix milliseconds), shared with image retention. */

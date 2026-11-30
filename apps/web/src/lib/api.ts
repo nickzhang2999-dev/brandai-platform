@@ -21,15 +21,8 @@ export async function requireUser() {
   return session.user;
 }
 
-export class ApiException extends Error {
-  constructor(
-    public status: number,
-    message: string,
-    public details?: unknown,
-  ) {
-    super(message);
-  }
-}
+export { ApiException } from "./api-exception";
+import { ApiException } from "./api-exception";
 
 export function parse<T>(schema: ZodSchema<T>, data: unknown): T {
   return schema.parse(data);

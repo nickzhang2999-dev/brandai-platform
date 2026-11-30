@@ -4,21 +4,27 @@ import { readWorkbenchJson } from "@/lib/workbench-request";
 import { listPosterBriefs, createPosterBrief, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, prepareSolCanvas, stopPosterWork } from "@/lib/sol-poster-brief";
 import { ZodError } from "zod";
 import { nativeDispatchEnabled, posterPlanner } from "@/lib/deepflare-v2/feature";
+import { pilotAccount, pilotScope, pilotModel } from "@/lib/sol-pilot-binding";
 type Context = { params: Promise<{ wsId: string; projectId: string }> };
 async function handle(req: Request, ctx: Context) {
   try {
     const user = await requireUser();
     if (req.headers.get("X-Novart-User") !== user.id) throw new ApiException(409, "账号已切换，请刷新。");
     const { wsId, projectId } = await ctx.params;
-    if (req.method === "GET") return Response.json(await listPosterBriefs(wsId, projectId, user.id, new URL(req.url).searchParams.get("before")), { headers: {
-      "Cache-Control": "no-store", "X-Sol-Conversation":posterPlanner(wsId) ? "1" : "0",
-      "X-Sol-Agent":posterPlanner(wsId)==="dsh" ? "1":"0",
-      "X-Sol-Appearance": nativeDispatchEnabled(wsId) ? "1" : "0" } });
+    if (req.method === "GET") {
+      let ready=false, imagesReady=false;
+      if(pilotAccount(wsId,user.id)) {try{const scope=pilotScope(wsId,user.id);pilotModel(scope,"text");ready=true;pilotModel(scope,"generate");imagesReady=true;}catch{/* history remains readable */}}
+      return Response.json(await listPosterBriefs(wsId, projectId, user.id, new URL(req.url).searchParams.get("before")), { headers: {
+      "Cache-Control": "no-store", "X-Sol-Pilot":ready ? "1" : "0", "X-Sol-Conversation":posterPlanner(wsId) ? "1" : "0",
+      "X-Sol-Agent":ready && posterPlanner(wsId)==="dsh" ? "1":"0",
+      "X-Sol-Appearance": imagesReady && nativeDispatchEnabled(wsId) ? "1" : "0" } });
+    }
     if (!isWorkbenchSameOrigin(req)) throw new ApiException(403, "请求来源无效。");
     const input = await readWorkbenchJson(req, 8192);
     if (typeof input === "object" && input !== null && "action" in input &&
         (input.action === "stop-session" || input.action === "withdraw-brief" || input.action === "cancel-queued-image"))
       return Response.json(await stopPosterWork(wsId, projectId, user.id, input));
+    pilotScope(wsId,user.id);
     if (typeof input === "object" && input !== null && "action" in input && input.action === "confirm-appearance")
       return Response.json(await confirmPosterAppearance(wsId, projectId, user.id, input), { status: 202 });
     if (typeof input === "object" && input !== null && "action" in input && input.action === "confirm-set")

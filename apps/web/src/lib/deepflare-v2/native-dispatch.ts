@@ -5,6 +5,7 @@ import { ApiException } from "../api";
 import { acceptStudioGeneration } from "../studio-generation";
 import { hashStudioPayload, requireStudioGenerationServices } from "../studio-generation-policy";
 import { authorize, V2AccessError } from "./service";
+import { PilotBindingUnavailable, pilotScope } from "../sol-pilot-binding";
 import { nativeDispatchEnabled } from "./feature";
 
 /** First milestone executes only the approved primary visual. Derived sizes have their own later approval. */
@@ -41,7 +42,6 @@ export async function dispatchSolPrimary() {
   });
   if (!candidate) return;
   try {
-    await requireStudioGenerationServices();
     await prisma.$transaction(async tx => {
       // SKIP LOCKED lets concurrent consumers yield. Rollback restores both the handoff and quota.
       const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "DeepFlareWorkOrderDispatch"
@@ -52,6 +52,9 @@ export async function dispatchSolPrimary() {
       if (!nativeDispatchEnabled(workspaceId)) return;
       if (!row.actorId || !row.executionKey || row.workflowRevision === null || row.documentRevision === null)
         throw new ApiException(422, "INVALID_HANDOFF");
+      const pilot=pilotScope(workspaceId,row.actorId);
+      if (pilot.bindingId!==row.pilotBindingId) throw new ApiException(409,"SOL_BINDING_CHANGED");
+      await requireStudioGenerationServices({scope:pilot,operation:"generate"});
       await authorize(tx, { workspaceId, projectId }, row.actorId, true);
       const plan = DeepFlareV2State.parse(row.snapshot);
       if (row.planVersion !== plan.planVersion || row.workOrder.revision !== plan.revision)
@@ -63,14 +66,14 @@ export async function dispatchSolPrimary() {
         WHERE r.status IN ('PENDING','RUNNING') LIMIT 1`;
       if (active.length) throw new ApiException(429, "SOL_CAPACITY");
       const identity = { workspaceId, userId: row.actorId, projectId, mutationId: row.executionKey };
-      const native = await acceptStudioGeneration(tx, identity, input, hashStudioPayload(input));
+      const native = await acceptStudioGeneration(tx, identity, input, hashStudioPayload(input),undefined,undefined,pilot.bindingId);
       await tx.deepFlareWorkOrderDispatch.update({ where: candidate,
         data: { status: "LINKED", nativeRequestId: native.id, failureCode: null } });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 15_000 });
     // Ordinary Studio outbox recovery owns Redis delivery, including after a process restart.
   } catch (error) {
     const code = error instanceof ApiException || error instanceof V2AccessError ? error.status : error instanceof ZodError ? 422 : null;
-    const terminal = code !== null && [400, 402, 403, 404, 409, 422].includes(code);
+    const terminal = error instanceof PilotBindingUnavailable || (code !== null && [400, 402, 403, 404, 409, 422].includes(code));
     const knownReason = error instanceof ApiException && /^[A-Z_]+$/.test(error.message) ? error.message : null;
     await prisma.deepFlareWorkOrderDispatch.updateMany({ where: { ...candidate, status: "QUEUED" },
       data: { status: terminal ? "BLOCKED" : "QUEUED", failureCode: knownReason ?? (code ? `STUDIO_${code}` : "INTAKE_UNAVAILABLE"),
