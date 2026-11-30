@@ -273,7 +273,7 @@ jobs:
                   'multiselection-cancels-pending-single-target-lookup',
                   'sol-edit-locks-before-task-read-and-binds-the-selected-archived-image-after-recovery',
                   'stale-saved-edit-target-cannot-submit-after-project-reopen',
-                  'sol-named-edit-stages-instruction-and-scene-together-without-overwriting-a-draft',
+                  'sol-edit-pins-archived-scene-and-keeps-instruction-in-scoped-agent-without-changing-studio-draft',
                   'programmatic-insert-and-focus-never-replace-user-selected-modification-target',
                   'task-and-writing-tabs-preserve-same-composer-node-text-target-and-references',
                   'advanced-workflow-completes-with-one-save-and-one-apply-preserving-exact-and-frame',
