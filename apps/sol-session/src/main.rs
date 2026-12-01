@@ -53,6 +53,9 @@ struct Runtime {
     events: Vec<Value>,
     answer: Option<String>,
     terminal: bool,
+    stream: bool,
+    repair: bool,
+    tool_names: std::collections::HashMap<String, String>,
     skill_calls: std::collections::HashMap<String, String>,
     loaded: Vec<String>,
 }
@@ -69,7 +72,17 @@ impl Runtime {
         self.input.flush()?;
         Ok(())
     }
+    fn evidence(&self, item: Value) -> Result<()> {
+        if !self.stream { return Ok(()); }
+        println!("{}", json!({"op":"evidence","item":item}));
+        io::stdout().flush()?;
+        let mut ack = String::new();
+        io::stdin().lock().take(128).read_line(&mut ack)?;
+        if ack.trim() != "true" { return Err("evidence not committed".into()); }
+        Ok(())
+    }
     fn read_tool(&mut self, p: &Value) -> Result<Value> {
+        if self.repair { return Err("tools disabled during output repair".into()); }
         if self.calls.len() >= 24 {
             return Err("tool budget exceeded".into());
         }
@@ -132,8 +145,21 @@ impl Runtime {
             return Err("session event limit".into());
         }
         self.events.push(json!({"seq":seq,"kind":kind}));
+        if kind == "tool/call" {
+            if let (Some(id), Some(name)) = (e["data"]["callId"].as_str(), e["data"]["name"].as_str()) {
+                if TOOLS.contains(&name) { self.tool_names.insert(id.into(), name.into()); }
+            }
+        }
         if kind == "tool/result" {
             let msg = &e["data"]["message"];
+            let name = msg["toolCallId"].as_str().and_then(|id| self.tool_names.remove(id)).unwrap_or_else(|| "unknown".into());
+            let skill = msg["toolCallId"].as_str().and_then(|id| self.skill_calls.get(id));
+            let outcome = if name == "search_references" {
+                msg.pointer("/content/0/text").and_then(Value::as_str)
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .and_then(|v| v["status"].as_str().map(str::to_owned))
+            } else { None };
+            self.evidence(json!({"kind":"tool_result","tool":name,"skill":skill,"error":msg["isError"].as_bool(),"outcome":outcome,"seq":seq}))?;
             if let Some(name) = msg["toolCallId"].as_str().and_then(|id| self.skill_calls.remove(id))
             {
                 let prefix = format!("<skill_content name=\"{}\">", name);
@@ -166,6 +192,9 @@ impl Runtime {
                     .filter_map(|b| b["text"].as_str())
                     .collect();
                 if !text.is_empty() {
+                    if !blocks.iter().any(|b| b["type"] == "tool-call") {
+                        self.evidence(json!({"kind":"answer_received","bytes":text.len(),"seq":seq}))?;
+                    }
                     self.answer = Some(text);
                 }
             }
@@ -186,6 +215,11 @@ impl Runtime {
             }
             let v: Value = serde_json::from_str(&line)?;
             match v["method"].as_str() {
+                Some("sol/evidence") => {
+                    if !self.stream { return Err("unexpected evidence".into()); }
+                    self.evidence(v["params"].clone())?;
+                    self.send(&json!({"jsonrpc":"2.0","id":v["id"],"result":true}))?;
+                }
                 Some("sol/read") => {
                     let result = self.read_tool(&v["params"])?;
                     self.send(&json!({"jsonrpc":"2.0","id":v["id"],"result":result}))?;
@@ -243,6 +277,10 @@ fn run() -> Result<Value> {
     if !(1..=8).contains(&budget) {
         return Err("invalid model budget".into());
     }
+    let repair = v["repairOnly"] == true;
+    if repair && (budget != 1 || v["resume"] != true) { return Err("invalid repair scope".into()); }
+    if repair { cmd.env("SOL_REPAIR_ONLY","1"); }
+    if v["streamEvidence"] == true { cmd.env("SOL_STREAM_EVIDENCE","1"); }
     cmd.env("SOL_DSH_CALL_BUDGET", budget.to_string());
     cmd.env("HOME", &dir)
         .env("USERPROFILE", &dir)
@@ -271,6 +309,9 @@ fn run() -> Result<Value> {
         events: vec![],
         answer: None,
         terminal: false,
+        stream: false,
+        repair,
+        tool_names: Default::default(),
         skill_calls: Default::default(),
         loaded: vec![],
     };
@@ -305,9 +346,11 @@ fn run() -> Result<Value> {
     // A resumed session may replay old events. Only this turn may authorize a proposal.
     rt.loaded.clear();
     rt.skill_calls.clear();
+    rt.tool_names.clear();
     rt.answer = None;
     rt.terminal = false;
     rt.events.clear();
+    rt.stream = v["streamEvidence"] == true;
     let prompt = v["prompt"].as_str().ok_or("no admitted prompt")?;
     let accepted = rt.rpc(
         3,

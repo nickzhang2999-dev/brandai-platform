@@ -7,7 +7,7 @@ import { ApiException } from "./api";
 
 export const PosterSources = z.object({
   search: SolReferenceLookup, candidates: z.array(SolReferenceKey).max(6),
-  selected: SolReferenceKey.nullable(), currentOnly: z.boolean(),
+  selected: SolReferenceKey.nullable(), currentOnly: z.boolean(), alternative: z.literal(true).optional(),
 });
 export type PosterSources = z.infer<typeof PosterSources>;
 type Db = Pick<Prisma.TransactionClient,"project">;

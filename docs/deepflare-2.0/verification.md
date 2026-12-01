@@ -1,5 +1,7 @@
 # 2.0 验证记录
 
+2026-12-01 · [Sol 检索和恢复](logs/2026-12-01-sol-search-and-recovery.md)。本地 DSH 与 PostgreSQL 回归 71 项通过。真实 Flash 纠错效果待验。
+
 2026-11-27 · [历史参考、三图确认和单图编辑验收记录](logs/2026-11-27-sol-reference-set.md)。
 
 ## 2026-11-20 · DF-2 Sol

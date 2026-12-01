@@ -1,3 +1,4 @@
+import {savedExecutionEvent} from "./sol-execution-evidence";
 import {prisma} from "@brandai/db";
 import {SolReadTool,SolSkillName} from "@brandai/contracts";
 import {z} from "zod";
@@ -7,6 +8,7 @@ import {SOL_TASK_KIND,resultIds} from "./sol-agent-work";
 const pass=z.object({skills:z.array(SolSkillName),tools:z.array(SolReadTool),calls:z.number().int().nonnegative(),model:z.string().max(160)});
 const meta=z.object({userId:z.string(),session:z.object({id:z.string()}).optional(),sessionStopped:z.boolean().optional(),
   withdrawnAt:z.string().optional(),modelSteps:z.number().int().nonnegative().optional(),tracePasses:z.array(pass).optional(),
+  executionEvidence:z.array(savedExecutionEvent).optional(),
   visualAttempt:z.enum(["requested","confirmed"]).optional()});
 const audit=z.object({skills:z.array(SolSkillName).optional(),reads:z.array(z.object({name:SolReadTool,source:z.string()})).optional()});
 function cause(error:string|null){
@@ -39,7 +41,7 @@ export async function solTrace(brief?:string){
       editRequestId:z.string().optional(),review:z.object({checkedHash:z.string().nullable().optional()}).optional()}).parse(row.resultJson??{});
     const ids=resultIds(row.resultJson),passes=input.tracePasses??[];
     return {id:row.id,status:row.status,when:row.createdAt,stop:input.sessionStopped?"用户终止任务":input.withdrawnAt?"方案已撤回":cause(row.error),
-      passes,reserved:input.modelSteps,legacySkills:result.audit?.skills??[],legacyTools:result.audit?.reads?.filter(r=>r.source==="agent").map(r=>r.name)??[],
+      evidence:input.executionEvidence??[],passes,reserved:input.modelSteps,legacySkills:result.audit?.skills??[],legacyTools:result.audit?.reads?.filter(r=>r.source==="agent").map(r=>r.name)??[],
       // A reservation survives a lost receipt. Preserve this uncertainty, even for otherwise successful older turns.
       calls:passes.length?passes.reduce((sum,p)=>sum+p.calls,0):null,tokens:result.totalTokens,visualAttempt:input.visualAttempt,visualEvidence:!!result.review?.checkedHash,
       outputs:requests.filter(r=>ids.includes(r.id)).map(r=>({id:r.id,kind:r.id===result.editRequestId?"改图":"初稿",status:r.status,

@@ -51,14 +51,15 @@ it.skipIf(!db)("scopes confirmed memory and replays a full Sol trace only for ad
     const data={kind:"SOL_POSTER_BRIEF_V1",workspaceId:ws,refId:p};
     await prisma.asyncTask.create({data:{...data,id:brief,status:"SUCCEEDED",inputJson:{userId:owner,session:{id:session},modelSteps:6,
       tracePasses:[{calls:2,skills:["design-research"],tools:["get_project_context"],model:"fixture"},{calls:4,skills:["brand-campaign"],tools:["prepare_generation"],model:"fixture"}]}}});
-    await prisma.asyncTask.create({data:{...data,status:"FAILED",error:"超过预算上限",inputJson:{userId:owner,session:{id:session},modelSteps:8}}});
+    await prisma.asyncTask.create({data:{...data,status:"FAILED",error:"超过预算上限",inputJson:{userId:owner,session:{id:session},modelSteps:8,
+      executionEvidence:[{at:new Date().toISOString(),pass:"fixture",repair:false,event:{kind:"model_dispatch",call:1}}]}}});
     await prisma.asyncTask.create({data:{...data,status:"SUCCEEDED",inputJson:{userId:editor,session:{id:session}}}});
     await expect(solTrace(brief)).rejects.toMatchObject({status:403});
     actor=admin;
     const trace=await solTrace(brief);
     expect(trace.turns).toHaveLength(2);
     expect(trace.turns.find(t=>t.id===brief)).toMatchObject({calls:6,reserved:6,passes:[{skills:["design-research"]},{skills:["brand-campaign"]}]});
-    expect(trace.turns.find(t=>t.status==="FAILED")).toMatchObject({calls:null,reserved:8,stop:"达到执行限制"});
+    expect(trace.turns.find(t=>t.status==="FAILED")).toMatchObject({calls:null,reserved:8,stop:"达到执行限制",evidence:[{event:{kind:"model_dispatch",call:1}}]});
   }finally{
     await prisma.asyncTask.deleteMany({where:{workspaceId:ws}});
     await prisma.brandWorkspace.deleteMany({where:{id:ws}});

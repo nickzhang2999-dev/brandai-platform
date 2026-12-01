@@ -1,3 +1,4 @@
+import { taskExecutionJournal } from "./sol-execution-journal";
 import { completeDelivery, requestedQuantity } from "./sol-delivery-goal";
 import { createReferenceTool } from "./sol-reference-tool";
 import { createHash, randomUUID } from "node:crypto";
@@ -639,7 +640,7 @@ export async function runPosterBrief(id: string) {
           try{if(!await prisma.asyncTask.count({where:{id,status:"RUNNING",expiresAt:{gt:new Date()}}}))abort.abort();}
           catch{abort.abort();}finally{checking=false;}
         },1000);
-        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal,pilotModel(pilot,"text"),referencePlanning ? referenceTool.search : undefined)
+        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal,pilotModel(pilot,"text"),referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,validate))
           .finally(()=>clearInterval(monitor));
         const unused=budget-dsh.audit.providerCalls;
         await prisma.$transaction(async tx=>{
@@ -657,6 +658,7 @@ export async function runPosterBrief(id: string) {
         if(dsh.kind==="design")return {reply:{design:dsh.design,model:dsh.model,search:dsh.search,totalTokens:undefined},audit:dsh.audit};
         return {reply:SolPosterModelReply.parse({choices:dsh.choices,model:dsh.model,search:dsh.search}),audit:dsh.audit};
       }
+      if(referenceTool.hasTarget && !turn.reference)sources=undefined;
       const chosen=sources?.selected ? await requireSelectedSource(prisma,row.workspaceId,projectId,sources) : null;
       let pass=await plan(chosen?.style, !chosen && !sources?.currentOnly);
       async function saveReview(pass:Extract<Awaited<ReturnType<typeof plan>>,{review:unknown}>){
@@ -664,7 +666,7 @@ export async function runPosterBrief(id: string) {
         await recordUsage({workspaceId:row!.workspaceId,userId,kind,status:"SUCCEEDED",model:pass.model});
         const needsSource=sources && !sources.currentOnly && !sources.selected;
         const review=needsSource ? {...pass.review,directions:undefined,recommendation:sources!.candidates.length
-          ? "找到候选参考。请选择要分析的案例，或仅使用当前项目资料。" : referenceTool.issue ? "部分资料未能读取。请补充获准使用的参考，或确认仅用当前项目资料。" : "没有找到可引用的案例。请调整检索线索，或确认仅使用当前项目资料。"} : pass.review;
+          ? (sources!.alternative ? "未确认你指定的参考。已找到备选案例，请选一个，或仅使用当前项目资料。" : "找到候选参考。请选择要分析的案例，或仅使用当前项目资料。") : referenceTool.issue ? "部分资料未能读取。请补充获准使用的参考，或确认仅用当前项目资料。" : "没有找到可引用的案例。请调整检索线索，或确认仅使用当前项目资料。"} : pass.review;
         if(sources?.selected)await requireSelectedSource(prisma,row!.workspaceId,projectId,sources);
         await prisma.asyncTask.updateMany({where:{id,kind,status:"RUNNING",expiresAt:{gt:new Date()}},
           data:{status:"SUCCEEDED",progress:100,resultJson:{review,model:pass.model,audit:pass.audit,...(sources && {sources})} as Prisma.InputJsonValue}});
@@ -672,7 +674,8 @@ export async function runPosterBrief(id: string) {
       if(referenceTool.sources)sources=referenceTool.sources;
       const modelSearch=!referenceTool.sources && !chosen && !sources?.currentOnly ? (pass.review?pass.search:pass.reply.search) : null;
       if(modelSearch){
-        sources=await searchPosterSources(row.workspaceId,projectId,modelSearch,row.createdAt);
+        await referenceTool.search(modelSearch);
+        sources=referenceTool.sources??{search:modelSearch,candidates:[],selected:null,currentOnly:false};
         if(sources.selected){
           await recordUsage({workspaceId:row.workspaceId,userId,kind,status:"SUCCEEDED",model:pass.review?pass.model:pass.reply.model,totalTokens:pass.reply?.totalTokens});
           await validate();
@@ -683,6 +686,8 @@ export async function runPosterBrief(id: string) {
           if(pass.review){await saveReview(pass);return;}
         }
       }
+      if(referenceTool.hasTarget && !sources)
+        throw new SolSessionReplyError("缺少本轮指定参考的检索记录");
       if(pass.review){await saveReview(pass);return;}
       result=pass.reply;
       audit={...pass.audit,...(modelSearch && {referenceSearch:modelSearch}),referenceDecision:modelSearch?"model-search":sources?"resumed":"draft"};
@@ -695,7 +700,7 @@ export async function runPosterBrief(id: string) {
   } catch (err) {
     await prisma.asyncTask.updateMany({ where: { id, kind, status: "RUNNING" }, data: { status: "FAILED",
       error: err instanceof ApiException ? err.message : err instanceof SolSessionReplyError
-        ? "Sol 未能按所选技能完成这轮操作，未提交新的图片任务。"
+        ? (err.message || "Sol 未能按所选技能完成这轮操作")+"。可以查看已有任务，系统不会自动重复提交。"
         : "本轮未取得完整执行回执。可以查看已有任务，系统不会自动重复提交。" } });
   }
 }
