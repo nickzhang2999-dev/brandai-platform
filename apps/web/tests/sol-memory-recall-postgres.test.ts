@@ -76,7 +76,8 @@ it.skipIf(!isolated)("recalls human-confirmed experience in a new task with live
     expect((await call(editor, confirmation("包装摄影私人样片", "personal"))).status).toBe(200);
     expect((await searchConfirmedDesignMemories(ws, project, owner, query, { expectedScopeVersion: initial.scopeVersion })).scopeVersion).toBe(initial.scopeVersion);
     await prisma.membership.deleteMany({ where: { userId: viewer, workspaceId: ws } });
-    await expect(searchConfirmedDesignMemories(ws, project, viewer, query)).rejects.toMatchObject({ status: 403 });
+    // The existing tenant guard hides the existence of a workspace from non-members.
+    await expect(searchConfirmedDesignMemories(ws, project, viewer, query)).rejects.toMatchObject({ status: 404 });
   }), 30_000);
 
 it.skipIf(!isolated)("replays one revision, keeps one concurrent winner, and removes obsolete text before a session resumes", () =>
