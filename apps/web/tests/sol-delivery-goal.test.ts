@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {completeDelivery,requestedQuantity} from "../src/lib/sol-delivery-goal";
+import {completeDelivery,requestedQuantity,reviseOneDirection,singleDirectionRevision} from "../src/lib/sol-delivery-goal";
 const items=["明亮","柔和","对比"].map(title=>({title,idea:"构图"+title}));
 const goal="参考品牌历史活动《三款海报》，给我三个新品主图的创意方向。";
 describe("server evaluation of saved designer turns",()=>{
@@ -17,5 +17,25 @@ describe("server evaluation of saved designer turns",()=>{
     expect(requestedQuantity(goal+"\n改为两个")).toBe(2);
     expect(requestedQuantity("给我１２个方向")).toBe(12);
     expect(completeDelivery("分析一下",{items},undefined,false)).toBe(false);
+  });
+  it("accepts an open creative brief but cannot claim completion for an unresolved count",()=>{
+    expect(completeDelivery("帮我想一些包装创意方向",{items},undefined,false)).toBe(true);
+    expect(completeDelivery("给我两到三个方向",{items},undefined,false)).toBe(false);
+    expect(requestedQuantity("参考 2024 到 2025 年的活动，给三个主图方向")).toBe(3);
+    expect(completeDelivery("参考《创意方向》分析一下",{items},undefined,false)).toBe(false);
+  });
+  it("keeps every unselected direction when only one ordinal was revised",()=>{
+    const newItem={title:"纸的轨迹",idea:"穿过三层折页"};
+    const other={title:"不该修改",idea:"错误"};
+    expect(requestedQuantity(goal+"\n只改第二个方向")).toBe(3);
+    expect(singleDirectionRevision("只改第二个方向，使叙事更安静")).toBe(2);
+    expect(singleDirectionRevision("把第二个创意方向改成折纸")).toBe(2);
+    expect(singleDirectionRevision("不要改第二个方向")).toBeUndefined();
+    expect(singleDirectionRevision("改第二和第三个方向")).toBeUndefined();
+    expect(singleDirectionRevision("把第二张海报改暗")).toBeUndefined();
+    for(const suggestion of [[newItem],[other,newItem,other]])expect(reviseOneDirection(items,suggestion,2)).toEqual([items[0],newItem,items[2]]);
+    expect(reviseOneDirection(items,[newItem],4)).toBeUndefined();
+    expect(reviseOneDirection(items,[newItem,other],2)).toBeUndefined();
+    expect(reviseOneDirection(items,items,2)).toBeUndefined();
   });
 });

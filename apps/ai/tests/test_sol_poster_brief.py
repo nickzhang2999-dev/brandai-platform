@@ -10,7 +10,7 @@ from app.providers import resolve_vlm_provider
 from app.providers.http_providers import HttpVLMProvider
 
 
-@pytest.mark.parametrize("fault", ["none", "wrong_product", "tool", "truncated", "extra_copy", "rate_limit"])
+@pytest.mark.parametrize("fault", ["none", "wrong_product", "tool", "truncated", "extra_copy", "blank", "too_long", "rate_limit"])
 @pytest.mark.parametrize("history", [False, True])
 def test_selected_product_and_single_attempt(monkeypatch, fault, history):
     calls = []
@@ -35,12 +35,18 @@ def test_selected_product_and_single_attempt(monkeypatch, fault, history):
         assert facts == {k: v for k, v in payload.items() if k != "providerRetryPolicy"}
         if fault == "rate_limit":
             return httpx.Response(429)
+        if history:
+            assert "enum" not in wire["response_format"]["json_schema"]["schema"]["properties"]["appearance"]
         reply = {"productRef": "another" if fault == "wrong_product" else ref,
-                 "appearance": "轮廓留白", "scene": "陈列台", "detail": "局部放大"}
+                 "appearance": "沿光斑的弧线露出台灯轮廓", "scene": "陈列台", "detail": "折页里的灯罩轮廓与真实形态对应"}
         if history:
             reply["search"] = {"kind": "campaign", "query": "夏季", "year": 2025}
         if fault == "extra_copy":
             reply["copy"] = "未经确认的功能"
+        if fault == "blank":
+            reply["scene"] = "  "
+        if fault == "too_long":
+            reply["detail"] = "🎨" * 241
         msg = {"content": json.dumps(reply)}
         if fault == "tool":
             msg["tool_calls"] = [{"id": "irrelevant"}]
@@ -56,7 +62,7 @@ def test_selected_product_and_single_attempt(monkeypatch, fault, history):
     assert calls == ["/v1/chat/completions"]
     if fault == "none":
         assert response.status_code == 200
-        assert response.json() == {"choices": {"appearance": "轮廓留白", "scene": "陈列台", "detail": "局部放大"},
+        assert response.json() == {"choices": {"appearance": "沿光斑的弧线露出台灯轮廓", "scene": "陈列台", "detail": "折页里的灯罩轮廓与真实形态对应"},
                                    "model": "text-fixture", "totalTokens": 28,
                                    **({"search": {"kind": "campaign", "query": "夏季", "year": 2025}} if history else {})}
     else:

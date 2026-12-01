@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SolPosterConfirm, SolPosterInput } from "../src/sol-poster-brief";
+import { SolDesignPlan, SolPosterChoices, SolPosterConfirm, SolPosterInput } from "../src/sol-poster-brief";
 
 const request = {mutationId:"11111111-1111-4111-8111-111111111111",contextRevision:0,documentRevision:1,
   target:{shapeId:"shape:test",assetSha256:"a".repeat(64)}};
@@ -22,5 +22,14 @@ describe("poster conversation input",()=>{
       {message:"继续",sessionId:"client supplied"}, {message:"继续",parentId:"foreign"}]){
       expect(SolPosterInput.safeParse({...request,conversation}).success).toBe(false);
     }
+  });
+  it("accepts new compositions and bounds each one on both input and receipt",()=>{
+    const choices={appearance:"用重复的影子引导视线",scene:"街窗的三重倒影",detail:"切片式排布让材质过渡可见"};
+    expect(SolPosterInput.parse({...request,conversation:{message:"沿用刚才的设计",direction:choices}}).conversation?.direction).toEqual(choices);
+    expect(SolPosterChoices.parse({...choices,appearance:" "+choices.appearance+" "})).toEqual(choices);
+    for(const invalid of ["  ","🎨".repeat(241)])expect(SolPosterChoices.safeParse({...choices,scene:invalid}).success).toBe(false);
+    const item={title:"双重反照",direction:choices.scene,ratio:"4:5"};
+    for(const scene of [undefined,"玻璃中的街景"])expect(SolDesignPlan.safeParse({items:[{...item,scene}]}).success).toBe(true);
+    expect(SolDesignPlan.safeParse({items:[{...item,ratio:"2:7"}]}).success).toBe(false);
   });
 });

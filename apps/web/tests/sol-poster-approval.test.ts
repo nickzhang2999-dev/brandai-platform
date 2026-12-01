@@ -123,6 +123,10 @@ describe("Sol approval binds the full rule set before reserving a generation", (
   });
   it("accepts three distinct deliverables in one transaction and replays all three saved IDs", async()=>{
     const {row}=await completedBrief();
+    const choices={appearance:"沿纸张折痕留出光带",scene:"从雨夜电车窗的倒影里看见商品",detail:"以边缘倒角和织物纹理呼应"};
+    row.resultJson.choices=choices;
+    row.inputJson.session.audience="";
+    row.resultJson.audit={nextStep:"ready"};
     const ids=["1","2","3"].map(x=>"sgr_"+x.repeat(32));
     ids.forEach(id=>f.accept.mockResolvedValueOnce({id,jobData:{}}));
     f.update.mockImplementationOnce(async({data})=>Object.assign(row,data));
@@ -130,10 +134,27 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     await confirmPosterSet("ws","project","author",command);
     expect(f.accept.mock.calls.map(call=>call[2].prompt)).toEqual([
       expect.stringContaining("商品外观海报"),expect.stringContaining("商品使用场景海报"),expect.stringContaining("商品卖点细节海报")]);
+    expect(f.accept.mock.calls.map(call=>call[2].prompt)).toEqual(Object.values(choices).map(value=>expect.stringContaining(value)));
+    expect(f.accept.mock.calls.every(call=>!call[2].prompt.includes("受众："))).toBe(true);
     expect(row.resultJson.imageSet).toEqual({appearance:ids[0],scene:ids[1],detail:ids[2]});
     await confirmPosterSet("ws","project","author",command);
     expect(f.accept).toHaveBeenCalledTimes(3);expect(f.enqueue).toHaveBeenCalledTimes(3);
     expect(f.read.mock.calls.slice(-3).map(x=>x[2].requestId)).toEqual(ids);
+  });
+  it.each([undefined,{nextStep:"ask_audience"}])("keeps unanswered old and explicit audience questions outside the paid path",async audit=>{
+    const {row,confirm}=await completedBrief();
+    row.inputJson.session.audience="";
+    row.resultJson.audit=audit;
+    await expect(confirm()).rejects.toMatchObject({status:409});
+    expect(f.accept).not.toHaveBeenCalled();
+  });
+  it("keeps a text-only proposal and a clarifying question outside image confirmation",async()=>{
+    const {row,confirm}=await completedBrief();
+    for(const extra of [{directions:{items:[{title:"倒影",idea:"用反射表达时间"}]}},{question:"画面需要保留包装文字吗？"}]){
+      row.resultJson={model:"fixture",audit:{skill:"brand-poster/v1"},review:{recommendation:"请看设计说明",editInstruction:null,evidence:[],checkedHash:null,versionId:null,...extra}};
+      await expect(confirm()).rejects.toMatchObject({status:409});
+    }
+    expect(f.accept).not.toHaveBeenCalled();
   });
   it("keeps a pre-existing appearance and enqueues nothing when quota rejects the last member",async()=>{
     const {row}=await completedBrief();

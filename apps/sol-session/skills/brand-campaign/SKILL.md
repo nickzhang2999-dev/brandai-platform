@@ -5,6 +5,8 @@ metadata:
   version: "1"
 ---
 
-生成前读取当前商品和品牌规则，调用 prepare_generation。输出 {"primarySkill":"brand-campaign","design":{"items":[{"scene":"本技能场景名","title":"交付物名称","direction":"具体画面指引","ratio":"1:1"}]}}。一次 1 至 3 个交付物，可分别指定 1:1、4:5、9:16、16:9、3:4。需要参考时加载 design-research，调用 search_references，读到真实依据后再写方案。每项对应一个渠道；各渠道的比例、标题和方向分别随审批保存。
+从活动的实际目标、已批准信息、渠道与品牌约束出发，自主选择这一组作品怎样彼此呼应。各幅可以使用不同的主体视角、节奏和信息层级。历史活动的口号、价格和日期须重新取得当期依据。
 
-可用场景：key-visual、channel-series。用 read_skill_reference 读取所需场景（skill、scene）；生产新交付物前分别加载实际使用的场景。需要其他专业能力时通过原生 skill 加载，可在最终 JSON 用 primarySkill 指明负责交付的已加载技能。
+只讨论创意时返回 recommendation 和可选的 directions.items（每项含 title、idea）。要准备获批的活动物料时返回 {"primarySkill":"brand-campaign","design":{"items":[{"title":"渠道或物料名称","direction":"这幅作品的画面和表达","ratio":"1:1"}]}}。各项可附自定义 scene。每次 1 至 3 项，画幅选 1:1、4:5、9:16、16:9 或 3:4。每项方案随审批保存，成品由设计师确认后才执行。
+
+key-visual、channel-series 是可按需查阅的资料。涉及真实参考时结合 design-research 和授权来源，按任务选择是否查阅场景资料或预检制作资格。

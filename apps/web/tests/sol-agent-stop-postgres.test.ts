@@ -114,6 +114,62 @@ const expiresAt=new Date(Date.now()+300000);
     await expect(cancel("appearance")).resolves.toHaveProperty("id",briefId);
     await expect(cancel("scene")).rejects.toMatchObject({status:409});
   });
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE)("keeps a clarification and selective text revision in the same authorized session without image jobs",async()=>{
+    const {p,scope}=await designProject();
+    const home=await mkdtemp(join(tmpdir(),"sol-text-directions-"));
+    const original=[
+      {title:"背光轮廓",idea:"以窗框分割侧面光线，完整保留商品的轮廓"},
+      {title:"气流路径",idea:"让一条弧形纸带表现空气的流动"},
+      {title:"时间切片",idea:"用不同时间的窗影串联同一商品"},
+    ];
+    const updated={title:"红绸间奏",idea:"用三段悬空红绸和留白表现缓急"};
+    const server=createServer(async(req,res)=>{
+      const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
+      const messages=JSON.parse(Buffer.concat(chunks).toString()).messages as {role:string;content:unknown}[];
+      const user=messages.map(m=>m.role).lastIndexOf("user");
+      const prompt=JSON.stringify(messages[user]?.content);
+      const needsSkill=!messages.slice(user+1).some(m=>m.role==="tool");
+      const question="橱窗和商品列表哪一个是主场景？";
+      const result=prompt.includes("本轮设计需求（仅作设计参考）：先判断")
+        ? {primarySkill:"product-imagery",question}
+        : {primarySkill:"product-imagery",recommendation:"按场景给出方向。",directions:{
+          items:prompt.includes("本轮设计需求（仅作设计参考）：只改第二个方向")
+            ? [{title:"意外重写一",idea:"不应代替第一稿"},updated,{title:"意外重写三",idea:"不应代替第三稿"}] : original}};
+      const delta=needsSkill?{role:"assistant",tool_calls:[{index:0,id:"tool_skill",type:"function",function:{name:"skill",arguments:JSON.stringify({name:"product-imagery"})}}]}:
+        {role:"assistant",content:JSON.stringify(result)};
+      res.writeHead(200,{"Content-Type":"text/event-stream"});
+      for(const choice of [{delta,finish_reason:null},{delta:{},finish_reason:needsSkill?"tool_calls":"stop"}])
+        res.write("data: "+JSON.stringify({id:"fixture",model:"protocol",object:"chat.completion.chunk",created:1,choices:[{index:0,...choice}]})+"\n\n");
+      res.end("data: [DONE]\n\n");
+    });
+    await new Promise<void>(done=>server.listen(0,"127.0.0.1",done));
+    try {
+      const address=server.address();
+      if(!address || typeof address==="string")throw new Error("missing test port");
+      const gateway="http://127.0.0.1:"+address.port+"/v1";
+      vi.stubEnv("SOL_DSH_HOME",home);vi.stubEnv("SOL_DSH_ENABLED","1");vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","1");
+      bindTestPilot(owner,gateway,owner);vi.stubEnv("SOL_DSH_MODEL_URL",gateway);vi.stubEnv("SOL_DSH_MODEL","protocol");
+      const submit=async(message:string,parentId?:string)=>{
+        const brief=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message,parentId}});
+        await runPosterBrief(brief.id);
+        return (await listPosterBriefs(ws,p.id,owner)).find(r=>r.id===brief.id)!;
+      };
+      const first=await submit("先判断设计时需要我补充哪项资料。");
+      expect(first.error).toBeNull();
+      expect(first).toMatchObject({goalStatus:"waiting_user",conversation:{questionKind:"brief",audience:""}});
+      const second=await submit("主场景是橱窗，请给三个主图创意方向。",first.id);
+      expect(second).toMatchObject({goalStatus:"delivered",review:{directions:{items:original}},conversation:{resumed:true,audience:"",question:null}});
+      const third=await submit("只改第二个方向，把风换成断续的红绸。",second.id);
+      expect(third).toMatchObject({goalStatus:"delivered",review:{directions:{items:[original[0],updated,original[2]]}},conversation:{resumed:true}});
+      const reopen=await listPosterBriefs(ws,p.id,owner);
+      expect(reopen.find(r=>r.id===second.id)?.review?.directions?.items).toEqual(original);
+      expect(reopen.find(r=>r.id===third.id)?.review?.directions?.items).toEqual([original[0],updated,original[2]]);
+      expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(0);
+    } finally {
+      await new Promise<void>(done=>{server.close(()=>done());server.closeAllConnections();});
+      await rm(home,{recursive:true,force:true});
+    }
+  },60_000);
   it("locates old plans past the first page without crossing project or author boundaries",async()=>{
     const {briefId}=await fixture();
     const first=await prisma.asyncTask.findUniqueOrThrow({where:{id:briefId}});

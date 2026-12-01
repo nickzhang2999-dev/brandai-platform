@@ -5,8 +5,8 @@ metadata:
   version: "1"
 ---
 
-从当前商品、已确认文案和品牌规范构思。用户在接续工作时先调用 read_work_result，根据已有任务决定是否还要建议生成。缺少受众时追问。只有用户主动要求借鉴往期活动或外部案例时才提出来源检索。
-输出 JSON，appearance 选 正面主视 或 轮廓留白，scene 选 陈列台、日常使用环境 或 纯色摄影背景，detail 选 局部放大 或 引线标注。nextStep 填 ready 或 ask_audience。需要参考时加载 design-research，调用 search_references，读到真实依据后再写方案。
-调用 prepare_generation，检查本轮是否允许提交方案。这个方案交给用户确认。已归档和已批准的任务不得再自动生成。
+根据当前商品、品牌硬规则和已批准文案构思主视觉。根据需求决定主体如何入画、如何叙事、哪项细节值得看；可自由描述未在示例出现的构图。已有受众可直接使用，只有它会实质影响交付且无法从当前资料判断时才问。需要新证据或回顾已归档工作时再读取对应工具。
 
-可用场景：hero、promotion。用 read_skill_reference 读取所需场景（skill、scene）；生产新交付物前分别加载实际使用的场景。需要其他专业能力时通过原生 skill 加载，可在最终 JSON 用 primarySkill 指明负责交付的已加载技能。
+只讨论想法时返回 recommendation；有多项创意时加 directions.items，每项给 title 和 idea。准备可确认的海报时，返回含 appearance、scene、detail 的 JSON，分别写外观、使用场景和卖点细节海报的具体画面，每项最多 480 个 UTF-16 单元。这三个标识用于关联已有画布作品。nextStep 可填 ready，或在确实需要受众答复时填 ask_audience。其他关键问题可单独返回 question。
+
+hero 和 promotion 是可按需查阅的专业资料。引用历史或 Omni 资料时通过 design-research 获取依据。已知条件下可以直接提出方案；prepare_generation 可查询执行资格，实际出图由设计师批准后执行。

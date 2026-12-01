@@ -1,5 +1,5 @@
 import { taskExecutionJournal } from "./sol-execution-journal";
-import { completeDelivery, requestedQuantity } from "./sol-delivery-goal";
+import { completeDelivery, requestedQuantity, reviseOneDirection, singleDirectionRevision } from "./sol-delivery-goal";
 import { createReferenceTool } from "./sol-reference-tool";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
@@ -53,6 +53,28 @@ function savedSources(row:Row) {
   return z.object({sources:PosterSources.optional()}).parse(row.resultJson??{}).sources;
 }
 
+async function previousDirections(workspaceId:string,projectId:string,userId:string,sessionId:string,parentId:string,sources?:PosterSources) {
+  // A clarification can sit between a set of directions and its revision. Follow only the actual parent chain.
+  let next:string|undefined=parentId;
+  for(let depth=0;next && depth<8;depth++){
+    const previous=await prisma.asyncTask.findFirst({where:{id:next,kind,workspaceId,refId:projectId,status:"SUCCEEDED",
+      inputJson:{path:["userId"],equals:userId}}});
+    if(!previous)return;
+    const stored=Stored.parse(previous.inputJson);
+    if(stored.session?.id!==sessionId || stored.withdrawnAt || stored.sessionStopped)return;
+    const old=receipt(previous).review?.directions;
+    if(old){
+      const priorSource=savedSources(previous);
+      if(priorSource?.selected){
+        if(!sources?.selected || !sameSource(priorSource.selected,sources.selected))return;
+        await requireSelectedSource(prisma,workspaceId,projectId,priorSource);
+      }
+      return old;
+    }
+    next=stored.session.resume ? stored.input.conversation?.parentId : undefined;
+  }
+}
+
 function receipt(row: Row) {
   const { input, facts, session, sessionStopped,withdrawnAt, skill, planner } = Stored.parse(row.inputJson);
   const reviewed=row.status==="SUCCEEDED" ? ReviewResult.safeParse(row.resultJson) : null;
@@ -72,14 +94,16 @@ function receipt(row: Row) {
   const loaded=review?.audit.skill ?? SolSkillVersion.optional().parse(saved?.audit?.skill) ?? skill;
   const sources=savedSources(row);
   const needsInput=sources && !sources.currentOnly && !sources.selected;
+  // Earlier receipts did not record whether audience was optional. Preserve their original waiting state.
+  const asksAudience=!!(saved && session && !session.audience && saved.audit?.nextStep!=="ready");
+  const question=review?.review.question ?? (asksAudience ? (saved?.design?"这组设计主要给谁看？":"这张海报主要给谁看？") : null);
   const directions=review?.review.directions;
   const words=session?.designNotes ?? input.conversation?.message ?? "";
   const wanted=requestedQuantity(words);
   const delivered=completeDelivery(words,directions,saved?.design,!!saved?.choices);
   const deliveryCount=Number.isSafeInteger(wanted) && wanted!>0 && row.status==="SUCCEEDED" ?
     {requested:wanted,provided:directions?.items.length ?? saved?.design?.items.length ?? 0}:undefined;
-  const goalStatus=row.status!=="SUCCEEDED" ? undefined : needsInput ? "waiting_user" :
-    saved && session && (saved.audit?.nextStep==="ask_audience" || (!saved.audit?.nextStep && !session.audience)) ? "waiting_user" :
+  const goalStatus=row.status!=="SUCCEEDED" ? undefined : (needsInput || question) ? "waiting_user" :
     delivered ? "delivered" : "partial";
   return SolPosterReceipt.parse({ goalStatus,deliveryCount,id: row.id, withdrawnAt, mutationId: input.mutationId, target: input.target,
     returnState:(row.resultJson as Prisma.JsonObject|null)?.returnState,review:review?.review,editRequestId:review?.editRequestId,sessionStopped,
@@ -91,7 +115,7 @@ function receipt(row: Row) {
     styleReference: input.styleAssetId && facts.styleReferenceName ? { assetId: input.styleAssetId, name: facts.styleReferenceName } : undefined,
     conversation: session && input.conversation && {message:input.conversation.message, audience:session.audience,
       designNotes:session.designNotes,
-      question:saved && (saved.audit?.nextStep==="ask_audience" || (!saved.audit?.nextStep && !session.audience)) ? (saved.design?"这组设计主要给谁看？":"这张海报主要给谁看？") : null,resumed:session.resume,
+      question,questionKind:review?.review.question?"brief":asksAudience?"audience":undefined,resumed:session.resume,
       reusedDirection:!!input.conversation.direction},
     contextRevision: input.contextRevision, documentRevision: input.documentRevision, error: row.error,
     result: choices ? { choices, approvedCopy: copy.copy, excludedCopy:copy.excluded, rules: facts.rules,
@@ -271,8 +295,9 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
     const view=receipt(row);
     if (view.withdrawnAt) throw new ApiException(409, "方案已撤回，请提交新方案后确认。");
     const { input, assetId, facts, session, brandRulesHash, styleHash } = Stored.parse(row.inputJson);
-    if (view.status !== "SUCCEEDED" || (!view.result && !view.design) || !session?.audience || view.conversation?.question)
-      throw new ApiException(409, "请先完成简报并确认受众。");
+    if (view.status !== "SUCCEEDED" || (!view.result && !view.design) || !session || view.conversation?.question ||
+        (input.conversation?.access && input.conversation.access!=="suggest"))
+      throw new ApiException(409, "请先完成可出图的设计方案并答复待确认问题。");
     const latest = await tx.asyncTask.findFirst({ where: scope, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true } });
     if (latest?.id !== row.id) throw new ApiException(409, "简报已有更新，请确认最新一版。");
     if (confirmation.target.shapeId !== input.target.shapeId || confirmation.target.assetSha256 !== input.target.assetSha256 ||
@@ -306,7 +331,7 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
       const item=view.design?.items[orderedRoles.indexOf(role)];
       const [label,composition]=item?[item.title,item.direction]:descriptors![role];
       const prompt = [
-      "品牌：" + facts.brand, "商品：" + facts.product, "受众：" + session.audience,
+      "品牌：" + facts.brand, "商品：" + facts.product, session.audience && "受众：" + session.audience,
       facts.goal && "项目目标：" + facts.goal,
       "设计需求（按时间顺序，调整处以最后一次为准）：\n" + copy.designNotes,
       facts.visualRequirements && "视觉要求：" + facts.visualRequirements,
@@ -629,7 +654,7 @@ export async function runPosterBrief(id: string) {
           referencePlanning,referenceDate:row!.createdAt.toISOString().slice(0,10),referenceStyle});
         if(planner==="company"){
           const reply=SolPosterModelReply.parse(await ai.solPosterBrief(request,signal,pilot));
-          return {reply:{...reply,choices:turn.direction??reply.choices},audit:{planner,nextStep:session!.audience?"ready":"ask_audience"}};
+          return {reply:{...reply,choices:turn.direction??reply.choices},audit:{planner,nextStep:"ready"}};
         }
         const budget=await reserveModelSteps();
         const abort=new AbortController();
@@ -640,7 +665,7 @@ export async function runPosterBrief(id: string) {
           try{if(!await prisma.asyncTask.count({where:{id,status:"RUNNING",expiresAt:{gt:new Date()}}}))abort.abort();}
           catch{abort.abort();}finally{checking=false;}
         },1000);
-        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal,pilotModel(pilot,"text"),referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,validate))
+        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal,pilotModel(pilot,"text"),referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,validate),!!returnedRequests?.length)
           .finally(()=>clearInterval(monitor));
         const unused=budget-dsh.audit.providerCalls;
         await prisma.$transaction(async tx=>{
@@ -665,8 +690,18 @@ export async function runPosterBrief(id: string) {
         await validate();
         await recordUsage({workspaceId:row!.workspaceId,userId,kind,status:"SUCCEEDED",model:pass.model});
         const needsSource=sources && !sources.currentOnly && !sources.selected;
-        const review=needsSource ? {...pass.review,directions:undefined,recommendation:sources!.candidates.length
+        let review=needsSource ? {...pass.review,directions:undefined,recommendation:sources!.candidates.length
           ? (sources!.alternative ? "未确认你指定的参考。已找到备选案例，请选一个，或仅使用当前项目资料。" : "找到候选参考。请选择要分析的案例，或仅使用当前项目资料。") : referenceTool.issue ? "部分资料未能读取。请补充获准使用的参考，或确认仅用当前项目资料。" : "没有找到可引用的案例。请调整检索线索，或确认仅使用当前项目资料。"} : pass.review;
+        const ordinal=singleDirectionRevision(turn.message);
+        if(ordinal!==undefined && review.directions && !needsSource){
+          const original=session!.resume && turn.parentId ? await previousDirections(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources) : undefined;
+          const items=original && reviseOneDirection(original.items,review.directions.items,ordinal);
+          if(items)review={...review,directions:{...original,items},recommendation:"已更新第"+ordinal+"个文字方向，其余方向沿用上一版。"};
+          else {
+            const question=original?"当前答复没有可单独应用到第"+ordinal+"个方向的修改。希望这一项具体改变什么？":"请选定要修改的原方向，并确认它属于哪一组方案。";
+            review={...review,question,recommendation:question,directions:undefined};
+          }
+        }
         if(sources?.selected)await requireSelectedSource(prisma,row!.workspaceId,projectId,sources);
         await prisma.asyncTask.updateMany({where:{id,kind,status:"RUNNING",expiresAt:{gt:new Date()}},
           data:{status:"SUCCEEDED",progress:100,resultJson:{review,model:pass.model,audit:pass.audit,...(sources && {sources})} as Prisma.InputJsonValue}});
@@ -686,7 +721,7 @@ export async function runPosterBrief(id: string) {
           if(pass.review){await saveReview(pass);return;}
         }
       }
-      if(referenceTool.hasTarget && !sources)
+      if(referenceTool.hasTarget && !sources && !pass.review?.question)
         throw new SolSessionReplyError("缺少本轮指定参考的检索记录");
       if(pass.review){await saveReview(pass);return;}
       result=pass.reply;

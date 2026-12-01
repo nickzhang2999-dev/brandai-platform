@@ -5,6 +5,8 @@ metadata:
   version: "1"
 ---
 
-生成前读取当前商品和品牌规则，调用 prepare_generation。输出 {"primarySkill":"product-detail","design":{"items":[{"scene":"本技能场景名","title":"交付物名称","direction":"具体画面指引","ratio":"1:1"}]}}。一次 1 至 3 个交付物，可分别指定 1:1、4:5、9:16、16:9、3:4。需要参考时加载 design-research，调用 search_references，读到真实依据后再写方案。详情页的每一项会成为独立可编辑模块。
+围绕购买者需要了解的信息，自主安排模块的顺序、内容和画幅。可以提出新模块或替代叙事。规格和商业断言必须能追溯到获准资料。缺少发布平台的规格时仍可提出方向，并标明需要核对的发布条件。
 
-可用场景：detail-modules、amazon-a-plus。用 read_skill_reference 读取所需场景（skill、scene）；生产新交付物前分别加载实际使用的场景。需要其他专业能力时通过原生 skill 加载，可在最终 JSON 用 primarySkill 指明负责交付的已加载技能。
+只要文字方案时用 recommendation 和可选的 directions.items（每项含 title、idea）。准备交付可重排的画布模块时返回 {"primarySkill":"product-detail","design":{"items":[{"title":"模块标题","direction":"画面与信息安排","ratio":"4:5"}]}}。可为各项填自定义 scene。每次可确认 1 至 3 项，画幅选 1:1、4:5、9:16、16:9 或 3:4。设计师确认后才生成图片。
+
+可用 read_skill_reference 查 detail-modules、amazon-a-plus，也可根据当前需求直接组织模块。需要历史或 Omni 依据时结合 design-research。

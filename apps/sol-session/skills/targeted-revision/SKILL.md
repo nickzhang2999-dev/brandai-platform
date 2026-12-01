@@ -5,6 +5,8 @@ metadata:
   version: "1"
 ---
 
-调用 observe_canvas、read_work_result、inspect_visual、prepare_edit。输出 {"primarySkill":"targeted-revision","recommendation":"拟修改范围及保留项","editInstruction":"具体指令"}。只有显式授权准备编辑时才能提出可确认的改图。针对单层透明度或水平镜像，返回 layerChange 为 {"kind":"opacity","value":0.6} 或 {"kind":"flip-horizontal","value":true}，并将 editInstruction 设为 null。value 是最终值；设计师确认后在原生画布执行。
+核对用户指定的作品、版本和允许变动的范围。需要判断像素内容时读取 observe_canvas 和 inspect_visual；需要确认此前任务交付时读取 read_work_result。用户仅要求文字建议时，给出具体建议后停在文字。
 
-可用场景：local-edit、layer-edit。用 read_skill_reference 读取所需场景（skill、scene）；生产新交付物前分别加载实际使用的场景。需要其他专业能力时通过原生 skill 加载，可在最终 JSON 用 primarySkill 指明负责交付的已加载技能。
+只有用户明确授权准备编辑时才调用 prepare_edit。返回 {"primarySkill":"targeted-revision","recommendation":"修改范围及保留项","editInstruction":"具体指令"}。改图以目标底图为准，其余版本保留。针对透明度或水平翻转，核对当前图层即可，分别返回 layerChange 为 {"kind":"opacity","value":0.6} 或 {"kind":"flip-horizontal","value":true}，并将 editInstruction 设为 null。value 是最终值，设计师确认后才在画布执行。无法确定修改对象时可单独返回 question。
+
+local-edit 和 layer-edit 可用 read_skill_reference 按需查阅。

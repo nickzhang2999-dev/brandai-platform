@@ -39,10 +39,9 @@ function formatError(skill:z.infer<typeof SolSkillName>, label:string, issues:z.
 }
 
 export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullable<SolPosterInput["conversation"]>,
-  binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:import("./sol-pilot-binding").PilotModel, searchReferences?:(args:unknown)=>Promise<unknown>, journal?:ExecutionJournal) {
+  binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:import("./sol-pilot-binding").PilotModel, searchReferences?:(args:unknown)=>Promise<unknown>, journal?:ExecutionJournal, reviewingReturnedWork=false) {
   const exe=process.env.SOL_DSH_EXECUTABLE;
   if (!exe) throw new Error("Sol session runtime unavailable");
-  const nextStep=binding.audience ? "ready" : "ask_audience";
   const prompt = [
     "本轮设计需求（仅作设计参考）：" + turn.message,
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
@@ -51,7 +50,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     facts.referencePlanning ? "当前没有已选参考。若创意研究是本轮主要技能，或用户要求引用历史活动或外部灵感，请先加载 design-research 并调用 search_references。读到结果后再决定下一步。仅将已核实的资料用于用户要求的交付。kind 写 campaign 或 inspiration。点名查找用 exact 和原名；关键词原样传入 query；按风格、构图或用途扩展用 fuzzy；没有指定查找词时，可用 structured 探索品牌历史。若结果标记为 alternative，说明是备选并请用户选择。只传用户明确指定的筛选条件。当前日期 "+facts.referenceDate+"。" : "",
     facts.referenceStyle?.length ? "已核实参考的标签，仅借鉴视觉风格："+JSON.stringify(facts.referenceStyle) : "",
     binding.designNotes ? "同一商品的累计要求："+binding.designNotes : "",
-    "按需求用 skill 依次加载相关技能。需要品牌约束、检索或复核时可组合辅助技能。读取交付场景的资料，最后以实际加载的主要技能为 primarySkill，按它规定的 JSON 格式回答。同一轮可并列请求相互独立的工具。用户只要求查看时只作审阅。",
+    "按目标选择和组合技能。已提供的品牌、商品和项目快照可以直接使用，专业场景资料按需读取。用 primarySkill 标出实际加载的主技能。独立工具可以并行。",
+    "只要创意时可用 recommendation 和 directions.items（各含 title、idea）直接交付文字，可自由描述构图、视觉叙事和商业表达。仅当缺失资料妨碍目标时，返回 {question: 一个明确的问题}。已有信息不用再问。只改某个文字方向时保留同组其余项。",
     "本轮权限："+(turn.access==="review"?"只审阅并给建议。":turn.access==="prepare-edit"?"审阅并准备所选作品的改稿方案；用户审核后执行。":"可以提出方案，设计师另行确认。"),
   ].filter(Boolean).join("\n");
   const payload = {callBudget,sessionId:binding.id,resume:binding.resume,facts:{...facts,...observation,access:turn.access??"suggest",audience:binding.audience},prompt};
@@ -137,29 +137,41 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     const primary=declared.data.primarySkill;
     const skill=primary ?? r.skills.at(-1)!;
     if(expectedSkill && expectedSkill!==skill)throw new SolSessionReplyError("纠错答复更换了原技能");
-    if(searchReferences && !r.reads.some(read=>read.name==="search_references" && read.source==="agent") &&
-       (skill==="design-research" || (parsed as Record<string,unknown>).search))throw new SolSessionReplyError("缺少本轮实际检索记录");
     if(!r.skills.includes(skill))throw new SolSessionReplyError("答复指定了本轮未加载的技能");
     const output={...(parsed as Record<string,unknown>)};
     delete output.primarySkill;
     const called=(tool:z.infer<typeof SolReadTool>)=>r.reads.some(read=>read.source==="agent" && read.name===tool);
     const trace={providerCalls:r.providerCalls,libraryRevision:r.libraryRevision,skill:SolSkillVersion.parse(skill+"/v1"),skills:[...new Set(r.skills)],
       messageId:r.messageId,seq:r.seq,reads:r.reads,events:r.events,version:r.version};
-    if(skill==="product-imagery" || skill==="product-detail" || skill==="brand-campaign"){
-      const checkedPlan=z.object({design:SolDesignPlan,search:SolReferenceSearch.nullable().optional()}).strict().safeParse(output);
+    if(reviewingReturnedWork && !called("read_work_result"))throw new SolSessionReplyError("缺少本次归档任务的实际读取记录");
+    const prose=(recommendation:string)=>({recommendation,editInstruction:null,versionId:null,checkedHash:null,evidence:[]});
+    if("question" in output){
+      const clarification=SolReview.pick({question:true}).required().strict().safeParse(output);
+      if(!clarification.success)throw formatError(skill,"待确认问题格式无效",clarification.error.issues);
+      const {question}=clarification.data;
+      return {kind:"review" as const,review:SolReview.parse({...prose(question),question}),search:undefined,model:r.model,audit:trace};
+    }
+    if(searchReferences && !called("search_references") && (skill==="design-research" || output.search))
+      throw new SolSessionReplyError("缺少本轮实际检索记录");
+    const production=skill==="product-imagery" || skill==="product-detail" || skill==="brand-campaign";
+    const searchField=SolReferenceSearch.nullable().optional();
+    if((production || skill==="brand-poster") && "recommendation" in output){
+      const suggestion=SolReview.pick({recommendation:true,directions:true}).extend({editInstruction:z.null().optional(),search:searchField}).strict().safeParse(output);
+      if(!suggestion.success)throw formatError(skill,"文字设计方向字段不符合交付格式",suggestion.error.issues);
+      const {recommendation,directions,search}=suggestion.data;
+      return {kind:"review" as const,review:SolReview.parse({...prose(recommendation),directions}),search:facts.referencePlanning?search:undefined,model:r.model,audit:trace};
+    }
+    const nextStep=(suggested:"ask_audience"|"ready"|undefined)=>suggested==="ask_audience" && !binding.audience ? "ask_audience" as const : "ready" as const;
+    if(production){
+      const checkedPlan=z.object({design:SolDesignPlan,nextStep:z.enum(["ready","ask_audience"]).optional(),search:searchField}).strict().safeParse(output);
       if(!checkedPlan.success)throw formatError(skill,"作品方案字段不符合交付格式",checkedPlan.error.issues);
       const plan=checkedPlan.data;
       if(turn.access && turn.access!=="suggest")throw new SolSessionReplyError("当前授权范围不支持准备作品方案");
-      for(const tool of ["get_brand_context","get_selected_product","prepare_generation"] as const)
-        if(!called(tool))throw new SolSessionReplyError("作品方案缺少工具记录："+tool);
-      if(plan.design.items.some(item=>!r.reads.some(read=>read.name==="read_skill_reference" && read.skill===skill && read.scene===item.scene)))
-        throw new SolSessionReplyError("作品方案缺少对应场景的技能资料记录");
-      return {kind:"design" as const, design:plan.design, search:facts.referencePlanning?plan.search:undefined,model:r.model,audit:{...trace,nextStep}};
+      return {kind:"design" as const, design:plan.design, search:facts.referencePlanning?plan.search:undefined,model:r.model,audit:{...trace,nextStep:nextStep(plan.nextStep)}};
     }
     if(skill!=="brand-poster"){
       const research=skill==="design-research", guidance=skill==="brand-guidance";
-      const needed=research?["get_project_context"]:guidance?["get_brand_context","get_selected_product"]:["observe_canvas","read_work_result","inspect_visual"];
-      const reviewFields=SolReview.pick({recommendation:true,editInstruction:true,directions:true}).extend({search:SolReferenceSearch.nullable().optional(),layerChange:SolLayerChange.optional()});
+      const reviewFields=SolReview.pick({recommendation:true,editInstruction:true,directions:true}).extend({search:searchField,layerChange:SolLayerChange.optional()});
       const schema=research || guidance ? reviewFields.extend({editInstruction:SolReview.shape.editInstruction.default(null)}) : reviewFields;
       const proposal=schema.safeParse(output);
       if(!proposal.success) {
@@ -167,21 +179,24 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         const reason=field==="directions" ? "创意方向字段不符合交付格式" : field==="recommendation" ? "缺少有效的文字建议或建议超过长度限制" : "审阅答复字段不符合格式";
         throw formatError(skill,reason,proposal.error.issues);
       }
+      // A change to a canvas property needs the selected layer. Pixel judgements need the visual observation as well.
+      const layerOnly=skill==="targeted-revision" && !!proposal.data.layerChange;
+      const needed=research?["get_project_context"]:guidance?["get_brand_context","get_selected_product"]:
+        ["observe_canvas",...(layerOnly?[]:["inspect_visual"])];
       for(const name of needed){
         const available=(research || guidance) ? r.reads.some(read=>read.name===name) : called(SolReadTool.parse(name));
         if(!available)throw new SolSessionReplyError("缺少必要的资料读取："+name);
       }
       if(research && facts.referencePlanning && !proposal.data.search && !called("search_references"))throw new SolSessionReplyError("缺少可核验的参考检索");
       const editInstruction=!research && !guidance && turn.access==="prepare-edit" && called("prepare_edit") ? proposal.data.editInstruction : null;
-      return {kind:"review" as const,search:research && facts.referencePlanning ? proposal.data.search : undefined,review:SolReview.parse({recommendation:proposal.data.recommendation,...(research && proposal.data.directions && {directions:proposal.data.directions}),editInstruction:proposal.data.layerChange?null:editInstruction,...(skill==="targeted-revision" && turn.access==="prepare-edit" && called("prepare_edit") && {layerChange:proposal.data.layerChange}),...(research || guidance ? {versionId:null,checkedHash:null,evidence:guidance?facts.rules.slice(0,8).map(rule=>rule.slice(0,320)):[]} : observation.vision)}),model:r.model,audit:trace};
+      return {kind:"review" as const,search:research && facts.referencePlanning ? proposal.data.search : undefined,review:SolReview.parse({recommendation:proposal.data.recommendation,...((research || guidance) && proposal.data.directions && {directions:proposal.data.directions}),editInstruction:proposal.data.layerChange?null:editInstruction,...(skill==="targeted-revision" && turn.access==="prepare-edit" && called("prepare_edit") && {layerChange:proposal.data.layerChange}),...(research || guidance || layerOnly ? {versionId:null,checkedHash:null,evidence:guidance?facts.rules.slice(0,8).map(rule=>rule.slice(0,320)):[]} : observation.vision)}),model:r.model,audit:trace};
     }
-    if((turn.access && turn.access!=="suggest") || !called("prepare_generation")) throw new SolSessionReplyError();
+    if(turn.access && turn.access!=="suggest")throw new SolSessionReplyError("当前权限只允许文字审阅或改稿建议");
     const answer=SolPosterChoices.extend({nextStep:z.enum(["ready","ask_audience"]).optional(),search:SolReferenceSearch.nullable().optional()}).safeParse(output);
     if(!answer.success) throw formatError(skill,"海报方案字段不符合交付格式",answer.error.issues);
     const {nextStep:suggested,search,...choices}=answer.data;
     const modelNextStep=suggested ?? null;
-    // A model guess cannot supply missing audience evidence or invalidate an existing answer.
-    return {kind:"poster" as const,search:facts.referencePlanning ? search : undefined,choices:turn.direction ?? choices,model:r.model,audit:{nextStep,modelNextStep,
+    return {kind:"poster" as const,search:facts.referencePlanning ? search : undefined,choices:turn.direction ?? choices,model:r.model,audit:{nextStep:nextStep(suggested),modelNextStep,
       ...trace}};
   }
   const first=await invoke();

@@ -2,9 +2,12 @@ import { z } from "zod";
 import { StudioWorkflowTarget } from "./studio-workflow";
 import { NativeProjectQueryInput } from "./native-project";
 
+// These are creative descriptions. The three keys also identify existing canvas works.
+const creativeDirection = z.string().trim().min(1).max(480);
 export const SolPosterChoices = z.object({
-  appearance: z.enum(["正面主视", "轮廓留白"]), scene: z.enum(["日常使用环境", "陈列台", "纯色摄影背景"]),
-  detail: z.enum(["局部放大", "引线标注"]),
+  appearance: creativeDirection,
+  scene: creativeDirection,
+  detail: creativeDirection,
 }).strict();
 export const SolReferenceSearch = z.object({
   kind: z.enum(["campaign", "inspiration"]), query: z.string().trim().min(1).max(80),
@@ -34,14 +37,15 @@ export const SolImageSet = z.object({appearance: imageId, scene: imageId, detail
 export const SolSkillName=z.enum(["brand-poster","product-imagery","product-detail","brand-campaign","design-research","design-critique","targeted-revision","brand-guidance"]);
 export const SolSkillVersion=z.enum(["brand-poster/v1","product-imagery/v1","product-detail/v1","brand-campaign/v1","design-research/v1","design-critique/v1","targeted-revision/v1","brand-guidance/v1"]);
 export const SolDesignPlan=z.object({items:z.array(z.object({
-  scene:z.string().regex(/^[a-z-]{1,48}$/),title:z.string().trim().min(1).max(60),direction:z.string().trim().min(1).max(480),
+  scene:z.string().trim().min(1).max(80).optional(),title:z.string().trim().min(1).max(60),direction:creativeDirection,
   ratio:z.enum(["1:1","4:5","9:16","16:9","3:4"])
 }).strict()).min(1).max(3)}).strict();
 export type SolDesignPlan=z.infer<typeof SolDesignPlan>;
 export const SolReadTool = z.enum(["search_references","read_skill_reference","get_brand_context","get_project_context","get_selected_product","observe_canvas","inspect_visual","read_work_result","prepare_generation","prepare_edit"]);
 export const SolLayerChange=z.discriminatedUnion("kind",[z.object({kind:z.literal("opacity"),value:z.number().min(0.05).max(1)}).strict(),z.object({kind:z.literal("flip-horizontal"),value:z.boolean()}).strict()]);
 export const SolReview = z.object({
-  directions:z.object({requested:z.number().int().min(1).max(12),
+  question:z.string().trim().min(1).max(320).optional(),
+  directions:z.object({requested:z.number().int().min(1).max(12).optional(),
     items:z.array(z.object({title:z.string().trim().min(1).max(80),idea:z.string().trim().min(1).max(400)})).min(1).max(12)}).optional(),
   recommendation: z.string().trim().min(1).max(800), editInstruction: z.string().trim().min(1).max(600).nullable(),
   layerChange:SolLayerChange.optional(), evidence: z.array(z.string().max(320)).max(8), versionId:z.string().nullable(), checkedHash:z.string().nullable(),
@@ -103,6 +107,7 @@ export const SolPosterReceipt = z.object({
   imageRequestId: imageId.optional(), imageSet: SolImageSet.optional(),
   references: z.object({ search: SolReferenceLookup, candidates: z.array(SolReferenceCard), selected: SolReferenceCard.nullable(), stale: z.boolean(), currentOnly: z.boolean() }).optional(),
   conversation: z.object({message:z.string(), designNotes:z.string().optional(), audience:z.string(), question:z.string().nullable(),
+    questionKind:z.enum(["audience","brief"]).optional(),
     resumed:z.boolean(), reusedDirection:z.boolean()}).optional(),
   id: z.string(), mutationId: z.string().uuid(), product: z.string(), brand: z.string(), createdAt: z.string(),
   styleReference: z.object({assetId: NativeProjectQueryInput.shape.projectId, name: z.string()}).optional(),

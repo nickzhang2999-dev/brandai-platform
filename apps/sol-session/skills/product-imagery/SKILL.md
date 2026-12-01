@@ -5,6 +5,8 @@ metadata:
   version: "1"
 ---
 
-生成前读取当前商品和品牌规则，调用 prepare_generation。输出 {"primarySkill":"product-imagery","design":{"items":[{"scene":"本技能场景名","title":"交付物名称","direction":"具体画面指引","ratio":"1:1"}]}}。一次 1 至 3 个交付物，可分别指定 1:1、4:5、9:16、16:9、3:4。需要参考时加载 design-research，调用 search_references，读到真实依据后再写方案。每项对应一种商品图用途并独立归档。
+从用户的用途、商品事实和已确认的品牌规则出发。主图、使用情境、模特、卖点和规格只是常见用途，也可以为这款商品提出新的视觉叙事。根据现有证据决定商品占幅、机位、配件、说明方式。每份成品单独归档。
 
-可用场景：main-image、lifestyle-image、model-image、selling-point、specification。用 read_skill_reference 读取所需场景（skill、scene）；生产新交付物前分别加载实际使用的场景。需要其他专业能力时通过原生 skill 加载，可在最终 JSON 用 primarySkill 指明负责交付的已加载技能。
+只讨论创意时用 recommendation 和可选的 directions.items（每项包含 title、idea）。要交给设计师确认制作时，返回 {"primarySkill":"product-imagery","design":{"items":[{"title":"交付物名称","direction":"具体画面指引","ratio":"1:1"}]}}。scene 可选，可写自定义的场景名称。一次可确认 1 至 3 张，每张画幅选 1:1、4:5、9:16、16:9 或 3:4。出图前由设计师明确批准。
+
+若需了解某类图的做法，可用 read_skill_reference 查 main-image、lifestyle-image、model-image、selling-point 或 specification。参考资料按需读取；用户要求外部或历史案例时由 design-research 检索并核对出处。

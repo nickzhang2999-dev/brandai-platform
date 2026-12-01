@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { SolPosterModelInput } from "@brandai/contracts";
+import type { SolPosterModelInput, SolPosterInput } from "@brandai/contracts";
 import { planSessionBrief, SolSessionReplyError } from "../src/lib/sol-brief-session";
 
-const fixture = vi.hoisted(() => ({ stderr: "", answer: {} as Record<string, unknown>, source: "agent" as "agent"|"snapshot" }));
+const fixture = vi.hoisted(() => ({ stderr: "", answer: {} as Record<string, unknown>, source: "agent" as "agent"|"snapshot",
+  skill:"design-research", reads:["get_project_context"] }));
 const sessionId = "a".repeat(64);
 vi.mock("node:child_process", () => ({
   execFile: (_exe: string, _args: string[], _options: unknown, done: (err: Error|null, stdout: string, stderr?: string) => void) => ({
@@ -10,7 +11,7 @@ vi.mock("node:child_process", () => ({
       on: () => {},
       end: () => fixture.stderr ? done(new Error("exit"), "", fixture.stderr) : done(null, JSON.stringify({
         sessionId, messageId: "research", seq: 1, providerCalls: 2, libraryRevision: "b".repeat(64),
-        skills: ["design-research"], reads: [{ name: "get_project_context", source: fixture.source }],
+        skills: [fixture.skill], reads: fixture.reads.map(name=>({name,source:fixture.source})),
         events: [{ seq: 1, kind: "turn/end" }], text: JSON.stringify(fixture.answer), model: "fixture", version: "0.2.1-rc.2",
       })),
     },
@@ -20,13 +21,13 @@ vi.mock("node:child_process", () => ({
 const suggestion = { recommendation: "整理参考的留白手法", editInstruction: null };
 const query = { kind: "inspiration", query: "留白", year: null };
 beforeEach(() => vi.stubEnv("SOL_DSH_EXECUTABLE", "fixture"));
-afterEach(() => { fixture.source="agent"; fixture.stderr=""; vi.unstubAllEnvs(); });
-function plan(referencePlanning: boolean, referenceStyle?: string[]) {
-  const facts: SolPosterModelInput = { product: "台灯", brand: "配件", goal: "", audience: "设计师",
+afterEach(() => { fixture.source="agent"; fixture.stderr=""; fixture.skill="design-research"; fixture.reads=["get_project_context"]; vi.unstubAllEnvs(); });
+function plan(referencePlanning: boolean, referenceStyle?: string[], turn:NonNullable<SolPosterInput["conversation"]>={message:"找留白的参考"}, audience="设计师",reviewingReturnedWork=false) {
+  const facts: SolPosterModelInput = { product: "台灯", brand: "配件", goal: "", audience,
     approvedCopy: "", visualRequirements: "", rules: [], referencePlanning, referenceStyle, referenceDate: "2026-11-29" };
-  return planSessionBrief(facts, { message: "找留白的参考" }, { id: sessionId, affinity: "test", resume: false, audience: facts.audience }, 5000,
+  return planSessionBrief(facts, turn, { id: sessionId, affinity: "test", resume: false, audience: facts.audience }, 5000,
     { canvas: { shapeId: "shape:lamp", assetSha256: "c".repeat(64), name: "台灯", revision: 1 },
-      work: [], vision: { versionId: null, checkedHash: null, evidence: [] } }, 8, new AbortController().signal);
+      work: [], vision: { versionId: null, checkedHash: null, evidence: [] } }, 8, new AbortController().signal,undefined,undefined,undefined,reviewingReturnedWork);
 }
 it.each([{}, { search: null }])("requires a usable query when research needs source discovery", async additional => {
   fixture.answer = { ...suggestion, ...additional };
@@ -58,6 +59,59 @@ it("still requires source discovery when a project snapshot is present", async (
 it("reports malformed directions without storing their content in the error", async () => {
   fixture.answer = { ...suggestion, directions: { requested: 3, items: "private project text" } };
   await expect(plan(false)).rejects.toThrow("创意方向字段不符合交付格式");
+});
+it.each(["brand-poster","product-detail","product-imagery","brand-campaign"])("delivers unpriced prose from %s without asking the audience or preparing images", async skill=>{
+  fixture.skill=skill;
+  fixture.reads=[];
+  fixture.answer={recommendation:"试着用倒影表现变换。",directions:{items:[{title:"折纸街道",idea:"在倒影里留下真实商品轮廓"}]}};
+  await expect(plan(false,undefined,{message:"先给我一些方向",access:"review"},"")).resolves.toMatchObject({kind:"review",review:{...fixture.answer,editInstruction:null}});
+  fixture.answer={...fixture.answer,editInstruction:"直接编辑已归档稿件"};
+  await expect(plan(false)).rejects.toBeInstanceOf(SolSessionReplyError);
+});
+it("lets the model ask one consequential question under the active skill without producing a paid action",async()=>{
+  fixture.skill="product-detail";
+  fixture.reads=[];
+  fixture.answer={question:"买家要重点对比哪些型号？"};
+  await expect(plan(false,undefined,{message:"设计一份比较表"})).resolves.toMatchObject({kind:"review",review:{...fixture.answer,editInstruction:null}});
+  fixture.answer={...fixture.answer,design:{items:[]}};
+  await expect(plan(false)).rejects.toBeInstanceOf(SolSessionReplyError);
+});
+it("proposes a new custom scene from the authorized context without a second read or matching scenario filename",async()=>{
+  const design={items:[{title:"折叠的街角",direction:"把纸折的负空间与商品轮廓相接",ratio:"4:5"}]};
+  fixture.skill="product-imagery";
+  fixture.reads=["get_selected_product","get_brand_context"];
+  fixture.source="snapshot";
+  fixture.answer={design};
+  await expect(plan(false,undefined,{message:"请准备一张商品图"},"")).resolves.toMatchObject({kind:"design",design,audit:{nextStep:"ready"}});
+  await expect(plan(false,undefined,{message:"只看，不要准备出图",access:"review"})).rejects.toThrow("授权范围");
+});
+it("uses an explicit audience question only when still unanswered and preserves a saved free-text direction",async()=>{
+  fixture.skill="brand-poster";
+  fixture.reads=[];
+  const choices={appearance:"孔版错位",scene:"用条带表现风的绕行",detail:"前景布纹与商品接缝形成比例对照"};
+  fixture.answer={...choices,nextStep:"ask_audience"};
+  await expect(plan(false,undefined,{message:"准备海报"},"")).resolves.toMatchObject({kind:"poster",choices,audit:{nextStep:"ask_audience"}});
+  const direction={...choices,scene:"上一张中三重倒影的交界处"};
+  await expect(plan(false,undefined,{message:"明确沿用旧构图",direction},"买手")).resolves.toMatchObject({kind:"poster",choices:direction,audit:{nextStep:"ready"}});
+});
+it("can plan a layer operation from the selected canvas without reading unrelated work or pixels",async()=>{
+  fixture.skill="targeted-revision";
+  fixture.reads=["observe_canvas","prepare_edit"];
+  fixture.answer={recommendation:"把所选图层透明度设为 60%。",layerChange:{kind:"opacity",value:0.6},editInstruction:null};
+  await expect(plan(false,undefined,{message:"将该层改成 60%",access:"prepare-edit"})).resolves.toMatchObject({kind:"review",review:{...fixture.answer,checkedHash:null,evidence:[]}});
+  const readonly=await plan(false,undefined,{message:"仅看方案",access:"review"});
+  expect(readonly.kind==="review" && readonly.review.layerChange).toBeUndefined();
+  fixture.answer={recommendation:"墙色需要修改",editInstruction:"改墙色"};
+  await expect(plan(false,undefined,{message:"看看墙色"})).rejects.toThrow("inspect_visual");
+});
+it("requires reading the actual work before reporting a returned generation",async()=>{
+  fixture.skill="design-critique";
+  fixture.reads=["observe_canvas","inspect_visual"];
+  fixture.answer={recommendation:"已查阅本次结果",editInstruction:null};
+  const turn={message:"读取刚才返回的任务",access:"review"} as const;
+  await expect(plan(false,undefined,turn,"",true)).rejects.toThrow("归档任务");
+  fixture.reads.push("read_work_result");
+  await expect(plan(false,undefined,turn,"",true)).resolves.toMatchObject({kind:"review"});
 });
 
 it.each([

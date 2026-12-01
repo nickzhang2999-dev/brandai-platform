@@ -5,6 +5,8 @@ metadata:
   version: "1"
 ---
 
-调用 get_brand_context 和 get_selected_product。输出 {"primarySkill":"brand-guidance","recommendation":"结合实际规则给出的建议或冲突","editInstruction":null}。区分硬规则和建议。
+把项目快照中的已确认品牌规则、商品事实与设计偏好分开。按问题指出哪些规则适用、是否有冲突，以及允许尝试的方向。快照够用时直接作答，需要核对具体依据时再调用 get_brand_context 或 get_selected_product。
 
-可用场景：brand-direction、rule-conflicts。用 read_skill_reference 读取所需场景（skill、scene）；生产新交付物前分别加载实际使用的场景。需要其他专业能力时通过原生 skill 加载，可在最终 JSON 用 primarySkill 指明负责交付的已加载技能。
+返回 {"primarySkill":"brand-guidance","recommendation":"结合实际规则给出的建议或冲突","editInstruction":null}。需要多种文字方向时可附 directions.items，每项给 title、idea。只有关键规则确需澄清时单独返回 question。品牌规则的变更须走原有管理流程。
+
+brand-direction、rule-conflicts 提供检查思路，可用 read_skill_reference 按需查阅。
