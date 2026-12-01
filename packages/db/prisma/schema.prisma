@@ -522,6 +522,10 @@ model SolDesignMemory {
   project Project? @relation(fields:[projectId], references:[id], onDelete:Cascade)
   category String
   note String
+  revision Int @default(1)
+  previousId String? @unique
+  previous SolDesignMemory? @relation("SolMemoryRevisions", fields: [previousId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  next SolDesignMemory? @relation("SolMemoryRevisions")
   createdAt DateTime @default(now())
   withdrawnAt DateTime?
   @@index([workspaceId, projectId, authorId])

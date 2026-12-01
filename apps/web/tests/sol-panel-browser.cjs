@@ -39,6 +39,7 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     await page.locator("summary").first().click();
     if(memoryHandler){
       const note="留白让包装成为视觉中心";
+      const revised="包装顶部留白，保留产品轮廓";
       await page.getByText("设计记忆",{exact:true}).click();
       await page.getByLabel("经验内容").fill(note);
       await page.getByRole("button",{name:"确认保存经验"}).click();
@@ -46,13 +47,24 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
       await page.reload();
       await page.locator("summary").first().click();
       await page.getByText("设计记忆",{exact:true}).click();
+      await page.getByRole("button",{name:"修订经验"}).click();
+      assert.ok(await page.getByLabel("保存范围").isDisabled());
+      await page.getByLabel("经验内容").fill(revised);
+      await page.getByRole("button",{name:"确认修订"}).click();
+      await page.getByText("已确认修订，后续检索使用新版。",{exact:true}).waitFor();
+      await page.reload();
+      await page.locator("summary").first().click();
+      await page.getByText("设计记忆",{exact:true}).click();
+      await page.getByText(/第 2 版/).waitFor();
+      assert.equal(await page.getByText(note,{exact:false}).count(),0);
       await page.getByRole("button",{name:"引用到本次需求"}).click();
       await page.getByText("已放入本次需求，可继续编辑。",{exact:true}).waitFor();
-      assert.ok((await page.getByLabel("设计需求",{exact:true}).inputValue()).includes(note));
+      const quoted=await page.getByLabel("设计需求",{exact:true}).inputValue();
+      assert.ok(quoted.includes(revised) && quoted.includes("第 2 版"));
       await page.getByRole("button",{name:"撤回经验"}).click();
       await page.getByText("已撤回，以前写入需求的文字保留。",{exact:true}).waitFor();
       assert.equal(await page.getByRole("button",{name:"引用到本次需求"}).count(),0);
-      assert.deepEqual(requests.map(r=>r.action),["confirm","withdraw"]);
+      assert.deepEqual(requests.map(r=>r.action),["confirm","revise","withdraw"]);
       return;
     }
     if(detail){

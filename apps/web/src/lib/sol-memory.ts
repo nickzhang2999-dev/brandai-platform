@@ -1,45 +1,138 @@
-import {createHash} from "node:crypto";
-import {prisma} from "@brandai/db";
-import {z} from "zod";
-import {ApiException} from "./api";
-import {requireStudioMaterialProject} from "./studio-materials";
-import {requireArtifactWrite} from "./studio-generation-artifacts";
-import {isDeepFlareV2Enabled} from "./deepflare-v2/feature";
+import { createHash } from "node:crypto";
+import { prisma, type Prisma } from "@brandai/db";
+import { SolMemoryCommand, SolMemoryEntry, SolMemorySearch, type BrandRule } from "@brandai/contracts";
+import { ApiException } from "./api";
+import { isDeepFlareV2Enabled } from "./deepflare-v2/feature";
+import { getConfirmedRules } from "./rules";
+import { rankDesignMemories, type SolMemoryConstraints } from "./sol-memory-recall";
+import { requireArtifactWrite } from "./studio-generation-artifacts";
+import { requireStudioMaterialProject } from "./studio-materials";
 
-const command=z.discriminatedUnion("action",[
-  z.object({action:z.literal("confirm"),mutationId:z.string().uuid(),scope:z.enum(["personal","project"]),
-    category:z.enum(["构图","风格","修改偏好","审稿经验"]),note:z.string().trim().min(1).max(240)}).strict(),
-  z.object({action:z.literal("withdraw"),id:z.string().regex(/^[0-9a-f]{64}$/)}).strict(),
-]);
+type MemoryDb = Pick<Prisma.TransactionClient, "solDesignMemory">;
 
-export async function designMemories(workspaceId:string,projectId:string,userId:string,raw?:unknown) {
-  if(!isDeepFlareV2Enabled(workspaceId))throw new ApiException(404,"当前品牌尚未开放 Sol。");
-  await requireStudioMaterialProject(workspaceId,userId,projectId,raw!==undefined);
-  const visible={workspaceId,withdrawnAt:null,OR:[{projectId},{projectId:null,authorId:userId}]};
-  if(raw!==undefined){
-    const input=command.parse(raw);
-    await prisma.$transaction(async tx=>{
-      await requireArtifactWrite(tx,workspaceId,projectId,userId);
-      if(input.action==="withdraw"){
-        const row=await tx.solDesignMemory.findFirst({where:{workspaceId,authorId:userId,id:input.id,OR:[{projectId},{projectId:null}]}});
-        if(!row)throw new ApiException(404,"这条经验不可用。");
-        if(!row.withdrawnAt)await tx.solDesignMemory.update({where:{id:row.id},data:{withdrawnAt:new Date(),note:""}});
-        return;
-      }
-      const scopeProject=input.scope==="personal"?null:projectId;
-      const id=createHash("sha256").update(JSON.stringify([workspaceId,projectId,userId,input.mutationId])).digest("hex");
-      const old=await tx.solDesignMemory.findUnique({where:{id}});
-      if(old){
-        if(old.withdrawnAt || old.note!==input.note || old.category!==input.category || old.projectId!==scopeProject)
-          throw new ApiException(409,"这次确认已处理，请刷新后核对。");
-        return;
-      }
-      const inScope={workspaceId,projectId:scopeProject,withdrawnAt:null,...(!scopeProject && {authorId:userId})};
-      if(await tx.solDesignMemory.count({where:inScope})>=32)throw new ApiException(409,"该范围已保存 32 条经验，请先撤回过期内容。");
-      await tx.solDesignMemory.create({data:{id,authorId:userId,workspaceId,projectId:scopeProject,category:input.category,note:input.note}});
+function visible(workspaceId: string, projectId: string, userId: string) {
+  return {
+    workspaceId, withdrawnAt: null,
+    OR: [{ projectId }, { projectId: null, authorId: userId }],
+    // Recheck membership in the read that releases note text, even if it changed since the route guard.
+    workspace: {
+      OR: [{ ownerId: userId }, { memberships: { some: { userId, role: { in: ["OWNER", "EDITOR", "REVIEWER", "VIEWER"] } } } }],
+      projects: { some: { id: projectId } },
+    },
+  } satisfies Prisma.SolDesignMemoryWhereInput;
+}
+
+async function requireMemoryProject(workspaceId: string, projectId: string, userId: string, write = false) {
+  if (!isDeepFlareV2Enabled(workspaceId)) throw new ApiException(404, "当前品牌尚未开放 Sol。");
+  await requireStudioMaterialProject(workspaceId, userId, projectId, write);
+}
+
+const memoryFields = {
+  id: true, revision: true, previousId: true, projectId: true, authorId: true, category: true, note: true, createdAt: true,
+} satisfies Prisma.SolDesignMemorySelect;
+
+async function currentMemories(db: MemoryDb, workspaceId: string, projectId: string, userId: string) {
+  const rows = await db.solDesignMemory.findMany({
+    where: visible(workspaceId, projectId, userId), select: memoryFields,
+    orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 64,
+  });
+  return rows.map(row => {
+    const mine = row.authorId === userId;
+    const scope = row.projectId ? "项目经验" : "个人偏好";
+    return SolMemoryEntry.parse({
+      id: row.id, version: row.revision, previousId: row.previousId, scope, mine, category: row.category, note: row.note,
+      confirmedAt: row.createdAt.toISOString(),
+      source: row.projectId ? (mine ? "你在本项目确认" : "成员在本项目确认") : "你在当前品牌确认的个人偏好",
     });
+  });
+}
+
+function applicableRules(rules: BrandRule[]) {
+  return rules.filter(rule => rule.strength === "STRONG" || rule.strength === "FORBIDDEN");
+}
+
+function memorySetVersion(rows: Array<{ id: string; version: number }>, rules: BrandRule[]) {
+  const references = rows.map(row => row.id + "/" + row.version);
+  // An active rule can invalidate a previously usable memory without changing its own row.
+  if (rows.length) references.push(...applicableRules(rules).map(rule => "rule/" + rule.id + "/" + rule.updatedAt));
+  references.sort();
+  return createHash("sha256").update(JSON.stringify(references)).digest("hex");
+}
+
+/** For an already-authorized task transaction. A changed set cannot be replayed in a model session. */
+export async function designMemoryScopeVersion(db: Prisma.TransactionClient, workspaceId: string, projectId: string, userId: string) {
+  const rules = await getConfirmedRules(workspaceId, { respectKitAvailability: true, client: db });
+  const rows = await db.solDesignMemory.findMany({
+    where: visible(workspaceId, projectId, userId), select: { id: true, revision: true },
+    orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 64,
+  });
+  return memorySetVersion(rows.map(row => ({ id: row.id, version: row.revision })), rules);
+}
+
+/** Only the server supplies scope, current requirements, and execution policy; the agent supplies search terms. */
+export async function searchConfirmedDesignMemories(workspaceId: string, projectId: string, userId: string,
+  raw: unknown, constraints: SolMemoryConstraints = {}) {
+  await requireMemoryProject(workspaceId, projectId, userId);
+  const { query, category } = SolMemorySearch.parse(raw);
+  const rules = await getConfirmedRules(workspaceId, { respectKitAvailability: true });
+  const rows = await currentMemories(prisma, workspaceId, projectId, userId);
+  const scopeVersion = memorySetVersion(rows, rules);
+  if (constraints.expectedScopeVersion && constraints.expectedScopeVersion !== scopeVersion)
+    throw new ApiException(409, "设计经验已修订或撤回，请用当前经验继续。");
+  const hard = applicableRules(rules)
+    .map(rule => ({ summary: rule.summary, forbidden: rule.strength === "FORBIDDEN" }));
+  for (const text of constraints.brandRules ?? []) {
+    if (!rules.some(rule => rule.summary === text)) hard.push({ summary: text, forbidden: false });
   }
-  const rows=await prisma.solDesignMemory.findMany({where:visible,orderBy:[{createdAt:"desc"},{id:"asc"}],take:64,
-    select:{id:true,projectId:true,authorId:true,category:true,note:true}});
-  return rows.map(({id,projectId:project,authorId,category,note})=>({id,scope:project?"项目经验":"个人偏好",mine:authorId===userId,category,note}));
+  return {
+    ...rankDesignMemories(rows, query, category, hard, constraints.userRequest), scopeVersion,
+    authority: "已确认的设计经验只作为软参考。以当前需求和品牌硬规则为准。说明采用了哪一条及其来源。",
+  };
+}
+
+export async function designMemories(workspaceId: string, projectId: string, userId: string, raw?: unknown) {
+  await requireMemoryProject(workspaceId, projectId, userId, raw !== undefined);
+  if (raw === undefined) return currentMemories(prisma, workspaceId, projectId, userId);
+  const input = SolMemoryCommand.parse(raw);
+  await prisma.$transaction(async tx => {
+    await requireArtifactWrite(tx, workspaceId, projectId, userId);
+    // Personal memories span projects. Serializing only the project row permits concurrent over-capacity writes.
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261202, hashtext(${workspaceId}))::text`;
+    const owned = { workspaceId, authorId: userId, OR: [{ projectId }, { projectId: null }] };
+    if (input.action === "withdraw") {
+      const entry = await tx.solDesignMemory.findFirst({ where: { ...owned, id: input.id } });
+      if (!entry) throw new ApiException(404, "这条经验不可用。");
+      if (!entry.withdrawnAt)
+        await tx.solDesignMemory.update({ where: { id: entry.id }, data: { withdrawnAt: new Date(), note: "" } });
+      return;
+    }
+    const id = createHash("sha256").update(JSON.stringify([workspaceId, projectId, userId, input.mutationId])).digest("hex");
+    const previous = input.action === "revise"
+      ? await tx.solDesignMemory.findFirst({ where: { ...owned, id: input.id } })
+      : null;
+    if (input.action === "revise" && !previous) throw new ApiException(404, "这条经验不可用。");
+    const scopeProject = input.action === "confirm" ? (input.scope === "project" ? projectId : null) : previous!.projectId;
+    const version = input.action === "revise" ? input.expectedVersion + 1 : 1;
+    const replay = await tx.solDesignMemory.findUnique({ where: { id } });
+    if (replay) {
+      if (replay.withdrawnAt || replay.note !== input.note || replay.category !== input.category ||
+        replay.projectId !== scopeProject || replay.revision !== version || replay.previousId !== (previous?.id ?? null))
+        throw new ApiException(409, "这次确认已处理，请刷新后核对。");
+      return;
+    }
+    if (previous && input.action === "revise") {
+      if (previous.withdrawnAt || previous.revision !== input.expectedVersion)
+        throw new ApiException(409, "这版经验已修订或撤回，请刷新后核对。");
+      await tx.solDesignMemory.update({ where: { id: previous.id }, data: { withdrawnAt: new Date(), note: "" } });
+    } else {
+      const inScope = { workspaceId, projectId: scopeProject, withdrawnAt: null, ...(!scopeProject && { authorId: userId }) };
+      if (await tx.solDesignMemory.count({ where: inScope }) >= 32)
+        throw new ApiException(409, "该范围已保存 32 条经验，请先撤回过期内容。");
+    }
+    await tx.solDesignMemory.create({
+      data: { id, workspaceId, authorId: userId, projectId: scopeProject, category: input.category, note: input.note,
+        revision: version, previousId: previous?.id },
+    });
+  });
+  return currentMemories(prisma, workspaceId, projectId, userId);
 }
