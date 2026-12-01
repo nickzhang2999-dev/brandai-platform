@@ -26,6 +26,12 @@ const owner=id(), ws=id(), project=id(), other=id();
 const roles=["appearance","scene","detail"] as const;
 const expiresAt=new Date(Date.now()+300000);
 
+function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
+  // DSH may append the skill catalog as another user-role message after the designer's request.
+  const start=messages.findLastIndex(m=>m.role==="user" && JSON.stringify(m.content).includes("本轮设计需求（仅作设计参考）"));
+  return {prompt:JSON.stringify(messages[start]?.content??""),tools:messages.slice(start+1).filter(m=>m.role==="tool").length};
+}
+
 (url ? describe : describe.skip)("Sol project withdrawal on PostgreSQL",()=>{
   beforeAll(async()=>{
     if (url!==process.env.DATABASE_URL || new URL(url!).hostname!=="127.0.0.1" || new URL(url!).pathname!=="/sol_agent_test")
@@ -123,12 +129,13 @@ const expiresAt=new Date(Date.now()+300000);
       {title:"时间切片",idea:"用不同时间的窗影串联同一商品"},
     ];
     const updated={title:"红绸间奏",idea:"用三段悬空红绸和留白表现缓急"};
+    const incoming:string[]=[];
     const server=createServer(async(req,res)=>{
       const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
       const messages=JSON.parse(Buffer.concat(chunks).toString()).messages as {role:string;content:unknown}[];
-      const user=messages.map(m=>m.role).lastIndexOf("user");
-      const prompt=JSON.stringify(messages[user]?.content);
-      const needsSkill=!messages.slice(user+1).some(m=>m.role==="tool");
+      const {prompt,tools}=currentDesignerTurn(messages);
+      incoming.push(prompt);
+      const needsSkill=tools===0;
       const question="橱窗和商品列表哪一个是主场景？";
       const result=prompt.includes("本轮设计需求（仅作设计参考）：先判断")
         ? {primarySkill:"product-imagery",question}
@@ -155,6 +162,7 @@ const expiresAt=new Date(Date.now()+300000);
         return (await listPosterBriefs(ws,p.id,owner)).find(r=>r.id===brief.id)!;
       };
       const first=await submit("先判断设计时需要我补充哪项资料。");
+      expect(incoming.at(-1)).toContain("先判断设计时需要我补充哪项资料");
       expect(first.error).toBeNull();
       expect(first).toMatchObject({goalStatus:"waiting_user",conversation:{questionKind:"brief",audience:""}});
       const second=await submit("主场景是橱窗，请给三个主图创意方向。",first.id);
@@ -196,9 +204,7 @@ const expiresAt=new Date(Date.now()+300000);
     const server=createServer(async(req,res)=>{
       const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
       const messages=JSON.parse(Buffer.concat(chunks).toString()).messages as {role:string;content:unknown}[];
-      const recent=messages.slice(messages.map(m=>m.role).lastIndexOf("user")+1);
-      const i=recent.filter(m=>m.role==="tool").length;
-      const prompt=JSON.stringify(messages.filter(m=>m.role==="user").at(-1)?.content);
+      const {prompt,tools:i}=currentDesignerTurn(messages);
       const reviewing=skill==="brand-campaign" && prompt.includes("本轮设计需求（仅作设计参考）：读取刚才获准执行的任务结果");
       const revising=skill==="brand-campaign" && prompt.includes("本轮设计需求（仅作设计参考）：只改动第二项的墙色");
       const steps:[string,object][]=[];
@@ -344,13 +350,11 @@ const expiresAt=new Date(Date.now()+300000);
       const buffers:Buffer[]=[];for await(const chunk of req) buffers.push(Buffer.from(chunk));
       const body=JSON.parse(Buffer.concat(buffers).toString());
       textTurns.push(JSON.stringify(body.messages));
-      const choices={appearance:"正面主视",scene:"陈列台",detail:"局部放大",nextStep:textTurns.length===1?"ask_audience":"ready"};
+      const {prompt,tools:completed}=currentDesignerTurn(body.messages);
+      const firstBrief=prompt.includes("本轮设计需求（仅作设计参考）：为办公风扇规划三张海报");
+      const choices={appearance:"正面主视",scene:"陈列台",detail:"局部放大",nextStep:firstBrief?"ask_audience":"ready"};
       res.writeHead(200,{"Content-Type":"text/event-stream"});
-      const messages=body.messages;
-      const since=messages.slice(messages.findLastIndex((m:{role:string})=>m.role==="user")+1);
-      const completed=since.filter((m:{role:string})=>m.role==="tool").length;
-      const review=JSON.stringify(messages.filter((m:{role:string})=>m.role==="user").at(-1)).includes("仅审阅") ||
-        JSON.stringify(messages.filter((m:{role:string})=>m.role==="user").at(-1)).includes("准备所选作品");
+      const review=prompt.includes("仅审阅") || prompt.includes("准备所选作品");
       const steps=review ? [["skill",{name:"design-critique"}],["observe_canvas",{}],["read_work_result",{}],["inspect_visual",{}],["prepare_edit",{}]] as const : [["skill",{name:"brand-poster"}],["read_work_result",{}],["prepare_generation",{}]] as const;
       const step=steps[completed];
       const delta=step ? {role:"assistant",tool_calls:[{index:0,id:"call_"+textTurns.length,type:"function",function:{name:step[0],arguments:JSON.stringify(step[1])}}]} :
