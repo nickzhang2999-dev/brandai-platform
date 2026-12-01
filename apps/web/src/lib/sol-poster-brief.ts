@@ -118,7 +118,7 @@ function receipt(row: Row) {
       question,questionKind:review?.review.question?"brief":asksAudience?"audience":undefined,resumed:session.resume,
       reusedDirection:!!input.conversation.direction},
     contextRevision: input.contextRevision, documentRevision: input.documentRevision, error: row.error,
-    result: choices ? { choices, approvedCopy: copy.copy, excludedCopy:copy.excluded, rules: facts.rules,
+    result: choices ? { choices, approvedCopy: copy.copy, excludedCopy:copy.excluded, rules: facts.rules,ruleStrengths:facts.ruleStrengths,
       visualRequirements: facts.visualRequirements } : null });
 }
 
@@ -193,7 +193,8 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       ...(style && { styleReferenceName: style.name }),
       goal: useProjectGoal ? context.facts.goal : "", audience: useProjectGoal ? context.facts.audience : "",
       visualRequirements: matched ? context.facts.visualRequirements : "", approvedCopy: matched ? context.facts.approvedCopy : "",
-      rules: rules.map(rule => rule.summary) });
+      rules: rules.map(rule => rule.summary),
+      ...(rules.length && rules.every(rule=>rule.strength) ? {ruleStrengths:rules.map(rule=>rule.strength)} : {}) });
     if (!parsed.success) throw new ApiException(422, "已确认的项目或品牌资料超过本次简报的容量，请检查资料。");
     const brandRulesHash = hashBrandRules(rules);
     let returnedRequests:string[]|undefined;
@@ -208,8 +209,10 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       if (input.conversation.parentId && last && Stored.parse(last.inputJson).pilotBindingId!==pilot.bindingId) throw new ApiException(409,"原会话的绑定已变更，请开始新需求。");
       if (input.conversation.parentId && input.conversation.parentId!==last?.id)
         throw new ApiException(409, "对话已有更新，请刷新记录后继续。");
+      // brandRulesHash already binds each strength. Keep the identity of sessions saved before labels were exposed.
+      const affinityFacts={...parsed.data,ruleStrengths:undefined};
       const affinity = createHash("sha256").update(JSON.stringify([workspaceId,projectId,userId,assetId,
-        input.target.assetSha256,input.target.shapeId,input.contextRevision,parsed.data,brandRulesHash,
+        input.target.assetSha256,input.target.shapeId,input.contextRevision,affinityFacts,brandRulesHash,
         ...(style ? [style.assetId, style.assetSha256] : []), ...(planner === "company" ? [planner] : [])])).digest("hex");
       if(last && input.conversation.parentId && Stored.parse(last.inputJson).sessionStopped)
         throw new ApiException(409,"这项任务已终止，请从新需求开始。");

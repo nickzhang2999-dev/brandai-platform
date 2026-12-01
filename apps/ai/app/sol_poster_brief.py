@@ -5,7 +5,7 @@ from datetime import date
 from secrets import token_hex
 from typing import Annotated, Literal
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 from .providers.http_providers import HttpVLMProvider
 from .providers.retry_policy import call_with_retry_policy
 
@@ -46,12 +46,19 @@ class PosterInput(BaseModel):
     visualRequirements: str = Field(max_length=2000)
     approvedCopy: str = Field(max_length=4000)
     rules: list[Annotated[str, Field(max_length=2000)]] = Field(max_length=100)
+    ruleStrengths: list[Literal["STRONG", "WEAK", "FORBIDDEN"]] | None = Field(default=None, max_length=100)
     referencePlanning: bool | None = None
     referenceDate: str | None = Field(default=None, max_length=10)
     referenceStyle: list[Annotated[str, Field(max_length=100)]] | None = Field(default=None, max_length=8)
     designNotes: str | None = Field(default=None, max_length=4000)
     styleReferenceName: str | None = Field(default=None, min_length=1, max_length=255)
     providerRetryPolicy: Literal["never"]
+
+    @model_validator(mode="after")
+    def strengths_match_rules(self):
+        if self.ruleStrengths is not None and len(self.ruleStrengths) != len(self.rules):
+            raise ValueError("Each rule needs its own strength")
+        return self
 
 
 CreativeDirection = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=480)]
@@ -129,6 +136,8 @@ async def plan_poster(req: PosterInput, provider):
             "回复符合约定的 JSON。productRef 原样传回。appearance、scene、detail 分别用自己的话描述可执行的画面，"
             "每项用一两句说明实际画面。以用户明确约束和品牌硬规则为准，构图、关系和叙事由你决定。"
         )
+    if req.ruleStrengths:
+        instruction += "\nruleStrengths 与 rules 的顺序一一对应。STRONG 为硬性要求，FORBIDDEN 为禁止项，WEAK 为可权衡的品牌偏好。"
     try:
         raw = await call_with_retry_policy("never", provider._chat_json,
             [{"type": "text", "text": json.dumps(facts, ensure_ascii=False)}],

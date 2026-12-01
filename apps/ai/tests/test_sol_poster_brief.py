@@ -21,7 +21,7 @@ def test_selected_product_and_single_attempt(monkeypatch, fault, history):
     }
 
     if history:
-        payload.update(referencePlanning=True, referenceDate="2026-11-27", designNotes="参考去年夏季活动。")
+        payload.update(referencePlanning=True, referenceDate="2026-11-27", designNotes="参考去年夏季活动。", ruleStrengths=["WEAK"])
 
     def upstream(request):
         wire = json.loads(request.content)
@@ -37,6 +37,7 @@ def test_selected_product_and_single_attempt(monkeypatch, fault, history):
             return httpx.Response(429)
         if history:
             assert "enum" not in wire["response_format"]["json_schema"]["schema"]["properties"]["appearance"]
+            assert "WEAK 为可权衡的品牌偏好" in wire["messages"][0]["content"]
         reply = {"productRef": "another" if fault == "wrong_product" else ref,
                  "appearance": "沿光斑的弧线露出台灯轮廓", "scene": "陈列台", "detail": "折页里的灯罩轮廓与真实形态对应"}
         if history:
@@ -68,3 +69,15 @@ def test_selected_product_and_single_attempt(monkeypatch, fault, history):
     else:
         assert response.status_code == 502
         assert "choices" not in response.json()
+
+
+@pytest.mark.parametrize("strengths", [[], ["GUESS"]])
+def test_rejects_unmatched_or_invented_strengths(monkeypatch, strengths):
+    provider = HttpVLMProvider("https://fixture.invalid/v1", "local-only", model="text-fixture",
+                               transport=httpx.MockTransport(lambda _: pytest.fail("invalid snapshot reached the provider")))
+    monkeypatch.setitem(app.dependency_overrides, resolve_vlm_provider, lambda: provider)
+    response = TestClient(app).post("/v1/studio/sol-poster-brief", json={
+        "product": "钢笔", "brand": "本地文具", "goal": "", "audience": "", "approvedCopy": "", "visualRequirements": "",
+        "rules": ["保持商品原色"], "ruleStrengths": strengths, "providerRetryPolicy": "never",
+    })
+    assert response.status_code == 422

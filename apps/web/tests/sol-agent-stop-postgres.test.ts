@@ -122,6 +122,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
   });
   it.skipIf(!process.env.SOL_DSH_EXECUTABLE)("keeps a clarification and selective text revision in the same authorized session without image jobs",async()=>{
     const {p,scope}=await designProject();
+    const ruleId=id();
     const home=await mkdtemp(join(tmpdir(),"sol-text-directions-"));
     const original=[
       {title:"背光轮廓",idea:"以窗框分割侧面光线，完整保留商品的轮廓"},
@@ -156,6 +157,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       const gateway="http://127.0.0.1:"+address.port+"/v1";
       vi.stubEnv("SOL_DSH_HOME",home);vi.stubEnv("SOL_DSH_ENABLED","1");vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","1");
       bindTestPilot(owner,gateway,owner);vi.stubEnv("SOL_DSH_MODEL_URL",gateway);vi.stubEnv("SOL_DSH_MODEL","protocol");
+      await prisma.brandRule.create({data:{id:ruleId,workspaceId:ws,type:"color",status:"CONFIRMED",strength:"WEAK",summary:"背景偏好暖灰",value:{}}});
       const submit=async(message:string,parentId?:string)=>{
         const brief=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message,parentId}});
         await runPosterBrief(brief.id);
@@ -163,6 +165,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       };
       const first=await submit("先判断设计时需要我补充哪项资料。");
       expect(incoming.at(-1)).toContain("先判断设计时需要我补充哪项资料");
+      expect(incoming.at(-1)).toContain("背景偏好暖灰");
+      expect(incoming.at(-1)).toContain("WEAK 是可权衡的品牌偏好");
       expect(first.error).toBeNull();
       expect(first).toMatchObject({goalStatus:"waiting_user",conversation:{questionKind:"brief",audience:""}});
       const second=await submit("主场景是橱窗，请给三个主图创意方向。",first.id);
@@ -175,6 +179,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(0);
     } finally {
       await new Promise<void>(done=>{server.close(()=>done());server.closeAllConnections();});
+      await prisma.brandRule.deleteMany({where:{id:ruleId,workspaceId:ws}});
       await rm(home,{recursive:true,force:true});
     }
   },60_000);

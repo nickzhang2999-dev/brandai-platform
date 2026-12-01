@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { StudioWorkflowTarget } from "./studio-workflow";
 import { NativeProjectQueryInput } from "./native-project";
+import { RuleStrength } from "./enums";
 
 // These are creative descriptions. The three keys also identify existing canvas works.
 const creativeDirection = z.string().trim().min(1).max(480);
@@ -85,9 +86,11 @@ export const SolPosterModelInput = z.object({
   product: z.string().min(1).max(512), brand: z.string().max(512),
   goal: z.string().max(1000), audience: z.string().max(1000), visualRequirements: z.string().max(2000),
   approvedCopy: z.string().max(4000), rules: z.array(z.string().max(2000)).max(100),
+  ruleStrengths:z.array(RuleStrength).max(100).optional(),
   referencePlanning: z.boolean().optional(), referenceDate: z.string().date().optional(), referenceStyle: z.array(z.string().max(100)).max(8).optional(),
   designNotes: z.string().max(4000).optional(), styleReferenceName: z.string().min(1).max(255).optional(),
-}).strict().refine(facts => new TextEncoder().encode(JSON.stringify(facts)).length <= 24 * 1024,
+}).strict().refine(facts=>!facts.ruleStrengths || facts.ruleStrengths.length===facts.rules.length,
+  {message:"品牌规则与其强度必须一一对应",path:["ruleStrengths"]}).refine(facts => new TextEncoder().encode(JSON.stringify(facts)).length <= 24 * 1024,
   { message: "简报输入超过 24 KiB" });
 export type SolPosterModelInput = z.infer<typeof SolPosterModelInput>;
 export const SolPosterModelReply = z.object({
@@ -114,6 +117,6 @@ export const SolPosterReceipt = z.object({
   target: StudioWorkflowTarget, contextRevision: z.number(), documentRevision: z.number(),
   status: z.enum(["PENDING","RUNNING","FAILED","SUCCEEDED"]), error: z.string().nullable(),
   result: z.object({ choices: SolPosterChoices, approvedCopy: z.string(), excludedCopy:z.array(z.string()).optional(), visualRequirements: z.string(),
-    rules: z.array(z.string()) }).strict().nullable(),
+    rules: z.array(z.string()),ruleStrengths:z.array(RuleStrength).optional() }).strict().nullable(),
 });
 export type SolPosterReceipt = z.infer<typeof SolPosterReceipt>;

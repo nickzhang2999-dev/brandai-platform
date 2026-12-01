@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SolDesignPlan, SolPosterChoices, SolPosterConfirm, SolPosterInput } from "../src/sol-poster-brief";
+import { SolDesignPlan, SolPosterChoices, SolPosterConfirm, SolPosterInput, SolPosterModelInput } from "../src/sol-poster-brief";
 
 const request = {mutationId:"11111111-1111-4111-8111-111111111111",contextRevision:0,documentRevision:1,
   target:{shapeId:"shape:test",assetSha256:"a".repeat(64)}};
@@ -31,5 +31,11 @@ describe("poster conversation input",()=>{
     const item={title:"双重反照",direction:choices.scene,ratio:"4:5"};
     for(const scene of [undefined,"玻璃中的街景"])expect(SolDesignPlan.safeParse({items:[{...item,scene}]}).success).toBe(true);
     expect(SolDesignPlan.safeParse({items:[{...item,ratio:"2:7"}]}).success).toBe(false);
+  });
+  it("keeps old unlabelled snapshots readable and requires one genuine strength per confirmed rule",()=>{
+    const facts={product:"钢笔",brand:"文具",goal:"",audience:"",visualRequirements:"",approvedCopy:"",rules:["盖顶不可变形","偏好明亮氛围"]};
+    expect(SolPosterModelInput.parse(facts)).toEqual(facts);
+    expect(SolPosterModelInput.parse({...facts,ruleStrengths:["FORBIDDEN","WEAK"]}).ruleStrengths).toEqual(["FORBIDDEN","WEAK"]);
+    for(const invalid of [["WEAK"],["REQUIRED","WEAK"]])expect(SolPosterModelInput.safeParse({...facts,ruleStrengths:invalid}).success).toBe(false);
   });
 });

@@ -47,6 +47,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
     turn.audience ? "用户对上次受众问题的答复：" + turn.audience : "",
     turn.direction ? "已确认沿用的构图：" + JSON.stringify(turn.direction) : "",
+    facts.ruleStrengths?.length ? "品牌快照 rules 逐项对应的强度为 "+JSON.stringify(facts.ruleStrengths)+"。STRONG 是硬性要求，FORBIDDEN 是禁止项，WEAK 是可权衡的品牌偏好。明确用户要求须在硬性边界内满足；其他创意由你决定。" : "",
     facts.referencePlanning ? "当前没有已选参考。若创意研究是本轮主要技能，或用户要求引用历史活动或外部灵感，请先加载 design-research 并调用 search_references。读到结果后再决定下一步。仅将已核实的资料用于用户要求的交付。kind 写 campaign 或 inspiration。点名查找用 exact 和原名；关键词原样传入 query；按风格、构图或用途扩展用 fuzzy；没有指定查找词时，可用 structured 探索品牌历史。若结果标记为 alternative，说明是备选并请用户选择。只传用户明确指定的筛选条件。当前日期 "+facts.referenceDate+"。" : "",
     facts.referenceStyle?.length ? "已核实参考的标签，仅借鉴视觉风格："+JSON.stringify(facts.referenceStyle) : "",
     binding.designNotes ? "同一商品的累计要求："+binding.designNotes : "",

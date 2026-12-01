@@ -3,17 +3,17 @@ import type { SolPosterModelInput, SolPosterInput } from "@brandai/contracts";
 import { planSessionBrief, SolSessionReplyError } from "../src/lib/sol-brief-session";
 
 const fixture = vi.hoisted(() => ({ stderr: "", answer: {} as Record<string, unknown>, source: "agent" as "agent"|"snapshot",
-  skill:"design-research", reads:["get_project_context"] }));
+  skill:"design-research", reads:["get_project_context"], frame:undefined as {prompt:string;facts:SolPosterModelInput}|undefined }));
 const sessionId = "a".repeat(64);
 vi.mock("node:child_process", () => ({
   execFile: (_exe: string, _args: string[], _options: unknown, done: (err: Error|null, stdout: string, stderr?: string) => void) => ({
     stdin: {
       on: () => {},
-      end: () => fixture.stderr ? done(new Error("exit"), "", fixture.stderr) : done(null, JSON.stringify({
+      end: (raw:string) => { fixture.frame=JSON.parse(raw); return fixture.stderr ? done(new Error("exit"), "", fixture.stderr) : done(null, JSON.stringify({
         sessionId, messageId: "research", seq: 1, providerCalls: 2, libraryRevision: "b".repeat(64),
         skills: [fixture.skill], reads: fixture.reads.map(name=>({name,source:fixture.source})),
         events: [{ seq: 1, kind: "turn/end" }], text: JSON.stringify(fixture.answer), model: "fixture", version: "0.2.1-rc.2",
-      })),
+      }));},
     },
   }),
 }));
@@ -22,9 +22,9 @@ const suggestion = { recommendation: "整理参考的留白手法", editInstruct
 const query = { kind: "inspiration", query: "留白", year: null };
 beforeEach(() => vi.stubEnv("SOL_DSH_EXECUTABLE", "fixture"));
 afterEach(() => { fixture.source="agent"; fixture.stderr=""; fixture.skill="design-research"; fixture.reads=["get_project_context"]; vi.unstubAllEnvs(); });
-function plan(referencePlanning: boolean, referenceStyle?: string[], turn:NonNullable<SolPosterInput["conversation"]>={message:"找留白的参考"}, audience="设计师",reviewingReturnedWork=false) {
+function plan(referencePlanning: boolean, referenceStyle?: string[], turn:NonNullable<SolPosterInput["conversation"]>={message:"找留白的参考"}, audience="设计师",reviewingReturnedWork=false,ruleFacts?:Pick<SolPosterModelInput,"rules"|"ruleStrengths">) {
   const facts: SolPosterModelInput = { product: "台灯", brand: "配件", goal: "", audience,
-    approvedCopy: "", visualRequirements: "", rules: [], referencePlanning, referenceStyle, referenceDate: "2026-11-29" };
+    approvedCopy: "", visualRequirements: "", rules: [], referencePlanning, referenceStyle, referenceDate: "2026-11-29", ...ruleFacts };
   return planSessionBrief(facts, turn, { id: sessionId, affinity: "test", resume: false, audience: facts.audience }, 5000,
     { canvas: { shapeId: "shape:lamp", assetSha256: "c".repeat(64), name: "台灯", revision: 1 },
       work: [], vision: { versionId: null, checkedHash: null, evidence: [] } }, 8, new AbortController().signal,undefined,undefined,undefined,reviewingReturnedWork);
@@ -112,6 +112,16 @@ it("requires reading the actual work before reporting a returned generation",asy
   await expect(plan(false,undefined,turn,"",true)).rejects.toThrow("归档任务");
   fixture.reads.push("read_work_result");
   await expect(plan(false,undefined,turn,"",true)).resolves.toMatchObject({kind:"review"});
+});
+it("delivers authorized strength labels to DSH alongside the unchanged rule text",async()=>{
+  fixture.skill="brand-guidance";
+  fixture.source="snapshot";fixture.reads=["get_brand_context","get_selected_product"];
+  fixture.answer={recommendation:"标识需要保留；背景颜色可以另提方案。"};
+  const ruleFacts={rules:["保持标识形状","偏好暖灰"],ruleStrengths:["STRONG","WEAK"] as ("STRONG"|"WEAK")[]};
+  await plan(false,undefined,{message:"讲讲品牌规范"},"",false,ruleFacts);
+  expect(fixture.frame?.facts).toMatchObject(ruleFacts);
+  expect(fixture.frame?.prompt).toContain('["STRONG","WEAK"]');
+  expect(fixture.frame?.prompt).toContain("WEAK 是可权衡的品牌偏好");
 });
 
 it.each([

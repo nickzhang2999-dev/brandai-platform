@@ -1,4 +1,5 @@
 import { bindTestPilot } from "./sol-pilot-fixture";
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const f = vi.hoisted(() => ({
@@ -25,8 +26,8 @@ vi.mock("../src/lib/studio-copywriting-queue", () => ({ enqueueStudioCopywriting
 import { confirmPosterAppearance, confirmPosterSet, createPosterBrief } from "../src/lib/sol-poster-brief";
 const input = { mutationId: "11111111-1111-4111-8111-111111111111", documentRevision: 1, contextRevision: 1,
   target: { shapeId: "shape:shirt", assetSha256: "a".repeat(64) }, conversation: { message: "夏季海报" } };
-const rules = [{ id: "logo", summary: "固定品牌标志", evidence: [{ assetId: "logo-v1" }] },
-  { id: "color", summary: "品牌主色", structured: { hex: "#5177aa" } }];
+const rules = [{ id: "logo", strength:"STRONG", summary: "固定品牌标志", evidence: [{ assetId: "logo-v1" }] },
+  { id: "color", strength:"WEAK", summary: "品牌主色", structured: { hex: "#5177aa" } }];
 const imageRequestId = "sgr_" + "b".repeat(32);
 
 beforeEach(() => {
@@ -94,13 +95,21 @@ describe("Sol approval binds the full rule set before reserving a generation", (
   });
   it.each([
     { evidence: [{ assetId: "logo-v2" }] },
-    { strength: "REQUIRED" },
+    { strength: "FORBIDDEN" },
     { structured: { hex: "#ffffff" } },
   ])("rejects changed rule details under the same summaries", async change => {
     const { confirm } = await completedBrief();
     f.rules.mockResolvedValue([{ ...rules[0], ...change }, rules[1]]);
     await expect(confirm()).rejects.toMatchObject({ status: 409 });
     expect(f.accept).not.toHaveBeenCalled();
+  });
+  it("preserves confirmed rule strengths without invalidating the identity of earlier sessions",async()=>{
+    const {row}=await completedBrief();
+    const {ruleStrengths,...legacyFacts}=row.inputJson.facts;
+    expect(ruleStrengths).toEqual(["STRONG","WEAK"]);
+    const oldAffinity=createHash("sha256").update(JSON.stringify(["ws","project","author","product",input.target.assetSha256,input.target.shapeId,
+      input.contextRevision,legacyFacts,row.inputJson.brandRulesHash])).digest("hex");
+    expect(row.inputJson.session.affinity).toBe(oldAffinity);
   });
   it("requires a new brief for legacy approvals and still reads a previously accepted receipt", async () => {
     const { row, confirm } = await completedBrief();
