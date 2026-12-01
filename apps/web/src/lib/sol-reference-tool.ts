@@ -14,9 +14,9 @@ function userReferenceIntent(message:string){
   const keyword=qualifier.match(/^(?:\s*[：:]\s*|\s+)(\S.*)$/u)?.[1]?.trim();
   const searchTerm=keyword && !/^20\d{2}\s*年$/u.test(keyword) ? keyword : undefined;
   const title=quoted?.[1]?.trim() || label || (subjectName?.endsWith("案例") ? undefined : searchTerm);
-  const text=title || searchTerm;
-  const target=text ? {
-    text, mode:title ? "exact" as const : "keyword" as const,
+  const searchText=SolReferenceLookup.shape.query.safeParse(title || searchTerm);
+  const target=searchText.success ? {
+    text:searchText.data, mode:title ? "exact" as const : "keyword" as const,
     kind:subjectName && (/(?:历史|往期|过去)/u.test(subjectName) || /^(?:活动|项目)$/u.test(subjectName)) ? "campaign" as const : undefined,
   } : undefined;
   const year=message.replace(/[《“「『"][^》”」』"]*[》”」』"]/gu,"").match(/\b(20\d{2})\s*年/u);

@@ -55,9 +55,12 @@ it("uses separate searches for keyword exploration and browsing history",async()
   const tool=createReferenceTool(async()=>{},lookup,"参考历史设计案例，给三个方向");
   await tool.search({kind:"campaign",mode:"fuzzy",query:"夏季留白"});
   await createReferenceTool(async()=>{},lookup,"查找历史案例 2025年").search({kind:"campaign",mode:"structured"});
+  const longBrief="参考历史案例 "+"需要便于延伸为一系列夏季设计的构图和色彩".repeat(20);
+  await createReferenceTool(async()=>{},lookup,longBrief).search({kind:"campaign",mode:"fuzzy",query:"夏季系列"});
   expect(lookup.mock.calls.map(([input])=>input)).toEqual([
     {kind:"campaign",mode:"fuzzy",query:"夏季留白",year:null},
     {kind:"campaign",mode:"structured",query:"",year:2025},
+    {kind:"campaign",mode:"fuzzy",query:"夏季系列",year:null},
   ]);
 });
 
