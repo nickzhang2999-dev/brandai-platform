@@ -1,4 +1,4 @@
-import type { InspirationCaseCard, SolReferenceCard, SolReferenceKey, SolResearchCase, SolResearchSelection } from "@brandai/contracts";
+import type { InspirationCaseCard, SolImageMeasurements, SolReferenceCard, SolReferenceKey, SolResearchCase, SolResearchSelection } from "@brandai/contracts";
 import { catalogKeywordScore, scoreSearchText, tagLabel } from "./catalog";
 
 type PublishedClaim = InspirationCaseCard["claims"][number];
@@ -25,6 +25,18 @@ export function designEvidenceScore(card:InspirationCaseCard,query:string) {
   const visual=imageClaims.reduce((best,c)=>Math.max(best,scoreSearchText(c.text,query)),0);
   // One recorded observation is sufficient. Repeated captions must not inflate a case's rank.
   return catalogKeywordScore(card,query) + visual;
+}
+
+/** A bounded, non-semantic visual signal: nearest palette colours in both directions and the spatial brightness grid. */
+export function paletteAndLightSimilarity(a:SolImageMeasurements,b:SolImageMeasurements) {
+  const rgb=(v:string)=>[1,3,5].map(i=>Number.parseInt(v.slice(i,i+2),16));
+  const pa=a.palette.map(rgb),pb=b.palette.map(rgb);
+  function nearest(from:number[][],to:number[][]) {
+    return from.reduce((sum,c)=>sum+Math.min(...to.map(o=>Math.hypot(...c.map((n,i)=>n-o[i]!)))),0)/(from.length*255*Math.sqrt(3));
+  }
+  const paletteDistance=(nearest(pa,pb)+nearest(pb,pa))/2;
+  const lightDistance=a.lightness.reduce((sum,n,i)=>sum+Math.abs(n-b.lightness[i]!),0)/900;
+  return 1-(paletteDistance+lightDistance)/2;
 }
 
 /** Project one signed revision. A case-level inference never becomes an observation of every image. */
@@ -89,6 +101,7 @@ export function researchSelection(c:SolResearchCase):SolResearchSelection {
 export function renderResearchGrounding(cases:SolResearchCase[]):string {
   const evidence=cases.map(c=>({title:c.title,kind:c.key.kind,caseId:c.key.id,
     ...(c.summary&&{summary:clip(c.summary,160)}),
+    ...(c.images.some(i=>i.measurements)&&{palettes:c.images.filter(i=>i.measurements).slice(0,2).map(i=>({imageId:i.imageId,colors:i.measurements!.palette}))}),
     evidence:[...c.images.flatMap(i=>i.evidence.map(e=>({imageId:i.imageId,claim:e}))),
       ...c.statements.map(claim=>({imageId:undefined,claim}))].slice(0,4).map(({imageId,claim})=>({
         ...(imageId&&{imageId}),claimId:claim.claimId,kind:kindLabel[claim.kind],text:clip(claim.text,120)}))}));

@@ -3,6 +3,7 @@ import { Prisma, prisma } from '@brandai/db';
 import { currentAnalysisCases, requireActiveEditor } from './access';
 import { keywordScore, currentCases } from './service';
 import { embeddingConfig, embedTexts, rankHybrid, type CachedEmbedding } from './semantic';
+import { caseEmbeddingText } from './sol-retrieval';
 
 export async function retrieveInspirationCases(workspaceId:string,userId:string,question:string,signal:AbortSignal,libraryId?:string) {
   await requireActiveEditor(workspaceId,userId);
@@ -24,7 +25,7 @@ export async function retrieveInspirationCases(workspaceId:string,userId:string,
       candidates=await currentAnalysisCases(workspaceId,userId,candidates,library.id);signal.throwIfAborted();
       const currentIds=new Set(candidates.map(c=>`${c.caseId}:${c.revision}`));
       const batch=pending.slice(i,i+16).filter(c=>currentIds.has(`${c.caseId}:${c.revision}`));if(!batch.length)continue;
-      const r=await embedTexts(config,batch.map(c=>[c.title,c.summary,...Object.values(c.tags).flat()].join('\n').slice(0,3500)),signal,cache);if(!r.ok)break;
+      const r=await embedTexts(config,batch.map(caseEmbeddingText),signal,cache);if(!r.ok)break;
       batch.forEach((c,j)=>{c.embedding={space:r.space,dimensions:config.dimensions,vector:r.vectors[j]!};});
     }
   }

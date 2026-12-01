@@ -41,9 +41,16 @@ export const SolResearchClaim = z.object({
   claimId:evidenceId, kind:z.enum(["author_statement","media_statement","visual_observation","analysis_inference"]),
   text:z.string().max(280), sourceIds:z.array(evidenceId).max(3),
 });
+export const SolImageMeasurements=z.object({
+  width:z.number().int().positive(),height:z.number().int().positive(),
+  palette:z.array(z.string().regex(/^#[0-9a-f]{6}$/)).min(1).max(3),
+  // 3 by 3, top-to-bottom/read left-to-right, in percent luminance.
+  lightness:z.array(z.number().int().min(0).max(100)).length(9),
+}).strict();
+export type SolImageMeasurements=z.infer<typeof SolImageMeasurements>;
 export const SolResearchCase = z.object({
   key:SolReferenceKey, title:z.string(), url:z.string(), summary:z.string().max(480), industries:z.array(z.string()),
-  images:z.array(z.object({imageId:evidenceId,title:z.string(),url:z.string(),sourceId:evidenceId.optional(),evidence:z.array(SolResearchClaim)})),
+  images:z.array(z.object({imageId:evidenceId,title:z.string(),url:z.string(),sourceId:evidenceId.optional(),evidence:z.array(SolResearchClaim),measurements:SolImageMeasurements.optional()})),
   sources:z.array(z.object({sourceId:evidenceId,url:z.string()})), statements:z.array(SolResearchClaim),
   imageCount:z.number().int().nonnegative(), nextOffset:z.number().int().nonnegative().nullable(),
 });

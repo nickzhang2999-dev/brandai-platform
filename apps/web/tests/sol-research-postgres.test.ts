@@ -6,6 +6,9 @@ import { canonical, sha256 } from "../src/lib/inspiration/protocol";
 import { createSnapshotImport, syncSnapshotTick } from "../src/lib/inspiration/snapshot-import";
 import { readReferenceEvidence, requireResearchEvidence, requireSelectedSource, searchPosterSources, sourceView } from "../src/lib/sol-poster-references";
 import { researchSelection } from "../src/lib/inspiration/sol-case-knowledge";
+import { embeddingCacheKey, embeddingConfig, embeddingSpace } from "../src/lib/inspiration/semantic";
+import { caseEmbeddingText } from "../src/lib/inspiration/sol-retrieval";
+import { currentCases } from "../src/lib/inspiration/service";
 import { bytes, fixture, keys, recipient, replaceParts } from "./helpers/inspiration-snapshot-fixture";
 
 const { login } = vi.hoisted(() => ({login:vi.fn()}));
@@ -73,13 +76,30 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     expect(second.selected?.id).toBe("synthetic-000004");
     const pair=[results.selected!,second.selected!];
     const studies=await readReferenceEvidence(prisma,workspace,project,pair);
-    expect(studies[1]).toMatchObject({industries:["食品饮料"],images:[{imageId:"image",sourceId:"source",evidence:[{kind:"visual_observation",text:"侧光勾出瓶身轮廓。",sourceIds:["source"]}]}]});
+    expect(studies[1]).toMatchObject({industries:["食品饮料"],images:[{imageId:"image",sourceId:"source",
+      measurements:{width:3,height:2,palette:["#345678"],lightness:Array(9).fill(32)},
+      evidence:[{kind:"visual_observation",text:"侧光勾出瓶身轮廓。",sourceIds:["source"]}]}]});
+    const seed={key:pair[0]!,imageId:"image",measurements:studies[0]!.images[0]!.measurements!};
+    const visuallySimilar=()=>searchPosterSources(workspace,project,{kind:"inspiration",query:"",year:null,mode:"fuzzy"},new Date(),seed);
+    expect((await visuallySimilar()).candidates).toEqual([pair[1]]);
     const withEvidence={...results,consulted:studies.map(researchSelection)};
     expect((await sourceView(prisma,workspace,project,withEvidence)).research?.[0]?.images[0]?.url).toContain("revision=1&libraryId=");
     await expect(readReferenceEvidence(prisma,workspace,randomUUID(),pair)).rejects.toMatchObject({status:409});
     await expect(readReferenceEvidence(prisma,workspace,project,[{...pair[0]!,version:"b".repeat(64)}])).rejects.toMatchObject({status:409});
     await expect(readReferenceEvidence(prisma,workspace,project,[pair[1]!],"","missing-image")).rejects.toMatchObject({status:409});
     await expect(requireResearchEvidence(prisma,workspace,project,{...withEvidence,consulted:[{key:pair[1]!,imageIds:["image"],claimIds:["changed-claim"]}]})).rejects.toMatchObject({status:409});
+
+    // Alias has zero token overlap: only a workspace/library/space-matched precomputed vector can retrieve it.
+    for(const [name,value] of Object.entries({INSPIRATION_EMBEDDING_ENDPOINT:"https://example.invalid/embeddings",INSPIRATION_EMBEDDING_API_KEY:"fixture",
+      INSPIRATION_EMBEDDING_MODEL:"fixture-vectors",INSPIRATION_EMBEDDING_DIMENSIONS:"2"}))vi.stubEnv(name,value);
+    const config=embeddingConfig()!, alias="银河山涧";
+    const cacheKey=(text:string)=>library.id+":"+embeddingCacheKey(workspace+":"+library.id,config,text);
+    const candidate=(await currentCases(workspace,library.id,[pair[1]!.id])).cases[0]!;
+    const payload={space:embeddingSpace(config),dimensions:2,vector:[1,0]};
+    expect((await searchPosterSources(workspace,project,{kind:"inspiration",query:alias,year:null})).candidates).toEqual([]);
+    await prisma.inspirationEmbedding.createMany({data:[cacheKey(alias),cacheKey(caseEmbeddingText(candidate))].map(key=>({workspaceId:workspace,key,payloadJson:payload}))});
+    expect((await searchPosterSources(workspace,project,{kind:"inspiration",query:alias,year:null})).selected?.id).toBe(candidate.caseId);
+    expect((await searchPosterSources(workspace,project,{kind:"inspiration",query:alias,mode:"exact",year:null})).candidates).toEqual([]);
 
     const exact=await searchPosterSources(workspace,project,{kind:"inspiration",mode:"exact",query:card!.title,year:null});
     expect(exact.selected).toEqual(results.selected);
@@ -102,6 +122,8 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     await prisma.inspirationState.update({ where: { libraryId: library.id }, data: { withdrawn: ["synthetic-000004"], withdrawalSequence: 1 } });
     expect(await sourceView(prisma,workspace,project,withEvidence)).toMatchObject({stale:true,research:[],selected:{id:"synthetic-000000"}});
     await expect(readReferenceEvidence(prisma,workspace,project,pair)).rejects.toMatchObject({status:409});
+    expect((await visuallySimilar()).candidates).toEqual([]);
+    expect((await searchPosterSources(workspace,project,{kind:"inspiration",query:alias,year:null})).candidates).toEqual([]);
     await expect(requireSelectedSource(prisma,workspace,project,withEvidence)).rejects.toMatchObject({status:409});
     await prisma.inspirationState.update({ where: { libraryId: library.id }, data: { withdrawn: ["synthetic-000000","synthetic-000004"], withdrawalSequence: 2 } });
     expect(await sourceView(prisma, workspace, project, results)).toMatchObject({ stale: true, selected: null, candidates: [] });

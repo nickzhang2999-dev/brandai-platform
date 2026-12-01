@@ -1,7 +1,9 @@
 import { describe,expect,it,vi } from "vitest";
 import { SolResearchCase, type InspirationCaseCard, type SolReferenceCard, type SolReferenceKey } from "@brandai/contracts";
 import { createReferenceTool, referenceHandle } from "../src/lib/sol-reference-tool";
-import { designEvidenceScore,readCaseKnowledge,renderResearchGrounding,researchSelection } from "../src/lib/inspiration/sol-case-knowledge";
+import { designEvidenceScore,paletteAndLightSimilarity,readCaseKnowledge,renderResearchGrounding,researchSelection } from "../src/lib/inspiration/sol-case-knowledge";
+import { measureDesignImage } from "../src/lib/inspiration/sol-image-measurements";
+import sharp from "sharp";
 import { ApiException } from "../src/lib/api-exception";
 import { PosterSources } from "../src/lib/sol-poster-references";
 vi.mock("../src/auth",()=>({auth:vi.fn()}));
@@ -39,6 +41,20 @@ describe("image-level design evidence",()=>{
     const dangling={...raw,claims:[{...raw.claims[0]!,imageIds:["absent"]}]};
     expect(designEvidenceScore(raw,"阶梯色块")).toBeGreaterThan(designEvidenceScore(description,"阶梯色块"));
     expect(designEvidenceScore(dangling,"阶梯色块")).toBe(designEvidenceScore(description,"阶梯色块"));
+  });
+  it("measures real pixel colours and spatial brightness; ignores fully transparent RGB",async()=>{
+    const width=36,height=36;
+    const pixels=Buffer.alloc(width*height*4);
+    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+      const idx=4*(y*width+x);pixels[idx]=y<12?255:0;pixels[idx+1]=y<12?255:0;pixels[idx+2]=y<12?255:0;pixels[idx+3]=255;
+    }
+    const top=await sharp(pixels,{raw:{width,height,channels:4}}).png().toBuffer();
+    const bottom=await sharp(top).flip().png().toBuffer();
+    const a=(await measureDesignImage(top))!, b=(await measureDesignImage(bottom))!;
+    expect(a.palette).toEqual(["#000000","#ffffff"]);
+    expect(a.lightness).toEqual([100,100,100,0,0,0,0,0,0]);
+    expect(paletteAndLightSimilarity(a,b)).toBeLessThan(paletteAndLightSimilarity(a,a));
+    expect(await measureDesignImage(await sharp({create:{width:2,height:2,channels:4,background:{r:255,g:0,b:0,alpha:0}}}).png().toBuffer())).toBeNull();
   });
 });
 describe("DSH research within its active project's scope",()=>{

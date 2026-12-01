@@ -44,7 +44,7 @@ export function validVector(value: unknown, dimensions: number): value is number
     value.length === dimensions && value.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1e10) &&
     value.some(n => n !== 0);
 }
-function cached(value: unknown, space: string, dimensions: number): value is CachedEmbedding {
+export function validCachedEmbedding(value: unknown, space: string, dimensions: number): value is CachedEmbedding {
   if (!value || typeof value !== 'object') return false;
   const v = value as CachedEmbedding;
   return v.space === space && v.dimensions === dimensions && validVector(v.vector, dimensions);
@@ -74,7 +74,7 @@ export async function embedTexts(config: EmbeddingConfig | null, texts: string[]
       let value: unknown;
       try { value = await cacheOptions?.cache.get(embeddingCacheKey(cacheOptions.scope, config, texts[i]!)); } catch { /* cache miss */ }
       if (controller.signal.aborted) throw new Error('aborted');
-      if (cached(value, space, config.dimensions)) vectors[i] = value.vector;
+      if (validCachedEmbedding(value, space, config.dimensions)) vectors[i] = value.vector;
       else missing.push(i);
     }
     if (missing.length) {
@@ -113,9 +113,9 @@ export function cosineSimilarity(a: number[], b: number[]): number | null {
 }
 /** Caller must resolve current workspace ACL, display rights and withdrawals before setting allowed=true. */
 export function rankEmbeddings(query: CachedEmbedding, candidates: { caseId: string; allowed: boolean; embedding?: CachedEmbedding }[]): { caseId: string; score: number }[] {
-  if (!cached(query, query.space, query.dimensions)) return [];
+  if (!validCachedEmbedding(query, query.space, query.dimensions)) return [];
   return candidates.flatMap(c => {
-    if (c.allowed !== true || !cached(c.embedding, query.space, query.dimensions)) return [];
+    if (c.allowed !== true || !validCachedEmbedding(c.embedding, query.space, query.dimensions)) return [];
     const score=cosineSimilarity(query.vector,c.embedding.vector);
     return score === null ? [] : [{ caseId:c.caseId, score }];
   }).sort((a,b) => b.score-a.score || a.caseId.localeCompare(b.caseId));

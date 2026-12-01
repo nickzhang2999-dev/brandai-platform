@@ -3,7 +3,9 @@ import { SolReferenceKey, SolReferenceLookup, SolResearchSelection, type SolRese
 import { z } from "zod";
 import { hashStudioPayload } from "./studio-generation-policy";
 import { currentCases } from "./inspiration/service";
-import { designEvidenceScore, readCampaignKnowledge, readCaseKnowledge } from "./inspiration/sol-case-knowledge";
+import { readCampaignKnowledge, readCaseKnowledge } from "./inspiration/sol-case-knowledge";
+import { findDesignCases, type SolImageQuery } from "./inspiration/sol-retrieval";
+import { addKnownImageMeasurements } from "./inspiration/sol-image-measurements";
 export { renderResearchGrounding } from "./inspiration/sol-case-knowledge";
 import { ApiException } from "./api";
 
@@ -44,7 +46,7 @@ function referenceTerms(text:string) {
   return [...new Set([text,...words])].slice(0,9);
 }
 // The caller has checked active workspace membership. Only public-facing project metadata and active case tags are projected.
-export async function searchPosterSources(ws:string, projectId:string, search:SolReferenceLookup, now=new Date()):Promise<PosterSources> {
+export async function searchPosterSources(ws:string, projectId:string, search:SolReferenceLookup, now=new Date(),image?:SolImageQuery):Promise<PosterSources> {
   let cards:SolReferenceCard[];
   if(search.kind==="campaign"){
     const term=search.query.trim();
@@ -88,10 +90,7 @@ export async function searchPosterSources(ws:string, projectId:string, search:So
   } else {
     const term=search.query.trim();
     const terms=search.mode==="fuzzy"?referenceTerms(term):[term];
-    const {cases}=await currentCases(ws,undefined,undefined,{query:terms.join(" "),exactTitle:search.mode==="exact"?term:undefined,brand:search.brand});
-    cards=cases.filter(c=>c.analysisAllowed && (!search.brand || c.brandOrTeam?.toLowerCase()===search.brand.toLowerCase()))
-      .map(c=>({c,score:search.mode==="exact"?Number(c.title.toLowerCase()===term.toLowerCase()):designEvidenceScore(c,terms.join(" "))}))
-      .filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.c.caseId.localeCompare(b.c.caseId)).slice(0,6).map(x=>inspirationCard(ws,x.c));
+    cards=(await findDesignCases(ws,term,terms.join(" "),search.brand,search.mode==="exact",image)).map(c=>inspirationCard(ws,c));
   }
   const candidates=cards.map(asSourceKey);
   const one=cards.length===1 && !(search.year && !cards[0]!.date);
@@ -152,7 +151,11 @@ export async function readReferenceEvidence(db:Db,ws:string,projectId:string,key
       if(found)results.push(found);
     }
   }
-  return keys.map(k=>{const found=results.find(c=>sameSource(c.key,k)); if(!found)throw staleRecord(); return found;});
+  const ordered=keys.map(k=>{const found=results.find(c=>sameSource(c.key,k)); if(!found)throw staleRecord(); return found;});
+  for(const c of ordered)await addKnownImageMeasurements(ws,c,!selections);
+  // Image lookup/decoding can overlap a withdrawal. Revalidate all references as a set before returning.
+  if((await liveSourceCards(db,ws,projectId,keys)).length!==keys.length)throw staleRecord();
+  return ordered;
 }
 export async function requireResearchEvidence(db:Db,ws:string,projectId:string,s:PosterSources|undefined){
   if(!s || s.currentOnly || !s.consulted?.length)return [];
