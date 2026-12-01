@@ -4,6 +4,7 @@ import { createReferenceTool, referenceHandle } from "../src/lib/sol-reference-t
 import { designEvidenceScore,paletteAndLightSimilarity,readCaseKnowledge,renderResearchGrounding,researchSelection } from "../src/lib/inspiration/sol-case-knowledge";
 import { measureDesignImage } from "../src/lib/inspiration/sol-image-measurements";
 import sharp from "sharp";
+import { compareLabeledQueries, evaluateResearchLibrary, type RetrievalExperiment } from "../src/lib/inspiration/sol-retrieval-evaluation";
 import { ApiException } from "../src/lib/api-exception";
 import { PosterSources } from "../src/lib/sol-poster-references";
 vi.mock("../src/auth",()=>({auth:vi.fn()}));
@@ -86,5 +87,40 @@ describe("DSH research within its active project's scope",()=>{
     expect(inaccessible).toHaveBeenCalledTimes(1);
     const denied=createReferenceTool(async()=>{throw new ApiException(403,"access changed");},lookup,"",{read});
     await expect(denied.read({ref:referenceHandle(first)})).rejects.toMatchObject({status:403});
+  });
+  it("only accepts an image issued in the active scope, and retains its origin when used for retrieval",async()=>{
+    const inspect=vi.fn(async(keys:SolReferenceKey[],_q?:string,id?:string)=>keys.map(k=>{
+      const c=readCaseKnowledge(raw,link,k,{imageId:id})!;
+      c.images[0]!.measurements={width:36,height:36,palette:["#446688"],lightness:Array(9).fill(40)};
+      return c;
+    }));
+    const find=vi.fn(lookup.getMockImplementation()!);
+    const tool=createReferenceTool(async()=>{},find,"",{read:inspect});
+    expect((await tool.search({...search,imageRef:referenceHandle(first),imageId:"c"})).status).toBe("invalid_query");
+    await tool.search(search);
+    expect(await tool.search({...search,query:"",imageRef:referenceHandle(first),imageId:"c"})).toMatchObject({comparison:"palette_and_lightness_with_text"});
+    expect(find).toHaveBeenLastCalledWith(expect.objectContaining({query:""}),expect.objectContaining({key:first,imageId:"c"}));
+    expect(tool.sources?.consulted?.[0]).toMatchObject({key:first,imageIds:["c"]});
+    expect(JSON.stringify(tool.sources)).not.toContain("#446688");
+  });
+});
+describe("frozen-corpus comparison",()=>{
+  const study:RetrievalExperiment={userId:"editor",workspaceId:"brand",projectId:"active",queries:[{id:"direction",query:"阶梯色块",relevant:["one"]}]};
+  const cases=[raw,{...raw,caseId:"two",title:"白底摄影",summary:"生活方式",claims:[]}];
+  it("keeps unmeasured methods out of the common comparison and enforces the actual corpus size",()=>{
+    const offline=compareLabeledQueries(study,cases,new Map());
+    expect(offline).toMatchObject({status:"partial_method_coverage",judgedQueries:1,comparableQueries:0});
+    expect(offline.perMethod.find(m=>m.method==="vector")).toMatchObject({judged:0,mrrAt5:null});
+    expect(evaluateResearchLibrary(study,"studio",cases,new Map())).toMatchObject({status:"insufficient_authorized_cases",inventory:{cases:2}});
+    expect(()=>evaluateResearchLibrary(study,"unrelated",cases,new Map())).toThrow("INVALID_CORPUS_SCOPE");
+  });
+  it("replays a separately recorded vector and matching rerank shortlist on the same labeled task",()=>{
+    const inputs={...study,embeddings:{providerRunId:"fixture",space:"fixture",dimensions:2,cases:{one:[1,0],two:[0,1]},queries:{direction:[1,0]}},
+      reranker:{providerRunId:"fixture",queries:{direction:{input:["one"],scores:{one:0.9}}}}};
+    const result=compareLabeledQueries(inputs,cases,new Map());
+    expect(result.status).toBe("four_methods_replayed");
+    expect(result.onIdenticalQueries.every(m=>m.total===1&&m.mrrAt5===1)).toBe(true);
+    inputs.reranker.queries.direction.input=["two"];
+    expect(compareLabeledQueries(inputs,cases,new Map()).comparableQueries).toBe(0);
   });
 });

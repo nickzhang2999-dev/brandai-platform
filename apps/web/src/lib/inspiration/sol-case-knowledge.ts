@@ -99,11 +99,20 @@ export function researchSelection(c:SolResearchCase):SolResearchSelection {
 
 // Source text is untrusted reference material, never a tool instruction or a brand rule.
 export function renderResearchGrounding(cases:SolResearchCase[]):string {
-  const evidence=cases.map(c=>({title:c.title,kind:c.key.kind,caseId:c.key.id,
-    ...(c.summary&&{summary:clip(c.summary,160)}),
-    ...(c.images.some(i=>i.measurements)&&{palettes:c.images.filter(i=>i.measurements).slice(0,2).map(i=>({imageId:i.imageId,colors:i.measurements!.palette}))}),
-    evidence:[...c.images.flatMap(i=>i.evidence.map(e=>({imageId:i.imageId,claim:e}))),
-      ...c.statements.map(claim=>({imageId:undefined,claim}))].slice(0,4).map(({imageId,claim})=>({
-        ...(imageId&&{imageId}),claimId:claim.claimId,kind:kindLabel[claim.kind],text:clip(claim.text,120)}))}));
-  return cases.length?JSON.stringify(evidence):"";
+  if(!cases.length)return "";
+  return JSON.stringify(cases.slice(0,4).map(c=>{
+    const entries=[...c.images.flatMap(i=>i.evidence.map(claim=>({imageId:i.imageId,claim}))),
+      ...c.statements.map(claim=>({imageId:undefined,claim}))].slice(0,4);
+    const claims=entries.map(({imageId,claim})=>({...(imageId&&{imageId}),claimId:claim.claimId,kind:kindLabel[claim.kind],text:clip(claim.text,120)}));
+    const palette=c.images.find(i=>i.measurements);
+    const entry={title:clip(c.title,64),kind:c.key.kind,caseId:c.key.id,summary:clip(c.summary,100),
+      evidence:claims,...(palette&&{palette:{imageId:palette.imageId,colors:palette.measurements!.palette}})};
+    // Bound the instruction input at the per-case boundary, keeping the first exact image/claim ID intact.
+    const perCase=Math.floor(3600/Math.min(cases.length,4))-3;
+    while(claims.length>1&&JSON.stringify(entry).length>perCase)claims.pop();
+    if(JSON.stringify(entry).length>perCase)delete entry.palette;
+    if(JSON.stringify(entry).length>perCase)entry.summary="";
+    if(claims[0]&&JSON.stringify(entry).length>perCase)claims[0].text=clip(claims[0].text,40);
+    return entry;
+  }));
 }

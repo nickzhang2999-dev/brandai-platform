@@ -115,8 +115,15 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     const detail=await open();
     expect(detail.status).toBe(200);
     expect(await detail.json()).toMatchObject({caseId:card!.id,title:card!.title});
+    const {GET:imageGET}=await import("../src/app/api/workspaces/[wsId]/inspiration/cases/[caseId]/images/[imageId]/route");
+    const img=studies[0]!.images[0]!;
+    const openImage=()=>imageGET(new Request(new URL(img.url,"http://127.0.0.1")),{params:Promise.resolve({wsId,caseId,imageId:img.imageId})});
+    const imageReply=await openImage();
+    expect(imageReply.status).toBe(200);
+    expect(sha256(Buffer.from(await imageReply.arrayBuffer()))).toBe(sha256(input.image));
     login.mockResolvedValue({user:{id:outsider}});
     expect([403,404]).toContain((await open()).status);
+    expect([403,404]).toContain((await openImage()).status);
     login.mockResolvedValue({user:{id:owner}});
 
     await prisma.inspirationState.update({ where: { libraryId: library.id }, data: { withdrawn: ["synthetic-000004"], withdrawalSequence: 1 } });
@@ -129,6 +136,7 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     expect(await sourceView(prisma, workspace, project, results)).toMatchObject({ stale: true, selected: null, candidates: [] });
     await expect(requireSelectedSource(prisma, workspace, project, results)).rejects.toMatchObject({ status: 409 });
     expect((await open()).status).toBe(404);
+    expect((await openImage()).status).toBe(404);
   } finally {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();

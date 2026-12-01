@@ -1,0 +1,98 @@
+import { createHash } from "node:crypto";
+import { performance } from "node:perf_hooks";
+import type { InspirationCaseCard, SolImageMeasurements } from "@brandai/contracts";
+import { z } from "zod";
+import { catalogKeywordScore } from "./catalog";
+import { rankEmbeddings,validVector,type CachedEmbedding } from "./semantic";
+import { rankDesignCases,rankVisualMatches } from "./sol-retrieval";
+
+const id=z.string().min(1).max(128);
+const score=z.number().finite();
+const methodNames=["keyword","vector","imageText","rerank"] as const;
+type Method=typeof methodNames[number];
+const query=z.object({id,query:z.string().max(256),image:z.object({caseId:id,imageId:id}).optional(),relevant:z.array(id).min(1).max(500)});
+const usage=z.object({latencyMs:z.number().finite().nonnegative(),totalCost:z.number().finite().nonnegative(),currency:z.string().regex(/^[A-Z]{3}$/)}).optional();
+export const RetrievalExperiment=z.object({
+  workspaceId:id,projectId:id,userId:id,libraryId:id.optional(),corpusSha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  queries:z.array(query).max(100).default([]),
+  // These are optional receipts from a separately approved run on this exact corpus. This evaluator never calls a model.
+  embeddings:z.object({providerRunId:id,usage,space:id,dimensions:z.number().int().min(1).max(4096),
+    queries:z.record(z.array(score)),cases:z.record(z.array(score))}).optional(),
+  reranker:z.object({providerRunId:id,usage,queries:z.record(z.object({input:z.array(id),scores:z.record(score)}))}).optional(),
+}).strict();
+export type RetrievalExperiment=z.infer<typeof RetrievalExperiment>;
+type Measurements=Map<string,Map<string,SolImageMeasurements>>;
+export function researchCorpusFingerprint(scope:{workspaceId:string;libraryId:string},cases:InspirationCaseCard[]){
+  const versions=cases.map(c=>[c.caseId,c.revision] as const).sort((a,b)=>a[0].localeCompare(b[0]));
+  return createHash("sha256").update(JSON.stringify([scope.workspaceId,scope.libraryId,versions])).digest("hex");
+}
+function judge(ranking:string[],relevant:Set<string>){
+  const first=ranking.slice(0,5), pos=first.findIndex(id=>relevant.has(id)), hits=first.filter(id=>relevant.has(id)).length;
+  return {hitAt5:Number(hits>0),recallAt5:hits/relevant.size,mrrAt5:pos<0?0:1/(pos+1)};
+}
+function unique(ids:string[]){return new Set(ids).size===ids.length;}
+function rounded(value:number){return Math.round(value*10_000)/10_000;}
+export function evaluateResearchLibrary(args:RetrievalExperiment,libraryId:string,cases:InspirationCaseCard[],measurements:Measurements) {
+  if(cases.some(c=>!c.analysisAllowed||c.libraryId!==libraryId)||!unique(cases.map(c=>c.caseId)))throw new Error("INVALID_CORPUS_SCOPE");
+  const corpusSha256=researchCorpusFingerprint({workspaceId:args.workspaceId,libraryId},cases);
+  const inventory={corpusSha256,cases:cases.length,images:cases.reduce((n,c)=>n+c.images.length,0),
+    observedImages:cases.reduce((n,c)=>n+c.images.filter(i=>c.claims.some(v=>v.kind==="visual_observation"&&v.imageIds.includes(i.imageId))).length,0),
+    casesWithPixelMeasurements:cases.filter(c=>measurements.get(c.caseId)?.size).length};
+  if(args.corpusSha256 && args.corpusSha256!==corpusSha256)throw new Error("CORPUS_CHANGED");
+  if(cases.length<200 || cases.length>500)return {status:"insufficient_authorized_cases",inventory};
+  if(!args.queries.length)return {status:"awaiting_relevance_judgments",inventory};
+  if(!args.corpusSha256 || !unique(args.queries.map(q=>q.id)))throw new Error("JUDGMENTS_MUST_IDENTIFY_ONE_FROZEN_CORPUS");
+  return {...compareLabeledQueries(args,cases,measurements),inventory};
+}
+// Same scoring function for the large gated run and small offline regressions.
+export function compareLabeledQueries(args:RetrievalExperiment,cases:InspirationCaseCard[],measurements:Measurements){
+  const corpusIds=new Set(cases.map(c=>c.caseId)), vectorData=args.embeddings;
+  const vectors=new Map<string,CachedEmbedding>();
+  if(vectorData)for(const c of cases){
+    const vector=vectorData.cases[c.caseId];
+    if(validVector(vector,vectorData.dimensions))vectors.set(c.caseId,{space:vectorData.space,dimensions:vectorData.dimensions,vector});
+  }
+  const runs=args.queries.map(q=>{
+    const relevant=new Set(q.relevant);
+    if([...relevant].some(id=>!corpusIds.has(id)||id===q.image?.caseId) || (q.image&&!cases.some(c=>c.caseId===q.image!.caseId&&c.images.some(i=>i.imageId===q.image!.imageId))))
+      throw new Error("JUDGMENT_OUTSIDE_CORPUS");
+    const candidates=cases.filter(c=>c.caseId!==q.image?.caseId);
+    const qVector=vectorData?.queries[q.id], queryEmbedding=vectorData&&validVector(qVector,vectorData.dimensions)?
+      {space:vectorData.space,dimensions:vectorData.dimensions,vector:qVector}:null;
+    const pixelQuery=q.image?measurements.get(q.image.caseId)?.get(q.image.imageId):undefined;
+    const pixels=new Map(candidates.map(c=>[c.caseId,[...(measurements.get(c.caseId)?.values()??[])]]));
+    const vectorReady=!!queryEmbedding && candidates.every(c=>vectors.has(c.caseId));
+    const pixelsReady=!q.image || (!!pixelQuery && candidates.every(c=>pixels.get(c.caseId)!.length>0));
+    let shortlist:string[]=[];
+    function timed(method:Method,run:()=>string[],unavailable?:string){
+      if(unavailable)return {method,unavailable};
+      const start=performance.now(), ranking=run(), ms=performance.now()-start;
+      if(method==="imageText")shortlist=ranking.slice(0,20);
+      return {method,...judge(ranking,relevant),localRankMs:rounded(ms)};
+    }
+    const measures=[
+      timed("keyword",()=>candidates.map(c=>({id:c.caseId,s:catalogKeywordScore(c,q.query)})).filter(row=>row.s>0)
+        .sort((a,b)=>b.s-a.s||a.id.localeCompare(b.id)).map(row=>row.id)),
+      timed("vector",()=>rankEmbeddings(queryEmbedding!,candidates.map(c=>({caseId:c.caseId,allowed:true,embedding:vectors.get(c.caseId)}))).filter(x=>x.score>0).map(x=>x.caseId),
+        vectorReady?undefined:"missing_approved_vectors"),
+      timed("imageText",()=> (pixelQuery?rankVisualMatches(candidates,q.query,pixelQuery,pixels,20):rankDesignCases(candidates,q.query,20)).map(c=>c.caseId),
+        pixelsReady?undefined:"missing_measured_images"),
+    ];
+    const rerank=args.reranker?.queries[q.id], complete=!!rerank && shortlist.length>0 &&
+      JSON.stringify(rerank.input)===JSON.stringify(shortlist) && Object.keys(rerank.scores).length===shortlist.length &&
+      shortlist.every(id=>Number.isFinite(rerank.scores[id]));
+    measures.push(timed("rerank",()=>[...shortlist].sort((a,b)=>rerank!.scores[b]!-rerank!.scores[a]!).slice(0,5),
+      complete?undefined:"missing_reranker_receipt_for_this_shortlist"));
+    return {queryId:q.id,measures};
+  });
+  const common=runs.filter(r=>r.measures.every(s=>s.unavailable===undefined));
+  function summary(selected:typeof runs,method:Method){
+    const results=selected.flatMap(r=>r.measures.flatMap(m=>m.method===method&&m.unavailable===undefined?[m]:[]));
+    const avg=(field:"hitAt5"|"recallAt5"|"mrrAt5"|"localRankMs")=>results.length?
+      rounded(results.reduce((n,m)=>n+(m[field]??0),0)/results.length):null;
+    return {method,judged:results.length,total:selected.length,hitAt5:avg("hitAt5"),recallAt5:avg("recallAt5"),mrrAt5:avg("mrrAt5"),localRankMeanMs:avg("localRankMs")};
+  }
+  return {status:common.length===runs.length?"four_methods_replayed":"partial_method_coverage",judgedQueries:runs.length,
+    comparableQueries:common.length,perMethod:methodNames.map(m=>summary(runs,m)),onIdenticalQueries:methodNames.map(m=>summary(common,m)),
+    providerReceipts:{embeddings:args.embeddings?.usage??null,reranker:args.reranker?.usage??null},runs};
+}

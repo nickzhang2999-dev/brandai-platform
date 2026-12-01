@@ -59,8 +59,8 @@ async function matchPixels(ws:string,libraryId:string,pool:InspirationCaseCard[]
 export async function findDesignCases(ws:string,query:string,expanded:string,brand:string|undefined,exact=false,image?:SolImageQuery):Promise<InspirationCaseCard[]> {
   if(!inspirationEnabled())return [];
   const library=await resolveLibrary(ws);
-  const eligible=(c:InspirationCaseCard)=>c.analysisAllowed && (!brand||c.brandOrTeam.toLowerCase()===brand.toLowerCase());
-  const lexical=image&&!query?[]:(await currentCases(ws,library.id,undefined,{query:expanded,exactTitle:exact?query:undefined,brand})).cases.filter(eligible);
+  const eligible=(c:InspirationCaseCard)=>c.libraryId===library.id && c.analysisAllowed && (!brand||c.brandOrTeam.toLowerCase()===brand.toLowerCase());
+  const lexical=image&&!query?[]:(await currentCases(ws,undefined,undefined,{query:expanded,exactTitle:exact?query:undefined,brand})).cases.filter(eligible);
   if(exact)return lexical.filter(c=>c.title.toLowerCase()===query.toLowerCase()).sort((a,b)=>a.caseId.localeCompare(b.caseId)).slice(0,6);
   if(image){
     if(image.key.kind!=="inspiration"||image.key.libraryId!==library.id)return [];
