@@ -55,6 +55,11 @@ export function catalogSearchText(record:{title:string;summary_zh:string;brand_o
 export function catalogKeywordScore(card: InspirationCaseCard, query: string) {
   const tagTerms = Object.entries(card.tags).flatMap(([group, values]) => values.flatMap(value => [value, tagLabel(group, value), ...(aliases[value] ?? [])]));
   const text = [card.title, card.summary, card.brandOrTeam, ...tagTerms, ...card.claims.map(claim => claim.text)].join(' ').toLocaleLowerCase();
+  return scoreSearchText(text, query);
+}
+
+export function scoreSearchText(value:string, query:string) {
+  const text = value.toLocaleLowerCase();
   const words = query.toLocaleLowerCase().match(/[a-z0-9]+|[\u3400-\u9fff]+/gu) ?? [];
   let score = 0;
   for (const word of words) {

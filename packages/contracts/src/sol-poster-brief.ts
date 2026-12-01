@@ -31,6 +31,23 @@ export const SolReferenceCard = SolReferenceKey.extend({
   title: z.string(), date: z.string().nullable(), style: z.array(z.string()), url: z.string(), thumbnail: z.string().nullable(),
 });
 export type SolReferenceCard = z.infer<typeof SolReferenceCard>;
+const evidenceId = z.string().min(1).max(128);
+// Only these versioned identifiers belong in persistent research selections.
+export const SolResearchSelection = z.object({
+  key:SolReferenceKey, imageIds:z.array(evidenceId).max(12), claimIds:z.array(evidenceId).max(24),
+}).strict();
+export type SolResearchSelection = z.infer<typeof SolResearchSelection>;
+export const SolResearchClaim = z.object({
+  claimId:evidenceId, kind:z.enum(["author_statement","media_statement","visual_observation","analysis_inference"]),
+  text:z.string().max(280), sourceIds:z.array(evidenceId).max(3),
+});
+export const SolResearchCase = z.object({
+  key:SolReferenceKey, title:z.string(), url:z.string(), summary:z.string().max(480), industries:z.array(z.string()),
+  images:z.array(z.object({imageId:evidenceId,title:z.string(),url:z.string(),sourceId:evidenceId.optional(),evidence:z.array(SolResearchClaim)})),
+  sources:z.array(z.object({sourceId:evidenceId,url:z.string()})), statements:z.array(SolResearchClaim),
+  imageCount:z.number().int().nonnegative(), nextOffset:z.number().int().nonnegative().nullable(),
+});
+export type SolResearchCase = z.infer<typeof SolResearchCase>;
 export const SolImageRole = z.enum(["appearance","scene","detail"]);
 export type SolImageRole = z.infer<typeof SolImageRole>;
 const imageId = z.string().regex(/^sgr_[a-f0-9]{32}$/);
@@ -108,7 +125,7 @@ export const SolPosterReceipt = z.object({
   returnState:z.enum(["waiting","queued","attention"]).optional(), review: SolReview.optional(), editRequestId:imageId.optional(), sessionStopped:z.boolean().optional(),
   design:SolDesignPlan.optional(),deliveries:z.array(imageId).min(1).max(3).optional(),
   imageRequestId: imageId.optional(), imageSet: SolImageSet.optional(),
-  references: z.object({ search: SolReferenceLookup, candidates: z.array(SolReferenceCard), selected: SolReferenceCard.nullable(), stale: z.boolean(), currentOnly: z.boolean() }).optional(),
+  references: z.object({ search: SolReferenceLookup, candidates: z.array(SolReferenceCard), selected: SolReferenceCard.nullable(), stale: z.boolean(), currentOnly: z.boolean(), research:z.array(SolResearchCase).max(4).optional() }).optional(),
   conversation: z.object({message:z.string(), designNotes:z.string().optional(), audience:z.string(), question:z.string().nullable(),
     questionKind:z.enum(["audience","brief"]).optional(),
     resumed:z.boolean(), reusedDirection:z.boolean()}).optional(),

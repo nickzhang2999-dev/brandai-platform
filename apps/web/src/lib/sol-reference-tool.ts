@@ -1,9 +1,41 @@
-import { SolReferenceLookup } from "@brandai/contracts";
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { SolReferenceLookup, SolResearchSelection, type SolReferenceKey, type SolResearchCase } from "@brandai/contracts";
 import { ApiException } from "./api-exception";
 import type { PosterSources } from "./sol-poster-references";
+import { researchSelection } from "./inspiration/sol-case-knowledge";
 
 type Card = {title:string; style:string[]; date:string|null};
 type Lookup = (query:SolReferenceLookup)=>Promise<{sources:PosterSources;cards:Card[]}>;
+type Research = {
+  read:(keys:SolReferenceKey[],query?:string,imageId?:string,offset?:number)=>Promise<SolResearchCase[]>;
+  previous?:PosterSources;
+};
+export function referenceHandle(key:SolReferenceKey) {
+  return "R-"+createHash("sha256").update(JSON.stringify([key.kind,key.libraryId??null,key.id,key.version])).digest("hex").slice(0,24);
+}
+const handle=z.string().regex(/^(?:selected|R-[a-f0-9]{24})$/);
+const readArgs=z.object({ref:handle,compareWith:handle.optional(),imageId:z.string().min(1).max(128).optional(),
+  query:z.string().trim().max(256).optional(),offset:z.number().int().min(0).max(8192).optional()}).strict();
+function mergeSelections(existing:SolResearchSelection[],read:SolResearchCase[]) {
+  const byKey=new Map(existing.map(s=>[referenceHandle(s.key),s]));
+  for(const c of read){
+    const s=researchSelection(c), id=referenceHandle(c.key), previous=byKey.get(id);
+    const merged={key:c.key,imageIds:[...new Set([...(previous?.imageIds??[]),...s.imageIds])],
+      claimIds:[...new Set([...(previous?.claimIds??[]),...s.claimIds])]};
+    if(!SolResearchSelection.safeParse(merged).success)return null;
+    byKey.set(id,merged);
+  }
+  return byKey.size<=4?[...byKey.values()]:null;
+}
+// Only verified IDs and excerpts cross the DSH IPC boundary. The browser gets authorized links on receipt read.
+function toolCase(c:SolResearchCase) {
+  const claim=(x:SolResearchCase["statements"][number])=>({claimId:x.claimId,kind:x.kind,text:x.text.slice(0,200),sourceIds:x.sourceIds});
+  return {ref:referenceHandle(c.key),kind:c.key.kind,title:c.title.slice(0,160),summary:c.summary.slice(0,320),
+    industries:c.industries,imageCount:c.imageCount,nextOffset:c.nextOffset,
+    images:c.images.map(i=>({imageId:i.imageId,...(i.sourceId&&{sourceId:i.sourceId}),evidence:i.evidence.map(claim)})),
+    statements:c.statements.map(claim)};
+}
 
 function userReferenceIntent(message:string){
   const quoted=message.match(/(?:参考|借鉴|查找|查阅|寻找|沿用|检索|搜索)[^。！？，《“「『"\n]{0,24}[《“「『"]([^》”」』"\n]{1,256})[》”」』"]/u);
@@ -23,9 +55,14 @@ function userReferenceIntent(message:string){
   return {target,year:year?Number(year[1]):null};
 }
 
-export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, userMessage="") {
+export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, userMessage="",research?:Research) {
   const {target,year}=userReferenceIntent(userMessage);
   const seen=new Set<string>();
+  const reads=new Set<string>();
+  const available=new Map<string,SolReferenceKey>();
+  const previous=research?.previous?.currentOnly ? undefined : research?.previous;
+  for(const k of [...(previous?.candidates??[]),...(previous?.consulted??[]).map(c=>c.key),...(previous?.selected?[previous.selected]:[])])
+    available.set(referenceHandle(k),k);
   let latest:PosterSources|undefined;
   let issue:"denied"|"unavailable"|undefined;
   return {
@@ -34,7 +71,6 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
     get issue(){return issue;},
     async search(args:unknown){
       await validate();
-      if(latest?.candidates.length && !latest.alternative)return {status:"already_returned"};
       const parsed=SolReferenceLookup.extend({query:SolReferenceLookup.shape.query.default(""),year:SolReferenceLookup.shape.year.default(null)}).safeParse(args);
       if(!parsed.success)return {status:"invalid_query"};
       const query={...parsed.data};
@@ -65,14 +101,55 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         const direct=literal && (query.mode==="exact" || (target.mode==="keyword" && query.mode==="structured"));
         const alternative=!!(target && found.cards.length && !direct);
         const result:PosterSources=alternative?{...found.sources,selected:null,alternative:true}:found.sources;
-        if(result.candidates.length || !latest.candidates.length)latest=result;
+        result.candidates.forEach(k=>available.set(referenceHandle(k),k));
+        if(result.candidates.length || !latest.candidates.length){
+          const anchor=latest.selected;
+          const consulted=latest.consulted??previous?.consulted;
+          if(!anchor || direct)latest={...result,...(consulted?.length&&{consulted})};
+        }
         return {status:result.selected?"selected":result.candidates.length?"choose":"empty",
           ...(alternative && {alternative:true}),
-          cards:found.cards.map(c=>({title:c.title.slice(0,160),style:c.style.slice(0,8),date:c.date})),
+          cards:found.cards.map((c,i)=>({title:c.title.slice(0,160),style:c.style.slice(0,8),date:c.date,
+            ...(result.candidates[i]&&{ref:referenceHandle(result.candidates[i]!)})})),
           remaining:3-seen.size};
       } catch(error){
         issue=error instanceof ApiException && [401,403].includes(error.status)?"denied":"unavailable";
         return {status:issue,remaining:3-seen.size};
+      }
+    },
+    async read(input:unknown){
+      await validate();
+      const parsed=readArgs.safeParse(input);
+      if(!research || !parsed.success)return {status:"invalid_request"};
+      const {ref,compareWith,imageId,query,offset}=parsed.data;
+      if(compareWith && imageId)return {status:"invalid_request"};
+      const state=latest??previous;
+      if(!state)return {status:"unknown_reference"};
+      const resolve=(id:string)=>id==="selected"?state.selected:available.get(id);
+      const first=resolve(ref), second=compareWith?resolve(compareWith):null;
+      if(!first || (compareWith && !second))return {status:"unknown_reference"};
+      if(second && referenceHandle(first)===referenceHandle(second))return {status:"invalid_request"};
+      const keys=second?[first,second]:[first], token=JSON.stringify([keys.map(referenceHandle),imageId,query,offset??0]);
+      if(reads.has(token))return {status:"duplicate"};
+      if(reads.size>=8)return {status:"limit"};
+      reads.add(token);
+      try{
+        const cases=await research.read(keys,query,imageId,offset);
+        await validate();
+        if(cases.length!==keys.length || cases.some((c,i)=>referenceHandle(c.key)!==referenceHandle(keys[i]!)))return {status:"stale"};
+        const current=latest??state;
+        const consulted=mergeSelections(current.consulted??[],cases);
+        if(!consulted)return {status:"limit"};
+        const selected=current.selected??(!target&&!current.alternative?first:null);
+        const candidates=selected&&!current.candidates.some(c=>referenceHandle(c)===referenceHandle(selected)) ?
+          [selected,...current.candidates].slice(0,6) : current.candidates;
+        latest={...current,selected,candidates,consulted};
+        issue=undefined;
+        return {status:second?"compared":"read",cases:cases.map(toolCase),remaining:8-reads.size};
+      }catch(error){
+        if(error instanceof ApiException && [404,409].includes(error.status))return {status:"stale"};
+        issue=error instanceof ApiException && [401,403].includes(error.status)?"denied":"unavailable";
+        return {status:issue};
       }
     },
   };

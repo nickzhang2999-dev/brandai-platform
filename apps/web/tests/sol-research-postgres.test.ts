@@ -4,7 +4,8 @@ import { expect, it, vi } from "vitest";
 import { initializeDailyPolicy } from "../src/lib/inspiration/daily-receipts";
 import { canonical, sha256 } from "../src/lib/inspiration/protocol";
 import { createSnapshotImport, syncSnapshotTick } from "../src/lib/inspiration/snapshot-import";
-import { requireSelectedSource, searchPosterSources, sourceView } from "../src/lib/sol-poster-references";
+import { readReferenceEvidence, requireResearchEvidence, requireSelectedSource, searchPosterSources, sourceView } from "../src/lib/sol-poster-references";
+import { researchSelection } from "../src/lib/inspiration/sol-case-knowledge";
 import { bytes, fixture, keys, recipient, replaceParts } from "./helpers/inspiration-snapshot-fixture";
 
 const { login } = vi.hoisted(() => ({login:vi.fn()}));
@@ -35,7 +36,7 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     await prisma.inspirationLibrary.create({ data: library });
     await initializeDailyPolicy(owner);
 
-    const input = await fixture(4);
+    const input = await fixture(5);
     for (const part of input.parts) for (const record of part.records) {
       const index = Number(record.case_id.slice(-6));
       const body = record.case;
@@ -44,6 +45,11 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
       body.permissions = { display: "allowed", analysis: index === 1 ? "denied" : "allowed" };
       body.sources[0]!.permissions = { display: "allowed", analysis: index === 2 ? "denied" : "allowed" };
       body.images[0]!.permissions = { display: "allowed", analysis: index === 3 ? "denied" : "allowed" };
+      if(index===4){
+        body.title="茶饮包装";
+        body.tags.industry=["food-beverage"];
+        body.claims[0]!.text="侧光勾出瓶身轮廓。";
+      }
       record.content_hash = sha256(canonical(body));
     }
     const manifest = replaceParts({ ...input.manifest, recipient: receiver }, input.parts);
@@ -63,6 +69,17 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     const card = await requireSelectedSource(prisma, workspace, project, results);
     expect(card).toMatchObject({ id: "synthetic-000000", libraryId: library.id, style: expect.arrayContaining(["poster"]) });
     expect(card?.thumbnail).toContain("/api/workspaces/" + workspace + "/inspiration/cases/synthetic-000000/");
+    const second=await searchPosterSources(workspace,project,{kind:"inspiration",query:"侧光",mode:"fuzzy",year:null});
+    expect(second.selected?.id).toBe("synthetic-000004");
+    const pair=[results.selected!,second.selected!];
+    const studies=await readReferenceEvidence(prisma,workspace,project,pair);
+    expect(studies[1]).toMatchObject({industries:["食品饮料"],images:[{imageId:"image",sourceId:"source",evidence:[{kind:"visual_observation",text:"侧光勾出瓶身轮廓。",sourceIds:["source"]}]}]});
+    const withEvidence={...results,consulted:studies.map(researchSelection)};
+    expect((await sourceView(prisma,workspace,project,withEvidence)).research?.[0]?.images[0]?.url).toContain("revision=1&libraryId=");
+    await expect(readReferenceEvidence(prisma,workspace,randomUUID(),pair)).rejects.toMatchObject({status:409});
+    await expect(readReferenceEvidence(prisma,workspace,project,[{...pair[0]!,version:"b".repeat(64)}])).rejects.toMatchObject({status:409});
+    await expect(readReferenceEvidence(prisma,workspace,project,[pair[1]!],"","missing-image")).rejects.toMatchObject({status:409});
+    await expect(requireResearchEvidence(prisma,workspace,project,{...withEvidence,consulted:[{key:pair[1]!,imageIds:["image"],claimIds:["changed-claim"]}]})).rejects.toMatchObject({status:409});
 
     const exact=await searchPosterSources(workspace,project,{kind:"inspiration",mode:"exact",query:card!.title,year:null});
     expect(exact.selected).toEqual(results.selected);
@@ -82,7 +99,11 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     expect([403,404]).toContain((await open()).status);
     login.mockResolvedValue({user:{id:owner}});
 
-    await prisma.inspirationState.update({ where: { libraryId: library.id }, data: { withdrawn: ["synthetic-000000"], withdrawalSequence: 1 } });
+    await prisma.inspirationState.update({ where: { libraryId: library.id }, data: { withdrawn: ["synthetic-000004"], withdrawalSequence: 1 } });
+    expect(await sourceView(prisma,workspace,project,withEvidence)).toMatchObject({stale:true,research:[],selected:{id:"synthetic-000000"}});
+    await expect(readReferenceEvidence(prisma,workspace,project,pair)).rejects.toMatchObject({status:409});
+    await expect(requireSelectedSource(prisma,workspace,project,withEvidence)).rejects.toMatchObject({status:409});
+    await prisma.inspirationState.update({ where: { libraryId: library.id }, data: { withdrawn: ["synthetic-000000","synthetic-000004"], withdrawalSequence: 2 } });
     expect(await sourceView(prisma, workspace, project, results)).toMatchObject({ stale: true, selected: null, candidates: [] });
     await expect(requireSelectedSource(prisma, workspace, project, results)).rejects.toMatchObject({ status: 409 });
     expect((await open()).status).toBe(404);

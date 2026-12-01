@@ -1,13 +1,16 @@
 import { prisma, type Prisma } from "@brandai/db";
-import { SolReferenceKey, SolReferenceLookup, type SolReferenceCard, type InspirationCaseCard } from "@brandai/contracts";
+import { SolReferenceKey, SolReferenceLookup, SolResearchSelection, type SolResearchCase, type SolReferenceCard, type InspirationCaseCard } from "@brandai/contracts";
 import { z } from "zod";
 import { hashStudioPayload } from "./studio-generation-policy";
-import { currentCases, keywordScore } from "./inspiration/service";
+import { currentCases } from "./inspiration/service";
+import { designEvidenceScore, readCampaignKnowledge, readCaseKnowledge } from "./inspiration/sol-case-knowledge";
+export { renderResearchGrounding } from "./inspiration/sol-case-knowledge";
 import { ApiException } from "./api";
 
 export const PosterSources = z.object({
   search: SolReferenceLookup, candidates: z.array(SolReferenceKey).max(6),
   selected: SolReferenceKey.nullable(), currentOnly: z.boolean(), alternative: z.literal(true).optional(),
+  consulted:z.array(SolResearchSelection).max(4).optional(),
 });
 export type PosterSources = z.infer<typeof PosterSources>;
 type Db = Pick<Prisma.TransactionClient,"project">;
@@ -87,7 +90,7 @@ export async function searchPosterSources(ws:string, projectId:string, search:So
     const terms=search.mode==="fuzzy"?referenceTerms(term):[term];
     const {cases}=await currentCases(ws,undefined,undefined,{query:terms.join(" "),exactTitle:search.mode==="exact"?term:undefined,brand:search.brand});
     cards=cases.filter(c=>c.analysisAllowed && (!search.brand || c.brandOrTeam?.toLowerCase()===search.brand.toLowerCase()))
-      .map(c=>({c,score:search.mode==="exact"?Number(c.title.toLowerCase()===term.toLowerCase()):keywordScore(c,terms.join(" "))}))
+      .map(c=>({c,score:search.mode==="exact"?Number(c.title.toLowerCase()===term.toLowerCase()):designEvidenceScore(c,terms.join(" "))}))
       .filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.c.caseId.localeCompare(b.c.caseId)).slice(0,6).map(x=>inspirationCard(ws,x.c));
   }
   const candidates=cards.map(asSourceKey);
@@ -111,7 +114,49 @@ export async function liveSourceCards(db:Db, ws:string, projectId:string, keys:P
 export async function sourceView(db:Db,ws:string,projectId:string,s:PosterSources) {
   const cards=s.currentOnly ? [] : await liveSourceCards(db,ws,projectId,s.candidates);
   const selected=cards.find(c=>s.selected&&sameSource(c,s.selected))??null;
-  return {search:s.search,candidates:cards,selected,stale:!!s.selected&&!selected&&!s.currentOnly,currentOnly:s.currentOnly};
+  let stale=!!s.selected&&!selected&&!s.currentOnly;
+  let research:SolResearchCase[]=[];
+  if(!stale && !s.currentOnly && s.consulted?.length){
+    try{research=await requireResearchEvidence(db,ws,projectId,s);}
+    catch(e){if(!(e instanceof ApiException)||![403,404,409].includes(e.status))throw e; stale=true;}
+  }
+  return {search:s.search,candidates:cards,selected,stale,currentOnly:s.currentOnly,...(s.consulted?.length&&{research})};
+}
+const staleRecord=()=>new ApiException(409,"引用的案例、图像或依据已变更，请重新查阅。");
+
+/** Both sides of a comparison are current, within this active project's scope, or the complete read fails. */
+export async function readReferenceEvidence(db:Db,ws:string,projectId:string,keys:SolReferenceKey[],query="",imageId?:string,offset=0,selections?:SolResearchSelection[]):Promise<SolResearchCase[]> {
+  if(!keys.length)return [];
+  if(keys.length>4 || (imageId && keys.length!==1) || !Number.isSafeInteger(offset) || offset<0)throw staleRecord();
+  if(!await db.project.findFirst({where:{id:projectId,workspaceId:ws,archivedAt:null},select:{id:true}}))throw staleRecord();
+  const results:SolResearchCase[]=[];
+  const projects=keys.filter(k=>k.kind==="campaign" && k.id!==projectId);
+  if(projects.length){
+    const rows=await db.project.findMany({where:{id:{in:projects.map(k=>k.id)},workspaceId:ws,archivedAt:null},select:projectFields(ws)});
+    for(const row of rows){
+      const card=campaignCard(ws,row), key=projects.find(k=>sameSource(k,card));
+      if(!key)continue;
+      const found=readCampaignKnowledge(card,key,{campaign:row.campaign,assetId:row.assetLinks[0]?.assetId},
+        {imageId,offset,selection:selections?.find(s=>sameSource(s.key,key))});
+      if(found)results.push(found);
+    }
+  }
+  const inspirations=keys.filter(k=>k.kind==="inspiration");
+  for(const library of new Set(inspirations.map(k=>k.libraryId))){
+    const libraryKeys=inspirations.filter(k=>k.libraryId===library);
+    const {cases}=await currentCases(ws,library,libraryKeys.map(k=>k.id));
+    for(const c of cases){
+      const card=inspirationCard(ws,c),key=libraryKeys.find(k=>sameSource(k,card));
+      if(!key)continue;
+      const found=readCaseKnowledge(c,card,key,{query,imageId,offset,selection:selections?.find(s=>sameSource(s.key,key))});
+      if(found)results.push(found);
+    }
+  }
+  return keys.map(k=>{const found=results.find(c=>sameSource(c.key,k)); if(!found)throw staleRecord(); return found;});
+}
+export async function requireResearchEvidence(db:Db,ws:string,projectId:string,s:PosterSources|undefined){
+  if(!s || s.currentOnly || !s.consulted?.length)return [];
+  return readReferenceEvidence(db,ws,projectId,s.consulted.map(c=>c.key),"",undefined,0,s.consulted);
 }
 export async function requireSelectedSource(db:Db,ws:string,p:string,s:PosterSources|undefined) {
   if(!s||s.currentOnly)return null;
@@ -119,5 +164,6 @@ export async function requireSelectedSource(db:Db,ws:string,p:string,s:PosterSou
   if(!key)throw new ApiException(409,"请选择参考，或选择仅用当前项目资料。");
   const [card]=await liveSourceCards(db,ws,p,[key]);
   if(!card)throw new ApiException(409,"引用来源已更新或撤回，请重新选择参考。");
+  await requireResearchEvidence(db,ws,p,s);
   return card;
 }

@@ -43,6 +43,14 @@ class LibraryBound(BaseModel):
 class InspirationImage(BaseModel):
     imageId: InspirationId
     url: str
+    sourceId: InspirationId | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def omit_null_source(cls, value):
+        if isinstance(value, dict) and "sourceId" in value and value["sourceId"] is None:
+            raise ValueError("Omit sourceId when an older result has no source ID")
+        return value
 
 class InspirationSource(BaseModel):
     sourceId: InspirationId

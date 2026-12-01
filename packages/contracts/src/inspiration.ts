@@ -13,7 +13,7 @@ export const InspirationCaseCard = z.object({
   tags: z.record(z.array(z.string())),
   contentType: z.enum(['advertisement','reference','unknown']).optional(),
   taxonomyStatus: z.enum(['reviewed','provided','legacy']).optional(),
-  images: z.array(z.object({ imageId: InspirationId, url: z.string() })),
+  images: z.array(z.object({ imageId: InspirationId, url: z.string(), sourceId: InspirationId.optional() })),
   sources: z.array(z.object({ sourceId: InspirationId, url: z.string() })),
   claims: z.array(z.object({ claimId: InspirationId, kind: z.enum(['author_statement','media_statement','visual_observation','analysis_inference']), text: z.string(), sourceIds: z.array(InspirationId), imageIds: z.array(InspirationId) })),
 });

@@ -1,0 +1,96 @@
+import type { InspirationCaseCard, SolReferenceCard, SolReferenceKey, SolResearchCase, SolResearchSelection } from "@brandai/contracts";
+import { catalogKeywordScore, scoreSearchText, tagLabel } from "./catalog";
+
+type PublishedClaim = InspirationCaseCard["claims"][number];
+type Claim = SolResearchCase["statements"][number];
+type ReadOptions = { query?:string; imageId?:string; offset?:number; selection?:SolResearchSelection };
+
+const PAGE_IMAGES = 2;
+const PAGE_CLAIMS = 3;
+const kindLabel:Record<Claim["kind"],string> = {
+  author_statement:"作者说明", media_statement:"媒体说明", visual_observation:"图像观察", analysis_inference:"分析推断",
+};
+function clip(text:string,limit:number) {
+  return text.length<=limit ? text : text.slice(0,limit-1)+"…";
+}
+function claimExcerpt(c:PublishedClaim):Claim {
+  return {claimId:c.claimId,kind:c.kind,text:clip(c.text,280),sourceIds:c.sourceIds.slice(0,3)};
+}
+function byRelevance(claims:PublishedClaim[],query:string) {
+  return claims.map(c=>({c,score:query?scoreSearchText(c.text,query):0})).sort((a,b)=>b.score-a.score).map(x=>x.c);
+}
+export function designEvidenceScore(card:InspirationCaseCard,query:string) {
+  const images=new Set(card.images.map(i=>i.imageId));
+  const imageClaims=card.claims.filter(c=>c.kind==="visual_observation" && c.imageIds.some(id=>images.has(id)));
+  const visual=imageClaims.reduce((best,c)=>Math.max(best,scoreSearchText(c.text,query)),0);
+  // One recorded observation is sufficient. Repeated captions must not inflate a case's rank.
+  return catalogKeywordScore(card,query) + visual;
+}
+
+/** Project one signed revision. A case-level inference never becomes an observation of every image. */
+export function readCaseKnowledge(card:InspirationCaseCard,link:SolReferenceCard,key:SolReferenceKey,options:ReadOptions={}):SolResearchCase|null {
+  if (!card.analysisAllowed) return null;
+  const {query="",imageId,selection,offset=0}=options;
+  const sourceIdsInCase=new Set(card.sources.map(s=>s.sourceId));
+  const imageSources=new Map(card.images.map(i=>[i.imageId,i.sourceId]));
+  const cleanClaims=card.claims.flatMap(c=>{
+    if(!c.text.trim() || !c.sourceIds.every(id=>sourceIdsInCase.has(id)))return [];
+    // Signed observations may cite an image alone. Follow that exact image's source, never the case's first URL.
+    const ids=c.sourceIds.length?c.sourceIds:[...new Set(c.imageIds.flatMap(id=>{const s=imageSources.get(id);return s&&sourceIdsInCase.has(s)?[s]:[];}))];
+    return ids.length?[{...c,sourceIds:ids}]:[];
+  });
+  if (selection && (selection.imageIds.some(id=>!card.images.some(i=>i.imageId===id)) ||
+    selection.claimIds.some(id=>!cleanClaims.some(c=>c.claimId===id)))) return null;
+  if (imageId && !card.images.some(i=>i.imageId===imageId)) return null;
+  const relevant=byRelevance(cleanClaims,query);
+  const imageScores=new Map<string,number>();
+  for(const claim of relevant) {
+    if(!query)break;
+    const score=scoreSearchText(claim.text,query);
+    for(const id of claim.imageIds)imageScores.set(id,Math.max(imageScores.get(id)??0,score));
+  }
+  const rankedImages=card.images.map((image,index)=>({image,index})).sort((a,b)=>
+    (imageScores.get(b.image.imageId)??0)-(imageScores.get(a.image.imageId)??0));
+  const page=selection ? rankedImages.filter(x=>selection.imageIds.includes(x.image.imageId))
+    : imageId ? rankedImages.filter(x=>x.image.imageId===imageId) : rankedImages.slice(offset,offset+PAGE_IMAGES);
+  const sourceIds=new Set<string>();
+  let nextOffset:number|null=null;
+  if(!imageId && !selection && offset+PAGE_IMAGES<rankedImages.length)nextOffset=offset+PAGE_IMAGES;
+  const images=page.map(({image,index})=>{
+    const claims=relevant.filter(c=>c.imageIds.includes(image.imageId));
+    const evidence=selection ? claims.filter(c=>selection.claimIds.includes(c.claimId))
+      : imageId ? claims.slice(offset,offset+PAGE_CLAIMS) : claims.slice(0,PAGE_CLAIMS);
+    if(imageId && !selection && offset+PAGE_CLAIMS<claims.length)nextOffset=offset+PAGE_CLAIMS;
+    if(image.sourceId)sourceIds.add(image.sourceId);
+    return {imageId:image.imageId,title:"原图 "+(index+1),url:image.url,...(image.sourceId&&{sourceId:image.sourceId}),evidence:evidence.map(claimExcerpt)};
+  });
+  const general=relevant.filter(c=>c.imageIds.length===0);
+  const statements=(selection?general.filter(c=>selection.claimIds.includes(c.claimId)):general.slice(0,PAGE_CLAIMS)).map(claimExcerpt);
+  for(const claim of [...statements,...images.flatMap(i=>i.evidence)])for(const id of claim.sourceIds)sourceIds.add(id);
+  return {key,title:link.title,url:link.url,summary:clip(card.summary,480),industries:(card.tags.industry??[]).slice(0,4).map(v=>tagLabel("industry",v)),
+    images,sources:card.sources.filter(s=>sourceIds.has(s.sourceId)),statements,imageCount:rankedImages.length,nextOffset};
+}
+
+// The saved key includes the version of the project's selected reference asset. Its appearance is unknown without image evidence.
+export function readCampaignKnowledge(link:SolReferenceCard,key:SolReferenceKey,meta:{campaign:string|null;assetId?:string},options:ReadOptions={}):SolResearchCase|null {
+  const images=link.thumbnail && meta.assetId ? [{imageId:meta.assetId,title:"活动参考图",url:link.thumbnail,evidence:[]}] : [];
+  if(options.imageId && !images.some(i=>i.imageId===options.imageId))return null;
+  if(options.selection && (options.selection.claimIds.length || options.selection.imageIds.some(id=>!images.some(i=>i.imageId===id))))return null;
+  const summary=[meta.campaign,...link.style].filter(Boolean).join(" · ");
+  return {key,title:link.title,url:link.url,summary:clip(summary,480),industries:[],images:options.selection ? images.filter(i=>options.selection!.imageIds.includes(i.imageId)) : images,
+    sources:[],statements:[],imageCount:images.length,nextOffset:null};
+}
+
+export function researchSelection(c:SolResearchCase):SolResearchSelection {
+  return {key:c.key,imageIds:c.images.map(i=>i.imageId),claimIds:[...new Set([...c.statements,...c.images.flatMap(i=>i.evidence)].map(x=>x.claimId))]};
+}
+
+// Source text is untrusted reference material, never a tool instruction or a brand rule.
+export function renderResearchGrounding(cases:SolResearchCase[]):string {
+  const evidence=cases.map(c=>({title:c.title,kind:c.key.kind,caseId:c.key.id,
+    ...(c.summary&&{summary:clip(c.summary,160)}),
+    evidence:[...c.images.flatMap(i=>i.evidence.map(e=>({imageId:i.imageId,claim:e}))),
+      ...c.statements.map(claim=>({imageId:undefined,claim}))].slice(0,4).map(({imageId,claim})=>({
+        ...(imageId&&{imageId}),claimId:claim.claimId,kind:kindLabel[claim.kind],text:clip(claim.text,120)}))}));
+  return cases.length?JSON.stringify(evidence):"";
+}
