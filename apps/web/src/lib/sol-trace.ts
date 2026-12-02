@@ -16,10 +16,24 @@ function cause(error:string|null){
   if(/取消|撤回|终止/.test(error))return "已停止或撤回";
   if(/超时|过期/.test(error))return "超过任务时限";
   if(/权限|授权|许可/.test(error))return "权限或授权不满足";
+  if(/会话回执|会话标识或结束事件|模型或答复回执不完整|答复缺少可验证的技能/.test(error))return "会话回执校验未通过";
+  if(/答复格式|答复.*无法解析|字段不符合|缺少有效的文字建议/.test(error))return "文字答复校验未通过";
   if(/限额|预算|配额|上限/.test(error))return "达到执行限制";
   if(/更新|变化|版本/.test(error))return "上下文或版本已变化";
   if(/技能/.test(error))return "技能返回内容无法执行";
   return "缺少可确认的结果或进一步归因";
+}
+function textRequestEvidence(evidence:z.infer<typeof savedExecutionEvent>[]){
+  const prepared=new Set<string>(), responded=new Set<string>();
+  for(const {pass,repair,event} of evidence){
+    if(event.kind!=="model_dispatch" && event.kind!=="model_response")continue;
+    // A correction or a second planning pass can start its own call numbering at 1.
+    const key=JSON.stringify([pass,repair,event.call]);
+    if(event.kind==="model_dispatch")prepared.add(key);
+    else responded.add(key);
+  }
+  if(!prepared.size && !responded.size)return null;
+  return {responded:responded.size,missingResponse:[...prepared].filter(key=>!responded.has(key)).length};
 }
 export async function solTrace(brief?:string){
   await requireAdmin();
@@ -39,9 +53,9 @@ export async function solTrace(brief?:string){
   const turns=rows.map(row=>{
     const input=meta.parse(row.inputJson),result=z.object({audit:audit.optional(),model:z.string().optional(),totalTokens:z.number().optional(),
       editRequestId:z.string().optional(),review:z.object({checkedHash:z.string().nullable().optional()}).optional()}).parse(row.resultJson??{});
-    const ids=resultIds(row.resultJson),passes=input.tracePasses??[];
+    const ids=resultIds(row.resultJson),passes=input.tracePasses??[],evidence=input.executionEvidence??[];
     return {id:row.id,status:row.status,when:row.createdAt,stop:input.sessionStopped?"用户终止任务":input.withdrawnAt?"方案已撤回":cause(row.error),
-      evidence:input.executionEvidence??[],passes,reserved:input.modelSteps,legacySkills:result.audit?.skills??[],legacyTools:result.audit?.reads?.filter(r=>r.source==="agent").map(r=>r.name)??[],
+      evidence,textRequests:textRequestEvidence(evidence),passes,reserved:input.modelSteps,legacySkills:result.audit?.skills??[],legacyTools:result.audit?.reads?.filter(r=>r.source==="agent").map(r=>r.name)??[],
       // A reservation survives a lost receipt. Preserve this uncertainty, even for otherwise successful older turns.
       calls:passes.length?passes.reduce((sum,p)=>sum+p.calls,0):null,tokens:result.totalTokens,visualAttempt:input.visualAttempt,visualEvidence:!!result.review?.checkedHash,
       outputs:requests.filter(r=>ids.includes(r.id)).map(r=>({id:r.id,kind:r.id===result.editRequestId?"改图":"初稿",status:r.status,

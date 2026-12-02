@@ -1,7 +1,10 @@
 import {randomUUID} from "node:crypto";
 import {prisma} from "@brandai/db";
+import * as React from "react";
+import {renderToStaticMarkup} from "react-dom/server";
 import {expect,it,vi} from "vitest";
 import {GET,POST} from "../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-design-memory/route";
+import SolTracePage from "../src/app/(admin)/admin/sol-trace/page";
 import {solTrace} from "../src/lib/sol-trace";
 const {login}=vi.hoisted(()=>({login:vi.fn()}));
 vi.mock("../src/auth",()=>({auth:login}));
@@ -51,19 +54,34 @@ it.skipIf(!db)("scopes confirmed memory and replays a full Sol trace only for ad
     const data={kind:"SOL_POSTER_BRIEF_V1",workspaceId:ws,refId:p};
     await prisma.asyncTask.create({data:{...data,id:brief,status:"SUCCEEDED",inputJson:{userId:owner,session:{id:session},modelSteps:6,
       tracePasses:[{calls:2,skills:["design-research"],tools:["get_project_context"],model:"fixture"},{calls:4,skills:["brand-campaign"],tools:["prepare_generation"],model:"fixture"}]}}});
-    await prisma.asyncTask.create({data:{...data,status:"FAILED",error:"超过预算上限",inputJson:{userId:owner,session:{id:session},modelSteps:8,
-      executionEvidence:[{at:new Date().toISOString(),pass:"fixture",repair:false,event:{kind:"model_dispatch",call:1}}]}}});
+    const at=new Date().toISOString();
+    await prisma.asyncTask.create({data:{...data,status:"FAILED",error:"会话回执缺少必要字段或超过约定上限",inputJson:{
+      userId:owner,session:{id:session},modelSteps:8,
+      executionEvidence:[
+        {at,pass:"fixture",repair:false,event:{kind:"model_dispatch",call:1}},
+        {at,pass:"fixture",repair:false,event:{kind:"model_response",call:1,status:200}},
+        {at,pass:"fixture",repair:true,event:{kind:"model_dispatch",call:1}},
+        {at,pass:"fixture",repair:true,event:{kind:"model_response",call:1,status:503}},
+        {at,pass:"fixture-2",repair:false,event:{kind:"model_dispatch",call:1}},
+      ]}}});
     await prisma.asyncTask.create({data:{...data,status:"SUCCEEDED",inputJson:{userId:editor,session:{id:session}}}});
     await expect(solTrace(brief)).rejects.toMatchObject({status:403});
     actor=admin;
     const trace=await solTrace(brief);
     expect(trace.turns).toHaveLength(2);
-    expect(trace.turns.find(t=>t.id===brief)).toMatchObject({calls:6,reserved:6,passes:[{skills:["design-research"]},{skills:["brand-campaign"]}]});
-    expect(trace.turns.find(t=>t.status==="FAILED")).toMatchObject({calls:null,reserved:8,stop:"达到执行限制",evidence:[{event:{kind:"model_dispatch",call:1}}]});
+    expect(trace.turns.find(t=>t.id===brief)).toMatchObject({calls:6,reserved:6,textRequests:null,passes:[{skills:["design-research"]},{skills:["brand-campaign"]}]});
+    expect(trace.turns.find(t=>t.status==="FAILED")).toMatchObject({calls:null,reserved:8,
+      stop:"会话回执校验未通过",textRequests:{responded:2,missingResponse:1}});
+    vi.stubGlobal("React",React);
+    const page=renderToStaticMarkup(await SolTracePage({searchParams:Promise.resolve({brief})}));
+    expect(page).toContain("收到 HTTP 回应 2 次");
+    expect(page).toContain("待核对发送记录 1 条");
+    expect(page).toContain("文字预算占用 8");
   }finally{
     await prisma.asyncTask.deleteMany({where:{workspaceId:ws}});
     await prisma.brandWorkspace.deleteMany({where:{id:ws}});
     await prisma.user.deleteMany({where:{id:{in:rows}}});
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   }
 },45000);

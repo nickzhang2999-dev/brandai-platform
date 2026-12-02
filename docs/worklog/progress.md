@@ -820,3 +820,7 @@ Prepared the project-owned one-time production model migration and real provider
 
 
 2026-11-26 · [普通画布恢复与测试库权限](../deepflare-2.0/logs/2026-11-26-普通画布恢复与测试库权限.md)。本地故障恢复对照已完成；CDS 复用时的凭据分配和网页出图体验待验证。
+
+## 2026-12-02 · Sol 候选版与任务对账
+
+独立预览复验四次真实 Flash，模糊需求和自主探索品牌历史交付了文字方向。定向续聊和点名活动的两种回执问题在本机修复并通过回归。管理员页面按已存记录分别展现 HTTP 回应、未获回应的记录与预算占用。真实图像闭环、独立试点的真实 Omni 语料对照及修复后的付费文字复验仍待。[研发和验收记录](../deepflare-2.0/logs/2026-12-02-sol-design-agent-review.md)

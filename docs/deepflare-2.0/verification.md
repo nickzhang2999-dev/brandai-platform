@@ -1,5 +1,7 @@
 # 2.0 验证记录
 
+2026-12-02 · [Sol 候选集中验收](logs/2026-12-02-sol-design-agent-review.md)。真实 Flash 四单获两份完整答复，18 次请求均有 HTTP 200 记录。试点关窗后，预览可重开四份记录。两项失败已本地复现并修复。管理员失败单摘要已通过独立 PostgreSQL 和页面渲染检查。真实改图及同语料检索对照待补。
+
 2026-12-01 · [Sol 检索和恢复](logs/2026-12-01-sol-search-and-recovery.md)。本地 DSH 与 PostgreSQL 回归 71 项通过。真实 Flash 纠错效果待验。
 
 2026-11-27 · [历史参考、三图确认和单图编辑验收记录](logs/2026-11-27-sol-reference-set.md)。

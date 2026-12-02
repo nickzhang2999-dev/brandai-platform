@@ -16,11 +16,12 @@ export default async function SolTracePage({searchParams}:{searchParams:Promise<
     {!brief && <><h2>最近 30 条简报</h2>{!recent.length && <p>暂无任务。</p>}
       <ul>{recent.map(row=><li key={row.id}><Link className="underline" href={"?brief="+row.id}>{row.createdAt.toISOString()} · {row.id}</Link> · {row.status}</li>)}</ul></>}
     {brief && !turns.length && <p>没有找到可追踪的简报。</p>}
-    {!!turns.length && <><h2>会话共 {turns.length} 轮</h2><p>文字次数依据完整模型回执。预算占用可能包含回执未知的请求。金额以供应商账单为准。</p></>}
+    {!!turns.length && <><h2>会话共 {turns.length} 轮</h2><p>收到 HTTP 回应的请求与尚待核对的发送记录分别计数。预算占用包含预留，费用以供应商账单为准。</p></>}
     {turns.map((turn,i)=><article key={turn.id} className="space-y-1 rounded border p-3"><h3>第 {i+1} 轮 · {turn.status}</h3>
       <p>{turn.when.toISOString()} · {turn.id}</p>
       <p>完整规划回执中的文字调用 {turn.calls??"未知"} · 文字预算占用 {turn.reserved??"未知"} · 最终回复记录的 token {turn.tokens??"未知"}</p>
-      {!!turn.evidence.length && <details><summary>执行记录 · 准备发送 {turn.evidence.filter(x=>x.event.kind==="model_dispatch").length} 次 · 收到 HTTP 响应 {turn.evidence.filter(x=>x.event.kind==="model_response").length} 次</summary>
+      {turn.textRequests && <p>收到 HTTP 回应 {turn.textRequests.responded} 次 · 待核对发送记录 {turn.textRequests.missingResponse} 条</p>}
+      {!!turn.evidence.length && <details><summary>查看执行记录</summary>
         <ol>{turn.evidence.map(({at,event,repair},j)=><li key={j}>{at} · {repair?"文字纠错":"规划"} · {
           event.kind==="model_dispatch" ? "准备发送第 "+event.call+" 次文字请求" :
           event.kind==="model_response" ? "第 "+event.call+" 次请求收到 HTTP "+event.status :
