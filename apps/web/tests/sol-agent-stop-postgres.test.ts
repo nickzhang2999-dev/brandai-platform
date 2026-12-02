@@ -204,6 +204,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     const produced=["product-imagery","product-detail","brand-campaign"].includes(skill);
     const {p,scope}=await designProject();
     const term="样本"+id().slice(0,8);
+    const memory=skill==="design-research" ? await prisma.solDesignMemory.create({data:{
+      id:id()+id(),workspaceId:ws,projectId:p.id,authorId:owner,category:"构图",note:"用倾斜的窗框组织留白。"}}) : null;
     if(skill==="design-research" || skill==="brand-campaign")await prisma.project.create({data:{workspaceId:ws,name:term,tags:["留白"],startDate:new Date(2025,1)}});
     const home=await mkdtemp(join(tmpdir(),"sol-library-check-"));
     const server=createServer(async(req,res)=>{
@@ -220,6 +222,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         skill==="brand-guidance"?["get_brand_context","get_selected_product"]:["get_project_context"];
       steps.push(...reads.map((name):[string,object]=>[name,{}]));
       if(skill==="design-research" || skill==="brand-campaign")steps.push(["search_references",{kind:"campaign",query:term}]);
+      if(skill==="design-research")steps.push(["read_reference",{ref:"selected"}],["search_design_memory",{query:"留白"}]);
       if(reviewing || revising){
         steps.length=0;
         steps.push(["skill",{name:revising?"targeted-revision":"design-critique"}],["observe_canvas",{}],["read_work_result",{}],["inspect_visual",{}]);
@@ -252,7 +255,19 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(row.status,row.error??skill).toBe("SUCCEEDED");
       expect(row.planningRecord?.skill).toBe(skill+"/v1");
       expect(row.planningRecord?.toolReads).toContain("read_skill_reference");
-      if(skill==="design-research"){expect(row.references?.selected?.title).toBe(term);expect(row.planningRecord?.toolReads).toContain("search_references");}
+      if(skill==="design-research"){
+        expect(row.references?.selected?.title).toBe(term);
+        expect(row.references?.research?.[0]?.title).toBe(term);
+        expect(row.planningRecord?.toolReads).toEqual(expect.arrayContaining(["search_references","read_reference","search_design_memory"]));
+        expect(row.memoryEvidence).toEqual([expect.objectContaining({id:memory!.id,version:1,scope:"项目经验"})]);
+        expect(row.memoryEvidence![0]).not.toHaveProperty("note");
+        await prisma.solDesignMemory.update({where:{id:memory!.id},data:{withdrawnAt:new Date(),note:""}});
+        const stale=(await listPosterBriefs(ws,p.id,owner))[0]!;
+        expect(stale).toMatchObject({memoryStale:true,goalStatus:"waiting_user",result:null});
+        expect(stale.review).toBeUndefined();
+        const next=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message:"沿用当前资料",parentId:start.id}});
+        expect(next.conversation?.resumed).toBe(false);
+      }
       if(skill==="brand-campaign"){
         expect(row.planningRecord?.skills).toEqual(["design-research","brand-guidance","brand-campaign"]);
         const persisted=await prisma.asyncTask.findUniqueOrThrow({where:{id:start.id}});

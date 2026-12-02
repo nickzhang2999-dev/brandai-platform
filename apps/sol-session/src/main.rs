@@ -7,7 +7,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const TOOLS: [&str; 11] = [
+const TOOLS: [&str; 13] = [
     "get_brand_context",
     "get_project_context",
     "get_selected_product",
@@ -15,8 +15,10 @@ const TOOLS: [&str; 11] = [
     "observe_canvas",
     "prepare_edit",
     "prepare_generation",
+    "read_reference",
     "read_skill_reference",
     "read_work_result",
+    "search_design_memory",
     "search_references",
     "skill",
 ];
@@ -29,7 +31,7 @@ fn scoped_read(scope: &str, facts: &Value, params: &Value) -> Result<Value> {
         Some("get_selected_product") => {
             json!({"product":facts["product"],"approvedCopy":facts["approvedCopy"]})
         }
-        Some("get_brand_context") => json!({"brand":facts["brand"],"rules":facts["rules"]}),
+        Some("get_brand_context") => json!({"brand":facts["brand"],"rules":facts["rules"],"ruleStrengths":facts["ruleStrengths"]}),
         Some("get_project_context") => {
             json!({"goal":facts["goal"],"audience":facts["audience"],"visualRequirements":facts["visualRequirements"]})
         }
@@ -86,18 +88,22 @@ impl Runtime {
         if self.calls.len() >= 24 {
             return Err("tool budget exceeded".into());
         }
-        if p["name"] == "search_references" {
-            if p["sessionId"] != self.scope || !self.loaded.iter().any(|s| s == "design-research") {
+        let name = p["name"].as_str().unwrap_or("");
+        if matches!(name, "read_reference" | "search_references" | "search_design_memory") {
+            let research = name != "search_design_memory";
+            if p["sessionId"] != self.scope || self.loaded.is_empty() ||
+                (research && !self.loaded.iter().any(|s| s == "design-research")) {
                 return Ok(json!({"status":"denied"}));
             }
-            self.calls.push(json!({"name":"search_references","source":"agent"}));
-            if self.facts["referencePlanning"] != true {
+            self.calls.push(json!({"name":name,"source":"agent"}));
+            if research && self.facts["referencePlanning"] != true {
                 return Ok(json!({"status":"disabled"}));
             }
-            println!("{}", json!({"op":"search_references","args":p["args"]}));
+            println!("{}", json!({"op":name,"args":p["args"]}));
             io::stdout().flush()?;
             let mut line = String::new();
-            io::stdin().lock().take(32 * 1024).read_line(&mut line)?;
+            io::stdin().lock().take(96 * 1024).read_line(&mut line)?;
+            if !line.ends_with('\n') { return Err("incomplete tool response".into()); }
             return Ok(serde_json::from_str(&line)?);
         }
         if p["name"] == "read_skill_reference" {
@@ -154,7 +160,7 @@ impl Runtime {
             let msg = &e["data"]["message"];
             let name = msg["toolCallId"].as_str().and_then(|id| self.tool_names.remove(id)).unwrap_or_else(|| "unknown".into());
             let skill = msg["toolCallId"].as_str().and_then(|id| self.skill_calls.get(id));
-            let outcome = if name == "search_references" {
+            let outcome = if matches!(name.as_str(), "search_references" | "read_reference" | "search_design_memory") {
                 msg.pointer("/content/0/text").and_then(Value::as_str)
                     .and_then(|s| serde_json::from_str::<Value>(s).ok())
                     .and_then(|v| v["status"].as_str().map(str::to_owned))
@@ -386,7 +392,7 @@ mod tests {
     #[test]
     fn reads_only_admitted_fields_in_current_session() {
         let facts = json!({"brand":"B","product":"P","private":"hidden"});
-        for op in TOOLS.into_iter().filter(|op| !matches!(*op, "skill" | "read_skill_reference" | "search_references")) {
+        for op in TOOLS.into_iter().filter(|op| !matches!(*op, "skill" | "read_skill_reference" | "read_reference" | "search_references" | "search_design_memory")) {
             let value = scoped_read(
                 "current",
                 &facts,

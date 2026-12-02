@@ -93,7 +93,19 @@ export async function assertStudioGenerationReady(request: StudioRequest, signal
       current.contextHash !== request.contextHash || current.expiresAt.getTime() <= Date.now()) {
       throw new ApiException(409, "生成任务已结束、过期或执行身份已变更，未调用生成服务。请确认后重新提交。");
     }
-    if(current.jobData && typeof current.jobData==="object" && "solReference" in current.jobData){
+    if(current.jobData && typeof current.jobData==="object" && "solKnowledgeBriefId" in current.jobData){
+      const {solKnowledgeBriefId}=current.jobData;
+      if(typeof solKnowledgeBriefId!=="string")throw new ApiException(409,"缺少已确认的设计方案。");
+      const brief=await tx.asyncTask.findFirst({where:{id:solKnowledgeBriefId,kind:"SOL_POSTER_BRIEF_V1",status:"SUCCEEDED",
+        workspaceId:current.workspaceId,refId:current.projectId,inputJson:{path:["userId"],equals:current.userId}},select:{inputJson:true,resultJson:true}});
+      if(!brief || !brief.inputJson || typeof brief.inputJson!=="object" || "withdrawnAt" in brief.inputJson || "sessionStopped" in brief.inputJson)
+        throw new ApiException(409,"原设计方案已撤回或终止。");
+      const {requireBriefMemoryScope}=await import("./sol-memory");
+      await requireBriefMemoryScope(tx,current.workspaceId,current.projectId,current.userId,brief.inputJson);
+      const {PosterSources,requireSelectedSource}=await import("./sol-poster-references");
+      if(brief.resultJson && typeof brief.resultJson==="object" && "sources" in brief.resultJson)
+        await requireSelectedSource(tx,current.workspaceId,current.projectId,PosterSources.parse(brief.resultJson.sources));
+    }else if(current.jobData && typeof current.jobData==="object" && "solReference" in current.jobData){
       const {SolReferenceKey}=await import("@brandai/contracts");
       const key=SolReferenceKey.parse(current.jobData.solReference);
       const {liveSourceCards}=await import("./sol-poster-references");

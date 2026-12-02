@@ -39,7 +39,8 @@ function formatError(skill:z.infer<typeof SolSkillName>, label:string, issues:z.
 }
 
 export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullable<SolPosterInput["conversation"]>,
-  binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:import("./sol-pilot-binding").PilotModel, searchReferences?:(args:unknown)=>Promise<unknown>, journal?:ExecutionJournal, reviewingReturnedWork=false) {
+  binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:import("./sol-pilot-binding").PilotModel, searchReferences?:(args:unknown)=>Promise<unknown>, journal?:ExecutionJournal, reviewingReturnedWork=false,
+  liveTools?:{readReference?:(args:unknown)=>Promise<unknown>;searchMemory?:(args:unknown)=>Promise<unknown>}) {
   const exe=process.env.SOL_DSH_EXECUTABLE;
   if (!exe) throw new Error("Sol session runtime unavailable");
   const prompt = [
@@ -48,7 +49,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     turn.audience ? "用户对上次受众问题的答复：" + turn.audience : "",
     turn.direction ? "已确认沿用的构图：" + JSON.stringify(turn.direction) : "",
     facts.ruleStrengths?.length ? "品牌快照 rules 逐项对应的强度为 "+JSON.stringify(facts.ruleStrengths)+"。STRONG 是硬性要求，FORBIDDEN 是禁止项，WEAK 是可权衡的品牌偏好。明确用户要求须在硬性边界内满足；其他创意由你决定。" : "",
-    facts.referencePlanning ? "当前没有已选参考。若创意研究是本轮主要技能，或用户要求引用历史活动或外部灵感，请先加载 design-research 并调用 search_references。读到结果后再决定下一步。仅将已核实的资料用于用户要求的交付。kind 写 campaign 或 inspiration。点名查找用 exact 和原名；关键词原样传入 query；按风格、构图或用途扩展用 fuzzy；没有指定查找词时，可用 structured 探索品牌历史。若结果标记为 alternative，说明是备选并请用户选择。只传用户明确指定的筛选条件。当前日期 "+facts.referenceDate+"。" : "",
+    facts.referencePlanning ? "可研究授权历史活动或 Omni 案例。使用外部参考时加载 design-research。search_references 中 kind 可选 campaign 或 inspiration。点名时用 exact 并保留原名；关键词原样传入 query。可按视觉意图探索，也可用 structured 浏览品牌历史。read_reference 能按 ref 或 selected 读图、按 compareWith 对照案例。引用时说清图片、可见技法及如何迁移到当前商品。alternative 是备选，需用户选择。当前日期 "+facts.referenceDate+"。" : "",
+    liveTools?.searchMemory ? "需要沿用设计经验时，search_design_memory 可查当前有权使用的已确认经验。引用时说明作用范围与版本。个人偏好可调整，品牌硬规则必须遵守。" : "",
     facts.referenceStyle?.length ? "已核实参考的标签，仅借鉴视觉风格："+JSON.stringify(facts.referenceStyle) : "",
     binding.designNotes ? "同一商品的累计要求："+binding.designNotes : "",
     "按目标选择和组合技能。已提供的品牌、商品和项目快照可以直接使用，专业场景资料按需读取。用 primarySkill 标出实际加载的主技能。独立工具可以并行。",
@@ -87,10 +89,10 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
           reject(new SolSessionReplyError(reason));
         });
       child.stdin?.on("error",()=>{/* Completion callback owns the error. */});
-      if((journal || searchReferences) && (!child.stdout || !child.stdin)){
+      if((journal || searchReferences || liveTools) && (!child.stdout || !child.stdin)){
         child.kill(); reject(new SolSessionReplyError("会话执行记录通道不可用")); return;
       }
-      if (!child.stdout || !child.stdin || (!journal && !searchReferences)) {
+      if (!child.stdout || !child.stdin || (!journal && !searchReferences && !liveTools)) {
         child.stdin?.end(JSON.stringify(framePayload));
         return;
       }
@@ -98,7 +100,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       createInterface({input:child.stdout}).on("line",line=>{
         let frame;
         try { frame=JSON.parse(line); } catch { return; }
-        if(frame?.op!=="search_references" && frame?.op!=="evidence")return;
+        if(!["search_references","search_design_memory","read_reference","evidence"].includes(frame?.op))return;
         const respond=async()=>{
           if(frame.op==="evidence" && journal){
             const event=executionEvent.parse(frame.item);
@@ -109,10 +111,14 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
             return true;
           }
           if(frame.op==="search_references" && searchReferences && !repair)return searchReferences(frame.args);
+          if(frame.op==="read_reference" && liveTools?.readReference && !repair)return liveTools.readReference(frame.args);
+          if(frame.op==="search_design_memory" && liveTools?.searchMemory && !repair)return liveTools.searchMemory(frame.args);
           throw new SolSessionReplyError("会话请求超出执行范围");
         };
         void respond().then(result=>{
-          if(!input.destroyed)input.write(JSON.stringify(result)+"\n");
+          const line=JSON.stringify(result)+"\n";
+          if(Buffer.byteLength(line)>95*1024)throw new SolSessionReplyError("工具单页结果过大。");
+          if(!input.destroyed)input.write(line);
         }).catch(error=>{child.kill();reject(error);});
       });
       input.write(JSON.stringify(framePayload)+"\n");
@@ -152,7 +158,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       const {question}=clarification.data;
       return {kind:"review" as const,review:SolReview.parse({...prose(question),question}),search:undefined,model:r.model,audit:trace};
     }
-    if(searchReferences && !called("search_references") && (skill==="design-research" || output.search))
+    if(searchReferences && !called("search_references") && !called("read_reference") && (skill==="design-research" || output.search))
       throw new SolSessionReplyError("缺少本轮实际检索记录");
     const production=skill==="product-imagery" || skill==="product-detail" || skill==="brand-campaign";
     const searchField=SolReferenceSearch.nullable().optional();
@@ -188,7 +194,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         const available=(research || guidance) ? r.reads.some(read=>read.name===name) : called(SolReadTool.parse(name));
         if(!available)throw new SolSessionReplyError("缺少必要的资料读取："+name);
       }
-      if(research && facts.referencePlanning && !proposal.data.search && !called("search_references"))throw new SolSessionReplyError("缺少可核验的参考检索");
+      if(research && facts.referencePlanning && !proposal.data.search && !called("search_references") && !called("read_reference"))throw new SolSessionReplyError("缺少可核验的参考检索");
       const editInstruction=!research && !guidance && turn.access==="prepare-edit" && called("prepare_edit") ? proposal.data.editInstruction : null;
       return {kind:"review" as const,search:research && facts.referencePlanning ? proposal.data.search : undefined,review:SolReview.parse({recommendation:proposal.data.recommendation,...((research || guidance) && proposal.data.directions && {directions:proposal.data.directions}),editInstruction:proposal.data.layerChange?null:editInstruction,...(skill==="targeted-revision" && turn.access==="prepare-edit" && called("prepare_edit") && {layerChange:proposal.data.layerChange}),...(research || guidance || layerOnly ? {versionId:null,checkedHash:null,evidence:guidance?facts.rules.slice(0,8).map(rule=>rule.slice(0,320)):[]} : observation.vision)}),model:r.model,audit:trace};
     }

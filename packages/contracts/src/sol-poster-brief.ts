@@ -66,7 +66,7 @@ export const SolDesignPlan=z.object({items:z.array(z.object({
   ratio:z.enum(["1:1","4:5","9:16","16:9","3:4"])
 }).strict()).min(1).max(3)}).strict();
 export type SolDesignPlan=z.infer<typeof SolDesignPlan>;
-export const SolReadTool = z.enum(["search_references","read_skill_reference","get_brand_context","get_project_context","get_selected_product","observe_canvas","inspect_visual","read_work_result","prepare_generation","prepare_edit"]);
+export const SolReadTool = z.enum(["search_references","read_reference","search_design_memory","read_skill_reference","get_brand_context","get_project_context","get_selected_product","observe_canvas","inspect_visual","read_work_result","prepare_generation","prepare_edit"]);
 export const SolLayerChange=z.discriminatedUnion("kind",[z.object({kind:z.literal("opacity"),value:z.number().min(0.05).max(1)}).strict(),z.object({kind:z.literal("flip-horizontal"),value:z.boolean()}).strict()]);
 export const SolReview = z.object({
   question:z.string().trim().min(1).max(320).optional(),
@@ -121,6 +121,8 @@ export const SolPosterModelReply = z.object({
   search: SolReferenceSearch.nullable().optional(), choices: SolPosterChoices, model: z.string().min(1), totalTokens: z.number().int().nonnegative().optional(),
 }).strict();
 export const SolPosterReceipt = z.object({
+  memoryStale:z.boolean().optional(),
+  memoryEvidence:z.array(z.object({id:z.string(),version:z.number().int().positive(),scope:z.string(),source:z.string(),category:z.string(),confirmedAt:z.string().datetime()})).max(12).optional(),
   deliveryCount:z.object({requested:z.number().int().positive(),provided:z.number().int().nonnegative()}).optional(),
   goalStatus:z.enum(["delivered","waiting_user","partial"]).optional(),
   withdrawnAt: z.string().datetime().optional(),

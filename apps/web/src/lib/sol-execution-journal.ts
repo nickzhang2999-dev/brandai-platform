@@ -14,6 +14,7 @@ export function taskExecutionJournal(id:string, workspaceId:string, authorizeRep
   }
   return {
     async record(event,repair){
+      if(event.kind==="model_dispatch")await authorizeRepair();
       const entry=JSON.stringify([{at:new Date().toISOString(),pass:passId,repair,event}]);
       const written=await withTaskLock(tx=>tx.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{executionEvidence}',
         COALESCE("inputJson"->'executionEvidence','[]'::jsonb) || ${entry}::jsonb)

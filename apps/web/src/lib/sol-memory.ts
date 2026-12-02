@@ -69,6 +69,13 @@ export async function designMemoryScopeVersion(db: Prisma.TransactionClient, wor
   return memorySetVersion(rows.map(row => ({ id: row.id, version: row.revision })), rules);
 }
 
+/** A changed memory set invalidates the advice preserved in a prior model transcript. */
+export async function requireBriefMemoryScope(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,raw:unknown){
+  const stamp=(raw && typeof raw==="object" && "memoryScopeVersion" in raw) ? raw.memoryScopeVersion : undefined;
+  if(stamp!==undefined && stamp!==await designMemoryScopeVersion(db,workspaceId,projectId,userId))
+    throw new ApiException(409,"这份方案引用的设计经验已变更，请使用最新资料重新提出需求。");
+}
+
 /** Only the server supplies scope, current requirements, and execution policy; the agent supplies search terms. */
 export async function searchConfirmedDesignMemories(workspaceId: string, projectId: string, userId: string,
   raw: unknown, constraints: SolMemoryConstraints = {}) {

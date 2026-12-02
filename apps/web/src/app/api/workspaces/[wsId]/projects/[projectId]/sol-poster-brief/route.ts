@@ -5,6 +5,7 @@ import { listPosterBriefs, createPosterBrief, confirmPosterAppearance, confirmPo
 import { ZodError } from "zod";
 import { nativeDispatchEnabled, posterPlanner } from "@/lib/deepflare-v2/feature";
 import { pilotAccount, pilotScope, pilotModel } from "@/lib/sol-pilot-binding";
+import { readPilotBudget } from "@/lib/sol-pilot-budget";
 type Context = { params: Promise<{ wsId: string; projectId: string }> };
 async function handle(req: Request, ctx: Context) {
   try {
@@ -14,7 +15,10 @@ async function handle(req: Request, ctx: Context) {
     if (req.method === "GET") {
       let ready=false, imagesReady=false;
       if(pilotAccount(wsId,user.id)) {try{const scope=pilotScope(wsId,user.id);pilotModel(scope,"text");ready=true;pilotModel(scope,"generate");imagesReady=true;}catch{/* history remains readable */}}
-      return Response.json(await listPosterBriefs(wsId, projectId, user.id, new URL(req.url).searchParams.get("before")), { headers: {
+      const rows=await listPosterBriefs(wsId, projectId, user.id, new URL(req.url).searchParams.get("before"));
+      const budget=ready ? await readPilotBudget(pilotScope(wsId,user.id)) : undefined;
+      return Response.json(rows, { headers: {
+      ...(budget && {"X-Sol-Pilot-Budget":JSON.stringify(budget)}),
       "Cache-Control": "no-store", "X-Sol-Pilot":ready ? "1" : "0", "X-Sol-Conversation":posterPlanner(wsId) ? "1" : "0",
       "X-Sol-Agent":ready && posterPlanner(wsId)==="dsh" ? "1":"0",
       "X-Sol-Appearance": imagesReady && nativeDispatchEnabled(wsId) ? "1" : "0" } });

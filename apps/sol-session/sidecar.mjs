@@ -85,6 +85,8 @@ await mount("dsh-skill");
 await mount("dsh-skill-filesystem", {includeDefaultRoots:false, customSkillDirs:[skillDir], watch:false});
 await mount("dsh-tool-skill");
 const tools = {
+  read_reference: "Read the authorized images, individual observations, source and design methods of a search result by its ref. Compare two references with compareWith. Use imageId for specific evidence and offset for the next page. Distinguish image observations from your suggestions.",
+  search_design_memory: "Recall confirmed preferences or project experience relevant to this brief. Read only the current project and designer scope. Cite source and version when used. Preferences defer to current instructions and brand rules.",
   search_references: "Search authorized design references. Load design-research first. Use exact with the original title. Keep keywords supplied by the designer in query. Use fuzzy to explore style, composition or use. Use structured to browse authorized brand history if there is no search term, or to use literal keywords and filters. An alternative result is only a candidate for the designer to choose.",
   prepare_edit: "Inspect whether the designer authorizes preparing an edit of the selected work; execution requires a separate confirmation.",
   prepare_generation: "Inspect whether a design generation proposal is allowed. Final approval and billing occur only in Studio.",
@@ -97,8 +99,11 @@ const tools = {
   get_project_context: "Read the current project's audience and visual requirements."
 };
 for (const [name, description] of Object.entries(tools)) {
-  ctx.tools.register(defineTool({ name, description, parameters: name==="search_references" ? {kind:{type:"string",required:true},mode:{type:"string"},query:{type:"string"},year:{type:"number"},brand:{type:"string"},product:{type:"string"},campaignType:{type:"string"}} : name==="read_skill_reference" ? {
-    skill:{type:"string",required:true},scene:{type:"string",required:true}} : {},
+  const parameters = name==="search_references" ? {kind:{type:"string",required:true},mode:{type:"string"},query:{type:"string"},year:{type:"number"},brand:{type:"string"},product:{type:"string"},campaignType:{type:"string"},imageRef:{type:"string"},imageId:{type:"string"}} :
+    name==="read_reference" ? {ref:{type:"string",required:true},compareWith:{type:"string"},query:{type:"string"},imageId:{type:"string"},offset:{type:"number"}} :
+    name==="search_design_memory" ? {query:{type:"string",required:true},category:{type:"string"}} : name==="read_skill_reference" ? {
+    skill:{type:"string",required:true},scene:{type:"string",required:true}} : {};
+  ctx.tools.register(defineTool({ name, description, parameters,
     output: { schema: {type:"string"}, render: (_args, text)=>[{type:"text",text}] },
     async execute(args, exec) {
       const data = await peer.request("sol/read", { name, args, sessionId:String(exec.agent.session.id) });

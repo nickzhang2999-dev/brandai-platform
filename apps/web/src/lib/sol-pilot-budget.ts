@@ -4,6 +4,12 @@ import type { PilotScope, PilotOperation } from "./sol-pilot-binding";
 
 const limits = { text:32, generate:2, edit:1, vision:1 } as const;
 
+export async function readPilotBudget(scope:PilotScope) {
+  const rows=await prisma.solPilotUsage.findMany({where:{bindingId:scope.bindingId},select:{operation:true,used:true}});
+  return Object.fromEntries(Object.entries(limits).map(([operation,limit])=>
+    [operation,{limit,used:rows.find(row=>row.operation===operation)?.used??0}]));
+}
+
 // The same binding has one allowance across sessions, projects and workers.
 // A missing upstream receipt keeps the reservation, including after a crash.
 export async function reservePilotCalls(tx: Prisma.TransactionClient, scope:PilotScope, operation:PilotOperation, wanted:number) {
