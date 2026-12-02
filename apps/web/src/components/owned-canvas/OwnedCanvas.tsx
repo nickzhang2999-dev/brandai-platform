@@ -9,6 +9,7 @@ import { bounds, boxBetween, center, clamp, corners, intersects, itemCenter, res
 import { cameraTransform, screenToWorld, worldToScreen, zoomCameraAt } from "@/lib/owned-canvas-engine/camera";
 import { OwnedCanvasScene } from "@/lib/owned-canvas-engine/scene";
 import { OwnedCanvasHistory } from "@/lib/owned-canvas-engine/history";
+import { isSolImageLayer } from "./sol-layer-edit";
 import "./owned-canvas.css";
 
 export type OwnedCanvasProps = {
@@ -24,6 +25,7 @@ export type OwnedCanvasProps = {
   clipboardScope?: string;
   focusImageId?: string;
   focusRequest?: number;
+  selectSolLayersIndividually?: boolean;
   onSelectionChange?: (ids: string[]) => void;
   /** Explicit single-image user selection only; programmatic focus never changes the draft target. */
   onImageSelect?: (id: string) => void;
@@ -69,7 +71,7 @@ const CanvasNode = memo(function CanvasNode({ item, selected, locked, culled, zI
 });
 function textStyle(item: OwnedCanvasItem) { const layout = getOwnedTextLayout(item); return { color: item.fill ?? "#202027", fontFamily: layout.fontFamily, fontSize: layout.fontSize, fontWeight: layout.fontWeight, fontStyle: layout.fontStyle, textAlign: layout.textAlign, lineHeight: layout.lineHeight }; }
 
-export function OwnedCanvas({ document: incoming, onChange, readOnly = false, onUploadFiles, onOpenMaterials, onExport, pngExportControl, originalDownloadUrl, onReplaceImage, onSelectionChange, onImageSelect, onImageAction, onQuickEdit, imageTools, clipboardScope, focusImageId, focusRequest = 0 }: OwnedCanvasProps) {
+export function OwnedCanvas({ document: incoming, onChange, readOnly = false, onUploadFiles, onOpenMaterials, onExport, pngExportControl, originalDownloadUrl, onReplaceImage, onSelectionChange, onImageSelect, onImageAction, onQuickEdit, imageTools, clipboardScope, focusImageId, focusRequest = 0, selectSolLayersIndividually = false }: OwnedCanvasProps) {
   const scene = useRef(new OwnedCanvasScene());
   const world = useRef<HTMLDivElement>(null), grid = useRef<HTMLDivElement>(null), cameraFrame = useRef<number | null>(null);
   const [view, setView] = useState(incoming), live = useRef(incoming), emitted = useRef<OwnedCanvasDocument | null>(null);
@@ -123,7 +125,12 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
     if (cameraFrame.current === null) cameraFrame.current = requestAnimationFrame(() => { cameraFrame.current = null; setView(live.current); });
   }, [paintCamera]);
   useEffect(() => () => { if (cameraFrame.current !== null) cancelAnimationFrame(cameraFrame.current); }, []);
-  const choose = useCallback((ids: string[]) => { const items = live.current.items, eligible = items.filter(selectable), groups = new Set(eligible.filter(item => ids.includes(item.id)).map(item => item.groupId).filter(Boolean)); const next = eligible.filter(item => ids.includes(item.id) || item.groupId && groups.has(item.groupId)).map(item => item.id); selectedRef.current = next; setSelected(next); callbacks.current.onSelectionChange?.(next); }, [selectable]);
+  const choose = useCallback((ids: string[], expandGroups = true) => {
+    const eligible = live.current.items.filter(selectable);
+    const groups = new Set(expandGroups ? eligible.filter(item => ids.includes(item.id)).map(item => item.groupId).filter(Boolean) : []);
+    const next = eligible.filter(item => ids.includes(item.id) || item.groupId && groups.has(item.groupId)).map(item => item.id);
+    selectedRef.current = next; setSelected(next); callbacks.current.onSelectionChange?.(next);
+  }, [selectable]);
   const emit = useCallback((next: OwnedCanvasDocument) => { const named = assignOwnedImageNames(next, imageSequence.current); imageSequence.current = Number((named.source.novartOwnedCanvas as { imageSequence?: number })?.imageSequence) || imageSequence.current; updateView(named); emitted.current = named; callbacks.current.onChange(named); }, [updateView]);
   const complete = useCallback((before: OwnedCanvasDocument, next: OwnedCanvasDocument) => {
     if (lockedRef.current) return;
@@ -172,9 +179,9 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
     if (!item || !node) return;
     const box = bounds([item])!;
     const zoom = Math.max(0.05, Math.min(live.current.camera.zoom, (node.clientWidth - 96) / box.w, (node.clientHeight - 160) / box.h));
-    lastFocused.current = key; choose([focusImageId]);
+    lastFocused.current = key; choose([focusImageId], !selectSolLayersIndividually || !isSolImageLayer(item));
     emit({ ...live.current, camera: { zoom, x: node.clientWidth / 2 - (box.x + box.w / 2) * zoom, y: node.clientHeight / 2 - (box.y + box.h / 2) * zoom } });
-  }, [focusImageId, focusRequest, incoming, choose, emit]);
+  }, [focusImageId, focusRequest, incoming, choose, emit, selectSolLayersIndividually]);
   useEffect(() => { if (scopeRef.current !== clipboardScope) { scopeRef.current = clipboardScope; clipboard.current = null; history.current.clear(); gesture.current = null; setCropDraft(null); setMenu(null); choose([]); setHistoryVersion(v => v + 1); } }, [clipboardScope, choose]);
   useEffect(() => {
     if (!locked) return;
@@ -482,7 +489,13 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
     {layers && <aside ref={layersElement} className="oc-layers" data-owned-ui onPointerDown={stop} aria-label="画布图层" style={layersNeedBottomSpace ? { boxSizing: "border-box", maxHeight: Math.max(44, viewport.height - layersBox.y - 156) } : undefined}>
       <strong>图层 <small>{view.items.length}</small></strong>{!view.items.length && <p>还没有元素</p>}
       {[...view.items].reverse().map(item => <div key={item.id} data-testid="owned-layer-row" data-layer-id={item.id} data-hidden={item.hidden || undefined} data-locked={item.locked || undefined} className={`oc-layer-row ${selected.includes(item.id) ? "is-active" : ""} ${layerDrop === item.id ? "is-drop-target" : ""}`} draggable={!locked && selectable(item) && !cropDraft} onDragStart={event => { if (locked || !selectable(item)) { event.preventDefault(); return; } const ids = selectedRef.current.includes(item.id) ? selectedRef.current : [item.id]; if (!transformSelection(ids).length) { event.preventDefault(); return; } layerDrag.current = ids; event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("application/x-novart-layer", item.id); }} onDragOver={event => { if (layerDrag.current && !locked) { event.preventDefault(); event.stopPropagation(); setLayerDrop(item.id); event.dataTransfer.dropEffect = "move"; } }} onDrop={event => { if (layerDrag.current) { event.preventDefault(); event.stopPropagation(); dropLayer(item.id); } }} onDragEnd={() => { layerDrag.current = null; setLayerDrop(null); }}>
-        <button className="oc-layer-select" aria-label={`选择图层 ${itemName(item)}`} disabled={!selectable(item)} onClick={event => { choose(event.shiftKey ? selectedRef.current.includes(item.id) ? selectedRef.current.filter(id => id !== item.id && (!item.groupId || view.items.find(value => value.id === id)?.groupId !== item.groupId)) : [...selectedRef.current, item.id] : [item.id]); setMenu(null); setPropertiesOpen(false); if (!event.shiftKey && !locked && item.kind === "image" && selectedRef.current.length === 1) callbacks.current.onImageSelect?.(item.id); }}><Icon name={item.kind === "stroke" ? "stroke" : item.kind === "text" ? "text" : item.kind === "frame" ? "frame" : "shape"} /><span>{itemName(item)}{item.groupId && <small> · 组</small>}{item.frameId && <small> · 框内</small>}</span></button>
+        <button className="oc-layer-select" aria-label={`选择图层 ${itemName(item)}`} aria-pressed={selected.includes(item.id)} disabled={!selectable(item)} onClick={event => {
+          const current = selectedRef.current;
+          const next = !event.shiftKey ? [item.id] : current.includes(item.id) ? current.filter(id => id !== item.id && (!item.groupId || view.items.find(value => value.id === id)?.groupId !== item.groupId)) : [...current, item.id];
+          choose(next, event.shiftKey || !selectSolLayersIndividually || !isSolImageLayer(item));
+          setMenu(null); setPropertiesOpen(false);
+          if (!event.shiftKey && !locked && item.kind === "image" && selectedRef.current.length === 1) callbacks.current.onImageSelect?.(item.id);
+        }}><Icon name={item.kind === "stroke" ? "stroke" : item.kind === "text" ? "text" : item.kind === "frame" ? "frame" : "shape"} /><span>{itemName(item)}{item.groupId && <small> · 组</small>}{item.frameId && <small> · 框内</small>}</span></button>
         <button className="oc-layer-state" aria-label={item.hidden ? "显示图层" : "隐藏图层"} title={item.hidden ? "显示图层" : "隐藏图层"} disabled={locked || !!cropDraft} onClick={() => layerToggle(item.id, "hidden")}><Icon name={item.hidden ? "hidden" : "eye"} /></button>
         <button className="oc-layer-state" aria-label={item.locked ? "解锁图层" : "锁定图层"} title={item.locked ? "解锁图层" : "锁定图层"} disabled={locked || !!cropDraft} onClick={() => layerToggle(item.id, "locked")}><Icon name={item.locked ? "lock" : "unlock"} /></button>
       </div>)}

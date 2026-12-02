@@ -111,6 +111,7 @@ jobs:
           node scripts/test-writing-workbench-browser.cjs
           NOVART_OWNED_COPYWRITING_ONLY=1 NOVART_OWNED_REPORT=.novart-build/writing-workbench-integration/summary.json node scripts/test-novart-owned-canvas-browser.cjs
           NOVART_OWNED_TARGET_ONLY=1 NOVART_OWNED_REPORT=apps/web/.novart-ui-artifacts/target-fixture.json node scripts/test-novart-owned-canvas-browser.cjs
+          NOVART_OWNED_SOL_LAYER_ONLY=1 NOVART_OWNED_REPORT=apps/web/.novart-ui-artifacts/sol-layer-edit-fixture.json node scripts/test-novart-owned-canvas-browser.cjs
           NOVART_OWNED_PROJECT_CONTEXT_ONLY=1 NOVART_OWNED_REPORT=apps/web/.novart-ui-artifacts/project-context-fixture.json node scripts/test-novart-owned-canvas-browser.cjs
           NOVART_OWNED_LAYER_REPAIR_ONLY=1 NOVART_OWNED_REPORT=apps/web/.novart-ui-artifacts/layer-repair-fixture.json node scripts/test-novart-owned-canvas-browser.cjs
           python - <<'PY'
@@ -165,7 +166,14 @@ jobs:
               'sol-edit-comparison-reopens-paired-evidence-after-text-failure-with-human-signoff-separate',
               'sol-edit-comparison-does-not-display-an-incomplete-or-withdrawn-pair-as-passed',
           }
-          for name, expected in (('owned-layer-fixture.json', 10), ('brand-knowledge-fixture.json', 23), ('layer-inbox-fixture.json', 19), ('studio-layout-fixture.json', 12), ('brand-switch-fixture.json', 19), ('home-brand-leave-fixture.json', 9), ('brand-creation-recovery-fixture.json', 15), ('image-context-fixture.json', 22), ('target-fixture.json', len(target_checks))):
+          sol_layer_edit_checks = {
+              'real-layer-list-preserves-group-and-selects-one-png-without-model-access',
+              'layer-proposal-and-one-explicit-approval-bind-the-same-shape-and-png',
+              'archived-layer-remains-readable-with-binding-off-and-only-a-matching-alpha-proof-is-actionable',
+              'switching-selection-aborts-delayed-apply-and-explicit-replacement-is-in-place-after-reopen',
+              'later-layer-preparation-identifies-the-current-archive-not-the-old-image',
+          }
+          for name, expected in (('owned-layer-fixture.json', 10), ('brand-knowledge-fixture.json', 23), ('layer-inbox-fixture.json', 19), ('studio-layout-fixture.json', 12), ('brand-switch-fixture.json', 19), ('home-brand-leave-fixture.json', 9), ('brand-creation-recovery-fixture.json', 15), ('image-context-fixture.json', 22), ('target-fixture.json', len(target_checks)), ('sol-layer-edit-fixture.json', len(sol_layer_edit_checks))):
               report = json.loads((root / name).read_text())
               assert report['passed'] is True and report['isolated'] is True, name
               assert report['realBackend'] is False and report['realProvider'] is False, name
@@ -296,6 +304,10 @@ jobs:
           assert report['realAuthentication'] is False
           assert target_checks == set(report['checks'])
           print(f"PASS canvas modification target: {len(target_checks)} isolated interactions; no real model or database acceptance claimed")
+          report = json.loads((root / 'sol-layer-edit-fixture.json').read_text())
+          assert report['realAuthentication'] is False
+          assert sol_layer_edit_checks == set(report['checks'])
+          print(f"PASS Sol layer edit: {len(sol_layer_edit_checks)} isolated interactions")
           PY
       - name: Write and read actual layered PSD format proof
         run: |
