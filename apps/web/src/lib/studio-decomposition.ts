@@ -98,9 +98,18 @@ function receipt(row: ReceiptRow) {
 
 /** Only a scoped durable original or a published layer can become an input.
  * Every recursive ancestor is checked, including the exact-original guard. */
-async function sourceAsset(workspaceId: string, projectId: string, assetId: string, expectedHash: string, ancestors = new Set<string>(), db: Prisma.TransactionClient = prisma) {
+async function sourceAsset(workspaceId: string, projectId: string, assetId: string, expectedHash: string, ancestors = new Set<string>(), db: Prisma.TransactionClient = prisma, lock = false) {
   if (ancestors.has(assetId) || ancestors.size >= 8) throw new ApiException(422, "图层来源循环或继续分层深度已达到安全上限，请保留当前图层。");
   ancestors.add(assetId);
+  if (lock) {
+    await lockStudioLayerAsset(db, workspaceId, projectId, assetId);
+    // Pin whichever normal receipt supplies this source, before rereading and checking it.
+    await db.$queryRaw`SELECT u."taskId" FROM "StudioMaterialUpload" u JOIN "AsyncTask" t ON t.id=u."taskId"
+      WHERE u."workspaceId"=${workspaceId} AND u."assetId"=${assetId} FOR SHARE OF u,t`;
+    await db.$queryRaw`SELECT v."taskId" FROM "StudioBrandMaterialReceipt" v JOIN "AsyncTask" t ON t.id=v."taskId"
+      WHERE v."workspaceId"=${workspaceId} AND v."assetId"=${assetId} FOR SHARE OF v,t`;
+    await lockStudioLayerGeneration(db, workspaceId, assetId);
+  }
   const asset = await db.asset.findFirst({ where: { id: assetId, workspaceId, deprecatedAt: null, availableForGeneration: true,
     projectLinks: { some: { projectId, project: { workspaceId } } } } });
   if (!asset) throw new ApiException(404, "原图片不属于当前品牌与项目。");
@@ -120,11 +129,12 @@ async function sourceAsset(workspaceId: string, projectId: string, assetId: stri
   if (!row && asset.storageKey?.startsWith(`${workspaceId}/studio-layer-assets/`)) {
     const parts = asset.storageKey.split("/");
     if (parts.length !== 6 || parts[2] !== projectId || !/^\d\.bin$/.test(parts[5]!)) throw new ApiException(422, "图层存储来源与项目不一致。");
+    if (lock) await lockStudioLayerRequest(db, workspaceId, projectId, parts[3]!);
     const parent = await db.studioDecompositionRequest.findFirst({ where: { id: parts[3], workspaceId, projectId, status: "SUCCEEDED" } });
     const layer = parent && z.array(StudioDecompositionLayer).parse(parent.publishedLayers).find(value => value.assetId === assetId);
     if (!parent || !layer || layer.assetSha256 !== expectedHash || layer.order !== Number(parts[5]![0]) || !keysOf(parent).includes(asset.storageKey)
       || layer.width !== parent.sourceWidth || layer.height !== parent.sourceHeight) throw new ApiException(422, "继续分层需要完整保存且校验通过的原图层。");
-    await sourceAsset(workspaceId, projectId, parent.assetId, parent.assetSha256, ancestors, db);
+    await sourceAsset(workspaceId, projectId, parent.assetId, parent.assetSha256, ancestors, db, lock);
     row = { objectKey: asset.storageKey, width: layer.width, height: layer.height, mimeType: layer.mimeType, sizeBytes: layer.sizeBytes };
   }
   if (!row || !row.width || !row.height || !row.mimeType || !row.sizeBytes || !["image/png", "image/jpeg", "image/webp"].includes(row.mimeType)
@@ -136,6 +146,44 @@ async function sourceAsset(workspaceId: string, projectId: string, assetId: stri
   }
   if (!studioBrandObjectKey(row.objectKey, workspaceId)) throw new ApiException(422, "原图片存储位置不属于当前品牌。");
   return { sourceWidth: row.width, sourceHeight: row.height, sourceMimeType: row.mimeType, sourceSizeBytes: row.sizeBytes, sourceObjectKey: row.objectKey };
+}
+
+export async function lockStudioLayerAsset(db: Prisma.TransactionClient, ws: string, projectId: string, assetId: string) {
+  const rows = await db.$queryRaw<Array<{id: string}>>`SELECT a.id FROM "Asset" a JOIN "ProjectAsset" p ON p."assetId"=a.id
+    WHERE a.id=${assetId} AND a."workspaceId"=${ws} AND p."projectId"=${projectId} AND a."deprecatedAt" IS NULL FOR SHARE OF a,p`;
+  if (!rows.length) throw new ApiException(409, "图层或原素材已撤回。");
+}
+export async function lockStudioLayerGeneration(db: Prisma.TransactionClient, ws: string, assetId: string) {
+  await db.$queryRaw`SELECT m."outputId" FROM "StudioGeneratedMaterial" m JOIN "GenerationVersion" v ON v.id=m."versionId"
+    JOIN "Generation" g ON g.id=v."generationId" JOIN "StudioGenerationOutput" o ON o.id=m."outputId"
+    JOIN "StudioGenerationRequest" r ON r.id=m."requestId" WHERE m."workspaceId"=${ws} AND m."assetId"=${assetId}
+    FOR SHARE OF m,v,g,o,r`;
+}
+async function lockStudioLayerRequest(db: Prisma.TransactionClient, ws: string, projectId: string, id: string) {
+  await db.$queryRaw`SELECT id FROM "StudioDecompositionRequest" WHERE id=${id} AND "workspaceId"=${ws} AND "projectId"=${projectId} FOR SHARE`;
+}
+
+/** Used only after project/actor authorization; keeps the ordinary generation-material allowlist unchanged. */
+export async function inspectSolPublishedLayer(db: Prisma.TransactionClient, ws: string, projectId: string,
+  requestId: string, order: number, asset: {id:string;storageKey:string;url:string;sizeBytes:number;mimeType:string}, sha: string, lock: boolean) {
+  if (lock) await lockStudioLayerRequest(db, ws, projectId, requestId);
+  const row = await db.studioDecompositionRequest.findFirst({where:{id:requestId,workspaceId:ws,projectId,status:"SUCCEEDED"},
+    select:{id:true,publishedLayers:true,objectKeys:true,assetId:true,assetSha256:true,sourceShapeId:true,
+      sourceWidth:true,sourceHeight:true,sourceObjectKey:true,sourceMimeType:true,sourceSizeBytes:true}});
+  const missing = () => new ApiException(409, "该图层缺少匹配的已发布版本或原图已变更。");
+  if (!row) throw missing();
+  const parsed = StudioDecompositionLayer.array().max(10).safeParse(row.publishedLayers);
+  const parts = asset.storageKey.split("/");
+  if (!parsed.success || parts.length!==6 || parts[0]!==ws || parts[1]!=="studio-layer-assets" || parts[2]!==projectId ||
+    parts[3]!==row.id || !/^[A-Za-z0-9_-]{1,128}$/.test(parts[4]!) || parts[5]!==order+".bin" || !keysOf(row).includes(asset.storageKey)) throw missing();
+  const matches=parsed.data.filter(layer=>layer.assetId===asset.id || layer.order===order), layer=matches[0];
+  if (matches.length!==1 || !layer || layer.order!==order || layer.assetId!==asset.id || layer.assetSha256!==sha ||
+    layer.url!==asset.url || layer.mimeType!==asset.mimeType || layer.sizeBytes!==asset.sizeBytes ||
+    layer.width!==row.sourceWidth || layer.height!==row.sourceHeight) throw missing();
+  const original=await sourceAsset(ws,projectId,row.assetId,row.assetSha256,new Set(),db,lock);
+  if (row.sourceObjectKey!==original.sourceObjectKey || row.sourceMimeType!==original.sourceMimeType ||
+    row.sourceSizeBytes!==original.sourceSizeBytes || row.sourceWidth!==original.sourceWidth || row.sourceHeight!==original.sourceHeight) throw missing();
+  return {layer, sourceShapeId:row.sourceShapeId,sourceAssetId:row.assetId,sourceSha256:row.assetSha256};
 }
 
 export async function expireStudioDecompositions(workspaceId?: string) {
