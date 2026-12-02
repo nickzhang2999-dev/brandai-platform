@@ -48,6 +48,20 @@ function editParent(row:SolPosterReceipt, history:SolPosterReceipt[]) {
   return undefined;
 }
 
+function ProductCopyEvidence({row,openMaterials}:{row:SolPosterReceipt;openMaterials:()=>void}) {
+  if(row.withdrawnAt || !(row.result || row.design || row.review?.directions))return null;
+  const evidence=row.productCopyEvidence;
+  return <section aria-label="商品文案依据" className="space-y-1">
+    <h5 className="font-medium">{evidence?.state==="confirmed" ? "商品文案依据 · 项目资料第 "+row.contextRevision+" 版" : "商品文案依据"}</h5>
+    {evidence?.state==="confirmed" ? <><p className="whitespace-pre-wrap">{evidence.copy}</p><p>其他规格或功效说法须另行核对。</p></> :
+     <p>{{empty:"本商品尚未填写已确认文案，方案中的卖点需核对。",
+       unmatched:"项目资料未单独关联本次选中的商品，卖点需核对。",
+       excluded:"本轮已排除这份商品资料中的全部确认文案。",
+       unknown:"这份旧方案未记录可核对的商品文案依据。"}[evidence?.state??"unknown"]}</p>}
+    <button type="button" className="underline" onClick={openMaterials}>查看当前项目资料</button>
+  </section>;
+}
+
 export function SolPosterBriefPanel(props: Props) {
   const endpoint = `/api/workspaces/${encodeURIComponent(props.workspaceId)}/projects/${encodeURIComponent(props.projectId)}/sol-poster-brief`;
   const journal = "sol-brief/v1/" + JSON.stringify([props.userId, props.workspaceId, props.projectId]);
@@ -457,7 +471,10 @@ export function SolPosterBriefPanel(props: Props) {
         <label className="flex gap-2"><input type="checkbox" checked={returnFor===latest.id} onChange={e=>setReturnFor(e.target.checked?latest.id:null)}/>确认出图时，让 Sol 在结果返回后再审阅一轮（使用本任务文字额度）</label>}
       {visibleRows.map(row=>stale(row)?<article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
         <h4 className="font-semibold">{row.product} · {row.brand}</h4>
-        <p>{row.memoryStale?"本轮引用的设计经验或对应品牌规范已更新。":"本轮参考资料已更新或撤回。"}请重新查找后继续。</p>
+        {row.memoryHistory
+          ? <><p>这份方案形成后，你新增了个人偏好。可以回看当时的建议，继续设计时请重新确认。</p>
+            <ul className="list-disc pl-4">{row.memoryHistory.map((line,index)=><li key={index}>{line}</li>)}</ul></>
+          : <p>{row.memoryStale?"本轮引用的设计经验或对应品牌规范已更新。":"本轮参考资料已更新或撤回。"}请重新查找后继续。</p>}
         {workIds(row).map(id=><button type="button" key={id} onClick={()=>props.onOpenTask(id)}>查看已有作品任务</button>)}
       </article>:<article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
         <h4 className="font-semibold">{row.product} · {row.brand}</h4>
@@ -484,6 +501,7 @@ export function SolPosterBriefPanel(props: Props) {
           <details><summary className="cursor-pointer">查看累计设计需求</summary><p className="whitespace-pre-wrap">{row.conversation.designNotes}</p></details>}
         {row.conversation && <p>{row.conversation.message}{row.conversation.audience && " · 受众："+row.conversation.audience}</p>}
         <p className="text-muted-foreground">画布版本 {row.documentRevision} · 项目资料版本 {row.contextRevision}</p>
+        <ProductCopyEvidence row={row} openMaterials={props.onOpenProjectMaterials}/>
         {row.planningRecord && <details><summary>查看规划记录</summary>
           <p>{row.planningRecord.planner==="dsh" ? "DSH 会话" : "公司文本模型"} · {row.planningRecord.skills?.join(" → ") || row.planningRecord.skill}</p>
           {row.planningRecord.libraryRevision && <p>技能库版本 {row.planningRecord.libraryRevision.slice(0,12)}</p>}
@@ -523,9 +541,6 @@ export function SolPosterBriefPanel(props: Props) {
             try {sessionStorage.setItem(styleKey,row.id);setRemembered(row.id);setNotice("已保留本项目的构图引用，可在发送需求前选择沿用。");}
             catch{setNotice("此浏览器暂时无法保存构图。");}
           }}>记住这组构图</button>}
-          <p className="whitespace-pre-wrap">{row.result.approvedCopy
-            ? "商品已确认文案 · " + row.result.approvedCopy
-            : "商品卖点待确认。可在项目资料中指定一张商品素材并保存对应文案。"}</p>
           {!!row.result.excludedCopy?.length && <p>本次禁用文案 · {row.result.excludedCopy.join("、")}</p>}
           {row.result.visualRequirements && <p>视觉要求 · {row.result.visualRequirements}</p>}
           {row.conversation?.reusedDirection && <p>已沿用构图，商品与品牌资料取自本次选区。</p>}

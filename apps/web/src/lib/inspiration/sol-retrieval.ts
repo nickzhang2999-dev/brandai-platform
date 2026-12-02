@@ -7,7 +7,7 @@ import { caseEmbeddingText } from "./catalog";
 import { designEvidenceScore,paletteAndLightSimilarity } from "./sol-case-knowledge";
 import { addKnownImageMeasurements,measurementKey } from "./sol-image-measurements";
 import { hashStudioPayload } from "../studio-generation-policy";
-import { embeddingConfig,rankEmbeddings,rankHybrid,type CachedEmbedding } from "./semantic";
+import { embeddingCacheProfile,rankEmbeddings,rankHybrid,type CachedEmbedding } from "./semantic";
 import { readRetainedVectors } from "./sol-retained-vectors";
 
 type Vectors={query:CachedEmbedding;items:Map<string,CachedEmbedding>};
@@ -70,15 +70,15 @@ export async function findDesignCases(ws:string,query:string,expanded:string,bra
     if(!fresh.some(c=>c.analysisAllowed&&c.caseId===image.key.id&&hashStudioPayload([library.id,c.caseId,c.revision])===image.key.version&&c.images.some(i=>i.imageId===image.imageId)))return [];
     return ranked.filter(c=>fresh.some(f=>eligible(f)&&f.caseId===c.caseId&&f.revision===c.revision));
   }
-  const config=embeddingConfig();
-  if(!config)return rankDesignCases(lexical,expanded,6);
-  const q=(await readRetainedVectors(ws,library.id,config,new Map([["query",query]]))).get("query");
+  const profile=embeddingCacheProfile();
+  if(!profile)return rankDesignCases(lexical,expanded,6);
+  const q=(await readRetainedVectors(ws,library.id,profile,new Map([["query",query]]))).get("query");
   if(!q)return rankDesignCases(lexical,expanded,6);
 
   // The bounded active pool enables recall with zero shared words. No image or query leaves DeepFlare on this path.
   const pool=(await currentCases(ws,library.id)).cases.filter(eligible).slice(0,500);
   const cases=[...new Map([...pool,...lexical].map(c=>[c.caseId,c])).values()];
-  const items=await readRetainedVectors(ws,library.id,config,new Map(cases.map(c=>[c.caseId,caseEmbeddingText(c)])));
+  const items=await readRetainedVectors(ws,library.id,profile,new Map(cases.map(c=>[c.caseId,caseEmbeddingText(c)])));
   const ranked=rankDesignCases(cases,expanded,6,{query:q,items});
   const fresh=(await currentCases(ws,library.id,ranked.map(c=>c.caseId))).cases;
   return ranked.filter(c=>fresh.some(f=>eligible(f)&&f.caseId===c.caseId&&f.revision===c.revision));

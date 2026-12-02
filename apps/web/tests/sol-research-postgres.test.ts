@@ -30,7 +30,8 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
   vi.stubEnv("INSPIRATION_DAILY_RECEIPTS_ENABLED", "true");
   vi.stubEnv("INSPIRATION_RECEIPT_OWNER_ID", owner);
   vi.stubEnv("INSPIRATION_SNAPSHOT_BOOTSTRAP", "");
-  vi.stubGlobal("fetch", () => { throw new Error("This scenario must remain offline"); });
+  const outbound=vi.fn(()=>{throw new Error("This scenario must remain offline");});
+  vi.stubGlobal("fetch",outbound);
   try {
     await prisma.user.createMany({data:[owner,outsider].map(id=>({id,email:id+"@example.invalid"}))});
     await prisma.brandWorkspace.create({ data: { id: workspace, name: "研究测试", ownerId: owner } });
@@ -91,13 +92,20 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
 
     // Alias has zero token overlap: only a workspace/library/space-matched precomputed vector can retrieve it.
     for(const [name,value] of Object.entries({INSPIRATION_EMBEDDING_ENDPOINT:"https://example.invalid/embeddings",INSPIRATION_EMBEDDING_API_KEY:"fixture",
-      INSPIRATION_EMBEDDING_MODEL:"fixture-vectors",INSPIRATION_EMBEDDING_DIMENSIONS:"2"}))vi.stubEnv(name,value);
+      INSPIRATION_EMBEDDING_MODEL:"fixture-vectors",INSPIRATION_EMBEDDING_DIMENSIONS:"2",INSPIRATION_EMBEDDING_VERSION:"1"}))vi.stubEnv(name,value);
     const config=embeddingConfig()!, alias="银河山涧";
     const cacheKey=(text:string)=>library.id+":"+embeddingCacheKey(workspace+":"+library.id,config,text);
     const candidate=(await currentCases(workspace,library.id,[pair[1]!.id])).cases[0]!;
     const payload={space:embeddingSpace(config),dimensions:2,vector:[1,0]};
     expect((await searchPosterSources(workspace,project,{kind:"inspiration",query:alias,year:null})).candidates).toEqual([]);
     await prisma.inspirationEmbedding.createMany({data:[cacheKey(alias),cacheKey(caseEmbeddingText(candidate))].map(key=>({workspaceId:workspace,key,payloadJson:payload}))});
+    expect((await searchPosterSources(workspace,project,{kind:"inspiration",query:alias,year:null})).selected?.id).toBe(candidate.caseId);
+    // A read-only Studio may keep the approved cache profile after its provider key is removed.
+    vi.stubEnv("INSPIRATION_EMBEDDING_API_KEY","");
+    expect((await searchPosterSources(workspace,project,{kind:"inspiration",query:alias,year:null})).selected?.id).toBe(candidate.caseId);
+    vi.stubEnv("INSPIRATION_EMBEDDING_VERSION","2");
+    expect((await searchPosterSources(workspace,project,{kind:"inspiration",query:alias,year:null})).candidates).toEqual([]);
+    vi.stubEnv("INSPIRATION_EMBEDDING_VERSION","1");
     expect((await searchPosterSources(workspace,project,{kind:"inspiration",query:alias,year:null})).selected?.id).toBe(candidate.caseId);
     expect((await searchPosterSources(workspace,project,{kind:"inspiration",query:alias,mode:"exact",year:null})).candidates).toEqual([]);
 
@@ -137,6 +145,7 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     await expect(requireSelectedSource(prisma, workspace, project, results)).rejects.toMatchObject({ status: 409 });
     expect((await open()).status).toBe(404);
     expect((await openImage()).status).toBe(404);
+    expect(outbound).not.toHaveBeenCalled();
   } finally {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();

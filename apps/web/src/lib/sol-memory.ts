@@ -59,14 +59,25 @@ function memorySetVersion(rows: Array<{ id: string; version: number }>, rules: B
   return createHash("sha256").update(JSON.stringify(references)).digest("hex");
 }
 
-/** For an already-authorized task transaction. A changed set cannot be replayed in a model session. */
-export async function designMemoryScopeVersion(db: Prisma.TransactionClient, workspaceId: string, projectId: string, userId: string) {
+export async function readDesignMemoryScope(db: Prisma.TransactionClient, workspaceId: string, projectId: string, userId: string) {
   const rules = await getConfirmedRules(workspaceId, { respectKitAvailability: true, client: db });
   const rows = await db.solDesignMemory.findMany({
-    where: visible(workspaceId, projectId, userId), select: { id: true, revision: true },
+    where: visible(workspaceId, projectId, userId), select: { id: true, revision: true, projectId: true, createdAt: true },
     orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 64,
   });
-  return memorySetVersion(rows.map(row => ({ id: row.id, version: row.revision })), rules);
+  const entries = rows.map(row => ({ ...row, version: row.revision }));
+  return {
+    version: memorySetVersion(entries, rules),
+    // This comparison is for reading old advice. Every original entry and current hard rule must still match.
+    beforeLaterPersonalNotes(openedAt: Date) {
+      return memorySetVersion(entries.filter(row => row.projectId !== null || row.createdAt <= openedAt), rules);
+    },
+  };
+}
+
+/** A changed set cannot be replayed in a model session or reused to dispatch work. */
+export async function designMemoryScopeVersion(db: Prisma.TransactionClient, workspaceId: string, projectId: string, userId: string) {
+  return (await readDesignMemoryScope(db, workspaceId, projectId, userId)).version;
 }
 
 /** A changed memory set invalidates the advice preserved in a prior model transcript. */

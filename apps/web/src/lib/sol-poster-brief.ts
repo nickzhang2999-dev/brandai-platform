@@ -1,7 +1,7 @@
 import { taskExecutionJournal } from "./sol-execution-journal";
 import { completeDelivery, requestedQuantity, reviseOneDirection, singleDirectionRevision } from "./sol-delivery-goal";
 import { createReferenceTool } from "./sol-reference-tool";
-import { designMemoryScopeVersion } from "./sol-memory";
+import { readDesignMemoryScope } from "./sol-memory";
 import { referencesCurrent, requireSessionKnowledge, sessionKnowledge, sessionKnowledgeCurrent, sessionKnowledgeTools } from "./sol-session-knowledge";
 import { iterationInstruction, iterationOrigin, locateDelivery, matchGrant, readDelivery, requireIteration, type IterationOrigin } from "./sol-iteration";
 import { createHash, randomUUID } from "node:crypto";
@@ -38,6 +38,7 @@ const waitMs = 6 * 60_000;
 const active = ["PENDING", "RUNNING"] as const;
 const expired = "简报等待超时。模型回执可能尚未到达，请核对后再提交。";
 const Stored = z.object({ userId: z.string(), pilotBindingId:z.string().optional(), input: SolPosterInput, assetId: z.string(), facts: SolPosterModelInput,
+  productCopyMatched:z.boolean().optional(),
   returnedRequests:z.array(z.string()).max(4).optional(),iterationOrigin:iterationOrigin.optional(),sessionStopped:z.boolean().optional(), withdrawnAt: z.string().datetime().optional(),
   iterationFinding:z.enum(["needs_change","satisfied","unknown"]).optional(),
   skill: z.literal("brand-poster/v1").optional(),
@@ -86,8 +87,17 @@ async function previousDirections(workspaceId:string,projectId:string,userId:str
 
 const missingEditInstructionNote="视觉复核发现选定初稿需要修改，但未收到可执行的改图建议。请在画布上核对原稿。";
 
+function productCopyEvidence(matched:boolean|undefined,revision:number,original:string,allowed:string):NonNullable<SolPosterReceipt["productCopyEvidence"]> {
+  if(matched===false)return {state:"unmatched"};
+  // Since the first Sol version, only a unique matching product could contribute approvedCopy.
+  // An empty legacy snapshot does not establish whether the product matched.
+  if(!original.trim())return {state:matched ? "empty" : "unknown"};
+  if(revision===0)return {state:"unknown"};
+  return allowed.trim() ? {state:"confirmed",copy:allowed} : {state:"excluded"};
+}
+
 function receipt(row: Row) {
-  const { input, facts, session, sessionStopped,withdrawnAt, skill, planner,memoryEvidence } = Stored.parse(row.inputJson);
+  const { input, facts, session, sessionStopped,withdrawnAt, skill, planner,memoryEvidence,productCopyMatched } = Stored.parse(row.inputJson);
   const reviewed=row.status==="SUCCEEDED" ? ReviewResult.safeParse(row.resultJson) : null;
   const review=reviewed?.success ? reviewed.data : null;
   const saved = row.status==="SUCCEEDED" && !review ? SolPosterModelReply.partial({choices:true}).extend({
@@ -98,7 +108,7 @@ function receipt(row: Row) {
   }).parse(row.resultJson) : null;
   const choices=saved?.choices;
   if(saved && !choices && !saved.design)throw new Error("Missing design result");
-  const copy=posterCopyPolicy(session?.designNotes??"",facts.approvedCopy);
+  const copy=posterCopyPolicy(session?.designNotes??input.conversation?.message??"",facts.approvedCopy);
   const trace = z.object({ seq: z.number().int().nonnegative(), reads: z.array(z.object({
     name: SolReadTool, source:z.enum(["agent","snapshot"]),
   })) }).safeParse(review?.audit??saved?.audit);
@@ -109,6 +119,8 @@ function receipt(row: Row) {
   const asksAudience=!!(saved && session && !session.audience && saved.audit?.nextStep!=="ready");
   const question=review?.review.question ?? (asksAudience ? (saved?.design?"这组设计主要给谁看？":"这张海报主要给谁看？") : null);
   const directions=review?.review.directions;
+  const evidence=!withdrawnAt && (choices || saved?.design || directions)
+    ? productCopyEvidence(productCopyMatched,input.contextRevision,facts.approvedCopy,copy.copy) : undefined;
   const words=session?.designNotes ?? input.conversation?.message ?? "";
   const wanted=requestedQuantity(words);
   const delivered=completeDelivery(words,directions,saved?.design,!!saved?.choices);
@@ -127,14 +139,14 @@ function receipt(row: Row) {
     planningRecord: loaded && planner ? { skill:loaded,libraryRevision:(review?.audit??saved?.audit)?.libraryRevision,skills:(review?.audit??saved?.audit)?.skills, planner, parentId: input.conversation?.parentId ?? null,
       lastSequence: trace.success ? trace.data.seq : null,
       toolReads: trace.success ? trace.data.reads.filter(r=>r.source==="agent").map(r=>r.name) : [] } : undefined,
-    product: facts.product, brand: facts.brand, createdAt: row.createdAt.toISOString(), status: row.status, imageRequestId: saved?.imageRequestId, imageSet:saved?.imageSet,
+    product: facts.product, brand: facts.brand, productCopyEvidence:evidence, createdAt: row.createdAt.toISOString(), status: row.status, imageRequestId: saved?.imageRequestId, imageSet:saved?.imageSet,
     styleReference: input.styleAssetId && facts.styleReferenceName ? { assetId: input.styleAssetId, name: facts.styleReferenceName } : undefined,
     conversation: session && input.conversation && {message:input.conversation.message, audience:session.audience,
       designNotes:session.designNotes,
       question,questionKind:review?.review.question?"brief":asksAudience?"audience":undefined,resumed:session.resume,
       reusedDirection:!!input.conversation.direction},
     contextRevision: input.contextRevision, documentRevision: input.documentRevision, error: row.error,
-    result: choices ? { choices, approvedCopy: copy.copy, excludedCopy:copy.excluded, rules: facts.rules,ruleStrengths:facts.ruleStrengths,
+    result: choices ? { choices, approvedCopy:evidence?.state==="confirmed" ? evidence.copy : "", excludedCopy:withdrawnAt ? undefined : copy.excluded, rules: facts.rules,ruleStrengths:facts.ruleStrengths,
       visualRequirements: facts.visualRequirements } : null });
 }
 
@@ -143,14 +155,29 @@ function permit(workspaceId: string, writing: boolean) {
   if (writing && process.env.DEEPFLARE_V2_NATIVE_DISPATCH === "paused") throw new ApiException(503, "Sol 已暂停，仍可查看已有简报。");
 }
 
-async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:string,memoryStamp?:string){
+function historicalAdvice(view: ReturnType<typeof receipt>) {
+  if (view.review) {
+    const directions = view.review.directions?.items.map(item => item.title + " · " + item.idea) ?? [];
+    return [...directions, view.review.recommendation];
+  }
+  if (view.design) return view.design.items.map(item => item.title + " · " + item.ratio + " · " + item.direction);
+  if (!view.result) return [];
+  const { appearance, scene, detail } = view.result.choices;
+  return ["外观图 · " + appearance, "场景图 · " + scene, "卖点图 · " + detail];
+}
+
+async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:string,scope?:Awaited<ReturnType<typeof readDesignMemoryScope>>){
   const r=receipt(row), sources=savedSources(row), {memoryScopeVersion,seenReferences}=Stored.parse(row.inputJson);
   const references=sources ? await sourceView(prisma,workspaceId,projectId,sources) : undefined;
-  const memoryStale=!!memoryScopeVersion && memoryScopeVersion!==(memoryStamp??await designMemoryScopeVersion(prisma,workspaceId,projectId,userId));
+  if(memoryScopeVersion && !scope)scope=await readDesignMemoryScope(prisma,workspaceId,projectId,userId);
+  const memoryStale=!!memoryScopeVersion && memoryScopeVersion!==scope?.version;
   const sourceStale=references?.stale || !await referencesCurrent(prisma,workspaceId,projectId,seenReferences);
   if(!memoryStale && !sourceStale)return {...r,references};
+  const advice=memoryStale && !sourceStale && !r.withdrawnAt && row.status==="SUCCEEDED" &&
+    scope?.beforeLaterPersonalNotes(row.createdAt)===memoryScopeVersion ? historicalAdvice(r) : [];
   return {...r,references:references && {...references,stale:sourceStale,selected:null,research:undefined},memoryStale,
-    goalStatus:"waiting_user" as const,review:undefined,result:null,design:undefined,deliveryCount:undefined,memoryEvidence:undefined,
+    ...(advice.length ? {memoryHistory:advice} : {}),
+    goalStatus:"waiting_user" as const,review:undefined,result:null,design:undefined,deliveryCount:undefined,memoryEvidence:undefined,productCopyEvidence:undefined,
     conversation:r.conversation && {...r.conversation,designNotes:undefined,question:null,questionKind:undefined}};
 }
 
@@ -168,9 +195,9 @@ export async function listPosterBriefs(workspaceId: string, projectId: string, u
     cutoff = { OR: [{createdAt:{lt:anchor.createdAt}},{createdAt:anchor.createdAt,id:{lt:id}}] };
   }
   const rows=await prisma.asyncTask.findMany({ where: {...where,...cutoff}, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 20 });
-  const stamp=rows.some(row=>Stored.parse(row.inputJson).memoryScopeVersion) ?
-    await designMemoryScopeVersion(prisma,workspaceId,projectId,userId) : undefined;
-  return Promise.all(rows.map(row=>liveReceipt(row,workspaceId,projectId,userId,stamp)));
+  const scope=rows.some(row=>Stored.parse(row.inputJson).memoryScopeVersion) ?
+    await readDesignMemoryScope(prisma,workspaceId,projectId,userId) : undefined;
+  return Promise.all(rows.map(row=>liveReceipt(row,workspaceId,projectId,userId,scope)));
 }
 
 export async function createPosterBrief(workspaceId: string, projectId: string, userId: string, raw: unknown, requiredSession?:string, origin?:IterationOrigin) {
@@ -302,7 +329,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
         audience:input.conversation.audience || (resume ? previousSession?.audience : "") || parsed.data.audience};
     }
     return tx.asyncTask.create({ data: { id, jobId: id, kind, workspaceId, refId: projectId,
-      inputJson: { userId, pilotBindingId:pilot.bindingId, input:acceptedInput, assetId,...memory,...(origin && {iterationOrigin:origin}),...(returnedRequests && {returnedRequests}), facts: parsed.data, ...(planner!=="dsh" && {skill:"brand-poster/v1"}), ...(inheritedSources && {inheritedSources}), brandRulesHash,
+      inputJson: { userId, pilotBindingId:pilot.bindingId, input:acceptedInput, assetId,productCopyMatched:matched,...memory,...(origin && {iterationOrigin:origin}),...(returnedRequests && {returnedRequests}), facts: parsed.data, ...(planner!=="dsh" && {skill:"brand-poster/v1"}), ...(inheritedSources && {inheritedSources}), brandRulesHash,
         ...(style && {styleHash: style.assetSha256}), ...(session && planner && {session, planner}) }, expiresAt: new Date(+now + waitMs) } });
   });
   return liveReceipt(row,workspaceId,projectId,userId);

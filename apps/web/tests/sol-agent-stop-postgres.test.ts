@@ -156,6 +156,87 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect((await prisma.generation.findUniqueOrThrow({where:{id:genIds[i]}})).status).toBe(request.status);
     }
   });
+  it("shows frozen product copy evidence for poster, design and creative directions in Studio",async()=>{
+    const {saveStudioProjectContext}=await import("../src/lib/studio-project-context");
+    const {GET}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+    const {p,scope,assetId,assetSha256}=await designProject();
+    const sibling=await designProject();
+    await prisma.projectAsset.create({data:{projectId:p.id,assetId:sibling.assetId,kind:"MEMBER",usageMode:"REFERENCE"}});
+    const endpoint="/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief";
+    const handler=(request:Request)=>GET(request,{params:Promise.resolve({wsId:ws,projectId:p.id})});
+    const poster={choices:{appearance:"商品正面",scene:"窗边陈列",detail:"展示提手"},model:"fixture"};
+    const design={design:{items:[{title:"日常陈列",direction:"保留商品轮廓",ratio:"1:1"}]},model:"fixture"};
+    const review={review:{directions:{items:["方向一","方向二","方向三"].map(title=>({title,idea:"画面构想"}))},
+      recommendation:"核对构图",evidence:[],editInstruction:null,versionId:null,checkedHash:null},model:"fixture",audit:{skill:"product-imagery/v1"}};
+    let revision=0;
+    const save=async(product:string,approvedCopy:string)=>{
+      await saveStudioProjectContext(ws,owner,p.id,{mutationId:randomUUID(),expectedRevision:revision,master:null,
+        facts:{goal:"",audience:"",visualRequirements:"画面采用暖色",approvedCopy},materials:[{role:"PRODUCT",assetId:product,assetSha256}]});
+      revision++;
+    };
+    const write=async(resultJson:typeof poster|typeof design|typeof review,message?:string)=>{
+      const row=await createPosterBrief(ws,p.id,owner,{...scope,contextRevision:revision,mutationId:randomUUID(),...(message&&{conversation:{message}})});
+      await prisma.asyncTask.update({where:{id:row.id},data:{status:"SUCCEEDED",resultJson}});
+      return row.id;
+    };
+    const native=process.env.DEEPFLARE_V2_NATIVE_DISPATCH;
+    vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","1");
+    try {
+      await save(assetId,"陶瓷提手\n旧口号");
+      const confirmed=await write(poster,"不要写「旧口号」");
+      const filtered=await write(design,"不要写「陶瓷提手」，不要写「旧口号」");
+      await save(assetId,"");
+      const missing=await write(review);
+      await save(sibling.assetId,"仅限另一商品的卖点");
+      const otherProduct=await write(design);
+      const before=await prisma.asyncTask.findUniqueOrThrow({where:{id:confirmed}});
+      const old=JSON.parse(JSON.stringify(before.inputJson));
+      delete old.productCopyMatched;
+      await prisma.asyncTask.update({where:{id:confirmed},data:{inputJson:old}});
+      const read=async()=>listPosterBriefs(ws,p.id,owner);
+      const rows=await read();
+      const byId=(id:string)=>rows.find(row=>row.id===id);
+      expect(byId(confirmed)).toMatchObject({productCopyEvidence:{state:"confirmed",copy:"陶瓷提手"},contextRevision:1});
+      expect(byId(filtered)).toMatchObject({productCopyEvidence:{state:"excluded"}});
+      expect(byId(missing)).toMatchObject({productCopyEvidence:{state:"empty"}});
+      expect(byId(otherProduct)).toMatchObject({productCopyEvidence:{state:"unmatched"}});
+      expect(JSON.stringify(rows)).not.toContain("仅限另一商品的卖点");
+      if(process.env.TEST_CHROME)await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope,endpoint,handler,
+        exercise:async(page:import("playwright").Page,requests:unknown[])=>{
+          const card=(id:string)=>page.locator('[data-brief-id="'+id+'"]');
+          for(let pass=0;pass<2;pass++){
+            await card(confirmed).getByText("陶瓷提手",{exact:true}).waitFor();
+            await card(confirmed).getByText("商品文案依据 · 项目资料第 1 版",{exact:true}).waitFor();
+            await card(filtered).getByText("本轮已排除这份商品资料中的全部确认文案。",{exact:true}).waitFor();
+            await card(missing).getByText("本商品尚未填写已确认文案，方案中的卖点需核对。",{exact:true}).waitFor();
+            await card(otherProduct).getByText("项目资料未单独关联本次选中的商品，卖点需核对。",{exact:true}).waitFor();
+            expect(await card(missing).getByText("方向三",{exact:true}).count()).toBe(1);
+            expect(await card(otherProduct).getByText(/仅限另一商品的卖点/).count()).toBe(0);
+            await card(confirmed).getByRole("button",{name:"查看当前项目资料"}).click();
+            expect(await page.evaluate(()=>Reflect.get(window,"openedProjectMaterials"))).toBe(true);
+            if(!pass){await page.reload();await page.locator("summary").first().click();}
+          }
+          expect(requests).toHaveLength(0);
+        }});
+      await expect(listPosterBriefs(ws,p.id,other)).rejects.toThrow();
+      await prisma.asyncTask.update({where:{id:confirmed},data:{inputJson:{...old,seenReferences:[{kind:"campaign",id:"unavailable",version:"b".repeat(64)}]}}});
+      const stale=(await read()).find(row=>row.id===confirmed);
+      expect(stale?.result).toBeNull();
+      expect(stale?.productCopyEvidence).toBeUndefined();
+      await prisma.asyncTask.update({where:{id:confirmed},data:{inputJson:old}});
+      const oldEmpty=await prisma.asyncTask.findUniqueOrThrow({where:{id:missing}});
+      const legacy=JSON.parse(JSON.stringify(oldEmpty.inputJson));
+      delete legacy.productCopyMatched;
+      await prisma.asyncTask.update({where:{id:missing},data:{inputJson:legacy}});
+      await stopPosterWork(ws,p.id,owner,{action:"withdraw-brief",briefId:confirmed});
+      const after=await read();
+      expect(after.find(row=>row.id===missing)).toMatchObject({productCopyEvidence:{state:"unknown"}});
+      const withdrawn=after.find(row=>row.id===confirmed);
+      expect(withdrawn?.withdrawnAt).toBeTruthy();
+      expect(withdrawn?.productCopyEvidence).toBeUndefined();
+      expect(withdrawn?.result?.approvedCopy).toBe("");
+    } finally {vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH",native);}
+  });
   it("uses the saved user quantity when reading a completed model run",async()=>{
     const {briefId}=await fixture();
     const row=await prisma.asyncTask.findUniqueOrThrow({where:{id:briefId}});
@@ -323,10 +404,34 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         expect(row.planningRecord?.toolReads).toEqual(expect.arrayContaining(["search_references","read_reference","search_design_memory"]));
         expect(row.memoryEvidence).toEqual([expect.objectContaining({id:memory!.id,version:1,scope:"项目经验"})]);
         expect(row.memoryEvidence![0]).not.toHaveProperty("note");
-        await prisma.solDesignMemory.update({where:{id:memory!.id},data:{withdrawnAt:new Date(),note:""}});
+        // A later personal preference changes the execution scope. It cannot erase an already delivered design.
+        const {designMemories}=await import("../src/lib/sol-memory");
+        await designMemories(ws,p.id,owner,{action:"confirm",scope:"personal",category:"审稿经验",
+          mutationId:randomUUID(),note:"海报副标题使用短句。"});
+        const historical=(await listPosterBriefs(ws,p.id,owner))[0]!;
+        expect(historical).toMatchObject({memoryStale:true,memoryHistory:[row.review!.recommendation],result:null});
+        expect(historical.review).toBeUndefined();
+        if(process.env.TEST_CHROME){
+          const {GET}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+          const endpoint="/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief";
+          await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope,endpoint,
+            handler:(request:Request)=>GET(request,{params:Promise.resolve({wsId:ws,projectId:p.id})}),
+            exercise:async(page:import("playwright").Page,requests:unknown[])=>{
+              const card=page.locator('[data-brief-id="'+row.id+'"]');
+              await card.getByText(row.review!.recommendation,{exact:true}).waitFor();
+              expect(await card.getByRole("button").count()).toBe(0);
+              expect(requests).toHaveLength(0);
+            }});
+        }
+        const newRule=await prisma.brandRule.create({data:{workspaceId:ws,type:"color",strength:"FORBIDDEN",
+          status:"CONFIRMED",summary:"禁止红色背景",value:{}}});
+        expect((await listPosterBriefs(ws,p.id,owner))[0]).not.toHaveProperty("memoryHistory");
+        await prisma.brandRule.delete({where:{id:newRule.id}});
+        await designMemories(ws,p.id,owner,{action:"withdraw",id:memory!.id});
         const stale=(await listPosterBriefs(ws,p.id,owner))[0]!;
         expect(stale).toMatchObject({memoryStale:true,goalStatus:"waiting_user",result:null});
         expect(stale.review).toBeUndefined();
+        expect(stale).not.toHaveProperty("memoryHistory");
         const next=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message:"沿用当前资料",parentId:start.id}});
         expect(next.conversation?.resumed).toBe(false);
         await stopPosterWork(ws,p.id,owner,{action:"stop-session",briefId:next.id});
@@ -421,7 +526,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           const probe=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message:"查找历史案例 "+term,access:"review"}});
           await runPosterBrief(probe.id);
           const actual=(await listPosterBriefs(ws,p.id,owner))[0]!;
-          expect(actual.references?.candidates).toHaveLength(count);
+          expect(actual.id).toBe(probe.id);
+          expect(actual.references?.candidates,actual.error ?? "expected a search result for "+count+" candidates").toHaveLength(count);
           expect(actual.review?.recommendation).toContain(count?"请选择要分析的案例":"没有找到可引用的案例");
         }
       }

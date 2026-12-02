@@ -131,6 +131,7 @@ export const SolPosterModelReply = z.object({
 }).strict();
 export const SolPosterReceipt = z.object({
   memoryStale:z.boolean().optional(),
+  memoryHistory:z.array(z.string().min(1)).min(1).max(13).optional(),
   memoryEvidence:z.array(z.object({id:z.string(),version:z.number().int().positive(),scope:z.string(),source:z.string(),category:z.string(),confirmedAt:z.string().datetime()})).max(12).optional(),
   deliveryCount:z.object({requested:z.number().int().positive(),provided:z.number().int().nonnegative()}).optional(),
   goalStatus:z.enum(["delivered","waiting_user","partial"]).optional(),
@@ -152,6 +153,10 @@ export const SolPosterReceipt = z.object({
   id: z.string(), mutationId: z.string().uuid(), product: z.string(), brand: z.string(), createdAt: z.string(),
   styleReference: z.object({assetId: NativeProjectQueryInput.shape.projectId, name: z.string()}).optional(),
   target: StudioWorkflowTarget, contextRevision: z.number(), documentRevision: z.number(),
+  productCopyEvidence: z.union([
+    z.object({state:z.literal("confirmed"),copy:z.string().min(1).max(4000)}).strict(),
+    z.object({state:z.enum(["empty","unmatched","excluded","unknown"])}).strict(),
+  ]).optional(),
   status: z.enum(["PENDING","RUNNING","FAILED","SUCCEEDED"]), error: z.string().nullable(),
   result: z.object({ choices: SolPosterChoices, approvedCopy: z.string(), excludedCopy:z.array(z.string()).optional(), visualRequirements: z.string(),
     rules: z.array(z.string()),ruleStrengths:z.array(RuleStrength).optional() }).strict().nullable(),
