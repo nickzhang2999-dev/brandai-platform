@@ -28,14 +28,19 @@ function receipt(fields:Partial<SolPosterReceipt>={}):SolPosterReceipt{
     status:"SUCCEEDED",goalStatus:"delivered",target,documentRevision:2,contextRevision:1,error:null,
     result:{choices,approvedCopy:"",visualRequirements:"",rules:[]},conversation:{message:"给我一张主图",audience:"",question:null,resumed:false,reusedDirection:false},...fields};
 }
-async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any[],view:{rows:SolPosterReceipt[];budget:string|null;appearance:boolean;reads:number})=>Promise<void>,
-  options:{generations?:object[];styleOptions?:{assetId:string;name:string}[]}={}) {
-  const view={rows:initial,budget:JSON.stringify(allowance) as string|null,appearance:true,reads:0};
+async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any[],view:{rows:SolPosterReceipt[];budget:string|null;appearance:boolean;pilot:boolean;reads:number})=>Promise<void>,
+  options:{generations?:object[];styleOptions?:{assetId:string;name:string}[];readOnly?:boolean;onStop?:(briefId:string)=>Promise<SolPosterReceipt>}={}) {
+  const view={rows:initial,budget:JSON.stringify(allowance) as string|null,appearance:true,pilot:true,reads:0};
   const handler=async(req:Request)=>{
-    const headers=new Headers({"X-Sol-Pilot":"1","X-Sol-Agent":"1","X-Sol-Conversation":"1","X-Sol-Appearance":view.appearance?"1":"0"});
+    const headers=new Headers({"X-Sol-Pilot":view.pilot?"1":"0","X-Sol-Agent":view.pilot?"1":"0","X-Sol-Conversation":"1","X-Sol-Appearance":view.pilot && view.appearance?"1":"0"});
     if(view.budget!==null) headers.set("X-Sol-Pilot-Budget",view.budget);
     if(req.method==="GET"){view.reads++;return Response.json(view.rows,{headers});}
     const body=await req.json();
+    if(body.action==="stop-session" && options.onStop){
+      const updated=await options.onStop(body.briefId);
+      view.rows=view.rows.map(row=>row.id===updated.id?updated:row);
+      return Response.json(updated,{headers});
+    }
     if(body.action==="confirm-appearance"){
       return Response.json({requestId:archived,mutationId:randomUUID(),projectId:project,generationId:"gen",status:"PENDING",progress:null,
         expiresAt:now,archiveExpiresAt:null,archiveProcessingExpiresAt:null,displayText:"等待出图",resultState:"PENDING",results:[],error:null,archiveError:null,canRetryArchive:false},{headers});
@@ -50,6 +55,71 @@ async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any
     exercise:(page:Page,requests:any[])=>exercise(page,requests,view)});
 }
 const withBrowser=it.skipIf(!process.env.TEST_CHROME);
+
+withBrowser("keeps the latest owned session stoppable after the model binding closes or the project reopens",async()=>{
+  const running=receipt({status:"RUNNING",goalStatus:undefined,result:null});
+  const earlier=receipt({id:old,conversation:{...running.conversation!,message:"前一个会话"}});
+  const updated={...running,status:"FAILED" as const,sessionStopped:true,withdrawnAt:now};
+  let finishStop!:()=>void;
+  const stopping=new Promise<void>(resolve=>{finishStop=resolve;});
+  await panel([running,earlier],async(page,requests,view)=>{
+    const button=(name:string)=>page.getByRole("button",{name,exact:true});
+    const stop=button("终止这项设计任务");
+    const closed=page.getByText("文字规划尚未启用，可以查看已有方案。",{exact:true});
+    await stop.waitFor();
+    expect(await stop.count()).toBe(1);
+    view.pilot=false;
+    view.budget=null;
+    await button("刷新记录").click();
+    await closed.waitFor();
+    expect(await stop.count()).toBe(1);
+    expect(await stop.isEnabled()).toBe(true);
+    await page.getByLabel("设计需求",{exact:true}).fill("另做一张新品海报");
+    expect(await button("生成海报简报").isDisabled()).toBe(true);
+    await page.getByLabel("设计需求",{exact:true}).fill("取消任务");
+    await button("选择要取消的任务").click();
+    await page.getByText(/请在当前会话旁点「终止这项设计任务」/).waitFor();
+    expect(requests).toHaveLength(0);
+
+    view.rows=[{...running,memoryStale:true},earlier];
+    await page.reload();
+    await page.locator("summary").first().click();
+    await closed.waitFor();
+    await page.getByText(/本轮引用的设计经验或对应品牌规范已更新/).waitFor();
+    expect(await stop.count()).toBe(1);
+    await stop.dblclick();
+    expect(await stop.isDisabled()).toBe(true);
+    finishStop();
+    await page.getByText("设计任务已终止；历史作品仍可查看。",{exact:true}).waitFor();
+    expect(requests).toEqual([{action:"stop-session",briefId:running.id}]);
+    expect(await stop.count()).toBe(0);
+
+    await page.reload();
+    await page.locator("summary").first().click();
+    await closed.waitFor();
+    expect(await stop.count()).toBe(0);
+    expect(await page.getByText("前一个会话",{exact:true}).count()).toBe(1);
+    expect(requests).toHaveLength(1);
+  },{onStop:async briefId=>{
+    expect(briefId).toBe(running.id);
+    await stopping;
+    return updated;
+  }});
+},30_000);
+
+withBrowser("does not offer session termination in a read-only project or in a brief without a session",async()=>{
+  const stop="终止这项设计任务";
+  await panel([receipt()],async(page,requests)=>{
+    await page.getByText(choices.appearance,{exact:false}).waitFor();
+    expect(await page.getByRole("button",{name:stop,exact:true}).count()).toBe(0);
+    expect(requests).toHaveLength(0);
+  },{readOnly:true});
+  await panel([receipt({conversation:undefined})],async(page,requests)=>{
+    await page.getByText(choices.appearance,{exact:false}).waitFor();
+    expect(await page.getByRole("button",{name:stop,exact:true}).count()).toBe(0);
+    expect(requests).toHaveLength(0);
+  });
+},30_000);
 
 withBrowser("shows the effective media permissions without blocking text or native layer changes",async()=>{
   const review=receipt({result:null,review:{versionId:null,checkedHash:null,evidence:[],recommendation:"可调整图层",editInstruction:"调整背景",

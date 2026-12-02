@@ -53,18 +53,27 @@
 
 画布额度从原试点账号在服务端的实际可用能力读取。只开文字时，设计师可继续提需求，生图、改图和付费看图分别显示各自状态。历史占用单独保留，即使媒体配置撤下也能对账。本机 PostgreSQL、正常产品接口和 Chromium 已覆盖只开文字、媒体配置变化，以及保留原生图层编辑的场景。
 
+设计师说「只改第二个方向，其他两个方向不要改」时，修订以原来的三项为准。即使模型返回了第一和第三项的新文字，系统也沿用设计师要求保留的版本。被用户明确排除的商品文案在进入模型前从可用文案中移除；如果旧草稿仍要求把它印在图上，确认生图时会指出具体稿件，整组暂停送出。
+
+模型关闭后，有编辑权限的设计师仍可从会话的最近一张任务卡终止工作。重复终止会保留第一次撤回的时间，之前单独撤回的稿件也保留各自的记录。
+
 ## Omni 同语料对照
 
 使用 `pnpm -F web exec tsx scripts/sol-retrieval-benchmark.ts <本地实验配置>` 获取试点库的授权样本量和语料指纹。按同一批约 200～500 个案例，以同一套相关性标注对照关键词、向量、图文混合和重排。向量与重排使用已获准的同批服务回执。记录每组有效分母、Hit@5、Recall@5、MRR@5、耗时和有回执的费用。数据量、图像特征或服务回执不足时，保留缺口。 [逐图研究及对照说明](./2026-12-02-sol-omni-design-research.md)
+
+实读原发布端的同批签名记录，240 张图来自 178 个项目，1,200 条观察都能经图片关联原始出处，观察本身没有单独的出处字段。若一条观察涉及不同来源的两张图，工具与画布各自使用本图的出处；观察自身附有明确出处时也会保留。跨来源双图场景由本地样本验证。该批记录属于原接收方，独立预览仍缺可评估的授权案例，四种检索方式的效果差异待测。
 
 ## 上游复用与版本
 
 | 组件 | 本轮用途 | 许可证依据 |
 | --- | --- | --- |
 | DeepSeek Harness SDK `0.2.1-rc.2` | 复用 Agent Loop、原生 Skill 加载、工具注册与结果事件、会话记录。版本由 `apps/sol-session/runtime/package-lock.json` 固定。 | MIT。[锁定源码的许可证](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/LICENSE) |
-| Sharp `0.33.5` | 使用现有依赖读取授权图像的尺寸、色板和明暗分布。 | Apache-2.0。[固定版本的许可证](https://github.com/lovell/sharp/blob/v0.33.5/LICENSE) |
+| Sharp `0.33.5` | JavaScript 接口，用于读取授权图像的尺寸、色板和明暗分布。 | Apache-2.0。[固定版本的许可证](https://github.com/lovell/sharp/blob/v0.33.5/LICENSE) |
+| Sharp 的 Linux x64 原生依赖（glibc） | 锁文件中，`@img/sharp-linux-x64@0.33.5` 加载 `@img/sharp-libvips-linux-x64@1.0.4`。后者附带 libvips `8.15.3` 及编解码库。 | 原生绑定为 Apache-2.0。libvips 分发包声明 LGPL-3.0-or-later，随包组件各自的许可见包内清单。[原生绑定 LICENSE](https://cdn.jsdelivr.net/npm/@img/sharp-linux-x64@0.33.5/LICENSE) · [分发包元数据](https://registry.npmjs.org/@img%2fsharp-libvips-linux-x64/1.0.4) · [随包组件许可清单](https://cdn.jsdelivr.net/npm/@img/sharp-libvips-linux-x64@1.0.4/README.md) |
 | PostgreSQL 16 | 沿用业务数据、任务账本与已获准检索缓存。同批对照以现有存储开展。 | PostgreSQL License。[官方许可证](https://www.postgresql.org/about/licence/) |
 | serde_json | 沿用 Rust 与 DSH 之间的 JSON 处理，版本见 `apps/sol-session/Cargo.lock`。 | MIT 或 Apache-2.0。[上游许可证](https://github.com/serde-rs/json#license) |
+
+12 月 2 日在独立预览 `5803560` 中实读 Web、普通 Worker 和生图 Worker，三者均为 Linux x64（glibc），实际加载 Sharp `0.33.5` 和 libvips `8.15.3`。
 
 技能按需查阅、成品版本和改稿范围的设计沿用既有调研结论。对应的实现和发布依赖以 DeepFlare 本次差异、锁文件和上表为准。 [架构蓝图与调研索引](../blueprint.md)
 

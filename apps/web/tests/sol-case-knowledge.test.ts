@@ -24,6 +24,37 @@ const raw:InspirationCaseCard={libraryId:"studio",caseId:"one",revision:1,title:
     {claimId:"editor",kind:"media_statement",text:"设计师采访",sourceIds:["a"],imageIds:[]},
     {claimId:"interpret",kind:"analysis_inference",text:"可能在传达递进关系",sourceIds:["b"],imageIds:["b"]}]};
 describe("image-level design evidence",()=>{
+  it("keeps an image-only observation on its own source in paired reads, replay and visible citations",async()=>{
+    const a="a", b="b";
+    const card:InspirationCaseCard={...raw,images:[img(a),img(b)],claims:[
+      {claimId:"shared",kind:"visual_observation",text:"两幅作品都有留白",sourceIds:[],imageIds:[a,b]},
+      {claimId:"explicit",kind:"author_statement",text:"创作者对留白的说明",sourceIds:["c"],imageIds:[a,b]},
+    ]};
+    const read=(imageId?:string)=>readCaseKnowledge(card,link,first,{imageId})!;
+    const both=read();
+    expect(both.images.map(i=>i.evidence.map(c=>c.sourceIds))).toEqual([[[a],["c"]],[[b],["c"]]]);
+    for(const id of [a,b]){
+      const found=read(id);
+      const other=id===a?b:a;
+      const tool=createReferenceTool(async()=>{},async()=>({sources:{search:{kind:"inspiration",query:"留白",year:null},
+        candidates:[first],selected:first,currentOnly:false},cards:[link]}),"",{read:async()=>[found]});
+      await tool.search({kind:"inspiration",query:"留白",year:null});
+      expect(await tool.read({ref:"selected",imageId:id})).toMatchObject({status:"read",cases:[{images:[{imageId:id,
+        evidence:[{claimId:"shared",sourceIds:[id]},{claimId:"explicit",sourceIds:["c"]}]}]}]});
+      const selection=researchSelection(found);
+      const reopened=readCaseKnowledge(card,link,first,{selection})!;
+      const html=renderToStaticMarkup(React.createElement(SolResearchEvidence,{cases:[reopened]}));
+      expect(html).toContain('href="https://example.invalid/'+id+'"');
+      expect(html).not.toContain('href="https://example.invalid/'+other+'"');
+      const revoked={...card,sources:card.sources.filter(s=>s.sourceId!==id)};
+      expect(readCaseKnowledge(revoked,link,first,{selection})).toBeNull();
+      expect(readCaseKnowledge(revoked,link,first,{imageId:id})?.images[0]?.evidence.map(c=>c.claimId)).toEqual(["explicit"]);
+      const remaining={...revoked,images:card.images.filter(i=>i.imageId!==id)};
+      expect(readCaseKnowledge(remaining,link,first,{selection})).toBeNull();
+      expect(readCaseKnowledge(remaining,link,first,{selection:researchSelection(both)})).toBeNull();
+      expect(readCaseKnowledge(remaining,link,first,{imageId:other})?.images[0]?.evidence[0]?.sourceIds).toEqual([other]);
+    }
+  });
   it("distinguishes explicit campaign notes from proposed methods in search, reading, generation and reopened history",async()=>{
     const key:SolReferenceKey={kind:"campaign",id:"archive",version:"b".repeat(64)};
     const card:SolReferenceCard={...key,title:"秋日活动",style:[],date:null,url:"/projects/archive",thumbnail:null};

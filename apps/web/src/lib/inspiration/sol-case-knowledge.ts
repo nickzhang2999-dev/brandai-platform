@@ -13,8 +13,9 @@ const kindLabel:Record<Claim["kind"],string> = {
 function clip(text:string,limit:number) {
   return text.length<=limit ? text : text.slice(0,limit-1)+"…";
 }
-function claimExcerpt(c:PublishedClaim):Claim {
-  return {claimId:c.claimId,kind:c.kind,text:clip(c.text,280),sourceIds:c.sourceIds.slice(0,3)};
+function claimExcerpt(c:PublishedClaim,imageSource?:string):Claim {
+  const sourceIds=c.sourceIds.length ? c.sourceIds.slice(0,3) : imageSource ? [imageSource] : [];
+  return {claimId:c.claimId,kind:c.kind,text:clip(c.text,280),sourceIds};
 }
 function byRelevance(claims:PublishedClaim[],query:string) {
   return claims.map(c=>({c,score:query?scoreSearchText(c.text,query):0})).sort((a,b)=>b.score-a.score).map(x=>x.c);
@@ -44,15 +45,9 @@ export function readCaseKnowledge(card:InspirationCaseCard,link:SolReferenceCard
   if (!card.analysisAllowed) return null;
   const {query="",imageId,selection,offset=0}=options;
   const sourceIdsInCase=new Set(card.sources.map(s=>s.sourceId));
-  const imageSources=new Map(card.images.map(i=>[i.imageId,i.sourceId]));
-  const cleanClaims=card.claims.flatMap(c=>{
-    if(!c.text.trim() || !c.sourceIds.every(id=>sourceIdsInCase.has(id)))return [];
-    // Signed observations may cite an image alone. Follow that exact image's source, never the case's first URL.
-    const ids=c.sourceIds.length?c.sourceIds:[...new Set(c.imageIds.flatMap(id=>{const s=imageSources.get(id);return s&&sourceIdsInCase.has(s)?[s]:[];}))];
-    return ids.length?[{...c,sourceIds:ids}]:[];
-  });
-  if (selection && (selection.imageIds.some(id=>!card.images.some(i=>i.imageId===id)) ||
-    selection.claimIds.some(id=>!cleanClaims.some(c=>c.claimId===id)))) return null;
+  const cleanClaims=card.claims.filter(c=>c.text.trim() && (c.sourceIds.length || c.imageIds.length) &&
+    c.sourceIds.every(id=>sourceIdsInCase.has(id)));
+  if (selection?.imageIds.some(id=>!card.images.some(i=>i.imageId===id))) return null;
   if (imageId && !card.images.some(i=>i.imageId===imageId)) return null;
   const relevant=byRelevance(cleanClaims,query);
   const imageScores=new Map<string,number>();
@@ -69,16 +64,20 @@ export function readCaseKnowledge(card:InspirationCaseCard,link:SolReferenceCard
   let nextOffset:number|null=null;
   if(!imageId && !selection && offset+PAGE_IMAGES<rankedImages.length)nextOffset=offset+PAGE_IMAGES;
   const images=page.map(({image,index})=>{
-    const claims=relevant.filter(c=>c.imageIds.includes(image.imageId));
+    // A claim may identify several images; each image-only citation resolves through the displayed picture.
+    const imageSource=image.sourceId && sourceIdsInCase.has(image.sourceId) ? image.sourceId : undefined;
+    const claims=relevant.filter(c=>c.imageIds.includes(image.imageId) && (c.sourceIds.length || imageSource));
     const evidence=selection ? claims.filter(c=>selection.claimIds.includes(c.claimId))
       : imageId ? claims.slice(offset,offset+PAGE_CLAIMS) : claims.slice(0,PAGE_CLAIMS);
     if(imageId && !selection && offset+PAGE_CLAIMS<claims.length)nextOffset=offset+PAGE_CLAIMS;
-    if(image.sourceId)sourceIds.add(image.sourceId);
-    return {imageId:image.imageId,title:"原图 "+(index+1),url:image.url,...(image.sourceId&&{sourceId:image.sourceId}),evidence:evidence.map(claimExcerpt)};
+    if(imageSource)sourceIds.add(imageSource);
+    return {imageId:image.imageId,title:"原图 "+(index+1),url:image.url,...(imageSource&&{sourceId:imageSource}),evidence:evidence.map(c=>claimExcerpt(c,imageSource))};
   });
   const general=relevant.filter(c=>c.imageIds.length===0);
-  const statements=(selection?general.filter(c=>selection.claimIds.includes(c.claimId)):general.slice(0,PAGE_CLAIMS)).map(claimExcerpt);
-  for(const claim of [...statements,...images.flatMap(i=>i.evidence)])for(const id of claim.sourceIds)sourceIds.add(id);
+  const statements=(selection?general.filter(c=>selection.claimIds.includes(c.claimId)):general.slice(0,PAGE_CLAIMS)).map(c=>claimExcerpt(c));
+  const citations=[...statements,...images.flatMap(i=>i.evidence)];
+  if(selection?.claimIds.some(id=>!citations.some(c=>c.claimId===id)))return null;
+  for(const claim of citations)for(const id of claim.sourceIds)sourceIds.add(id);
   return {key,title:link.title,url:link.url,summary:clip(card.summary,480),industries:(card.tags.industry??[]).slice(0,4).map(v=>tagLabel("industry",v)),
     images,sources:card.sources.filter(s=>sourceIds.has(s.sourceId)),statements,imageCount:rankedImages.length,nextOffset};
 }

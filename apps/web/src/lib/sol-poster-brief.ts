@@ -24,7 +24,7 @@ import { getConfirmedRules } from "./rules";
 import { enqueueStudioCopywriting } from "./studio-copywriting-queue";
 import { recordUsage } from "./usage";
 import { z } from "zod";
-import { posterCopyPolicy } from "./sol-poster-copy";
+import { posterCopyPolicy, proposesExcludedPosterCopy } from "./sol-poster-copy";
 import { PosterSources, asSourceKey, searchPosterSources, sourceView, readReferenceEvidence, requireResearchEvidence, renderResearchGrounding, requireSelectedSource, sameSource } from "./sol-poster-references";
 import { planSessionBrief, SessionBinding, SolSessionReplyError } from "./sol-brief-session";
 import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, sessionWork, resultIds } from "./sol-agent-work";
@@ -419,11 +419,16 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
       throw new ApiException(409,"任务已终止或已用完四次出图额度。");
     const jobs:{id:string;job:GenerateJobData}[]=[];
     const copy=posterCopyPolicy(session.designNotes??input.conversation?.message??"",facts.approvedCopy);
-    const descriptors=view.result && {appearance:["商品外观海报",view.result.choices.appearance],scene:["商品使用场景海报",view.result.choices.scene],detail:["商品卖点细节海报",view.result.choices.detail]};
-    for(const role of roles){
-      if(ids[role])continue;
+    const descriptors=view.result && {appearance:["商品外观海报",view.result.choices.appearance],scene:["商品使用场景海报",view.result.choices.scene],detail:["商品卖点细节海报",view.result.choices.detail]} as const;
+    const pending=roles.filter(role=>!ids[role]).map(role=>{
       const item=view.design?.items[orderedRoles.indexOf(role)];
       const [label,composition]=item?[item.title,item.direction]:descriptors![role];
+      return {role,item,label,composition};
+    });
+    const conflicts=pending.filter(({label,composition})=>proposesExcludedPosterCopy(label,copy.excluded)||
+      proposesExcludedPosterCopy(composition,copy.excluded)).map(({role})=>"第 "+(orderedRoles.indexOf(role)+1)+" 稿");
+    if(conflicts.length)throw new ApiException(422,conflicts.join("、")+"的画面文字仍包含本轮排除的文案，请修改对应方案后再确认。");
+    for(const {role,item,label,composition} of pending){
       const instructions = [
       "品牌：" + facts.brand, "商品：" + facts.product, session.audience && "受众：" + session.audience,
       facts.goal && "项目目标：" + facts.goal,
@@ -597,9 +602,13 @@ export async function stopPosterWork(workspaceId: string, projectId: string, use
       const session=Stored.parse(row.inputJson).session;
       if(!session)throw new ApiException(409,"该记录没有关联会话。");
       const chain=await sessionWork(tx,workspaceId,projectId,userId,session.id);
+      const stoppedAt=new Date().toISOString();
       for(const item of chain.rows){
-        const inputJson={...(item.inputJson as Prisma.JsonObject),sessionStopped:true,withdrawnAt:new Date().toISOString()};
-        await tx.asyncTask.update({where:{id:item.id},data:{inputJson}});
+        const stored=item.inputJson as Prisma.JsonObject;
+        if(stored.sessionStopped!==true || typeof stored.withdrawnAt!=="string"){
+          const withdrawnAt=typeof stored.withdrawnAt==="string" ? stored.withdrawnAt : stoppedAt;
+          await tx.asyncTask.update({where:{id:item.id},data:{inputJson:{...stored,sessionStopped:true,withdrawnAt}}});
+        }
         await tx.asyncTask.updateMany({where:{id:item.id,status:{in:[...active]}},data:{status:"FAILED",error:"设计任务已终止。"}});
       }
       const queued=await tx.studioGenerationRequest.findMany({where:{workspaceId,projectId,userId,id:{in:chain.ids},status:"PENDING",providerStartedAt:null},
@@ -806,8 +815,10 @@ export async function runPosterBrief(id: string) {
         await recordUsage({workspaceId:row.workspaceId,userId,kind:"SOL_IMAGE_INSPECTION",status:"SUCCEEDED"});
       }
       const ordinal=singleDirectionRevision(turn.message);
+      const designNotes=session.designNotes ?? turn.message;
+      const approvedCopy=posterCopyPolicy(designNotes,facts.approvedCopy).copy;
       async function plan(referenceStyle:string[]|undefined, referencePlanning:boolean, resume = session!.resume) {
-        const request=SolPosterModelInput.parse({...facts,audience:session!.audience,designNotes:session!.designNotes,
+        const request=SolPosterModelInput.parse({...facts,approvedCopy,audience:session!.audience,designNotes,
           referencePlanning,referenceDate:row!.createdAt.toISOString().slice(0,10),referenceStyle});
         if(planner==="company"){
           const reply=SolPosterModelReply.parse(await ai.solPosterBrief(request,signal,pilot));

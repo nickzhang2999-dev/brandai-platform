@@ -104,6 +104,7 @@ export function SolPosterBriefPanel(props: Props) {
   const question=lastForProduct && !lastForProduct.withdrawnAt && !stale(lastForProduct) ? lastForProduct.conversation?.question : null;
   const asksAudience=!!question && lastForProduct?.conversation?.questionKind!=="brief";
   const latest = rows[0];
+  const stoppableBriefId = ready && !props.readOnly && latest?.conversation && !latest.sessionStopped ? latest.id : undefined;
   const savedDirection=visibleRows.find(row=>row.id===remembered && !row.withdrawnAt && !stale(row))?.result?.choices;
   const intent = posterFollowUp(message);
   const pinnedEditSelected = editTarget && editTarget.shapeId===props.selectionId &&
@@ -249,7 +250,10 @@ export function SolPosterBriefPanel(props: Props) {
           return;
         }
         if (followUp.kind === "stop") {
-          setNotice("请在目标简报旁点「撤回方案并取消排队项」，或在某张图旁点「取消排队」。"); return;
+          setNotice(stoppableBriefId === last.id
+            ? "请在当前会话旁点「终止这项设计任务」。若只想取消一张图，请在相应作品旁点「取消排队」。"
+            : "请在目标简报旁点「撤回方案并取消排队项」，或在某张图旁点「取消排队」。");
+          return;
         }
         if (followUp.kind === "status") {
           await props.onReadTasks(last.deliveries ?? (last.imageSet ? Object.values(last.imageSet) : last.imageRequestId ? [last.imageRequestId] : []));
@@ -408,6 +412,11 @@ export function SolPosterBriefPanel(props: Props) {
     } catch(e) { if (!scope.signal.aborted) setError(errorText(e)); }
     finally { locked.current=false; if (!scope.signal.aborted) setBusy(false); }
   }
+  function sessionStopButton(briefId: string) {
+    if (stoppableBriefId !== briefId) return null;
+    return <button type="button" className="underline" disabled={busy}
+      onClick={() => void stop({action:"stop-session",briefId})}>终止这项设计任务</button>;
+  }
   return <details className="max-h-72 shrink-0 overflow-auto rounded-xl border border-border p-2 text-xs" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary className="cursor-pointer font-medium">Sol 设计助手</summary>
     {open && <div className="space-y-2 pt-2">
@@ -476,6 +485,7 @@ export function SolPosterBriefPanel(props: Props) {
             <ul className="list-disc pl-4">{row.memoryHistory.map((line,index)=><li key={index}>{line}</li>)}</ul></>
           : <p>{row.memoryStale?"本轮引用的设计经验或对应品牌规范已更新。":"本轮参考资料已更新或撤回。"}请重新查找后继续。</p>}
         {workIds(row).map(id=><button type="button" key={id} onClick={()=>props.onOpenTask(id)}>查看已有作品任务</button>)}
+        {sessionStopButton(row.id)}
       </article>:<article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
         <h4 className="font-semibold">{row.product} · {row.brand}</h4>
         {row.goalStatus && <p>{({waiting_user:"等待你补充或确认信息",partial:"已有建议，目标完成情况待确认",delivered:"已交付本轮设计方案"})[row.goalStatus]}</p>}
@@ -507,8 +517,7 @@ export function SolPosterBriefPanel(props: Props) {
           {row.planningRecord.libraryRevision && <p>技能库版本 {row.planningRecord.libraryRevision.slice(0,12)}</p>}
           {row.planningRecord.lastSequence!==null && <p>会话事件序号 {row.planningRecord.lastSequence} · 模型主动读取工具 {row.planningRecord.toolReads.length} 次</p>}
         </details>}
-        {agentMode && !props.readOnly && !row.sessionStopped && row.id===rows[0]?.id && row.conversation &&
-          <button type="button" className="underline" disabled={busy} onClick={()=>void stop({action:"stop-session",briefId:row.id})}>终止这项设计任务</button>}
+        {sessionStopButton(row.id)}
         {agentMode && (canIterate || iteration?.briefId===row.id) && productionReady(row) && latest?.id===row.id && !row.deliveries && !row.imageSet &&
           <SolIterationPermission row={row} draft={iteration} onChange={setIteration} disabled={props.readOnly || !ready || busy || !pilotReady}/>}
         {row.design ? <div><ol className="list-decimal space-y-2 pl-5">{row.design.items.map((item,i)=>{

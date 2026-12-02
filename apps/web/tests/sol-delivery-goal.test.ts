@@ -32,6 +32,31 @@ describe("server evaluation of saved designer turns",()=>{
     expect(completeDelivery(conversation,{items},undefined,false)).toBe(true);
     expect(requestedQuantity(conversation+"\n数量改为两个")).toBe(2);
   });
+  it("binds a text edit to the named direction when siblings are explicitly protected",()=>{
+    for(const message of [
+      "只改第二个方向，其他两个方向不要改。",
+      "其他两个方向别动，只改第二个方向。",
+      "只改第二个方向，其余两个方向不要调整，标题不要改。",
+      "第一个和第三个方向保持原样，只调整第二个方向。",
+      "只改第二个方向其他两个方向都别改。",
+      "第一和第三个方向不变，只改「第二个方向」。",
+      "把第二个方向的标题改成「保持原样」。",
+    ]){
+      expect(singleDirectionRevision(message)).toBe(2);
+      expect(requestedQuantity(goal+"\n"+message)).toBe(3);
+    }
+    for(const message of [
+      "先不要改第二个方向。",
+      "第二个方向保持原样，先别改。",
+      "只改第二个方向，但是先别改了。",
+      "只改第二个方向，第二个方向也不要动。",
+      "调整第二个方向，第三个方向也要改。",
+      "调整第二个方向，其余两个方向也要调整。",
+      "调整第二个方向，下一步也调整其他两个方向。",
+      "海报标题写「不要改第二个方向」。",
+      "只改第二张海报，其他两张不要改。",
+    ])expect(singleDirectionRevision(message)).toBeUndefined();
+  });
   it("accepts an open creative brief but cannot claim completion for an unresolved count",()=>{
     expect(completeDelivery("帮我想一些包装创意方向",{items},undefined,false)).toBe(true);
     expect(completeDelivery("给我两到三个方向",{items},undefined,false)).toBe(false);

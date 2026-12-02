@@ -130,6 +130,37 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     expect(f.read).toHaveBeenCalledWith("ws", "author", {projectId:"project",requestId:imageRequestId});
     expect(f.enqueue).not.toHaveBeenCalled();
   });
+  it.each(["正面柔光，主标题写停用试点文案","将「停用试点文案」作为主标题"])("keeps excluded lettering outside generation intake: %s",async composition=>{
+    const {row,confirm}=await completedBrief();
+    row.inputJson.session.designNotes="海报不要写「停用试点文案」";
+    row.inputJson.facts.approvedCopy="准用文案\n停用试点文案";
+    row.resultJson.choices.appearance=composition;
+    await expect(confirm()).rejects.toMatchObject({status:422,message:expect.stringContaining("第 1 稿")});
+    expect(f.accept).not.toHaveBeenCalled();expect(f.enqueue).not.toHaveBeenCalled();expect(f.update).not.toHaveBeenCalled();
+  });
+  it("checks every pending design before accepting the first, and keeps saved sets readable",async()=>{
+    const {row}=await completedBrief();
+    row.inputJson.session.designNotes="不要写「光」，不要写「旧夏」";
+    row.resultJson={model:"fixture",design:{items:[
+      {title:"光",direction:"以逆光构图；已排除旧夏",ratio:"1:1"},
+      {title:"促销横版",direction:"主标题写‘光’",ratio:"16:9"},
+      {title:"标题写旧夏",direction:"使用侧光",ratio:"1:1"}]}};
+    const command={action:"confirm-set",briefId:row.id,target:input.target,contextRevision:1,documentRevision:1};
+    await expect(confirmPosterSet("ws","project","author",command)).rejects.toMatchObject({status:422,message:expect.stringContaining("第 2 稿、第 3 稿")});
+    expect(f.accept).not.toHaveBeenCalled();expect(f.enqueue).not.toHaveBeenCalled();
+    const saved=["1","2","3"].map(n=>"sgr_"+n.repeat(32));
+    row.resultJson.deliveries=saved;
+    await confirmPosterSet("ws","project","author",command);
+    expect(f.read.mock.calls.map(c=>c[2].requestId)).toEqual(saved);expect(f.accept).not.toHaveBeenCalled();
+  });
+  it("preserves light and composition vocabulary and explicit negative instructions",async()=>{
+    const {row,confirm}=await completedBrief();
+    row.inputJson.session.designNotes="不要写「光」，不要写「旧夏」";
+    const appearance="已排除旧夏，逆光构图；不要在标题写旧夏；不把「旧夏」作为主标题；主标题使用光影效果；主标题写“夏日新品”配合柔光。";
+    row.resultJson.choices.appearance=appearance;
+    await confirm();
+    expect(f.accept.mock.calls[0]![2].prompt).toContain(appearance);
+  });
   it("accepts three distinct deliverables in one transaction and replays all three saved IDs", async()=>{
     const {row}=await completedBrief();
     const choices={appearance:"沿纸张折痕留出光带",scene:"从雨夜电车窗的倒影里看见商品",detail:"以边缘倒角和织物纹理呼应"};
