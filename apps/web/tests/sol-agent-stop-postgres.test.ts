@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
-import { gzipSync } from "node:zlib";
+import { gzipSync,gunzipSync } from "node:zlib";
 import { prisma } from "@brandai/db";
 import { studioComplianceTaskId } from "../src/lib/studio-generation-compliance";
 import { SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
@@ -81,6 +81,17 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         facts:{product:"风扇",brand:"试点",audience:"办公人群",goal:"推广",approvedCopy:"",visualRequirements:"",rules:[]}},
       resultJson:{imageRequestId:ids.appearance,imageSet:ids,model:"fixture",choices:{appearance:"正面主视",scene:"陈列台",detail:"局部放大"}}}});
     return {briefId,ids,genIds};
+  }
+  async function mountArchive(projectId:string,requestId:string,shapeId:string){
+    const artifact=await prisma.studioGeneratedMaterial.findFirstOrThrow({where:{requestId,status:"SUCCEEDED"},include:{asset:true}});
+    const doc=await prisma.editorDocument.findUniqueOrThrow({where:{projectId}});
+    const prefix="SHAKKERDATA://";
+    const canvas=JSON.parse(gunzipSync(Buffer.from(doc.canvas.slice(prefix.length),"base64")).toString("utf8"));
+    canvas.tldrawSnapshot.document.store[shapeId]={id:shapeId,parentId:"page:main",index:"a2",x:40,y:20,rotation:0,type:"c-image",typeName:"shape",
+      props:{url:artifact.asset!.url,w:100,h:100}};
+    const updated=await prisma.editorDocument.update({where:{projectId},data:{
+      canvas:prefix+gzipSync(JSON.stringify(canvas)).toString("base64"),revision:{increment:1}}});
+    return {target:{shapeId,assetSha256:artifact.sha256!},documentRevision:updated.revision,contextRevision:0};
   }
   it("cancels only pending work, releases its reservation, recovers after reopen and fences other users",async()=>{
     const {briefId,ids,genIds}=await fixture();
@@ -309,18 +320,17 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           }else{
             expect(row.references?.selected?.title).toBe(term);
             await returnSolResults();
+            expect((await listPosterBriefs(ws,p.id,owner))[0]).toMatchObject({id:row.id,returnState:"waiting_canvas"});
+            const firstTarget=await mountArchive(p.id,current.deliveries![0]!,"shape:first");
+            await returnSolResults();
             const feedback=(await listPosterBriefs(ws,p.id,owner))[0]!;
             expect(feedback.conversation?.resumed).toBe(true);
+            expect(feedback.target).toEqual(firstTarget.target);
             await runPosterBrief(feedback.id);
             const reviewed=(await listPosterBriefs(ws,p.id,owner))[0]!;
             expect(reviewed.planningRecord?.skill).toBe("design-critique/v1");
             expect(reviewed.review?.checkedHash).toBeNull();
-            const second=await prisma.studioGeneratedMaterial.findFirstOrThrow({where:{requestId:current.deliveries![1]}});
-            const asset=await prisma.asset.findUniqueOrThrow({where:{id:second.assetId!}});
-            const shape="shape:second",store={"page:main":{id:"page:main",typeName:"page"},[shape]:{id:shape,parentId:"page:main",index:"a1",x:0,y:0,rotation:0,type:"c-image",typeName:"shape",props:{url:asset.url,w:100,h:100}}};
-            const canvas="SHAKKERDATA://"+gzipSync(JSON.stringify({tldrawSnapshot:{document:{schema:{},store}}})).toString("base64");
-            await prisma.editorDocument.update({where:{projectId:p.id},data:{canvas,revision:{increment:1}}});
-            const selected={...scope,target:{shapeId:shape,assetSha256:second.sha256!},documentRevision:2};
+            const shape="shape:second",selected=await mountArchive(p.id,current.deliveries![1]!,shape);
             const suggestion=await createPosterBrief(ws,p.id,owner,{...selected,mutationId:randomUUID(),
               conversation:{message:"只改动第二项的墙色",access:"prepare-edit",parentId:reviewed.id}});
             await runPosterBrief(suggestion.id);
@@ -364,7 +374,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       }
     }finally{server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));await rm(home,{recursive:true,force:true});}
   },60000);
-  it.skipIf(!process.env.SOL_DSH_EXECUTABLE)("resumes DSH, approves three posters, reviews their returned receipts, edits once and stops the session",async()=>{
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each([false,true])("resumes three posters and edits the correct archive; bounded iteration %s",async(auto)=>{
     const textTurns:string[]=[];
     const server=createServer(async(req,res)=>{
       if(req.url!=="/v1/chat/completions"){res.writeHead(404).end();return;}
@@ -405,9 +415,11 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(next.conversation).toMatchObject({resumed:true,question:null,audience:"办公室人群"});
       expect(next.planningRecord).toMatchObject({planner:"dsh",parentId:first.id,skill:"brand-poster/v1"});
       expect(next.planningRecord?.lastSequence).toBeGreaterThan(0);
-      const command={...scope,briefId:next.id,action:"confirm-set",returnResult:true};
+      const grant={index:1,change:"墙面改为砖红色",preserve:"保留标题、商品、桌面和植物",maxVision:1,maxEdits:1};
+      const command={...scope,briefId:next.id,action:"confirm-set",returnResult:!auto,...(auto && {iteration:grant})};
       const accepted=await confirmPosterSet(ws,p.id,owner,command);
       const replay=await confirmPosterSet(ws,p.id,owner,command);
+      await expect(confirmPosterSet(ws,p.id,owner,{...command,iteration:{...grant,index:0}})).rejects.toMatchObject({status:409});
       expect(new Set(accepted.requests.map(r=>r.requestId)).size).toBe(3);
       expect(replay.requests.map(r=>r.requestId)).toEqual(accepted.requests.map(r=>r.requestId));
       expect(textTurns).toHaveLength(8);
@@ -419,39 +431,66 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       await prisma.studioGenerationRequest.update({where:{id:ids[1]},data:{status:"SUCCEEDED",error:null}});
       const visionJob=id(), checkId=studioComplianceTaskId(versionId), rulesHash=createHash("sha256").update("[]").digest("hex");
       await prisma.asyncTask.create({data:{id:checkId,workspaceId:ws,refId:versionId,kind:"STUDIO_COMPLIANCE",jobId:visionJob,status:"SUCCEEDED"}});
-      await prisma.generationVersion.create({data:{id:versionId,generationId:accepted.requests[1]!.generationId,imageUrl,
+      await prisma.generationVersion.create({data:{id:versionId,generationId:accepted.requests[1]!.generationId,imageUrl,width:100,height:100,
         params:{studioCompliance:{taskId:checkId,jobId:visionJob,imageSha256:sha,rulesHash}},
         complianceReport:{overall:"RISK",checkedAt:new Date().toISOString(),visualResults:[{level:"RISK",reason:"标题与背景对比不足"}]}}});
-      await prisma.asset.create({data:{id:imageAsset,workspaceId:ws,category:"PRODUCT",fileName:"scene.png",mimeType:"image/png",url:imageUrl,storageKey:imageAsset,
+      await prisma.asset.create({data:{id:imageAsset,workspaceId:ws,category:"PRODUCT",fileName:"scene.png",mimeType:"image/png",sizeBytes:100,url:imageUrl,storageKey:imageAsset,
         generationVersionId:versionId,projectLinks:{create:{projectId:p.id}}}});
-      await prisma.studioGenerationOutput.create({data:{id:outputId,requestId:ids[1]!,workspaceId:ws,projectId:p.id,index:0,widthHint:100,heightHint:100,params:{studioPostprocess:{brandRules:[]}},expiresAt}});
+      await prisma.studioGenerationOutput.create({data:{id:outputId,requestId:ids[1]!,workspaceId:ws,projectId:p.id,index:0,widthHint:100,heightHint:100,params:{studioPostprocess:{brandRules:[],watermarkOverlays:[]}},expiresAt}});
       await prisma.studioGeneratedMaterial.create({data:{outputId,requestId:ids[1]!,workspaceId:ws,projectId:p.id,userId:owner,status:"SUCCEEDED",
         objectKey:imageAsset,assetId:imageAsset,versionId,sha256:sha,width:100,height:100,mimeType:"image/png",expiresAt}});
       await returnSolResults();
       await returnSolResults();
+      expect((await history())[0]).toMatchObject({id:next.id,returnState:"waiting_canvas"});
+      expect(textTurns).toHaveLength(8);
+      const selected=await mountArchive(p.id,ids[1]!,"shape:second-poster");
+      await Promise.all([returnSolResults(),returnSolResults()]);
       const follow=(await history())[0]!;
-      expect(follow.id).not.toBe(next.id);
+      expect(follow.id,follow.returnState+" "+follow.returnNote).not.toBe(next.id);
       expect(follow.conversation?.resumed).toBe(true);
+      expect(follow.target).toEqual(selected.target);
+      if(auto)expect((await history()).find(item=>item.id===next.id)).toMatchObject({returnState:"reviewing",
+        iteration:{...grant,versionId,targetRequestId:ids[1],reviewBriefId:follow.id}});
       await runPosterBrief(follow.id);
       const review=(await history())[0]!;
       expect(review.status,review.error??"review").toBe("SUCCEEDED");
       expect(review.planningRecord?.skill).toBe("design-critique/v1");
+      if(auto){
+        expect(review.review).toMatchObject({checkedHash:sha,versionId});
+        await Promise.all([returnSolResults(),returnSolResults()]);
+        const parent=(await history()).find(item=>item.id===next.id)!;
+        expect(parent.returnState,parent.returnNote).toBe("editing");
+        const editId=parent.iteration!.editRequestId!;
+        const job=await prisma.studioGenerationRequest.findUniqueOrThrow({where:{id:editId}});
+        expect(job.prompt).toContain(grant.change);
+        expect(job.prompt).toContain(grant.preserve);
+        expect(job.prompt).not.toContain("暖黄色"); // The planner suggested a different colour.
+        expect(JSON.stringify(job.jobData)).toContain("shape:second-poster");
+        expect(JSON.stringify(job.jobData)).toContain(imageAsset);
+        expect(JSON.stringify(job.jobData)).not.toContain(assetId);
+        await prisma.studioGenerationRequest.update({where:{id:editId},data:{status:"FAILED",error:"fixture unknown receipt",providerStartedAt:new Date()}});
+        await returnSolResults();await returnSolResults();
+        expect((await history()).find(item=>item.id===next.id)).toMatchObject({returnState:"attention",iteration:{editRequestId:editId,versionId}});
+        expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(4);
+        expect(await prisma.studioGeneratedMaterial.count({where:{projectId:p.id,versionId,assetId:imageAsset}})).toBe(1);
+        return;
+      }
       expect(review.review).toMatchObject({editInstruction:null,evidence:["RISK · 标题与背景对比不足"],checkedHash:sha,versionId});
       expect(textTurns.slice(8).some(body=>ids.every(id=>body.includes(id)) && body.includes("FAILED") && body.includes(versionId))).toBe(true);
       await expect(confirmSolEdit(ws,p.id,owner,{...scope,action:"confirm-edit",briefId:review.id})).rejects.toMatchObject({status:409});
-      const proposal=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),
+      const proposal=await createPosterBrief(ws,p.id,owner,{...selected,mutationId:randomUUID(),
         conversation:{parentId:review.id,access:"prepare-edit",message:"只改这张的背景颜色"}});
       await runPosterBrief(proposal.id);
       const edit=(await history())[0]!;
       expect(edit.status,edit.error??"proposal").toBe("SUCCEEDED");
       expect(edit.review?.editInstruction).toContain("暖黄色");
-      const confirm={...scope,action:"confirm-edit",briefId:edit.id};
+      const confirm={...selected,action:"confirm-edit",briefId:edit.id};
       await expect(confirmSolEdit(ws,p.id,owner,{...confirm,target:{...scope.target,assetSha256:"c".repeat(64)}})).rejects.toMatchObject({status:409});
       let browserRequest:string|undefined;
       if(process.env.TEST_CHROME){
         const {GET,POST}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
         const handler=(request:Request)=>(request.method==="POST"?POST:GET)(request,{params:Promise.resolve({wsId:ws,projectId:p.id})});
-        browserRequest=await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope,
+        browserRequest=await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope:selected,
           endpoint:"/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief",handler});
       }
       const task=await confirmSolEdit(ws,p.id,owner,confirm);
@@ -459,7 +498,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(again.requestId).toBe(task.requestId);
       if(browserRequest)expect(browserRequest).toBe(task.requestId);
       expect(task.mode).toBe("modify");
-      expect(task.sourceShapeId).toBe(scope.target.shapeId);
+      expect(task.sourceShapeId).toBe(selected.target.shapeId);
       expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(4);
       await stopPosterWork(ws,p.id,owner,{action:"stop-session",briefId:edit.id});
       expect((await history())[0]).toMatchObject({sessionStopped:true,editRequestId:task.requestId});

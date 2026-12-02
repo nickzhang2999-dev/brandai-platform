@@ -35,6 +35,12 @@ export async function runStudioGenerationComplianceJob(job: CheckJob) {
         return null;
       }
       const source = await loadStudioComplianceSource(tx, task.workspaceId, task.refId);
+      if(complianceObject(source.row.request.jobData).solPilotBindingId){
+        // A pre-upgrade queue entry cannot spend the studio-wide model account on a pilot image.
+        await tx.asyncTask.updateMany({where:{id:taskId,kind:STUDIO_COMPLIANCE_KIND,jobId,status:"PENDING"},
+          data:{status:"FAILED",error:"请在对应的 Sol 订单中查看已授权的复核。"}});
+        return null;
+      }
       await requireArtifactWrite(tx, source.row.workspaceId, source.row.projectId, source.row.userId);
       // The VLM has no progress feed: only completion changes 0 to 100.
       const updated = await tx.asyncTask.updateMany({ where: { id: taskId, kind: STUDIO_COMPLIANCE_KIND, jobId, status: "PENDING", expiresAt: { gt: new Date() } }, data: { status: "RUNNING", progress: 0, error: null } });

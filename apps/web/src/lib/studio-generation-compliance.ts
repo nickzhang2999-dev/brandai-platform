@@ -46,7 +46,7 @@ export async function loadStudioComplianceSource(db: Db, workspaceId: string, ve
     include: { asset: { include: { projectLinks: { select: { projectId: true } } } },
       version: { include: { generation: { select: { id: true, workspaceId: true, projectId: true } } } },
       output: { select: { requestId: true, workspaceId: true, projectId: true, params: true } },
-      request: { select: { id: true, workspaceId: true, projectId: true, userId: true, generationId: true, status: true } } } });
+      request: { select: { id: true, workspaceId: true, projectId: true, userId: true, generationId: true, status: true, jobData:true } } } });
   if (!row || !row.version || !row.asset || !row.sha256 || row.sha256.length !== 64 || !/^[a-f0-9]{64}$/.test(row.sha256)
     || row.version.generation.workspaceId !== workspaceId || row.version.generation.projectId !== row.projectId
     || row.request.workspaceId !== workspaceId || row.request.projectId !== row.projectId || row.request.userId !== row.userId || row.request.status !== "SUCCEEDED"
@@ -119,7 +119,10 @@ export async function readStudioGenerationCompliance(workspaceId: string, userId
   const invalidResult = task?.status === "SUCCEEDED" && !report;
   let configured = false;
   let configurationError: string | null = null;
-  try { await requireStudioVlm(); configured = true; }
+  try {
+    if(complianceObject(source.row.request.jobData).solPilotBindingId)configurationError="请在 Sol 订单中查看已授权的成品复核。";
+    else { await requireStudioVlm(); configured = true; }
+  }
   catch (error) { configurationError = error instanceof ApiException ? error.message : "检查服务配置暂时无法读取，请联系管理员检查后重试。"; }
   const status = invalidResult ? "FAILED" : task?.status ?? "NOT_REQUESTED";
   return StudioGenerationComplianceView.parse({ taskId: task?.id ?? null, versionId, status,
@@ -133,11 +136,12 @@ export async function readStudioGenerationCompliance(workspaceId: string, userId
 export async function retryStudioGenerationCompliance(workspaceId: string, userId: string, raw: unknown) {
   const { projectId, versionId } = StudioGenerationComplianceInput.parse(raw);
   await requireWorkspaceRole(workspaceId, userId, "EDITOR");
-  await requireStudioVlm();
   await expireStudioGenerationCompliance();
   const task = await prisma.$transaction(async tx => {
     await requireArtifactWrite(tx, workspaceId, projectId, userId);
     const source = await loadStudioComplianceSource(tx, workspaceId, versionId, projectId, userId);
+    if(complianceObject(source.row.request.jobData).solPilotBindingId)throw new ApiException(409,"请从对应的 Sol 订单授权作品复核。");
+    await requireStudioVlm();
     const existing = await tx.asyncTask.findUnique({ where: { id: studioComplianceTaskId(versionId) } });
     if (!existing) return registerStudioGenerationCompliance(tx, workspaceId, versionId);
     if (existing.workspaceId !== workspaceId || existing.kind !== STUDIO_COMPLIANCE_KIND || existing.refId !== versionId) throw new ApiException(404, "视觉检查任务不存在。");

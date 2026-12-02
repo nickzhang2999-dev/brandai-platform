@@ -168,13 +168,14 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
       // Only now can generic GenerationVersion APIs see the finished image.
       await tx.studioGenerationOutput.update({ where: { id: outputId }, data: { imageUrl: null,
         ...(cleanBase || colourFidelity ? { params: { ...params, ...(colourFidelity ? { colourFidelity } : {}), ...(cleanBase ? { studioPostprocess: { ...processing, cleanBase } } : {}) } as Prisma.InputJsonValue } : {}) } });
-      const check = await registerStudioGenerationCompliance(tx, row.workspaceId, versionId);
+      // Sol inspection belongs to one selected poster and its account-bound allowance.
+      const check = object(row.request.jobData).solPilotBindingId ? null : await registerStudioGenerationCompliance(tx, row.workspaceId, versionId);
       signal.throwIfAborted();
       return check;
     }, { timeout: 10_000 });
     // The committed task is the outbox. A queue outage cannot roll back a
     // published picture or cause the image provider to be called again.
-    if (check.status === "PENDING" && check.jobId) await enqueueStudioCompliance(check.id, check.jobId).catch(() => false);
+    if (check?.status === "PENDING" && check.jobId) await enqueueStudioCompliance(check.id, check.jobId).catch(() => false);
     // The immutable selection is in the already accepted request. Only after
     // real source bytes are published may its independent PSD continuation
     // enqueue. Import lazily: ordinary generation never enters this pipeline.

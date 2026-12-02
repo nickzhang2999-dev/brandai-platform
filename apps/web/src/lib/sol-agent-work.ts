@@ -55,11 +55,8 @@ export async function observeSolWork(workspaceId:string,projectId:string,userId:
     }
     const work=jobs.map(job=>({requestId:job.id,status:job.status,archive:job.artifacts.map(a=>a.status),
       versions:job.artifacts.flatMap(a=>a.status==="SUCCEEDED" && a.versionId?[a.versionId]:[])}));
-    if(!returnedRequests)return {canvas,work,vision:await checked(selected?.versionId??null,canvas.assetSha256)};
-    const reports=await Promise.all(jobs.flatMap(job=>job.artifacts.filter(a=>a.status==="SUCCEEDED").map(a=>checked(a.versionId,a.sha256))));
-    const vision=reports.length===1 ? reports[0]! : {versionId:null,checkedHash:null,evidence:reports.flatMap(report=>
-      report.evidence.slice(0,2).map(line=>(report.versionId+" · "+line).slice(0,320))).slice(0,8)};
-    return {canvas,work,vision};
+    // Job receipts may describe siblings. Visual evidence describes only the selected canvas version.
+    return {canvas,work,vision:await checked(selected?.versionId??null,canvas.assetSha256)};
   },{isolationLevel:"RepeatableRead"});
 }
 
