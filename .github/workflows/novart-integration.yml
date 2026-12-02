@@ -158,6 +158,12 @@ jobs:
               'sol-ordinal-text-direction-continues-as-a-text-turn',
               'sol-ordinal-edit-rejects-changed-scope-after-version-selection',
               'sol-ordinal-edit-pins-the-second-archive-before-sending-an-edit-plan',
+              'sol-edit-comparison-discards-archived-response-after-selection-changed',
+              'sol-edit-comparison-preparation-is-read-only-and-blocks-wrong-selected-asset',
+              'sol-single-image-review-keeps-existing-authorization',
+              'sol-explicit-two-image-review-submits-one-archived-edit-identity',
+              'sol-edit-comparison-reopens-paired-evidence-after-text-failure-with-human-signoff-separate',
+              'sol-edit-comparison-does-not-display-an-incomplete-or-withdrawn-pair-as-passed',
           }
           for name, expected in (('owned-layer-fixture.json', 10), ('brand-knowledge-fixture.json', 23), ('layer-inbox-fixture.json', 19), ('studio-layout-fixture.json', 12), ('brand-switch-fixture.json', 19), ('home-brand-leave-fixture.json', 9), ('brand-creation-recovery-fixture.json', 15), ('image-context-fixture.json', 22), ('target-fixture.json', len(target_checks))):
               report = json.loads((root / name).read_text())
