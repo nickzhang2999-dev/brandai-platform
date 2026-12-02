@@ -731,6 +731,12 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
   async function imageAction(action: "quick-edit" | "add-reference" | "layers" | "resize" | "remove-background" | "inpaint", ids: string[]) {
     if (action === "layers") { setSelectedIds(ids); setPanel("layers"); return; }
     if (action === "resize") { const item = docRef.current?.items.find(value => value.id === ids[0]); if (writableRef.current && item?.kind === "image") setResizingImage({ ...item }); return; }
+    if (action === "quick-edit") {
+      // A toolbar shortcut can be followed by a layer selection before its material read returns.
+      const id=ids.length===1 ? ids[0] : undefined;
+      if (id && await chooseCanvasTarget(id)) setNotice("编辑目标已固定，请描述这张图片要如何修改。");
+      return;
+    }
     try {
       const saved = await prepareLayers(), api = apiRef.current;
       if (!api) throw new Error("素材服务尚未准备完成。");
@@ -743,8 +749,8 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       }
       if (action === "remove-background") { await submitImageTool("remove-background", ids[0]!); return; }
       if (!conversationRef.current) throw new Error("对话还未恢复，请稍后再试。");
-      conversationRef.current.addReferences(references, action === "quick-edit" ? references[0]?.referenceId : undefined);
-      setPanel("generate"); setNotice(action === "quick-edit" ? "编辑目标已固定，请描述这张图片要如何修改。" : "图片已加入对话；改变画布选择不会替换这些引用。");
+      conversationRef.current.addReferences(references);
+      setPanel("generate"); setNotice("图片已加入对话；改变画布选择不会替换这些引用。");
     } catch (error) { setNotice(messageOf(error)); }
   }
   async function repairLayerBackground(task: DecompositionTask) {
