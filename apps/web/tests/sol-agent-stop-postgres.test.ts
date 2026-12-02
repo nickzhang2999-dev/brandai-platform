@@ -385,7 +385,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       }
     }finally{server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));await rm(home,{recursive:true,force:true});}
   },60000);
-  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["manual","unknown","finished","withdrawn","claimed-withdrawal","satisfied","uncertain-scope","missing-vision-receipt","missing-edit-instruction"] as const)("resumes three posters and edits the correct archive; bounded iteration %s",async(mode)=>{
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["manual","unknown","finished","target-replaced","withdrawn","claimed-withdrawal","satisfied","uncertain-scope","missing-vision-receipt","missing-edit-instruction"] as const)("resumes three posters and edits the correct archive; bounded iteration %s",async(mode)=>{
     const auto=mode!=="manual";
     const bytes=await sharp({create:{width:100,height:100,channels:3,background:"#769682"}}).png().toBuffer();
     const outputBytes=await sharp({create:{width:100,height:100,channels:3,background:"#a34c40"}}).png().toBuffer();
@@ -393,6 +393,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     const storedObjects=new Map<string,Buffer>();
     const received={vision:0,edits:0};
     const textTurns:string[]=[];
+    let saveCanvasDuringVision: (()=>Promise<unknown>)|undefined;
     const server=createServer(async(req,res)=>{
       const buffers:Buffer[]=[];for await(const chunk of req) buffers.push(Buffer.from(chunk));
       const body=JSON.parse(Buffer.concat(buffers).toString()||"{}");
@@ -404,6 +405,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         if(visual && (!plan || plan.constraints[0].expected!=="墙面改为砖红色" ||
           plan.constraints[1].expected!=="保留标题、商品、桌面和植物")){res.writeHead(422).end();return;}
         if(visual && mode==="missing-vision-receipt"){res.destroy();return;}
+        if(visual)await saveCanvasDuringVision?.();
         const visualFidelityReport=visual && {revision:plan.revision,inputSha256:plan.inputSha256,outputSha256:body.outputSha256,
           checkPerformed:true,overall:"fail",warnings:[],checks:[{id:"change",status:mode==="satisfied"?"pass":"fail",objectRegion:"上方墙面",
             observation:"砖红区域核对",evidence:"墙面像素样本"}, {id:"preserve",status:mode==="uncertain-scope"?"unknown":"pass",
@@ -496,7 +498,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       await prisma.studioGenerationOutput.create({data:{id:outputId,requestId:ids[1]!,workspaceId:ws,projectId:p.id,index:0,widthHint:100,heightHint:100,params:{studioPostprocess:{brandRules:[],watermarkOverlays:[]}},expiresAt}});
       await prisma.studioGeneratedMaterial.create({data:{outputId,requestId:ids[1]!,workspaceId:ws,projectId:p.id,userId:owner,status:"SUCCEEDED",
         objectKey:imageKey,assetId:imageAsset,versionId,sha256:sha,width:100,height:100,mimeType:"image/png",expiresAt}});
-      if(mode==="finished" || mode==="missing-edit-instruction"){
+      if(mode==="finished" || mode==="target-replaced" || mode==="missing-edit-instruction"){
         for(const i of [0,2]){
           const request=accepted.requests[i]!,asset=id(),version=id(),output=id();
           const url="/api/workspaces/"+ws+"/assets/"+asset+"/raw";
@@ -509,7 +511,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
             widthHint:100,heightHint:100,params:{studioPostprocess:{brandRules:[],watermarkOverlays:[]}},expiresAt}});
           await prisma.studioGeneratedMaterial.create({data:{outputId:output,requestId:request.requestId,workspaceId:ws,projectId:p.id,userId:owner,
             status:"SUCCEEDED",assetId:asset,versionId:version,sha256:hash,width:100,height:100,mimeType:"image/png",objectKey:key,expiresAt}});
-          await mountArchive(p.id,request.requestId,"shape:sibling-"+i);
+          if(i===2 || mode==="missing-edit-instruction")await mountArchive(p.id,request.requestId,"shape:sibling-"+i);
         }
       }
       const initialVersions=()=>prisma.studioGeneratedMaterial.findMany({where:{projectId:p.id,requestId:{in:ids}},orderBy:{requestId:"asc"},
@@ -535,8 +537,22 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(3);
         return;
       }
+      if(mode==="finished" || mode==="target-replaced"){
+        // Save after visual submission and before its receipt. In the success case
+        // only the first draft joins the canvas. Replacement reuses the target shape ID.
+        const lateShape=mode==="finished" ? "shape:sibling-0" : selected.target.shapeId;
+        saveCanvasDuringVision=()=>mountArchive(p.id,ids[0]!,lateShape);
+      }
       await runPosterBrief(follow.id);
       const review=(await history())[0]!;
+      if(mode==="target-replaced"){
+        expect(review.status).toBe("FAILED");
+        await returnSolResults();
+        expect((await history()).find(item=>item.id===next.id)?.returnState).toBe("attention");
+        expect(received).toEqual({vision:1,edits:0});
+        expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(3);
+        return;
+      }
       if(mode==="missing-vision-receipt"){
         expect(review.status).toBe("FAILED");
         await runPosterBrief(follow.id);await returnSolResults();await returnSolResults();

@@ -201,7 +201,11 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     if (await tx.asyncTask.count({ where: { kind, workspaceId, createdAt: { gt: new Date(+now - 60000) } } }) >= 5)
       throw new ApiException(429, "本分钟简报已达上限，请稍后再试。");
     const doc = await tx.editorDocument.findUnique({ where: { projectId }, select: { canvas: true, workspaceId: true, revision: true } });
-    if (doc?.workspaceId !== workspaceId || doc.revision !== input.documentRevision) throw new ApiException(409, "画布已更新，请保存后再选商品。");
+    // A server-created iteration is tied to one archived draft. Revalidate that
+    // draft in the latest canvas, where a sibling may already have arrived.
+    if (doc?.workspaceId !== workspaceId || (!origin && doc.revision !== input.documentRevision))
+      throw new ApiException(409, "画布已更新，请保存后再选商品。");
+    const acceptedInput = origin ? {...input,documentRevision:doc.revision} : input;
     const { assetId } = await resolveStudioSelectedMaterial(tx, workspaceId, projectId, input.target, doc.canvas);
     const material = await requireTrustedStudioBrandProjectMaterial(tx, workspaceId, projectId, assetId, input.target.assetSha256);
     const context = await freezeStudioProjectContext(tx, workspaceId, projectId, input.contextRevision);
@@ -298,7 +302,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
         audience:input.conversation.audience || (resume ? previousSession?.audience : "") || parsed.data.audience};
     }
     return tx.asyncTask.create({ data: { id, jobId: id, kind, workspaceId, refId: projectId,
-      inputJson: { userId, pilotBindingId:pilot.bindingId, input, assetId,...memory,...(origin && {iterationOrigin:origin}),...(returnedRequests && {returnedRequests}), facts: parsed.data, ...(planner!=="dsh" && {skill:"brand-poster/v1"}), ...(inheritedSources && {inheritedSources}), brandRulesHash,
+      inputJson: { userId, pilotBindingId:pilot.bindingId, input:acceptedInput, assetId,...memory,...(origin && {iterationOrigin:origin}),...(returnedRequests && {returnedRequests}), facts: parsed.data, ...(planner!=="dsh" && {skill:"brand-poster/v1"}), ...(inheritedSources && {inheritedSources}), brandRulesHash,
         ...(style && {styleHash: style.assetSha256}), ...(session && planner && {session, planner}) }, expiresAt: new Date(+now + waitMs) } });
   });
   return liveReceipt(row,workspaceId,projectId,userId);
@@ -474,7 +478,7 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
     const chain=await sessionWork(tx,workspaceId,projectId,userId,saved.session.id);
     if(chain.stopped || chain.ids.length>=SOL_IMAGE_LIMIT)throw new ApiException(409,"任务已终止或已用完四次出图额度。");
     const doc=await tx.editorDocument.findUniqueOrThrow({where:{projectId}});
-    if(doc.workspaceId!==workspaceId || doc.revision!==cmd.documentRevision || cmd.target.shapeId!==view.target.shapeId ||
+    if(doc.workspaceId!==workspaceId || (!saved.iterationOrigin && doc.revision!==cmd.documentRevision) || cmd.target.shapeId!==view.target.shapeId ||
       cmd.target.assetSha256!==view.target.assetSha256 || cmd.contextRevision!==view.contextRevision)
       throw new ApiException(409,"作品或项目资料已有变化，请重新审阅后确认。");
     const context=await freezeStudioProjectContext(tx,workspaceId,projectId,cmd.contextRevision);
@@ -716,7 +720,7 @@ export async function runPosterBrief(id: string) {
       if(origin)await requireIteration(prisma,{workspaceId:row.workspaceId,projectId,userId},pilot.bindingId,origin,id,assetId,input.target);
       if(session && planner==="dsh"){
         const doc=await prisma.editorDocument.findUnique({where:{projectId},select:{workspaceId:true,revision:true,canvas:true}});
-        if(!doc || doc.workspaceId!==row.workspaceId || doc.revision!==input.documentRevision ||
+        if(!doc || doc.workspaceId!==row.workspaceId || (!origin && doc.revision!==input.documentRevision) ||
           (await resolveStudioSelectedMaterial(prisma,row.workspaceId,projectId,input.target,doc.canvas)).assetId!==assetId)
           throw new ApiException(409,"画布或所选作品已变化，请重新读取。");
       }
