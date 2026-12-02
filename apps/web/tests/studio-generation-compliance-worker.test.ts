@@ -41,6 +41,13 @@ beforeEach(() => {
 });
 
 describe("durable product visual compliance (isolated fixtures; no real provider)", () => {
+  it("closes a legacy queued pilot check without touching the studio provider",async()=>{
+    source.row.request.jobData={solPilotBindingId:"fixture"};
+    await runStudioGenerationComplianceJob(job());
+    expect(task.status).toBe("FAILED");
+    expect(f.config).not.toHaveBeenCalled();
+    expect(f.check).not.toHaveBeenCalled();
+  });
   function fidelity() {
     const inputSha256 = "b".repeat(64);
     source.fidelityHash = "snapshot-hash";

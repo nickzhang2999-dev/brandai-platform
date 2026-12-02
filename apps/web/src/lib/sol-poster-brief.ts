@@ -39,6 +39,7 @@ const active = ["PENDING", "RUNNING"] as const;
 const expired = "简报等待超时。模型回执可能尚未到达，请核对后再提交。";
 const Stored = z.object({ userId: z.string(), pilotBindingId:z.string().optional(), input: SolPosterInput, assetId: z.string(), facts: SolPosterModelInput,
   returnedRequests:z.array(z.string()).max(4).optional(),iterationOrigin:iterationOrigin.optional(),sessionStopped:z.boolean().optional(), withdrawnAt: z.string().datetime().optional(),
+  iterationFinding:z.enum(["needs_change","satisfied","unknown"]).optional(),
   skill: z.literal("brand-poster/v1").optional(),
   inheritedSources: PosterSources.optional(),
   ...sessionKnowledge.shape,
@@ -474,8 +475,8 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
     const material=await requireTrustedStudioBrandProjectMaterial(tx,workspaceId,projectId,assetId,cmd.target.assetSha256);
     if(view.review.versionId && view.review.versionId!==material.generationVersionId)throw new ApiException(409,"所选作品版本已经变化。");
     const iteration=saved.iterationOrigin && await requireIteration(tx,{workspaceId,projectId,userId},pilot.bindingId,
-      saved.iterationOrigin,row.id,assetId,cmd.target,true);
-    if(iteration && (cmd.returnResult || view.review.versionId!==iteration.grant.versionId || view.review.checkedHash!==cmd.target.assetSha256 ||
+      saved.iterationOrigin,row.id,assetId,cmd.target);
+    if(iteration && (cmd.returnResult || saved.iterationFinding!=="needs_change" || view.review.versionId!==iteration.grant.versionId || view.review.checkedHash!==cmd.target.assetSha256 ||
       view.review.question || view.review.layerChange))throw new ApiException(409,"复核缺少本版成品的视觉回执，或建议超出本次授权。");
     const state=await tx.workbenchProjectState.findUnique({where:{projectId},select:{workflowRevision:true}});
     const size=StudioConversationPixels.safeParse({width:material.width,height:material.height});
@@ -483,7 +484,9 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
     const prompt=iteration ? iterationInstruction(iteration.grant) : view.review.editInstruction;
     const input=StudioGenerationInput.parse({projectId,mutationId:randomUUID(),prompt,documentRevision:doc.revision,workflowRevision:state?.workflowRevision??0,sizeSelection:{ratioKey:"1:1",resolutionTier:"1K"}});
     const request=await acceptStudioGeneration(tx,{workspaceId,projectId,userId,mutationId:input.mutationId},input,hashStudioPayload({briefId:row.id,input}),{
-      solPilotBindingId:pilot.bindingId,solKnowledgeBriefId:row.id,canvas:doc.canvas,projectContext:context,...(source && {solReference:asSourceKey(source)}),
+      solPilotBindingId:pilot.bindingId,solKnowledgeBriefId:row.id,
+      ...(saved.iterationOrigin && {solIteration:{...saved.iterationOrigin,reviewBriefId:row.id}}),
+      canvas:doc.canvas,projectContext:context,...(source && {solReference:asSourceKey(source)}),
       references:[{referenceId:assetId,assetId,...cmd.target,name:material.fileName,width:material.width,height:material.height,
         purpose:"REFERENCE",...(material.generationVersionId && {versionId:material.generationVersionId})}],
       intent:{action:"modify",prompt,targetReferenceId:assetId,referenceIds:[],requestedSize:size.data,sizeSource:"target",
@@ -631,6 +634,8 @@ export async function returnSolResults(){
           await finish("attention","这次检查未取得足够的同版本视觉回执，请核对原任务。");continue;
         }
         await requireIteration(prisma,scope,pilot.bindingId,childInput.iterationOrigin,child.id,childInput.assetId,childInput.input.target);
+        if(childInput.iterationFinding==="satisfied"){await finish("complete","复核显示该初稿已满足修改要求，保留原版。");continue;}
+        if(childInput.iterationFinding!=="needs_change"){await finish("attention","视觉证据未能确认修改区域或保留内容，请对照初稿核对。");continue;}
         if(!review.editInstruction){await finish("complete","已核对选定初稿，本轮未提出定向改动。");continue;}
         const doc=await prisma.editorDocument.findUnique({where:{projectId},select:{revision:true}});
         if(!doc)throw new ApiException(409,"项目画布已变化。");
@@ -743,16 +748,19 @@ export async function runPosterBrief(id: string) {
       }
       const observation=planner==="dsh" ? await observeSolWork(row.workspaceId,projectId,userId,session.id,assetId,{
         shapeId:input.target.shapeId,assetSha256:input.target.assetSha256,name:facts.product,revision:input.documentRevision},returnedRequests) : null;
-      if(observation && turn.inspectImage && !observation.vision.checkedHash){
+      if(observation && turn.inspectImage && (origin || !observation.vision.checkedHash)){
         await validate();
-        observation.vision=await inspectSelectedImage(row.workspaceId,projectId,assetId,input.target.assetSha256,signal,async()=>{
+        const grant=origin && (await requireIteration(prisma,{workspaceId:row.workspaceId,projectId,userId},pilot.bindingId,origin,id,assetId,input.target)).grant;
+        const inspected=await inspectSelectedImage(row.workspaceId,projectId,assetId,input.target.assetSha256,signal,async()=>{
           await validate();
           const changed=await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{visualAttempt}','"requested"')
-            WHERE id=${id} AND status='RUNNING' AND "expiresAt">CURRENT_TIMESTAMP AND NOT ("inputJson" ? 'visualAttempt')`;
+            WHERE id=${id} AND status='RUNNING' AND "expiresAt">(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') AND NOT ("inputJson" ? 'visualAttempt')`;
           if(changed!==1)throw new ApiException(409,"视觉检查已提交或任务已终止，请核对原任务。");
-        },pilot);
-        await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{visualAttempt}','"confirmed"')
-          WHERE id=${id} AND "inputJson"->>'visualAttempt'='requested'`;
+        },pilot,grant);
+        const finding="finding" in inspected ? inspected.finding : null;
+        observation.vision={versionId:inspected.versionId,checkedHash:inspected.checkedHash,evidence:inspected.evidence};
+        await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"="inputJson" || jsonb_strip_nulls(jsonb_build_object(
+          'visualAttempt','confirmed','iterationFinding',${finding}::text)) WHERE id=${id} AND "inputJson"->>'visualAttempt'='requested'`;
         await recordUsage({workspaceId:row.workspaceId,userId,kind:"SOL_IMAGE_INSPECTION",status:"SUCCEEDED"});
       }
       async function plan(referenceStyle:string[]|undefined, referencePlanning:boolean, resume = session!.resume) {

@@ -32,6 +32,8 @@ async function claimOnce(request: StudioRequest) {
     const current = await tx.studioGenerationRequest.findUnique({ where: { id: request.id } });
     if (!current || current.status !== "PENDING" || current.providerStartedAt || current.expiresAt <= new Date()) return null;
     await requireArtifactWrite(tx, current.workspaceId, current.projectId, current.userId);
+    if(current.jobData && typeof current.jobData==="object" && "solIteration" in current.jobData)
+      await (await import("./sol-iteration")).requireIterationDispatch(tx,current);
     const contextHash = await studioGenerationContextHash(tx, current.workspaceId, current.projectId,
       current.jobData as { assetUsages?: {assetId: string}[]; generationId?: string });
     if (contextHash !== current.contextHash) throw new ApiException(409, "Accepted brand rules or image sources changed; confirm them before a new request.");
@@ -93,6 +95,8 @@ export async function assertStudioGenerationReady(request: StudioRequest, signal
       current.contextHash !== request.contextHash || current.expiresAt.getTime() <= Date.now()) {
       throw new ApiException(409, "生成任务已结束、过期或执行身份已变更，未调用生成服务。请确认后重新提交。");
     }
+    if(current.jobData && typeof current.jobData==="object" && "solIteration" in current.jobData)
+      await (await import("./sol-iteration")).requireIterationDispatch(tx,current);
     if(current.jobData && typeof current.jobData==="object" && "solKnowledgeBriefId" in current.jobData){
       const {solKnowledgeBriefId}=current.jobData;
       if(typeof solKnowledgeBriefId!=="string")throw new ApiException(409,"缺少已确认的设计方案。");

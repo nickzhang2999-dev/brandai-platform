@@ -34,6 +34,14 @@ beforeEach(() => {
 });
 
 describe("product compliance receipts, outbox and explicit recovery", () => {
+  it("keeps pilot inspection on the scoped Sol route for a new or failed receipt",async()=>{
+    material.request.jobData={solPilotBindingId:"fixture"};
+    expect(await readStudioGenerationCompliance("w","u",input)).toMatchObject({canRetry:false,status:"NOT_REQUESTED"});
+    await expect(retryStudioGenerationCompliance("w","u",input)).rejects.toMatchObject({status:409});
+    expect(f.upsert).not.toHaveBeenCalled();
+    expect(f.enqueue).not.toHaveBeenCalled();
+    expect(f.settings).not.toHaveBeenCalled();
+  });
   it("only exposes fidelity evidence bound to the completed attempt and immutable snapshot", async () => {
     const inputSha256 = "b".repeat(64);
     material.output.params.visualFidelitySnapshot = { revision: "visual-fidelity-guard/1", inputSha256, imageTool: false, editSource: null, unavailableReason: null,

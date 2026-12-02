@@ -1,5 +1,6 @@
 import { prisma, type Prisma } from "@brandai/db";
-import { ComplianceCheckRequest,ComplianceCheckResponse,SolImageSet, SolSkillVersion,SolReview } from "@brandai/contracts";
+import { ComplianceCheckRequest,ComplianceCheckResponse,SolImageSet, SolSkillVersion,SolReview,VisualFidelityPlan } from "@brandai/contracts";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { ApiException } from "./api";
 import { loadStudioComplianceSource, studioComplianceReport, studioComplianceTaskId, studioFidelityReport } from "./studio-generation-compliance";
@@ -10,6 +11,8 @@ import { loadTermLib } from "./compliance";
 import { inspectArtifactImage,readArtifactImageBytes } from "./studio-generation-artifacts-image";
 import { ai } from "./ai";
 import type { SolObservation } from "./sol-brief-session";
+import { reviewFidelity } from "./studio-visual-fidelity-review";
+import type { IterationGrant } from "./sol-iteration";
 
 export const SOL_TASK_KIND="SOL_POSTER_BRIEF_V1";
 export const SOL_IMAGE_LIMIT=4;
@@ -61,19 +64,33 @@ export async function observeSolWork(workspaceId:string,projectId:string,userId:
 }
 
 /** Invoked once by the claimed turn, after the user authorized image inspection. */
-export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal,beforeSend:(()=>Promise<void>)|undefined, solPilot:PilotScope){
+export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal,beforeSend:(()=>Promise<void>)|undefined, solPilot:PilotScope, grant?:IterationGrant){
   pilotModel(solPilot,"vision");
   const material=await requireTrustedStudioBrandProjectMaterial(prisma,workspaceId,projectId,assetId,sha);
   const bytes=await readArtifactImageBytes({imageUrl:material.imageUrl,objectKey:material.storageKey},signal);
   const meta=await inspectArtifactImage(bytes,signal);
   if(meta.sha256!==sha)throw new ApiException(409,"作品内容已变化，无法核验。");
   const [brandRules,termLib]=await Promise.all([getConfirmedRules(workspaceId,{respectKitAvailability:true}),loadTermLib(workspaceId)]);
-  const request=ComplianceCheckRequest.parse({imageUrl:"data:"+meta.mimeType+";base64,"+bytes.toString("base64"),brandRules,termLib,referenceImages:[],providerRetryPolicy:"never"});
+  const plan=grant && VisualFidelityPlan.parse({revision:"visual-fidelity-guard/1",
+    inputSha256:createHash("sha256").update(JSON.stringify([sha,material.generationVersionId,grant.change,grant.preserve])).digest("hex"),
+    constraints:[{id:"change",target:"指定修改区域",attribute:"目标是否已经满足",expected:grant.change,strength:"hard",source:"user"},
+      {id:"preserve",target:"指定保留内容",attribute:"初稿中可辨识的内容",expected:grant.preserve,strength:"hard",source:"user"}]});
+  const request=ComplianceCheckRequest.parse({imageUrl:"data:"+meta.mimeType+";base64,"+bytes.toString("base64"),
+    ...(plan && {visualFidelityPlan:plan,outputSha256:sha}),brandRules,termLib,referenceImages:[],providerRetryPolicy:"never"});
   signal.throwIfAborted();
   await beforeSend?.();
   signal.throwIfAborted();
   const raw=await ai.complianceCheck(request,{signal,maxResponseBytes:4*1024*1024,requireRealVlmProvider:true,solPilot});
   const report=ComplianceCheckResponse.parse(raw);
   if(!report.visualCheckPerformed)throw new ApiException(502,"未收到有效的视觉模型检查回执。");
-  return {versionId:material.generationVersionId??null,checkedHash:sha,evidence:report.report.visualResults.slice(0,8).map(item=>(item.level+" · "+item.reason).slice(0,320))};
+  const evidence=report.report.visualResults.slice(0,plan ? 6 : 8).map(item=>(item.level+" · "+item.reason).slice(0,320));
+  const checked={versionId:material.generationVersionId??null,checkedHash:sha,evidence};
+  if(!plan)return checked;
+  const scoped=reviewFidelity({revision:plan.revision,inputSha256:plan.inputSha256,plan,unavailableReason:null,
+    editSource:null,imageTool:false,referenceImages:[]},sha,report.visualFidelityReport,true);
+  const status=(id:string)=>scoped?.checks.find(check=>check.id===id)?.status??"unknown";
+  const finding=status("preserve")!=="pass" ? "unknown" : status("change")==="fail" ? "needs_change" :
+    status("change")==="pass" ? "satisfied" : "unknown";
+  for(const check of scoped?.checks??[])evidence.push(((check.id==="change"?"修改区域":"保留内容")+" · "+check.status+" · "+check.observation).slice(0,320));
+  return {...checked,finding};
 }

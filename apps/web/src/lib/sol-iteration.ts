@@ -14,6 +14,7 @@ export const iterationOrigin=z.object({
   versionId:z.string().min(1),
 }).strict();
 export type IterationOrigin=z.infer<typeof iterationOrigin>;
+export const iterationDispatch=iterationOrigin.extend({reviewBriefId:SolPosterConfirm.shape.briefId});
 export type WorkScope={workspaceId:string; projectId:string; userId:string};
 type Target=z.infer<typeof SolPosterInput.shape.target>;
 const origins=z.object({iteration:SolIterationReceipt.optional(),returnState:z.string().optional()});
@@ -28,7 +29,7 @@ export function matchGrant(grant:IterationGrant|undefined, previous:unknown) {
 
 /** This capability exists only in the saved child input. API input cannot grant it. */
 export async function requireIteration(db:Prisma.TransactionClient,scope:WorkScope,bindingId:string,
-  origin:IterationOrigin, childId:string, assetId:string, target:Target, forEdit=false) {
+  origin:IterationOrigin, childId:string, assetId:string, target:Target, dispatchId?:string) {
   const parent=await db.asyncTask.findFirst({where:{id:origin.briefId,kind:SOL_TASK_KIND,status:"SUCCEEDED",workspaceId:scope.workspaceId,
     refId:scope.projectId,inputJson:{path:["userId"],equals:scope.userId}}});
   const original=owner.safeParse(parent?.inputJson);
@@ -36,7 +37,7 @@ export async function requireIteration(db:Prisma.TransactionClient,scope:WorkSco
   const grant=result.iteration;
   if(!parent || !original.success || original.data.withdrawnAt || original.data.sessionStopped || original.data.pilotBindingId!==bindingId ||
     !grant || grant.targetRequestId!==origin.targetRequestId || grant.versionId!==origin.versionId || grant.reviewBriefId!==childId ||
-    result.returnState!=="reviewing" || (forEdit && grant.editRequestId))
+    (dispatchId ? result.returnState!=="editing" || grant.editRequestId!==dispatchId : result.returnState!=="reviewing" || !!grant.editRequestId))
     throw new ApiException(409,"这张作品的复核授权已变更或结束。");
   await requireSessionKnowledge(db,scope.workspaceId,scope.projectId,scope.userId,parent.inputJson);
   const archived=await db.studioGeneratedMaterial.findFirst({where:{...scope,requestId:grant.targetRequestId,
@@ -45,12 +46,35 @@ export async function requireIteration(db:Prisma.TransactionClient,scope:WorkSco
   return {parent,grant};
 }
 
+/** A queued edit may outlive its parent approval or the selected canvas version. */
+export async function requireIterationDispatch(db:Prisma.TransactionClient,job:WorkScope & {id:string;jobData:unknown}) {
+  const data=z.object({solPilotBindingId:z.string(),solIteration:iterationDispatch,
+    studioEdit:z.object({assetId:z.string(),shapeId:z.string(),sha256:z.string(),versionId:z.string()})}).parse(job.jobData);
+  const {solIteration:origin,studioEdit:source}=data;
+  const target={shapeId:source.shapeId,assetSha256:source.sha256};
+  const scope={workspaceId:job.workspaceId,projectId:job.projectId,userId:job.userId};
+  if(source.versionId!==origin.versionId)throw new ApiException(409,"改图底稿已变化。");
+  await requireIteration(db,scope,data.solPilotBindingId,origin,origin.reviewBriefId,source.assetId,target,job.id);
+  const review=await db.asyncTask.findFirst({where:{id:origin.reviewBriefId,kind:SOL_TASK_KIND,status:"SUCCEEDED",workspaceId:job.workspaceId,
+    refId:job.projectId,inputJson:{path:["userId"],equals:job.userId}}});
+  const saved=owner.safeParse(review?.inputJson);
+  const doc=await db.editorDocument.findFirst({where:{workspaceId:job.workspaceId,projectId:job.projectId},select:{canvas:true}});
+  if(!saved.success || saved.data.sessionStopped || saved.data.withdrawnAt || saved.data.pilotBindingId!==data.solPilotBindingId || !doc ||
+    (await resolveStudioSelectedMaterial(db,job.workspaceId,job.projectId,target,doc.canvas)).assetId!==source.assetId)
+    throw new ApiException(409,"这份改稿的授权或画布作品已变化。");
+}
+
 export async function readDelivery(db:Prisma.TransactionClient,scope:WorkScope,ids:string[]) {
   const jobs=await db.studioGenerationRequest.findMany({where:{...scope,id:{in:ids}},
-    select:{id:true,status:true,_count:{select:{outputs:true}},artifacts:{where:scope,select:{status:true,assetId:true,versionId:true,sha256:true}}}});
+    select:{id:true,status:true,expiresAt:true,outputs:{select:{expiresAt:true}},
+      artifacts:{where:scope,select:{status:true,assetId:true,versionId:true,sha256:true}}}});
   if(!ids.length || jobs.length!==ids.length)return {state:"attention" as const,note:"未找到当时确认的交付任务，请查看原订单。"};
+  const now=Date.now();
+  if(jobs.some(job=>job.status==="SUCCEEDED" && ((!job.outputs.length && job.expiresAt.getTime()<now) ||
+    (job.artifacts.length<job.outputs.length && job.outputs.every(output=>output.expiresAt.getTime()<now)))))
+    return {state:"attention" as const,note:"原任务的结果保存期限已到，未找到完整的归档回执，请核对原任务。"};
   if(jobs.some(job=>job.status==="RUNNING" || job.status==="PENDING" || (job.status==="SUCCEEDED" &&
-    (!job._count.outputs || job.artifacts.length<job._count.outputs || job.artifacts.some(a=>a.status==="RUNNING" || a.status==="PENDING")))))
+    (!job.outputs.length || job.artifacts.length<job.outputs.length || job.artifacts.some(a=>a.status==="RUNNING" || a.status==="PENDING")))))
     return {state:"waiting" as const};
   // Preserve the approved order. A failed sibling cannot become a substitute for an explicitly selected request.
   const chosen=ids.map(id=>jobs.find(job=>job.id===id)!).find(job=>job.status==="SUCCEEDED" && job.artifacts.some(a=>a.status==="SUCCEEDED"));

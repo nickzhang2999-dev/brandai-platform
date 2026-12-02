@@ -1,6 +1,8 @@
 import { bindTestPilot } from "./sol-pilot-fixture";
 import { createHash,randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { Readable } from "node:stream";
+import sharp from "sharp";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
@@ -19,6 +21,9 @@ vi.mock("@/lib/api", () => ({
 // External generation stays disconnected. The original PostgreSQL intake and quota run in full.
 vi.mock("../src/lib/studio-generation-policy",async load=>({...await load<object>(),requireStudioGenerationServices:vi.fn()}));
 vi.mock("../src/lib/studio-generation-queue",()=>({enqueueStudioGeneration:vi.fn()}));
+vi.mock("../src/lib/studio-generation-artifacts-queue",()=>({enqueueStudioArtifact:vi.fn(async()=>true)}));
+// Drive actual worker handlers directly. Queue construction would otherwise start unrelated Redis consumers.
+vi.mock("@/lib/queue",()=>({connection:{},queuePrefix:"sol-fixture",enqueueImagePreview:vi.fn()}));
 
 const url=process.env.SOL_AGENT_TEST_DB;
 const id=()=>randomUUID().replaceAll("-","");
@@ -311,6 +316,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           }
           if(skill==="product-detail"){
             expect(await prepareSolCanvas(ws,p.id,owner,assemble)).toMatchObject({kind:"detail",modules:[{title:"第一项"},{title:"第二项"}]});
+            await returnSolResults();
+            expect((await listPosterBriefs(ws,p.id,owner)).map(entry=>entry.id)).toEqual([row.id]);
             if(process.env.TEST_CHROME){
               const {GET,POST}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
               const handler=(r:Request)=>(r.method==="POST"?POST:GET)(r,{params:Promise.resolve({wsId:ws,projectId:p.id})});
@@ -374,12 +381,40 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       }
     }finally{server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));await rm(home,{recursive:true,force:true});}
   },60000);
-  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each([false,true])("resumes three posters and edits the correct archive; bounded iteration %s",async(auto)=>{
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["manual","unknown","finished","withdrawn","claimed-withdrawal","satisfied","uncertain-scope","missing-vision-receipt"] as const)("resumes three posters and edits the correct archive; bounded iteration %s",async(mode)=>{
+    const auto=mode!=="manual";
+    const bytes=await sharp({create:{width:100,height:100,channels:3,background:"#769682"}}).png().toBuffer();
+    const outputBytes=await sharp({create:{width:100,height:100,channels:3,background:"#a34c40"}}).png().toBuffer();
+    const dataImage=(image:Buffer)=>"data:image/png;base64,"+image.toString("base64");
+    const storedObjects=new Map<string,Buffer>();
+    const received={vision:0,edits:0};
     const textTurns:string[]=[];
     const server=createServer(async(req,res)=>{
-      if(req.url!=="/v1/chat/completions"){res.writeHead(404).end();return;}
       const buffers:Buffer[]=[];for await(const chunk of req) buffers.push(Buffer.from(chunk));
-      const body=JSON.parse(Buffer.concat(buffers).toString());
+      const body=JSON.parse(Buffer.concat(buffers).toString()||"{}");
+      if(req.url==="/v1/compliance/check"){
+        const visual=!!body.imageUrl;
+        if(visual)received.vision++;
+        if(visual && body.imageUrl!==dataImage(bytes)){res.writeHead(422).end();return;}
+        const plan=body.visualFidelityPlan;
+        if(visual && (!plan || plan.constraints[0].expected!=="墙面改为砖红色" ||
+          plan.constraints[1].expected!=="保留标题、商品、桌面和植物")){res.writeHead(422).end();return;}
+        if(visual && mode==="missing-vision-receipt"){res.destroy();return;}
+        const visualFidelityReport=visual && {revision:plan.revision,inputSha256:plan.inputSha256,outputSha256:body.outputSha256,
+          checkPerformed:true,overall:"fail",warnings:[],checks:[{id:"change",status:mode==="satisfied"?"pass":"fail",objectRegion:"上方墙面",
+            observation:"砖红区域核对",evidence:"墙面像素样本"}, {id:"preserve",status:mode==="uncertain-scope"?"unknown":"pass",
+            objectRegion:"标题及桌面",observation:"可辨别的保留内容",evidence:"商品、桌面和植物边界"}]};
+        res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({results:[],visualCheckPerformed:visual,
+          ...(visual && {visualFidelityReport}),report:{overall:visual?"RISK":"PASS",checkedAt:new Date().toISOString(),visualResults:visual?[{level:"RISK",reason:"墙面需要调整"}]:[]}}));
+        return;
+      }
+      if(req.url==="/v1/studio/edit"){
+        received.edits++;
+        if(body.imageUrl!==dataImage(bytes) || !JSON.stringify(body.generation).includes("砖红色")){res.writeHead(422).end();return;}
+        res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({versions:[{
+          imageUrl:dataImage(outputBytes),width:100,height:100,params:{}}]}));return;
+      }
+      if(req.url!=="/v1/chat/completions"){res.writeHead(404).end();return;}
       textTurns.push(JSON.stringify(body.messages));
       const {prompt,tools:completed}=currentDesignerTurn(body.messages);
       const firstBrief=prompt.includes("本轮设计需求（仅作设计参考）：为办公风扇规划三张海报");
@@ -398,6 +433,22 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
     try {
       const address=server.address();if(!address || typeof address==="string") throw new Error("missing loopback port");
+      if(auto){
+        const base="http://127.0.0.1:"+address.port;
+        const s3=await import("../src/lib/s3"),aiService=await import("../src/lib/ai-service");
+        const settings=await import("../src/lib/settings");
+        vi.spyOn(aiService,"resolveAiService").mockResolvedValue({base,source:"configured"});
+        vi.spyOn(settings,"getEffectiveStorage").mockResolvedValue({endpoint:base,region:"test",bucket:"test",accessKey:"fixture",
+          secretKey:"fixture",publicUrl:base+"/objects",configured:true,forcePathStyle:true});
+        vi.spyOn(s3,"getObjectStream").mockImplementation(async key=>{
+          const buffer=storedObjects.get(key);if(!buffer)throw Error("missing local fixture object");
+          return {body:Readable.from([buffer]),contentLength:buffer.length,contentType:"image/png"};
+        });
+        vi.spyOn(s3,"uploadBuffer").mockImplementation(async(buffer,_,prefix,_signal,key)=>{
+          if(!key?.startsWith(prefix+"/"))throw Error("unexpected local archive key");
+          storedObjects.set(key,Buffer.from(buffer));return {key,url:base+"/objects/"+key};
+        });
+      }
       vi.stubEnv("SOL_DSH_HOME",home); vi.stubEnv("SOL_DSH_ENABLED","1");vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","1");
       bindTestPilot(owner,"http://127.0.0.1:"+address.port+"/v1",owner);vi.stubEnv("SOL_DSH_MODEL_URL","http://127.0.0.1:"+address.port+"/v1");vi.stubEnv("SOL_DSH_MODEL","protocol");
       const {p,scope,assetId,assetSha256,shapeId}=await designProject();
@@ -427,18 +478,39 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       const ids=accepted.requests.map(r=>r.requestId);
       await prisma.studioGenerationRequest.updateMany({where:{id:{in:ids}},data:{status:"FAILED",error:"fixture provider unavailable"}});
       // One confirmed output has a version. The other two failed.
-      const outputId=id(), versionId=id(), imageAsset=id(), sha="b".repeat(64), imageUrl="/api/workspaces/"+ws+"/assets/"+imageAsset+"/raw";
+      const outputId=id(), versionId=id(), imageAsset=id(), sha=auto?createHash("sha256").update(bytes).digest("hex"):"b".repeat(64), imageUrl="/api/workspaces/"+ws+"/assets/"+imageAsset+"/raw";
+      const imageKey=ws+"/fixture/"+imageAsset;
+      storedObjects.set(imageKey,bytes);
       await prisma.studioGenerationRequest.update({where:{id:ids[1]},data:{status:"SUCCEEDED",error:null}});
       const visionJob=id(), checkId=studioComplianceTaskId(versionId), rulesHash=createHash("sha256").update("[]").digest("hex");
       await prisma.asyncTask.create({data:{id:checkId,workspaceId:ws,refId:versionId,kind:"STUDIO_COMPLIANCE",jobId:visionJob,status:"SUCCEEDED"}});
       await prisma.generationVersion.create({data:{id:versionId,generationId:accepted.requests[1]!.generationId,imageUrl,width:100,height:100,
         params:{studioCompliance:{taskId:checkId,jobId:visionJob,imageSha256:sha,rulesHash}},
         complianceReport:{overall:"RISK",checkedAt:new Date().toISOString(),visualResults:[{level:"RISK",reason:"标题与背景对比不足"}]}}});
-      await prisma.asset.create({data:{id:imageAsset,workspaceId:ws,category:"PRODUCT",fileName:"scene.png",mimeType:"image/png",sizeBytes:100,url:imageUrl,storageKey:imageAsset,
+      await prisma.asset.create({data:{id:imageAsset,workspaceId:ws,category:"PRODUCT",fileName:"scene.png",mimeType:"image/png",sizeBytes:bytes.length,url:imageUrl,storageKey:imageKey,
         generationVersionId:versionId,projectLinks:{create:{projectId:p.id}}}});
       await prisma.studioGenerationOutput.create({data:{id:outputId,requestId:ids[1]!,workspaceId:ws,projectId:p.id,index:0,widthHint:100,heightHint:100,params:{studioPostprocess:{brandRules:[],watermarkOverlays:[]}},expiresAt}});
       await prisma.studioGeneratedMaterial.create({data:{outputId,requestId:ids[1]!,workspaceId:ws,projectId:p.id,userId:owner,status:"SUCCEEDED",
-        objectKey:imageAsset,assetId:imageAsset,versionId,sha256:sha,width:100,height:100,mimeType:"image/png",expiresAt}});
+        objectKey:imageKey,assetId:imageAsset,versionId,sha256:sha,width:100,height:100,mimeType:"image/png",expiresAt}});
+      if(mode==="finished"){
+        for(const i of [0,2]){
+          const request=accepted.requests[i]!,asset=id(),version=id(),output=id();
+          const url="/api/workspaces/"+ws+"/assets/"+asset+"/raw";
+          const hash=(i===0?"c":"d").repeat(64),key=ws+"/fixture/"+asset;
+          await prisma.studioGenerationRequest.update({where:{id:request.requestId},data:{status:"SUCCEEDED",error:null}});
+          await prisma.generationVersion.create({data:{id:version,generationId:request.generationId,imageUrl:url,width:100,height:100,params:{}}});
+          await prisma.asset.create({data:{id:asset,workspaceId:ws,category:"PRODUCT",mimeType:"image/png",fileName:"sibling.png",url,
+            storageKey:key,sizeBytes:100,generationVersionId:version,projectLinks:{create:{projectId:p.id}}}});
+          await prisma.studioGenerationOutput.create({data:{id:output,requestId:request.requestId,workspaceId:ws,projectId:p.id,index:0,
+            widthHint:100,heightHint:100,params:{studioPostprocess:{brandRules:[],watermarkOverlays:[]}},expiresAt}});
+          await prisma.studioGeneratedMaterial.create({data:{outputId:output,requestId:request.requestId,workspaceId:ws,projectId:p.id,userId:owner,
+            status:"SUCCEEDED",assetId:asset,versionId:version,sha256:hash,width:100,height:100,mimeType:"image/png",objectKey:key,expiresAt}});
+          await mountArchive(p.id,request.requestId,"shape:sibling-"+i);
+        }
+      }
+      const initialVersions=()=>prisma.studioGeneratedMaterial.findMany({where:{projectId:p.id,requestId:{in:ids}},orderBy:{requestId:"asc"},
+        select:{requestId:true,versionId:true,sha256:true,assetId:true}});
+      const originalVersions=await initialVersions();
       await returnSolResults();
       await returnSolResults();
       expect((await history())[0]).toMatchObject({id:next.id,returnState:"waiting_canvas"});
@@ -451,14 +523,38 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(follow.target).toEqual(selected.target);
       if(auto)expect((await history()).find(item=>item.id===next.id)).toMatchObject({returnState:"reviewing",
         iteration:{...grant,versionId,targetRequestId:ids[1],reviewBriefId:follow.id}});
+      if(mode==="withdrawn"){
+        await stopPosterWork(ws,p.id,owner,{action:"withdraw-brief",briefId:next.id});
+        await runPosterBrief(follow.id);await returnSolResults();
+        expect(received).toEqual({edits:0,vision:0});
+        expect((await history()).find(item=>item.id===next.id)).toMatchObject({returnState:"attention"});
+        expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(3);
+        return;
+      }
       await runPosterBrief(follow.id);
       const review=(await history())[0]!;
+      if(mode==="missing-vision-receipt"){
+        expect(review.status).toBe("FAILED");
+        await runPosterBrief(follow.id);await returnSolResults();await returnSolResults();
+        expect((await history()).find(item=>item.id===next.id)?.returnState).toBe("attention");
+        expect((await prisma.asyncTask.findUniqueOrThrow({where:{id:follow.id}})).inputJson).toMatchObject({visualAttempt:"requested"});
+        expect(received).toEqual({vision:1,edits:0});
+        expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(3);
+        return;
+      }
       expect(review.status,review.error??"review").toBe("SUCCEEDED");
       expect(review.planningRecord?.skill).toBe("design-critique/v1");
       if(auto){
         expect(review.review).toMatchObject({checkedHash:sha,versionId});
         await Promise.all([returnSolResults(),returnSolResults()]);
         const parent=(await history()).find(item=>item.id===next.id)!;
+        if(mode==="satisfied" || mode==="uncertain-scope"){
+          expect(parent.returnState,parent.returnNote).toBe(mode==="satisfied"?"complete":"attention");
+          await expect(confirmSolEdit(ws,p.id,owner,{...selected,action:"confirm-edit",briefId:review.id})).rejects.toMatchObject({status:409});
+          expect(parent.iteration!.editRequestId).toBeUndefined();
+          expect(received).toEqual({vision:1,edits:0});
+          return;
+        }
         expect(parent.returnState,parent.returnNote).toBe("editing");
         const editId=parent.iteration!.editRequestId!;
         const job=await prisma.studioGenerationRequest.findUniqueOrThrow({where:{id:editId}});
@@ -468,6 +564,48 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         expect(JSON.stringify(job.jobData)).toContain("shape:second-poster");
         expect(JSON.stringify(job.jobData)).toContain(imageAsset);
         expect(JSON.stringify(job.jobData)).not.toContain(assetId);
+        if(mode==="claimed-withdrawal"){
+          const {claimStudioGeneration,assertStudioGenerationReady}=await import("../src/lib/studio-generation-lifecycle");
+          const claimed=await claimStudioGeneration(job);
+          expect(claimed).toBeTruthy();
+          await stopPosterWork(ws,p.id,owner,{briefId:next.id,action:"withdraw-brief"});
+          await expect(assertStudioGenerationReady(claimed!)).rejects.toMatchObject({status:409});
+          expect(received).toEqual({edits:0,vision:1});
+          return;
+        }
+        if(mode==="finished"){
+          const {runGenerateJob}=await import("../src/lib/workers/generate.worker");
+          const {runStudioGenerationArtifactJob}=await import("../src/lib/workers/studio-generation-artifacts.worker");
+          const delivery=()=>({data:{generationId:job.generationId},updateProgress:async()=>{}} as Parameters<typeof runGenerateJob>[0]);
+          await runGenerateJob(delivery());
+          await runGenerateJob(delivery()); // A redelivered generation consumes the existing output.
+          const staged=await prisma.studioGenerationRequest.findUniqueOrThrow({where:{id:editId},include:{outputs:true,artifacts:true}});
+          expect(staged.status,staged.error??"native edit").toBe("SUCCEEDED");
+          expect(staged.outputs).toHaveLength(1);
+          expect(staged.artifacts).toHaveLength(1);
+          await returnSolResults();
+          expect((await history()).find(item=>item.id===next.id)?.returnState).toBe("editing");
+          const artifact=staged.artifacts[0]!;
+          const archiveJob={data:{outputId:artifact.outputId,epoch:artifact.expiresAt.getTime()},opts:{attempts:1},attemptsMade:0} as Parameters<typeof runStudioGenerationArtifactJob>[0];
+          await runStudioGenerationArtifactJob(archiveJob);
+          await runStudioGenerationArtifactJob(archiveJob);
+          await Promise.all([returnSolResults(),returnSolResults()]);
+          const finished=(await history()).find(item=>item.id===next.id)!;
+          expect(finished.returnState,finished.returnNote).toBe("complete");
+          const out=await prisma.studioGeneratedMaterial.findUniqueOrThrow({where:{outputId:artifact.outputId}});
+          expect(out).toMatchObject({status:"SUCCEEDED",versionId:finished.iteration!.editedVersionId});
+          expect(out.versionId).not.toBe(versionId);
+          expect(createHash("sha256").update(storedObjects.get(out.objectKey)!).digest("hex")).toBe(out.sha256);
+          expect(await prisma.asyncTask.count({where:{id:studioComplianceTaskId(out.versionId!)}})).toBe(0);
+          expect(received).toEqual({vision:1,edits:1});
+          const paid=await prisma.$queryRaw<{operation:string;used:number}[]>`SELECT operation,used FROM "SolPilotUsage"
+            WHERE "bindingId"=${owner} AND operation IN ('vision','edit') ORDER BY operation`;
+          expect(paid).toEqual([{operation:"edit",used:1},{operation:"vision",used:1}]);
+          expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(4);
+          expect(originalVersions).toHaveLength(3);
+          expect(await initialVersions()).toEqual(originalVersions);
+          return;
+        }
         await prisma.studioGenerationRequest.update({where:{id:editId},data:{status:"FAILED",error:"fixture unknown receipt",providerStartedAt:new Date()}});
         await returnSolResults();await returnSolResults();
         expect((await history()).find(item=>item.id===next.id)).toMatchObject({returnState:"attention",iteration:{editRequestId:editId,versionId}});
@@ -504,6 +642,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect((await history())[0]).toMatchObject({sessionStopped:true,editRequestId:task.requestId});
       await expect(createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{parentId:edit.id,message:"继续"}})).rejects.toMatchObject({status:409});
     } finally {
+      vi.restoreAllMocks();
       server.closeAllConnections(); await new Promise<void>(resolve=>server.close(()=>resolve()));
       if(dirname(resolve(home))===resolve(tmpdir())) await rm(home,{recursive:true,force:true});
     }
