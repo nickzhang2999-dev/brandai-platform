@@ -12,7 +12,7 @@ from PIL import Image, ImageChops
 from .providers.http_providers import HttpImageProvider, _is_gpt_image_2_model, _resolve_openai_size
 from .providers.retry_policy import call_with_retry_policy
 from .schemas import GenerateResponse, GeneratedVersion
-from .studio_edit_schemas import StudioEditRequest, studio_data_bytes, STUDIO_EDIT_MAX_BYTES
+from .studio_edit_schemas import ArchivedLayerRepaint, StudioEditRequest, studio_data_bytes, STUDIO_EDIT_MAX_BYTES
 from .studio_image_tool_schemas import STUDIO_IMAGE_TOOL_MAX_PIXELS
 from .ai_failure import ImageResponseError
 
@@ -48,11 +48,20 @@ def prepare_studio_image_tool(req: StudioEditRequest, provider):
     constraints = req.generation.aiConstraints
     if constraints and constraints.hardBlocks:
         raise HTTPException(422, "Brand policy blocks this image tool")
-    source = _image(studio_data_bytes(req.imageUrl))
+    source_bytes = studio_data_bytes(req.imageUrl)
+    repaint = isinstance(req.imageTool, ArchivedLayerRepaint)
+    if repaint and hashlib.sha256(source_bytes).hexdigest() != req.imageTool.sourceSha256:
+        raise HTTPException(422, "Archived layer digest differs from the frozen source")
+    source = _image(source_bytes, png=repaint)
     if source.size != (req.generation.targets[0].width, req.generation.targets[0].height):
         raise HTTPException(422, "Image tools require the frozen source's actual pixel dimensions")
     mask = None
-    if req.imageTool.mask:
+    if repaint:
+        # Pillow exposes 16-bit truecolour PNG as 8-bit RGBA. Do not claim the
+        # source alpha stayed exact if decoding would already discard samples.
+        if source.mode != "RGBA" or source_bytes[24] != 8 or source.getchannel("A").getbbox() is None:
+            raise HTTPException(422, "Archived layer repaint requires a visible 8-bit RGBA PNG")
+    elif req.imageTool.mask:
         mask = _image(base64.b64decode(req.imageTool.mask.split(",", 1)[1], validate=True), png=True)
         if mask.size != source.size or ("A" in mask.getbands() and mask.getchannel("A").getextrema() != (255, 255)):
             raise HTTPException(422, "Mask pixels and opaque coverage must match the source")
@@ -60,8 +69,29 @@ def prepare_studio_image_tool(req: StudioEditRequest, provider):
         if gray.getextrema()[1] <= 128:
             raise HTTPException(422, "The mask contains no white edit region")
         mask = gray.point(lambda value: 255 if value > 128 else 0)
-    provider_size = image_tool_provider_size(*source.size, provider.model)
+    try:
+        provider_size = image_tool_provider_size(*source.size, provider.model)
+    except ValueError as error:
+        if repaint:
+            raise HTTPException(422, "The image provider does not support this layer frame") from error
+        raise
     return source, mask, provider_size
+
+
+def _layer_edit_prompt(req: StudioEditRequest) -> str:
+    generation = req.generation
+    parts = [generation.systemPrompt] if generation.systemPrompt else []
+    parts.extend(rule.summary for rule in generation.brandRules if rule.status == "CONFIRMED")
+    if generation.aiConstraints:
+        parts.extend(generation.aiConstraints.promptAdditions)
+        parts.extend("Avoid: " + term for term in generation.aiConstraints.negativePrompt)
+    parts.append("Edit the requested visible content of this single archived layer. Keep the exact frame and silhouette.")
+    parts.append(generation.sellingPoint)
+    if generation.scene:
+        parts.append(generation.scene)
+    if generation.textMode == "layered":
+        parts.append("Keep editable typography separate. Do not rasterize new text into this layer.")
+    return "\n".join(parts)
 
 
 async def run_studio_image_tool(req: StudioEditRequest, provider) -> GenerateResponse:
@@ -69,7 +99,15 @@ async def run_studio_image_tool(req: StudioEditRequest, provider) -> GenerateRes
     tool = req.imageTool.operation
     payload = {"prompt": req.generation.sellingPoint, "width": provider_size[0], "height": provider_size[1],
                "studioImageTool": tool, "output_format": "png"}
-    if tool == "remove-background":
+    if tool == "repaint-layer":
+        # Some providers implicitly edit transparent backgrounds when they receive no mask.
+        # Use an explicit editable region. Source alpha is restored independently on delivery.
+        visible = source.getchannel("A").point(lambda a: 255 if a else 0)
+        buffer = io.BytesIO()
+        visible.save(buffer, format="PNG")
+        payload["mask"] = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+        payload["prompt"] = _layer_edit_prompt(req)
+    elif tool == "remove-background":
         payload["background"] = "transparent"
     else:
         payload["mask"] = req.imageTool.mask
@@ -98,6 +136,14 @@ async def run_studio_image_tool(req: StudioEditRequest, provider) -> GenerateRes
             raise ImageResponseError("Background-removal provider did not return a real foreground with transparent pixels")
     if result.size != source.size:
         result = result.resize(source.size, Image.Resampling.LANCZOS)
+    if tool == "repaint-layer":
+        # A provider's transparent pixels have no usable paint. Keep source colour where
+        # it supplied none, and copy the original opacity exactly once (no double blending).
+        painted = ImageChops.darker(visible, result.getchannel("A").point(lambda a: 255 if a else 0))
+        if painted.getbbox() is None:
+            raise ImageResponseError("Layer repaint returned no visible paint within the source layer")
+        result = Image.composite(result, source, painted)
+        result.putalpha(source.getchannel("A"))
     if tool == "remove-background":
         # Resampling can erase a tiny/very faint foreground; validate the final
         # deliverable too, not only the provider's high-resolution response.
@@ -130,6 +176,9 @@ async def run_studio_image_tool(req: StudioEditRequest, provider) -> GenerateRes
         params.update({"sourcePixelProtection": "rgb-with-provider-alpha", "rgbSource": "SOURCE",
                        "alphaSource": "PROVIDER_TIMES_SOURCE", "alphaWidth": provider_output[0],
                        "alphaHeight": provider_output[1], "independentQuality": "not-reviewed"})
+    if tool == "repaint-layer":
+        params.update({"sourcePixelProtection": "source-alpha-and-transparent-rgba", "alphaSource": "SOURCE",
+                       "sourceSha256": req.imageTool.sourceSha256, "independentQuality": "not-reviewed"})
     if mask is not None:
         histogram = mask.histogram()
         params.update({"sourcePixelProtection": "outside-mask", "protectedPixelCount": histogram[0],

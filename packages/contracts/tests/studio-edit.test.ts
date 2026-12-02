@@ -1,9 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { StudioEditRequest, StudioEditResponse } from "../src/studio-edit";
+import { StudioImageToolSpec } from "../src/studio-image-tools";
 
 const image = "data:image/png;base64,YWJjZA==";
 const request = () => ({ imageUrl: image, generation: { sceneType: "SOCIAL_POSTER", sellingPoint: "Edit the background", scene: "", brandRules: [], providerRetryPolicy: "never", versionCount: 1, targets: [{ key: "wide", label: "Wide", width: 2560, height: 1440 }] } });
 describe("internal whole-image edit transport", () => {
+  it("admits only an internal digest-bound PNG layer without a user-defined mask", () => {
+    const imageTool = { operation: "repaint-layer", sourceSha256: "e".repeat(64) };
+    const layer = { ...request(), imageTool };
+    expect(StudioEditRequest.safeParse(layer).success).toBe(true);
+    expect(StudioImageToolSpec.safeParse(imageTool).success).toBe(false);
+    for (const invalid of [{ operation: "repaint-layer" }, { ...imageTool, sourceSha256: "bad" }, { ...imageTool, mask: image }]) {
+      expect(StudioEditRequest.safeParse({ ...layer, imageTool: invalid }).success).toBe(false);
+    }
+    expect(StudioEditRequest.safeParse({ ...layer, imageUrl: image.replace("image/png", "image/jpeg") }).success).toBe(false);
+  });
   it("requires one explicit output and keeps the server's no-retry policy", () => {
     expect(StudioEditRequest.parse(request()).generation.targets).toHaveLength(1);
     expect(StudioEditRequest.parse(request()).generation.providerRetryPolicy).toBe("never");

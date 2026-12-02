@@ -25,8 +25,15 @@ const generation = GenerateRequest.extend({
 }).strict();
 
 /** Internal-only request; web resolves source ownership/SHA before transport. */
-export const StudioEditRequest = z.object({ imageUrl: source, generation, imageTool: StudioImageToolSpec.optional() }).strict().superRefine((input, ctx) => {
+const archivedLayerRepaint = z.object({
+  operation: z.literal("repaint-layer"),
+  sourceSha256: z.string().regex(/^[0-9a-f]{64}$/),
+}).strict();
+export const StudioEditRequest = z.object({ imageUrl: source, generation, imageTool: z.union([StudioImageToolSpec, archivedLayerRepaint]).optional() }).strict().superRefine((input, ctx) => {
   const refs = input.generation.aiConstraints?.referenceImages ?? [];
+  if (input.imageTool?.operation === "repaint-layer" && !input.imageUrl.startsWith("data:image/png;base64,")) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["imageUrl"], message: "Archived layer repaint requires a PNG data URI" });
+  }
   if (input.imageTool && refs.length) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["generation", "aiConstraints", "referenceImages"], message: "Image tools operate on one frozen source without secondary references" });
   if (refs.length + 1 > STUDIO_EDIT_MAX_IMAGES) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["generation", "aiConstraints", "referenceImages"], message: "Source plus references exceed the image limit" });
   let total = dataBytes(input.imageUrl) ?? 0;

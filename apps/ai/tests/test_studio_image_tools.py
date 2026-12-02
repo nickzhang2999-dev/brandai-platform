@@ -197,3 +197,110 @@ def test_invalid_cutout_bytes_are_an_output_failure_not_invalid_user_input():
         assert response.json()["error"]["code"] == "PROVIDER_INVALID_RESPONSE"
     finally:
         app.dependency_overrides.clear(); app.dependency_overrides.update(old)
+
+def layer_request(source):
+    from hashlib import sha256
+    image_url = data(source)
+    digest = sha256(base64.b64decode(image_url.split(",")[1])).hexdigest()
+    body = request().model_dump(exclude_none=True)
+    body["imageUrl"] = image_url
+    body["imageTool"] = {"operation": "repaint-layer", "sourceSha256": digest}
+    body["generation"].update(sellingPoint="repaint only this layer in ivory", systemPrompt="Use the frozen studio policy",
+                              brandRules=[{"id":"brand","type":"color","strength":"STRONG","status":"CONFIRMED","summary":"Keep the brand colour"}],
+                              aiConstraints={"promptAdditions":["Keep the logo proportions"],"negativePrompt":["No added watermark"],"hardBlocks":[]})
+    return body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply_mode", ["RGB", "RGBA"])
+async def test_layer_only_repaint_protects_every_source_alpha_and_invisible_rgb(reply_mode):
+    # Real provider adapter and HTTP route; external I/O is replaced only at the upstream transport.
+    from app.main import app
+    from app.providers import resolve_image_provider
+    source = Image.new("RGBA", (96, 64))
+    opacity = [0, 1, 63, 127, 254, 255]
+    for x in range(source.width):
+        for y in range(source.height):
+            source.putpixel((x,y), ((x+17)%256, (y+29)%256, 101, opacity[x % 6]))
+    body = layer_request(source)
+    reply = Image.new(reply_mode, (192,128), "white")
+    calls = []
+    app.dependency_overrides[resolve_image_provider] = lambda: provider(reply, calls=calls)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://loopback") as client:
+            response = await client.post("/v1/studio/edit",json=body)
+        assert response.status_code == 200, response.text
+    finally:
+        app.dependency_overrides.pop(resolve_image_provider, None)
+    version, = response.json()["versions"]
+    out = Image.open(io.BytesIO(base64.b64decode(version["imageUrl"].split(",")[1])))
+    assert out.mode == "RGBA" and out.size == source.size
+    assert out.getchannel("A").tobytes() == source.getchannel("A").tobytes()
+    assert list(out.getdata()) == [(255,255,255,a) if a else (r,g,b,a) for r,g,b,a in source.getdata()]
+    assert version["params"]["sourceSha256"] == body["imageTool"]["sourceSha256"]
+    assert version["params"]["alphaSource"] == "SOURCE"
+    assert version["params"]["independentQuality"] == "not-reviewed"
+    assert len(calls) == 1 and calls[0].url.path == "/v1/images/edits"
+    form = parts(calls[0])
+    assert form["n"] == b"1" and form["image"] == base64.b64decode(body["imageUrl"].split(",")[1])
+    mask = Image.open(io.BytesIO(form["mask"])).getchannel("A")
+    assert list(mask.getdata()) == [0 if a else 255 for a in source.getchannel("A").getdata()]
+    for text in ("ivory","frozen studio policy","brand colour","logo proportions","No added watermark"):
+        assert text.encode() in form["prompt"]
+
+
+@pytest.mark.parametrize("problem", ["digest", "rgb", "invisible", "dimensions", "hard-block"])
+def test_invalid_layer_repaint_fails_before_provider(problem):
+    mode = "RGB" if problem=="rgb" else "RGBA"
+    source = Image.new(mode, (96,64), (10,33,44,0 if problem=="invisible" else 77) if mode=="RGBA" else "green")
+    body = layer_request(source)
+    if problem == "digest": body["imageTool"]["sourceSha256"] = "0"*64
+    if problem == "dimensions": body["generation"]["targets"][0]["width"] = 97
+    if problem == "hard-block": body["generation"]["aiConstraints"]["hardBlocks"] = [{"source":"policy","reason":"required overlay"}]
+    calls = []
+    with pytest.raises(HTTPException) as exc:
+        prepare_studio_image_tool(StudioEditRequest.model_validate(body),provider(calls=calls))
+    assert exc.value.status_code == 422 and not calls
+
+
+@pytest.mark.asyncio
+async def test_layer_repaint_network_error_never_repeats_a_paid_edit():
+    calls = []
+    with pytest.raises(httpx.HTTPStatusError):
+        await run_studio_image_tool(StudioEditRequest.model_validate(layer_request(Image.new("RGBA",(96,64),"green"))),
+                                    provider(failure=503,calls=calls))
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_layer_repaint_copies_source_when_provider_omits_part_of_visible_layer():
+    source = Image.new("RGBA", (96, 64), (21, 35, 56, 128))
+    result = Image.new("RGBA", source.size, (0, 0, 0, 0))
+    req = StudioEditRequest.model_validate(layer_request(source))
+    calls = []
+    with pytest.raises(ImageResponseError, match="no visible paint"):
+        await run_studio_image_tool(req, provider(result, calls=calls))
+    assert len(calls) == 1
+    result.putpixel((4, 7), (210, 220, 230, 255))
+    response = await run_studio_image_tool(req, provider(result))
+    restored = Image.open(io.BytesIO(base64.b64decode(response.versions[0].imageUrl.split(",")[1])))
+    assert restored.getpixel((4, 7)) == (210, 220, 230, 128)
+    assert restored.getpixel((0, 0)) == source.getpixel((0, 0))
+
+
+def test_layer_repaint_rejects_16_bit_alpha_before_pillow_quantizes_it():
+    import hashlib
+    import struct
+    import zlib
+    def chunk(name, content):
+        return struct.pack(">I", len(content)) + name + content + struct.pack(">I", zlib.crc32(name + content))
+    header = struct.pack(">IIBBBBB", 96, 64, 16, 6, 0, 0, 0)
+    pixels = (b"\0" + struct.pack(">HHHH", 20, 4000, 8000, 33000) * 96) * 64
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")
+    body = layer_request(Image.new("RGBA", (96, 64), "green"))
+    body["imageUrl"] = "data:image/png;base64," + base64.b64encode(png).decode()
+    body["imageTool"]["sourceSha256"] = hashlib.sha256(png).hexdigest()
+    calls = []
+    with pytest.raises(HTTPException, match="8-bit RGBA PNG"):
+        prepare_studio_image_tool(StudioEditRequest.model_validate(body), provider(calls=calls))
+    assert calls == []
