@@ -1,6 +1,17 @@
-import { handleError, ok, requireUser } from '@/lib/api';
+import { ApiException, handleError, ok, requireUser } from '@/lib/api';
 import { requireWorkspaceRole } from '@/lib/workspace';
 import { getCase, requireEnabled } from '@/lib/inspiration/service';
+import { requestedLibraryId } from '@/lib/inspiration/library-query';
 export async function GET(req:Request,{params}:{params:Promise<{wsId:string;caseId:string}>}) {
-  try {const user=await requireUser(),{wsId,caseId}=await params;await requireWorkspaceRole(wsId,user.id,'VIEWER');requireEnabled();return ok((await getCase(wsId,caseId,undefined,new URL(req.url).searchParams.get('libraryId')||undefined)).case,{headers:{'Cache-Control':'no-store'}});}catch(e){return handleError(e);}
+  try {
+    const user=await requireUser(),{wsId,caseId}=await params;
+    await requireWorkspaceRole(wsId,user.id,'VIEWER');
+    requireEnabled();
+    const values=new URL(req.url).searchParams.getAll('revision');
+    const revision=values.length?Number(values[0]):undefined;
+    if(revision!==undefined && (values.length!==1 || !/^[1-9]\d*$/.test(values[0]!) || !Number.isSafeInteger(revision)))
+      throw new ApiException(400,'案例版本无效，请重新打开引用。');
+    const {case:card}=await getCase(wsId,caseId,revision,requestedLibraryId(req));
+    return ok(card,{headers:{'Cache-Control':'no-store'}});
+  }catch(e){return handleError(e);}
 }

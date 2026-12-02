@@ -71,16 +71,16 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
       record.content_hash = sha256(canonical(body));
     }
     const manifest = replaceParts({ ...input.manifest, recipient: receiver }, input.parts);
-    const session = await createSnapshotImport(library, bytes(manifest), keys);
-    let complete = false;
-    for (let tick = 0; tick < 5 && !complete; tick++) {
-      ({ complete } = await syncSnapshotTick(library, {
-        sessionId: session.id, workerId: "sol-research", maxObjects: 64, beforeActivate: async () => {},
-        fetchPart: async hash => bytes(input.parts[manifest.parts.findIndex(part => part.sha256 === hash)]!),
-        fetchObject: async () => input.image,
+    async function receive(release:typeof manifest,parts:typeof input.parts) {
+      const session=await createSnapshotImport(library,bytes(release),keys);
+      let complete=false;
+      for(let tick=0;tick<5 && !complete;tick++)({complete}=await syncSnapshotTick(library,{
+        sessionId:session.id,workerId:"sol-research",maxObjects:64,beforeActivate:async()=>{},
+        fetchPart:async hash=>bytes(parts[release.parts.findIndex(part=>part.sha256===hash)]!),fetchObject:async()=>input.image,
       }));
+      expect(complete).toBe(true);
     }
-    expect(complete).toBe(true);
+    await receive(manifest,input.parts);
     expect(await lookup().search(missingTitle)).toMatchObject({status:"empty",cards:[]});
     const privateWorkspace = await prisma.brandWorkspace.create({data:{name:"受限参考",ownerId:outsider}});
     try {
@@ -106,6 +106,12 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     const visuallySimilar=()=>searchPosterSources(workspace,project,{kind:"inspiration",query:"",year:null,mode:"fuzzy"},new Date(),seed);
     expect((await visuallySimilar()).candidates).toEqual([pair[1]]);
     const withEvidence={...results,consulted:studies.map(researchSelection)};
+    const savedSources=JSON.parse(JSON.stringify({...results,consulted:[researchSelection(studies[0]!)]}));
+    expect(savedSources.selected).not.toHaveProperty("url");
+    const restored=await sourceView(prisma,workspace,project,savedSources);
+    expect(restored.selected?.url).toBe(card!.url);
+    expect(restored.research?.[0]?.url).toBe(card!.url);
+    expect(new URL(restored.selected!.url,"http://127.0.0.1").searchParams.get("revision")).toBe("1");
     expect((await sourceView(prisma,workspace,project,withEvidence)).research?.[0]?.images[0]?.url).toContain("revision=1&libraryId=");
     await expect(readReferenceEvidence(prisma,workspace,randomUUID(),pair)).rejects.toMatchObject({status:409});
     await expect(readReferenceEvidence(prisma,workspace,project,[{...pair[0]!,version:"b".repeat(64)}])).rejects.toMatchObject({status:409});
@@ -137,9 +143,11 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     const page = new URL(card!.url,"http://127.0.0.1");
     expect(page.pathname).toBe("/inspiration");
     const wsId=page.searchParams.get("workspaceId")!, caseId=page.searchParams.get("caseId")!;
-    const query=new URLSearchParams({libraryId:page.searchParams.get("libraryId")!});
+    const query=new URLSearchParams(page.searchParams);
+    expect.soft(query.get("revision"),"canvas case link pins the displayed revision").toBe("1");
+    const unpinned=new URLSearchParams({libraryId:page.searchParams.get("libraryId")!});
     const {GET}=await import("../src/app/api/workspaces/[wsId]/inspiration/cases/[caseId]/route");
-    const open=()=>GET(new Request(page.origin+"/api/workspaces/"+wsId+"/inspiration/cases/"+caseId+"?"+query),
+    const open=(params=query)=>GET(new Request(page.origin+"/api/workspaces/"+wsId+"/inspiration/cases/"+caseId+"?"+params),
       {params:Promise.resolve({wsId,caseId})});
     login.mockResolvedValue({user:{id:owner}});
     const detail=await open();
@@ -162,10 +170,29 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     expect((await visuallySimilar()).candidates).toEqual([]);
     expect((await searchPosterSources(workspace,project,{kind:"inspiration",query:alias,year:null})).candidates).toEqual([]);
     await expect(requireSelectedSource(prisma,workspace,project,withEvidence)).rejects.toMatchObject({status:409});
+    const updated=structuredClone(input.parts);
+    const record=updated.flatMap(part=>part.records).find(record=>record.case_id===caseId)!;
+    record.case.revision=record.revision=2;
+    (record.case.editorial as {publication_use_basis:{revision:number}}).publication_use_basis.revision=2;
+    record.case.summary_zh="第二版的不同分析。";
+    record.content_hash=sha256(canonical(record.case));
+    await receive(replaceParts({...manifest,release_id:"new-analysis",sequence:2},updated),updated);
+    expect(await sourceView(prisma,workspace,project,savedSources)).toMatchObject({stale:true,selected:null,research:[]});
+    const oldDetail=await open();
+    expect.soft(oldDetail.status,"old canvas citation after the update").toBe(404);
+    expect.soft(await oldDetail.json()).toMatchObject({error:"案例已撤回、版本已更新或不可访问。"});
+    expect((await openImage()).status).toBe(404);
+    const v2=new URLSearchParams(unpinned);v2.set("revision","2");
+    for(const params of [unpinned,v2])expect(await (await open(params)).json()).toMatchObject({revision:2,summary:"第二版的不同分析。"});
+    for(const revision of ["","0","nan","1&revision=2"]){
+      const invalid=new URLSearchParams(unpinned.toString()+"&revision="+revision);
+      expect.soft((await open(invalid)).status,"invalid pin "+revision).toBe(400);
+    }
     await prisma.inspirationState.update({ where: { libraryId: library.id }, data: { withdrawn: ["synthetic-000000","synthetic-000004"], withdrawalSequence: 2 } });
     expect(await sourceView(prisma, workspace, project, results)).toMatchObject({ stale: true, selected: null, candidates: [] });
     await expect(requireSelectedSource(prisma, workspace, project, results)).rejects.toMatchObject({ status: 409 });
     expect((await open()).status).toBe(404);
+    expect((await open(v2)).status).toBe(404);
     expect((await openImage()).status).toBe(404);
     expect(outbound).not.toHaveBeenCalled();
   } finally {

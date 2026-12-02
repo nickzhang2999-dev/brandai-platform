@@ -55,13 +55,14 @@ describe("standalone inspiration page session and workspace boundary", () => {
 
   it("preserves the allowed deep-link query through an anonymous login redirect", async () => {
     f.user.mockRejectedValue(new ApiException(401, "Unauthorized"));
-    const params = { workspaceId: "shared-brand", conversationId: "conversation-1", q: "包装 + 标签 & 字体", kind: "reference", industry: "food-beverage", medium: "packaging", task: "series", ignored: "discard" };
+    const params = { workspaceId: "shared-brand", conversationId: "conversation-1", caseId:"poster",libraryId:"studio-library",revision:"7",q: "包装 + 标签 & 字体", kind: "reference", industry: "food-beverage", medium: "packaging", task: "series", ignored: "discard" };
     await expect(page(params)).rejects.toThrow("REDIRECT:");
     const target = new URL(f.redirect.mock.calls[0][0], "https://app.invalid");
     const callback = new URL(target.searchParams.get("callbackUrl")!, "https://app.invalid");
     expect(target.pathname).toBe("/login");
     expect(callback.pathname).toBe("/inspiration");
-    expect(Object.fromEntries(callback.searchParams)).toEqual({ workspaceId: params.workspaceId, conversationId: params.conversationId, q: params.q, kind: params.kind, industry: params.industry, medium: params.medium, task: params.task });
+    const {ignored,...expected}=params;
+    expect(Object.fromEntries(callback.searchParams)).toEqual(expected);
     expect(f.workspaces).not.toHaveBeenCalled();
     expect(f.workspace).not.toHaveBeenCalled();
   });
@@ -81,6 +82,10 @@ describe("standalone inspiration page session and workspace boundary", () => {
     expect(alert(root)?.props.children).toContain("品牌参数无效");
     expect(f.user).not.toHaveBeenCalled();
     expect(f.workspaces).not.toHaveBeenCalled();
+  });
+  it.each(["revision","libraryId"])("rejects ambiguous citation parameter %s without falling back to the current case",async key=>{
+    const root=await page({workspaceId:"shared-brand",caseId:"poster",[key]:["1","2"]});
+    expect(client(root)).toBeUndefined();expect(alert(root)?.props.children).toContain("不能重复");
   });
 
   it.each(["", "x".repeat(129)])("rejects malformed explicit workspace IDs without resolving a fallback", async workspaceId => {

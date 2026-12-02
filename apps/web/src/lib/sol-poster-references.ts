@@ -34,7 +34,7 @@ function campaignCard(ws:string, p:Campaign):SolReferenceCard {
 function inspirationCard(ws:string,c:InspirationCaseCard):SolReferenceCard {
   return {kind:"inspiration",id:c.caseId,libraryId:c.libraryId,version:hashStudioPayload([c.libraryId,c.caseId,c.revision]),
     title:c.title, date:null,style:Object.values(c.tags).flat().slice(0,8).map(t=>t.slice(0,100)),
-    url:"/inspiration?workspaceId="+encode(ws)+"&q="+encode(c.title)+"&caseId="+encode(c.caseId)+"&libraryId="+encode(c.libraryId??ws),
+    url:"/inspiration?"+new URLSearchParams({workspaceId:ws,q:c.title,caseId:c.caseId,libraryId:c.libraryId??ws,revision:String(c.revision)}),
     thumbnail:c.images[0]?.url??null};
 }
 export function asSourceKey(c:SolReferenceCard){return SolReferenceKey.parse({kind:c.kind,id:c.id,libraryId:c.libraryId,version:c.version});}

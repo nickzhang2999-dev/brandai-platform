@@ -25,8 +25,8 @@ const errorText = (error: unknown) => {
   return error instanceof Error ? error.message : "暂时无法读取，请重试。";
 };
 const accessError = (error: unknown) => error instanceof ApiFetchError && [401, 403, 404].includes(error.status);
-type CaseSelection = { caseId: string; libraryId?: string };
-type SelectedImage = CaseSelection & { imageId: string; revision: number; title: string };
+type CaseSelection = { caseId: string; libraryId?: string; revision?: string };
+type SelectedImage = { caseId: string; libraryId?: string; imageId: string; revision: number; title: string };
 type Filters = { q: string; kind: string; industry: string; medium: string; task: string };
 const emptyFilters: Filters = { q: "", kind: "", industry: "", medium: "", task: "" };
 function sourceLink(value: string) { try { const url = new URL(value); return ["https:", "http:"].includes(url.protocol) ? url.href : null; } catch { return null; } }
@@ -43,7 +43,9 @@ function InspirationWorkspace({ wsId, workspaceName, canEdit }: { wsId: string; 
   const [filters, setFilters] = useState<Filters>(() => JSON.parse(urlFilters));
   const [applied, setApplied] = useState<Filters>(() => JSON.parse(urlFilters));
   useEffect(() => { const restored: Filters = JSON.parse(urlFilters); setFilters(restored); setApplied(restored); }, [urlFilters]);
-  const [selected, setSelected] = useState<CaseSelection | null>(() => { const caseId=params.get("caseId"); return caseId ? {caseId, libraryId:params.get("libraryId")??undefined} : null; });
+  const caseId=params.get("caseId"),libraryId=params.get("libraryId")??undefined,revision=params.get("revision")??undefined;
+  const [selected, setSelected] = useState<CaseSelection | null>(null);
+  useEffect(()=>{setSelected(caseId?{caseId,libraryId,revision}:null);},[caseId,libraryId,revision]);
   const [view, setView] = useState<"cases" | "saved" | "feedback">("cases");
   const [conversationId, setConversationId] = useState<string | null>(params.get("conversationId"));
   const [question, setQuestion] = useState("");
@@ -95,7 +97,12 @@ function InspirationWorkspace({ wsId, workspaceName, canEdit }: { wsId: string; 
     }
   }, [list.data?.enabled, accessDenied, cache, wsId]);
   const bookmarks = useQuery({ queryKey: ["inspiration-bookmarks", wsId], queryFn: ({ signal }) => apiFetch<{ items: InspirationBookmark[] }>(`${base}/bookmarks`, { signal, cache: "no-store" }), retry: false, enabled });
-  const detail = useQuery({ queryKey: ["inspiration-detail", wsId, selected, list.data?.activeRelease?.id, list.data?.withdrawalSequence], queryFn: ({ signal }) => apiFetch<InspirationCaseCard>(`${base}/cases/${encodeURIComponent(selected!.caseId)}${selected?.libraryId ? "?" + new URLSearchParams({ libraryId: selected.libraryId }) : ""}`, { signal, cache: "no-store" }), enabled: enabled && Boolean(selected), retry: false });
+  const detail = useQuery({ queryKey: ["inspiration-detail", wsId, selected, list.data?.activeRelease?.id, list.data?.withdrawalSequence], queryFn: ({ signal }) => {
+    const query=new URLSearchParams();
+    if(selected!.libraryId!==undefined)query.set("libraryId",selected!.libraryId);
+    if(selected!.revision!==undefined)query.set("revision",selected!.revision);
+    return apiFetch<InspirationCaseCard>(`${base}/cases/${encodeURIComponent(selected!.caseId)}${query.size?"?"+query:""}`,{signal,cache:"no-store"});
+  }, enabled: enabled && Boolean(selected), retry: false });
   const history = useQuery({ queryKey: ["inspiration-chat", wsId, conversationId], queryFn: ({ signal }) => apiFetch<{ items: InspirationChatState[] }>(`${base}/chat?conversationId=${encodeURIComponent(conversationId!)}`, { signal, cache: "no-store" }), enabled: enabled && Boolean(conversationId), retry: false,
     refetchInterval: (q) => q.state.data?.items.some((item) => ["PENDING", "RUNNING"].includes(item.status)) ? 2000 : false });
   const contentEpoch = list.data ? `${list.data.sourceLibrary?.id ?? "legacy"}:${list.data.activeRelease?.id ?? "empty"}:${list.data.withdrawalSequence}` : null;
@@ -233,7 +240,7 @@ function InspirationWorkspace({ wsId, workspaceName, canEdit }: { wsId: string; 
             {bookmarks.isPending && <p role="status">正在读取收藏…</p>}
             {bookmarks.isError && <p role="alert">{errorText(bookmarks.error)}</p>}
             {bookmarks.data?.items.length === 0 && <p className="rounded-2xl border border-dashed border-border p-10 text-center text-muted-foreground">尚未收藏案例。打开案例可以记录借鉴点并保存到项目。</p>}
-            {!accessError(bookmarks.error) && bookmarks.data?.items.map((item) => <BookmarkRow key={item.id} base={base} canEdit={canEdit} item={item} onOpen={() => setSelected({ caseId: item.caseId, libraryId: item.libraryId ?? item.case?.libraryId })} onChange={() => void bookmarks.refetch()} />)}
+            {!accessError(bookmarks.error) && bookmarks.data?.items.map((item) => <BookmarkRow key={item.id} base={base} canEdit={canEdit} item={item} onOpen={() => setSelected({ caseId: item.caseId, libraryId: item.libraryId ?? item.case?.libraryId, revision:item.revision?.toString() })} onChange={() => void bookmarks.refetch()} />)}
           </div>}
         </section>
         <section aria-label="灵感对话" className="rounded-2xl border border-border bg-card p-5 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:self-start lg:overflow-y-auto">
@@ -244,7 +251,7 @@ function InspirationWorkspace({ wsId, workspaceName, canEdit }: { wsId: string; 
             {history.isError && <div role="alert"><p>{errorText(history.error)}</p><button className="text-primary underline" onClick={() => void history.refetch()}>重新读取对话</button></div>}
             {!accessError(history.error) && history.data?.items.map((item) => <article key={item.id} className="space-y-3 border-b border-border pb-4"><p className="rounded-xl bg-accent-soft p-3 text-sm">{item.question}</p>
               {["PENDING", "RUNNING"].includes(item.status) ? <div><p className="text-sm text-muted-foreground" role="status">正在整理证据与回答，可以离开页面后继续查看。</p><button className="mt-2 text-xs text-primary underline disabled:opacity-50" disabled={cancelling === item.id} onClick={() => void cancel(item.id)}>{cancelling === item.id ? "正在取消…" : "取消回答"}</button></div> : item.status === "FAILED" ? <p role="alert" className="text-sm text-destructive">{item.error ?? "回答未完成，请稍后重试。"}</p> : <p className="whitespace-pre-wrap text-sm leading-6">{item.answer}</p>}
-              {item.citations.map((c, i) => <button key={`${c.libraryId}:${c.caseId}`} className="block text-left text-sm text-primary underline" onClick={() => setSelected({ caseId: c.caseId, libraryId: c.libraryId })}>[{i + 1}] {c.title}</button>)}
+              {item.citations.map((c, i) => <button key={`${c.libraryId}:${c.caseId}`} className="block text-left text-sm text-primary underline" onClick={() => setSelected({ caseId: c.caseId, libraryId: c.libraryId, revision:c.revision?.toString() })}>[{i + 1}] {c.title}</button>)}
             </article>)}
           </div>
           <form onSubmit={(e) => { e.preventDefault(); void ask(); }}><textarea aria-label="向灵感助手提问" className={inputClass} rows={4} maxLength={3000} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="例如：找适合年轻茶饮品牌的包装，突出字体，方便扩展口味。" /><p className="my-2 text-xs text-muted-foreground">只发送当前任务需要的资料，不会将整个知识库发送给模型。</p>{chatLibraryId && list.data.sourceLibrary?.id && chatLibraryId !== list.data.sourceLibrary.id && <p className="my-2 text-xs text-muted-foreground">此对话保留原灵感库引用；要讨论公司统一库中的新案例，请开启新对话。</p>}<Button type="submit" disabled={!canEdit || busy || historyUnconfirmed || !question.trim() || !list.data.activeRelease}>{busy ? "处理中…" : "发送"}</Button></form>
@@ -307,5 +314,5 @@ function FeedbackQueue({ base, wsId, onOpen }: { base: string; wsId: string; onO
   const [scope, setScope] = useState<"mine" | "review">("mine"); const [error, setError] = useState(""); const [saving, setSaving] = useState<string | null>(null);
   const query = useQuery({ queryKey: ["inspiration-feedback", wsId, scope], queryFn: ({ signal }) => apiFetch<InspirationFeedbackList>(`${base}/feedback?scope=${scope}`, { signal, cache: "no-store" }), retry: false });
   const labels = { IRRELEVANT: "案例不相关", ANALYSIS_ERROR: "分析错误", UNSUPPORTED_CITATION: "引用不支持结论", BROKEN_IMAGE: "图片失效" };
-  return <div className="space-y-3"><div className="flex flex-wrap items-center gap-3"><h2 className="font-semibold">{scope === "review" ? "待审核反馈" : "我的反馈"}</h2>{query.data?.canReview && <button className="text-sm text-primary underline" onClick={() => setScope(scope === "mine" ? "review" : "mine")}>{scope === "mine" ? "查看工作区审核队列" : "查看我的反馈"}</button>}</div>{scope === "review" && <p className="text-xs text-muted-foreground">核查内容并在 Omni 修订发布后，可标记已处理；此操作只归档反馈。</p>}{query.isPending && <p role="status">正在读取反馈…</p>}{query.isError && <p role="alert">{errorText(query.error)}</p>}{query.data?.items.length === 0 && <p className="rounded-xl border border-dashed border-border p-8 text-center text-muted-foreground">暂无反馈记录。</p>}{!accessError(query.error) && query.data?.items.map((item) => <article key={item.id} className="rounded-xl border border-border p-4"><button disabled={item.unavailable} className="text-sm font-semibold text-primary underline disabled:text-muted-foreground" onClick={() => onOpen({ caseId: item.caseId, libraryId: item.libraryId })}>{item.caseTitle ?? "案例已更新或不可访问"}</button><p className="mt-2 text-xs text-muted-foreground">{labels[item.kind]} · {item.status === "OPEN" ? "待处理" : "已处理"} · 修订 {item.revision}</p><p className="mt-2 whitespace-pre-wrap text-sm">{item.note || "未补充说明"}</p>{scope === "review" && <button className="mt-3 text-xs text-primary underline disabled:opacity-50" disabled={saving === item.id} onClick={async () => { setSaving(item.id); setError(""); try { await apiFetch(`${base}/feedback/${encodeURIComponent(item.id)}`, { method: "PATCH", body: JSON.stringify({ status: "RESOLVED" }) }); await query.refetch(); } catch (e) { setError(errorText(e)); } finally { setSaving(null); } }}>标记已处理</button>}</article>)}{error && <p role="alert" className="text-sm text-destructive">{error}</p>}</div>;
+  return <div className="space-y-3"><div className="flex flex-wrap items-center gap-3"><h2 className="font-semibold">{scope === "review" ? "待审核反馈" : "我的反馈"}</h2>{query.data?.canReview && <button className="text-sm text-primary underline" onClick={() => setScope(scope === "mine" ? "review" : "mine")}>{scope === "mine" ? "查看工作区审核队列" : "查看我的反馈"}</button>}</div>{scope === "review" && <p className="text-xs text-muted-foreground">核查内容并在 Omni 修订发布后，可标记已处理；此操作只归档反馈。</p>}{query.isPending && <p role="status">正在读取反馈…</p>}{query.isError && <p role="alert">{errorText(query.error)}</p>}{query.data?.items.length === 0 && <p className="rounded-xl border border-dashed border-border p-8 text-center text-muted-foreground">暂无反馈记录。</p>}{!accessError(query.error) && query.data?.items.map((item) => <article key={item.id} className="rounded-xl border border-border p-4"><button disabled={item.unavailable} className="text-sm font-semibold text-primary underline disabled:text-muted-foreground" onClick={() => onOpen({ caseId: item.caseId, libraryId: item.libraryId, revision:item.revision?.toString() })}>{item.caseTitle ?? "案例已更新或不可访问"}</button><p className="mt-2 text-xs text-muted-foreground">{labels[item.kind]} · {item.status === "OPEN" ? "待处理" : "已处理"} · 修订 {item.revision}</p><p className="mt-2 whitespace-pre-wrap text-sm">{item.note || "未补充说明"}</p>{scope === "review" && <button className="mt-3 text-xs text-primary underline disabled:opacity-50" disabled={saving === item.id} onClick={async () => { setSaving(item.id); setError(""); try { await apiFetch(`${base}/feedback/${encodeURIComponent(item.id)}`, { method: "PATCH", body: JSON.stringify({ status: "RESOLVED" }) }); await query.refetch(); } catch (e) { setError(errorText(e)); } finally { setSaving(null); } }}>标记已处理</button>}</article>)}{error && <p role="alert" className="text-sm text-destructive">{error}</p>}</div>;
 }
