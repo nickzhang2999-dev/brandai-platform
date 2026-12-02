@@ -78,6 +78,7 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
     const vector=vectorData.cases[c.caseId];
     if(validVector(vector,vectorData.dimensions))vectors.set(c.caseId,{space:vectorData.space,dimensions:vectorData.dimensions,vector});
   }
+  const rerankCoverage={recordedScores:0,emptyShortlist:0,missingReceipt:0,missingShortlist:0};
   const runs=args.queries.map(q=>{
     const relevant=new Set(q.relevant);
     if([...relevant].some(id=>!corpusIds.has(id)||id===q.image?.caseId) || (q.image&&!cases.some(c=>c.caseId===q.image!.caseId&&c.images.some(i=>i.imageId===q.image!.imageId))))
@@ -98,7 +99,7 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
       if(method==="imageText")shortlist=ranking.slice(0,20);
       return {method,...judge(ranking,relevant),localRankMs:rounded(ms)};
     }
-    const measures=[
+    const measures:Array<ReturnType<typeof timed> & {basis?:"recorded_scores"|"empty_shortlist"}>=[
       timed("keyword",()=>candidates.map(c=>({id:c.caseId,s:catalogKeywordScore(c,q.query)})).filter(row=>row.s>0)
         .sort((a,b)=>b.s-a.s||a.id.localeCompare(b.id)).map(row=>row.id)),
       timed("vector",()=>rankEmbeddings(queryEmbedding!,candidates.map(c=>({caseId:c.caseId,allowed:true,embedding:vectors.get(c.caseId)}))).filter(x=>x.score>0).map(x=>x.caseId),
@@ -114,9 +115,21 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
       (useHandles||!args.corpusSha256||rerank.queryHandle===queryHandle) &&
       JSON.stringify(rerank.input)===JSON.stringify(expected) && Object.keys(rerank.scores).length===shortlist.length &&
       expected.every(id=>Number.isFinite(rerank.scores[id]));
-    measures.push(timed("rerank",()=>shortlist.map((caseId,index)=>({caseId,score:rerank!.scores[expected[index]!]!}))
-      .sort((a,b)=>b.score-a.score).slice(0,5).map(row=>row.caseId),
-      complete?undefined:shortlist.length?"missing_reranker_receipt_for_this_shortlist":"missing_image_text_shortlist"));
+    if(!pixelsReady){
+      rerankCoverage.missingShortlist++;
+      measures.push({method:"rerank",unavailable:"missing_image_text_shortlist"});
+    }else if(!shortlist.length){
+      // Retrieval ran: even a perfect reranker cannot recover a relevant item from an empty input.
+      rerankCoverage.emptyShortlist++;
+      measures.push({method:"rerank",basis:"empty_shortlist",...judge([],relevant),localRankMs:0});
+    }else if(!complete){
+      rerankCoverage.missingReceipt++;
+      measures.push({method:"rerank",unavailable:"missing_reranker_receipt_for_this_shortlist"});
+    }else{
+      rerankCoverage.recordedScores++;
+      measures.push({...timed("rerank",()=>shortlist.map((caseId,index)=>({caseId,score:rerank.scores[expected[index]!]!}))
+        .sort((a,b)=>b.score-a.score).slice(0,5).map(row=>row.caseId)),basis:"recorded_scores"});
+    }
     return {queryId:q.id,measures};
   });
   const common=runs.filter(r=>r.measures.every(s=>s.unavailable===undefined));
@@ -126,7 +139,9 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
       rounded(results.reduce((n,m)=>n+(m[field]??0),0)/results.length):null;
     return {method,judged:results.length,total:selected.length,hitAt5:avg("hitAt5"),recallAt5:avg("recallAt5"),mrrAt5:avg("mrrAt5"),localRankMeanMs:avg("localRankMs")};
   }
-  return {status:common.length===runs.length?"four_methods_replayed":"partial_method_coverage",judgedQueries:runs.length,
+  const status=!runs.length?"awaiting_relevance_judgments":common.length!==runs.length?"partial_method_coverage":
+    rerankCoverage.emptyShortlist?"four_methods_scored":"four_methods_replayed";
+  return {status,judgedQueries:runs.length,rerankCoverage,
     comparableQueries:common.length,perMethod:methodNames.map(m=>summary(runs,m)),onIdenticalQueries:methodNames.map(m=>summary(common,m)),
     providerReceipts:{embeddings:args.embeddings?.usage??null,reranker:args.reranker?.usage??null},runs};
 }

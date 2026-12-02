@@ -42,6 +42,8 @@ pnpm -F web exec tsx scripts/sol-retrieval-benchmark.ts <本地实验配置.json
 3. 向量默认按当前配置的服务地址、模型、维度和版本，查找工作区与库内针对原查询及案例描述留存的向量。无需模型密钥，仅记录命中数。若提供另行获准的向量回执，配置为 `embeddings:{providerRunId,space,dimensions,queryHandles,queries,cases}`。其中 `queryHandles` 把题号关联下方准备命令生成的 `queryHandle`，`queries` 按题号提供查询向量，`cases` 按案例 ID 提供向量。向量、题目和相关性清单留在受权环境。
 4. 对照结束后输出每组和共同有效题目的 Hit@5、Recall@5、MRR@5、实际样本分母和本地排序耗时。两种服务回执可附可查证的 `usage:{latencyMs,totalCost,currency}`；没有账单时金额保持未知。缺向量、缺图像测量、重排输入不一致或授权量不足，均报告缺口。
 
+图文检索正常运行却没有召回候选时，这道题在重排后的命中、召回和倒数排名均为 0，进入可评分分母。此时跳过重排，本地重排用时记为 0。图像测量缺失导致候选未知，或有候选但缺少匹配的服务回执，该题的重排效果保持未知。`rerankCoverage` 分列实际回放分数、已知空召回、缺回执、缺候选四种题数。全部题目可评分且含空召回时显示 `four_methods_scored`；每道题都有匹配的重排回执且四路均可评分时，才显示 `four_methods_replayed`。服务费用和延迟若有记录，取自提交的整笔历史回执；上述本地排序用时不能用来推算服务账单。
+
 要准备重排的候选顺序，在相同环境和配置上运行下面的命令。
 
 ```sh

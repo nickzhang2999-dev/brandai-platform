@@ -212,6 +212,24 @@ describe("frozen-corpus comparison",()=>{
     inputs.reranker.queries.direction.input=["two"];
     expect(compareLabeledQueries(inputs,cases,new Map()).comparableQueries).toBe(0);
   });
+  it("counts measured empty retrievals as misses and leaves missing provider receipts unscored",()=>{
+    const empty={...study.queries[0]!,id:"empty",query:"no-overlap"};
+    const input={...study,queries:[...study.queries,empty],
+      embeddings:{providerRunId:"fixture",space:"fixture",dimensions:2,cases:{one:[1,0],two:[0,1]},queries:{direction:[1,0],empty:[1,0]}},
+      reranker:{providerRunId:"fixture",queries:{direction:{input:["one"],scores:{one:0.9}}}}};
+    const measured=compareLabeledQueries(input,cases,new Map());
+    expect(measured).toMatchObject({comparableQueries:2,rerankCoverage:{recordedScores:1,emptyShortlist:1,missingReceipt:0,missingShortlist:0}});
+    expect(measured.onIdenticalQueries.find(m=>m.method==="rerank")).toMatchObject({total:2,judged:2,hitAt5:0.5,recallAt5:0.5,mrrAt5:0.5});
+    expect(measured.runs[1]?.measures.find(m=>m.method==="rerank")).toMatchObject({basis:"empty_shortlist",localRankMs:0});
+    const absent=compareLabeledQueries({...input,reranker:undefined},cases,new Map());
+    expect(absent).toMatchObject({status:"partial_method_coverage",comparableQueries:1,rerankCoverage:{recordedScores:0,emptyShortlist:1,missingReceipt:1}});
+    expect(absent.perMethod.find(m=>m.method==="rerank")).toMatchObject({total:2,judged:1,hitAt5:0});
+    const noCandidates=compareLabeledQueries({...input,queries:[empty],reranker:undefined},cases,new Map());
+    expect(noCandidates).toMatchObject({status:"four_methods_scored",comparableQueries:1,rerankCoverage:{recordedScores:0,emptyShortlist:1},providerReceipts:{reranker:null}});
+    const noPixels=compareLabeledQueries({...input,queries:[{...empty,image:{caseId:"two",imageId:"a"}}]},cases,new Map());
+    expect(noPixels).toMatchObject({comparableQueries:0,rerankCoverage:{emptyShortlist:0,missingReceipt:0,missingShortlist:1}});
+    expect(compareLabeledQueries({...study,queries:[]},cases,new Map())).toMatchObject({status:"awaiting_relevance_judgments",comparableQueries:0});
+  });
   it("reads only retained vectors of the exact workspace, library, model version and input without provider credentials",async()=>{
     const env={INSPIRATION_EMBEDDING_ENDPOINT:"https://fixture.invalid/v1/embeddings",INSPIRATION_EMBEDDING_MODEL:"fixture",INSPIRATION_EMBEDDING_DIMENSIONS:"2"};
     const profile=embeddingCacheProfile(env)!;
@@ -257,7 +275,7 @@ describe("frozen-corpus comparison",()=>{
     const emptyShortlist:PrivateRerankShortlist[]=[];
     const empty=evaluateResearchLibrary(withoutCandidates,"studio",cards,pixels,row=>emptyShortlist.push(row));
     expect(empty).toMatchObject({comparableQueries:0,runs:[{measures:expect.arrayContaining([
-      {method:"rerank",unavailable:"missing_image_text_shortlist"},
+      expect.objectContaining({method:"rerank",basis:"empty_shortlist",hitAt5:0}),
     ])}]});
     expect(emptyShortlist).toEqual([{queryHandle:expect.stringMatching(/^[a-f0-9]{64}$/),input:[]}]);
     reranker.queries[batches[0]!.queryHandle]!.input=[...batches[0]!.input].reverse();
