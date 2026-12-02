@@ -18,6 +18,20 @@ describe("server evaluation of saved designer turns",()=>{
     expect(requestedQuantity("给我１２个方向")).toBe(12);
     expect(completeDelivery("分析一下",{items},undefined,false)).toBe(false);
   });
+  it("keeps a requested quantity when the designer qualifies the difference between directions",()=>{
+    const request="请想三个差异明显的主图创意方向，先给文字。";
+    expect(requestedQuantity(request)).toBe(3);
+    expect(completeDelivery(request,{items:items.slice(0,1)},undefined,false)).toBe(false);
+    expect(completeDelivery(request,{items},undefined,false)).toBe(true);
+  });
+  it("keeps the group quantity when the designer specifies which directions to preserve",()=>{
+    const revision="只改第二个方向，把气流纸带换成断续红绸，其他两个方向沿用原稿。";
+    const conversation=goal+"\n"+revision;
+    expect(singleDirectionRevision(revision)).toBe(2);
+    expect(requestedQuantity(conversation)).toBe(3);
+    expect(completeDelivery(conversation,{items},undefined,false)).toBe(true);
+    expect(requestedQuantity(conversation+"\n数量改为两个")).toBe(2);
+  });
   it("accepts an open creative brief but cannot claim completion for an unresolved count",()=>{
     expect(completeDelivery("帮我想一些包装创意方向",{items},undefined,false)).toBe(true);
     expect(completeDelivery("给我两到三个方向",{items},undefined,false)).toBe(false);

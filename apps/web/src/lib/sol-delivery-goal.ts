@@ -14,7 +14,9 @@ export function requestedQuantity(turns:string) {
     const turn=raw.normalize("NFKC").replace(/[《「“][^》」”]*[》」”]/gu,"");
     const revised=turn.match(/^(?:数量)?(?:改为|改成|减到|增加到|只要)\s*([0-9]+|[一二两三四五六七八九十]+)\s*(?:个|种|套|款|份|版|张|组|条)[吧。！\s]*$/u);
     if(revised && target!==undefined){target=quantity(revised[1]!);continue;}
-    const matches=Array.from(turn.matchAll(/(?<![第\d一二两三四五六七八九十])([0-9]+|[一二两三四五六七八九十]+)\s*(?:个|种|套|款|份|版|张|组|条)?\s*(?:不同的?|独立的?|新品|商品|主图的|海报的|设计的?|创意的?|视觉|方案的|备选|文字|具体|可选|全新|的|\s)*(?:方向|方案|建议|海报|主图|效果图|商品图|草图|初稿|图片|图稿|图|构图)/gu));
+    // A revision to one direction does not resize the set. Counts can describe the unchanged directions.
+    if(singleDirectionRevision(turn)!==undefined)continue;
+    const matches=Array.from(turn.matchAll(/(?<![第\d一二两三四五六七八九十])([0-9]+|[一二两三四五六七八九十]+)\s*(?:个|种|套|款|份|版|张|组|条)?\s*(?:不同的?|差异(?:明显|较大)的?|有(?:明显)?差异的?|独立的?|新品|商品|主图的|海报的|设计的?|创意的?|视觉|方案的|备选|文字|具体|可选|全新|的|\s)*(?:方向|方案|建议|海报|主图|效果图|商品图|草图|初稿|图片|图稿|图|构图)/gu));
     if(matches.length){
       const counts=new Set(matches.map(m=>quantity(m[1]!)));
       const range=matches.some(match=>/[零一二两三四五六七八九十\d]+\s*(?:至|到|或|[-~～])\s*$/.test(turn.slice(0,match.index)));
