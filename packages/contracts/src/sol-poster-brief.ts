@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { StudioWorkflowTarget } from "./studio-workflow";
+import { StudioLayerEditTarget } from "./studio-generation";
 import { NativeProjectQueryInput } from "./native-project";
 import { RuleStrength } from "./enums";
 
@@ -142,6 +143,7 @@ export const SolPosterModelReply = z.object({
   search: SolReferenceSearch.nullable().optional(), choices: SolPosterChoices, model: z.string().min(1), totalTokens: z.number().int().nonnegative().optional(),
 }).strict();
 export const SolPosterReceipt = z.object({
+  layerEdit:StudioLayerEditTarget.optional(),
   memoryStale:z.boolean().optional(),
   memoryHistory:z.array(z.string().min(1)).min(1).max(13).optional(),
   memoryEvidence:z.array(z.object({id:z.string(),version:z.number().int().positive(),scope:z.string(),source:z.string(),category:z.string(),confirmedAt:z.string().datetime()})).max(12).optional(),

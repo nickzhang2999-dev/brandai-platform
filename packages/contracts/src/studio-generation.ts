@@ -32,9 +32,15 @@ export const StudioGenerationQuery = NativeProjectQueryInput.pick({ projectId: t
 }).strict();
 export const StudioGenerationRetryInput = StudioGenerationQuery.required();
 export const StudioGenerationArchiveRetryInput = StudioGenerationRetryInput;
+/** Stored source of a Sol layer revision. Only the server supplies this identity. */
+export const StudioLayerEditTarget = StudioWorkflowTarget.extend({
+  assetId: NativeProjectQueryInput.shape.projectId,
+  width: z.number().int().positive(), height: z.number().int().positive(),
+});
 export const StudioGenerationView = z.object({
   mode: z.enum(["generate", "modify"]).default("generate"),
   sourceShapeId: StudioWorkflowTarget.shape.shapeId.optional(),
+  layerEdit: StudioLayerEditTarget.extend({alphaVerified:z.boolean()}).optional(),
   psdLayerCount: z.number().int().min(2).max(10).nullable().default(null),
   psdLayerMode: z.enum(["AUTO", "MANUAL"]).nullable().default(null),
   requestId: NativeProjectQueryInput.shape.projectId, mutationId: z.string().uuid(),
