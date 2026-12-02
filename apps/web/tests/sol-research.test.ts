@@ -20,6 +20,53 @@ vi.mock("node:child_process", () => ({
 
 const suggestion = { recommendation: "整理参考的留白手法", editInstruction: null };
 const query = { kind: "inspiration", query: "留白", year: null };
+const textDirections = { requested: 3, items: [
+  { title: "影子", idea: "用斜光投影呈现轮廓。" },
+  { title: "切面", idea: "以近景切面呈现材质。" },
+  { title: "留白", idea: "用中央的留白引导视线。" },
+] };
+it.each(["brand-poster","product-imagery","product-detail","brand-campaign","design-research","brand-guidance"])(
+  "delivers valid text from %s with extra commentary while retaining only server evidence",async skill=>{
+    fixture.skill=skill;
+    fixture.reads=["get_project_context","get_brand_context","get_selected_product","search_references","read_reference"];
+    fixture.answer={recommendation:"参考已找到的活动，给出三个方向。",directions:textDirections,
+      closingNote:"可从使用场景中选一个。",nextStep:"ready",evidence:["model-supplied citation"],checkedHash:"untrusted",
+      versionId:"untrusted",approved:true};
+    const result=await plan(true,undefined,{message:"参考历史设计，给三个方向，暂时不要生图。",access:"review"});
+    expect(result.kind).toBe("review");
+    if(result.kind!=="review")throw new Error("expected a text recommendation");
+    expect(result.review).toEqual({recommendation:fixture.answer.recommendation,directions:textDirections,editInstruction:null,
+      checkedHash:null,versionId:null,evidence:[]});
+    expect(result.search).toBeUndefined();
+    expect(result.audit.reads.map(read=>read.name)).toContain("read_reference");
+  }
+);
+it.each([
+  {recommendation:"  "}, {directions:{items:[{title:"一",idea:42}]}}, {search:{...query,ownerId:"foreign"}},
+  {editInstruction:"修改实际作品"}, {layerChange:{kind:"opacity",value:.5}}, {design:{items:[]}}, {action:"confirm-edit"},
+])("rejects invalid consumed fields or executable payloads mixed with text",async extra=>{
+  for(const skill of ["product-imagery","design-research","brand-guidance"]){
+    fixture.skill=skill;
+    fixture.reads=["get_project_context","get_selected_product","get_brand_context","read_reference"];
+    fixture.answer={recommendation:"一个文字方案",directions:textDirections,closingNote:"补充说明",...extra};
+    await expect(plan(true)).rejects.toBeInstanceOf(SolSessionReplyError);
+  }
+});
+it("uses actual source reads even if the answer claims to have found a history reference",async()=>{
+  fixture.skill="design-research"; fixture.reads=["get_project_context"];
+  fixture.answer={recommendation:"创意方向已整理。",directions:textDirections,evidence:["purported source"],closingNote:"补充说明"};
+  await expect(plan(true)).rejects.toThrow("缺少可核验的参考检索");
+});
+it.each(["design-critique","targeted-revision"])("keeps %s canvas proposals strictly shaped",async skill=>{
+  fixture.skill=skill; fixture.reads=["observe_canvas","inspect_visual","prepare_edit"];
+  fixture.answer={recommendation:"审阅选中的作品",editInstruction:null,closingNote:"额外说明"};
+  await expect(plan(false,undefined,{message:"查看当前选中的作品",access:"review"})).rejects.toBeInstanceOf(SolSessionReplyError);
+});
+it("keeps additional keys invalid on a structured deliverable",async()=>{
+  fixture.skill="product-imagery";
+  fixture.answer={design:{items:[{title:"主视觉",direction:"投影交错",ratio:"4:5"}]},closingNote:"额外说明"};
+  await expect(plan(false)).rejects.toBeInstanceOf(SolSessionReplyError);
+});
 beforeEach(() => vi.stubEnv("SOL_DSH_EXECUTABLE", "fixture"));
 afterEach(() => { fixture.source="agent"; fixture.stderr=""; fixture.skill="design-research"; fixture.reads=["get_project_context"]; vi.unstubAllEnvs(); });
 function plan(referencePlanning: boolean, referenceStyle?: string[], turn:NonNullable<SolPosterInput["conversation"]>={message:"找留白的参考"}, audience="设计师",reviewingReturnedWork=false,ruleFacts?:Pick<SolPosterModelInput,"rules"|"ruleStrengths">) {

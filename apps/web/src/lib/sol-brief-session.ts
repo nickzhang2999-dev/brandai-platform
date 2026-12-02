@@ -174,8 +174,13 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       throw new SolSessionReplyError("缺少本轮实际检索记录");
     const production=skill==="product-imagery" || skill==="product-detail" || skill==="brand-campaign";
     const searchField=SolReferenceSearch.nullable().optional();
+    // Extra narrative is advisory. Never project a model's claimed approval, sources or canvas version.
+    const textSuggestion=SolReview.pick({recommendation:true,directions:true}).extend({
+      search:searchField, editInstruction:z.null().optional(), layerChange:z.null().optional(),
+      design:z.null().optional(), action:z.null().optional(),
+    }).strip();
     if((production || skill==="brand-poster") && "recommendation" in output){
-      const suggestion=SolReview.pick({recommendation:true,directions:true}).extend({editInstruction:z.null().optional(),search:searchField}).strict().safeParse(output);
+      const suggestion=textSuggestion.safeParse(output);
       if(!suggestion.success)throw formatError(skill,"文字设计方向字段不符合交付格式",suggestion.error.issues);
       const {recommendation,directions,search}=suggestion.data;
       return {kind:"review" as const,review:SolReview.parse({...prose(recommendation),directions}),search:facts.referencePlanning?search:undefined,model:r.model,audit:trace};
@@ -191,7 +196,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     if(skill!=="brand-poster"){
       const research=skill==="design-research", guidance=skill==="brand-guidance";
       const reviewFields=SolReview.pick({recommendation:true,editInstruction:true,directions:true}).extend({search:searchField,layerChange:SolLayerChange.optional()});
-      const schema=research || guidance ? reviewFields.extend({editInstruction:SolReview.shape.editInstruction.default(null)}) : reviewFields;
+      const schema=research || guidance ? textSuggestion : reviewFields;
       const proposal=schema.safeParse(output);
       if(!proposal.success) {
         const field=proposal.error.issues[0]?.path[0];
