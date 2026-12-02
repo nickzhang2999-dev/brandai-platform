@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { SolCanvasCommand } from "./sol-design-placement";
-import { SolDesignMemory } from "./SolDesignMemory";
+import { SolDesignMemory, SolMemoryEvidence } from "./SolDesignMemory";
 import { SolResearchEvidence } from "./SolResearchEvidence";
 import { referenceLookupNotice } from "../../lib/sol-reference-notice";
 import { SolBudgetSummary, readCanvasBudget, pilotActionAvailable, SolIterationComparison, SolIterationPermission, type IterationDraft, type SolCanvasBudget } from "./SolTaskAuthorization";
@@ -64,7 +64,8 @@ function ProductCopyEvidence({row,openMaterials}:{row:SolPosterReceipt;openMater
 }
 
 export function SolPosterBriefPanel(props: Props) {
-  const endpoint = `/api/workspaces/${encodeURIComponent(props.workspaceId)}/projects/${encodeURIComponent(props.projectId)}/sol-poster-brief`;
+  const projectApi = `/api/workspaces/${encodeURIComponent(props.workspaceId)}/projects/${encodeURIComponent(props.projectId)}`;
+  const endpoint = projectApi+"/sol-poster-brief", memoryEndpoint=projectApi+"/sol-design-memory";
   const journal = "sol-brief/v1/" + JSON.stringify([props.userId, props.workspaceId, props.projectId]);
   const [open,setOpen] = useState(false), [rows,setRows] = useState<SolPosterReceipt[]>([]);
   const [older,setOlder] = useState<SolPosterReceipt[]>([]), [historyEnd,setHistoryEnd] = useState(false);
@@ -425,7 +426,8 @@ export function SolPosterBriefPanel(props: Props) {
       {ready && !pilotReady && <p>文字规划尚未启用，可以查看已有方案。</p>}
       {(budget || pilotReady) && <SolBudgetSummary value={budget}/>}
       {sessionMode ? <>
-        <SolDesignMemory key={journal} endpoint={endpoint.replace(/sol-poster-brief$/, "sol-design-memory")} userId={props.userId} readOnly={props.readOnly}
+        <SolDesignMemory key={journal} endpoint={memoryEndpoint} userId={props.userId} readOnly={props.readOnly}
+          onChanged={()=>setRefresh(v=>v+1)}
           proposal={lastForProduct && !lastForProduct.withdrawnAt && !stale(lastForProduct) ? lastForProduct.review?.recommendation ?? lastForProduct.result?.choices.appearance : undefined}
           onUse={note=>{
             const next=[message.trim(),note].filter(Boolean).join("\n");
@@ -485,7 +487,7 @@ export function SolPosterBriefPanel(props: Props) {
         {row.memoryHistory
           ? <><p>这份方案形成后，你新增了个人偏好。可以回看当时的建议，继续设计时请重新确认。</p>
             <ul className="list-disc pl-4">{row.memoryHistory.map((line,index)=><li key={index}>{line}</li>)}</ul></>
-          : <p>{row.memoryStale?"本轮引用的设计经验或对应品牌规范已更新。":"本轮参考资料已更新或撤回。"}请重新查找后继续。</p>}
+          : <p>{row.memoryStale?"本轮可用的设计经验或对应品牌规范已更新。":"本轮参考资料已更新或撤回。"}请重新查找后继续。</p>}
         {workIds(row).map(id=><button type="button" key={id} onClick={()=>props.onOpenTask(id)}>查看已有作品任务</button>)}
         {sessionStopButton(row.id)}
       </article>:<article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
@@ -504,9 +506,7 @@ export function SolPosterBriefPanel(props: Props) {
         {row.references?.selected && <p>风格依据 · <a className="text-primary underline" target="_blank" rel="noreferrer" href={row.references.selected.url}>{row.references.selected.title}</a>
           {row.references.selected.style.length ? " · "+row.references.selected.style.join("、") : ""}。文案沿用当前项目。</p>}
         {row.styleReference && <p>风格参考 · {row.styleReference.name}</p>}
-        {!!row.memoryEvidence?.length && <details><summary>本轮查到的设计经验</summary><ul>{row.memoryEvidence.map(m=><li key={m.id}>
-          {m.category} · {m.source} · 第 {m.version} 版 · <time dateTime={m.confirmedAt}>{new Date(m.confirmedAt).toLocaleDateString("zh-CN")}</time>
-        </li>)}</ul></details>}
+        {!!row.memoryEvidence?.length && <SolMemoryEvidence key={journal+"/"+refresh} entries={row.memoryEvidence} endpoint={memoryEndpoint} userId={props.userId}/>}
         {!row.withdrawnAt && row.references && !row.references.stale && (row.references.selected || !!row.references.research?.length) &&
           <SolResearchEvidence cases={row.references.research??[]} selected={row.references.selected}/>}
         {row.conversation?.designNotes && row.conversation.designNotes !== row.conversation.message &&

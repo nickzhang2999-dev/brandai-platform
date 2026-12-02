@@ -1,12 +1,69 @@
 "use client";
 
 import {useEffect,useRef,useState} from "react";
-import { SolMemoryCategory, type SolMemoryEntry } from "@brandai/contracts";
-type Props={endpoint:string;userId:string;readOnly:boolean;proposal?:string;onUse:(note:string)=>void};
+import { SolMemoryCategory, SolMemoryEntry, type SolPosterReceipt } from "@brandai/contracts";
+type Lookup = NonNullable<SolPosterReceipt["memoryEvidence"]>[number];
+
+function MemorySource({endpoint,userId,entry}:{endpoint:string;userId:string;entry:Lookup}) {
+  const [text,setText]=useState("正在核对这版经验…");
+  useEffect(()=>{
+    let active:AbortController|undefined;
+    async function read() {
+      active?.abort();
+      setText("正在核对这版经验…");
+      if(document.visibilityState==="hidden")return;
+      const controller=new AbortController();
+      active=controller;
+      try {
+        const response=await fetch(endpoint,{headers:{"X-Novart-User":userId},cache:"no-store",
+          signal:AbortSignal.any([controller.signal,AbortSignal.timeout(12000)])});
+        if(controller.signal.aborted)return;
+        if(response.status===401 || response.status===403) {
+          setText("当前账号无权查看这条经验。"); return;
+        }
+        if(response.status===404) {
+          setText("当前项目的设计记忆不可访问。"); return;
+        }
+        if(!response.ok)throw Error();
+        const rows=SolMemoryEntry.array().parse(await response.json());
+        if(controller.signal.aborted)return;
+        const match=rows.find(row=>row.id===entry.id && row.version===entry.version);
+        if(match)setText(match.note);
+        else if(rows.some(row=>row.previousId===entry.id || row.id===entry.id))
+          setText("这条经验已有其他版本，本轮查到的版本已无法查看。");
+        else setText("这版经验已撤回或在当前项目不可见。");
+      } catch {
+        if(!controller.signal.aborted)setText("暂时无法核对这版经验，请收起后重新查看。");
+      }
+    }
+    void read();
+    document.addEventListener("visibilitychange",read);
+    return ()=>{active?.abort();document.removeEventListener("visibilitychange",read);};
+  },[endpoint,userId,entry.id,entry.version]);
+  return <p role="status" className="whitespace-pre-wrap">{text}</p>;
+}
+
+export function SolMemoryEvidence({entries,endpoint,userId}:{entries:Lookup[];endpoint:string;userId:string}) {
+  const [selected,setSelected]=useState<string|null>(null);
+  return <details onToggle={event=>{if(!event.currentTarget.open)setSelected(null);}}>
+    <summary>本轮查到的设计经验</summary>
+    <ol>{entries.map((entry,index)=>{
+      const key=entry.id+"/"+entry.version,open=selected===key;
+      return <li key={key}>
+        {entry.category} · {entry.source} · 第 {entry.version} 版 · <time dateTime={entry.confirmedAt}>{new Date(entry.confirmedAt).toLocaleDateString("zh-CN")}</time>{" "}
+        <button type="button" className="underline" aria-expanded={open} onClick={()=>setSelected(open?null:key)}>
+          {open?"收起":"查看"}第 {index+1} 条经验原文</button>
+        {open && <MemorySource endpoint={endpoint} userId={userId} entry={entry}/>}
+      </li>;
+    })}</ol>
+  </details>;
+}
+
+type Props={endpoint:string;userId:string;readOnly:boolean;proposal?:string;onUse:(note:string)=>void;onChanged:()=>void};
 export function SolDesignMemory(props:Props){
   return <ScopedDesignMemory key={JSON.stringify([props.endpoint,props.userId])} {...props}/>;
 }
-function ScopedDesignMemory({endpoint,userId,readOnly,proposal,onUse}:Props){
+function ScopedDesignMemory({endpoint,userId,readOnly,proposal,onUse,onChanged}:Props){
   const [rows,setRows]=useState<SolMemoryEntry[]>([]),[note,setNote]=useState(""),[scope,setScope]=useState("personal");
   const [category,setCategory]=useState<SolMemoryCategory>("构图"),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
   const [editing,setEditing]=useState<Pick<SolMemoryEntry,"id"|"version">|null>(null);
@@ -41,6 +98,7 @@ function ScopedDesignMemory({endpoint,userId,readOnly,proposal,onUse}:Props){
         setNotice(editing?"已确认修订，后续检索使用新版。":"已确认保存。");
       }
       if(action==="withdraw")setNotice("已撤回，以前写入需求的文字保留。");
+      if(body)onChanged();
       if(action==="use"){
         const selected=fresh.find(row=>row.id===id);
         if(!selected)throw Error("经验已撤回，请重新选择。");

@@ -29,7 +29,7 @@ function receipt(fields:Partial<SolPosterReceipt>={}):SolPosterReceipt{
     result:{choices,approvedCopy:"",visualRequirements:"",rules:[]},conversation:{message:"给我一张主图",audience:"",question:null,resumed:false,reusedDirection:false},...fields};
 }
 async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any[],view:{rows:SolPosterReceipt[];budget:string|null;appearance:boolean;pilot:boolean;reads:number})=>Promise<void>,
-  options:{generations?:object[];styleOptions?:{assetId:string;name:string}[];readOnly?:boolean;onStop?:(briefId:string)=>Promise<SolPosterReceipt>}={}) {
+  options:{generations?:object[];styleOptions?:{assetId:string;name:string}[];readOnly?:boolean;onStop?:(briefId:string)=>Promise<SolPosterReceipt>;memoryHandler?:(req:Request)=>Promise<Response>}={}) {
   const view={rows:initial,budget:JSON.stringify(allowance) as string|null,appearance:true,pilot:true,reads:0};
   const handler=async(req:Request)=>{
     const headers=new Headers({"X-Sol-Pilot":view.pilot?"1":"0","X-Sol-Agent":view.pilot?"1":"0","X-Sol-Conversation":"1","X-Sol-Appearance":view.pilot && view.appearance?"1":"0"});
@@ -85,7 +85,7 @@ withBrowser("keeps the latest owned session stoppable after the model binding cl
     await page.reload();
     await page.locator("summary").first().click();
     await closed.waitFor();
-    await page.getByText(/本轮引用的设计经验或对应品牌规范已更新/).waitFor();
+    await page.getByText(/本轮可用的设计经验或对应品牌规范已更新/).waitFor();
     expect(await stop.count()).toBe(1);
     await stop.dblclick();
     expect(await stop.isDisabled()).toBe(true);
@@ -185,12 +185,73 @@ withBrowser("retains only an explicit project-scoped composition pointer and rem
     expect(requests[0].conversation.direction).toEqual(choices);
     view.rows=[{...initial,memoryStale:true}];
     await page.reload();await page.locator("summary").first().click();
-    await page.getByText("本轮引用的设计经验或对应品牌规范已更新。请重新查找后继续。").waitFor();
+    await page.getByText("本轮可用的设计经验或对应品牌规范已更新。请重新查找后继续。").waitFor();
     expect(await page.getByText("本轮查到的设计经验",{exact:true}).count()).toBe(0);
     expect(await page.getByText(choices.appearance,{exact:false}).count()).toBe(0);
     expect(await page.getByRole("checkbox",{name:/沿用.*构图/}).count()).toBe(0);
     expect(requests).toHaveLength(1);
   });
+},30_000);
+
+withBrowser("resolves same-label memory sources by scoped ID and version, including changed and withdrawn sources",async()=>{
+  const base={version:1,scope:"个人偏好" as const,category:"构图" as const,source:"你在当前品牌确认的个人偏好",confirmedAt:now};
+  const left={...base,id:"a".repeat(64)},right={...base,id:"b".repeat(64)};
+  const firstSource={...left,note:"封面使用窄边框",mine:true,previousId:null};
+  const secondSource={...right,note:"副图使用细分隔线",mine:true,previousId:null};
+  const revised={...secondSource,id:"c".repeat(64),previousId:right.id,version:2,note:"修订版内容"};
+  let reads=0,response=()=>Response.json([secondSource,firstSource]);
+  await panel([receipt({memoryEvidence:[left,right]})],async(page,requests)=>{
+    const history=page.locator("article").filter({hasText:"本轮查到的设计经验"});
+    await history.getByText("本轮查到的设计经验",{exact:true}).click();
+    const button=(index:number,close=false)=>history.getByRole("button",{name:(close?"收起":"查看")+"第 "+index+" 条经验原文",exact:true});
+    expect(reads).toBe(0);
+    await button(1).click();
+    await history.getByText(firstSource.note,{exact:true}).waitFor();
+    await button(2).click();
+    await history.getByText(secondSource.note,{exact:true}).waitFor();
+    expect(await history.getByText(firstSource.note,{exact:true}).count()).toBe(0);
+    await button(2,true).click();
+    response=()=>Response.json([firstSource,revised]);
+    await button(2).click();
+    await history.getByText("这条经验已有其他版本，本轮查到的版本已无法查看。").waitFor();
+    expect(await history.getByText(revised.note,{exact:true}).count()).toBe(0);
+    await button(2,true).click();
+    response=()=>Response.json([]);
+    await button(2).click();
+    await history.getByText("这版经验已撤回或在当前项目不可见。").waitFor();
+    await button(2,true).click();
+    response=()=>new Response(null,{status:403});
+    await button(1).click();
+    await history.getByText("当前账号无权查看这条经验。").waitFor();
+    expect(await history.getByText(firstSource.note,{exact:true}).count()).toBe(0);
+    expect(reads).toBe(5);
+    expect(requests).toHaveLength(0);
+  },{readOnly:true,memoryHandler:async req=>{
+    expect(req.method).toBe("GET");
+    expect(new URL(req.url).pathname).toBe("/api/workspaces/brand-a/projects/project-a/sol-design-memory");
+    expect(req.headers.get("X-Novart-User")).toBe(owner);
+    reads++;return response();
+  }});
+},30_000);
+
+withBrowser("clears an open memory source when the designer withdraws it in the same Studio",async()=>{
+  const entry={id:"a".repeat(64),version:1,source:"你在本项目确认",scope:"项目经验" as const,category:"构图" as const,confirmedAt:now};
+  const source={...entry,note:"图块沿中心线排列",mine:true,previousId:null};
+  let withdrawn=false;
+  await panel([receipt({memoryEvidence:[entry]})],async(page,requests)=>{
+    const article=page.locator("article").filter({hasText:"本轮查到的设计经验"});
+    await article.getByText("本轮查到的设计经验",{exact:true}).click();
+    await article.getByRole("button",{name:"查看第 1 条经验原文"}).click();
+    await article.getByText(source.note,{exact:true}).waitFor();
+    await page.getByText("设计记忆",{exact:true}).click();
+    await page.getByRole("button",{name:"撤回经验",exact:true}).click();
+    await page.getByText("已撤回，以前写入需求的文字保留。",{exact:true}).waitFor();
+    expect(await article.getByText(source.note,{exact:true}).count()).toBe(0);
+    expect(requests).toEqual([{action:"withdraw",id:entry.id}]);
+  },{memoryHandler:async req=>{
+    if(req.method==="POST")withdrawn=true;
+    return Response.json(withdrawn?[]:[source]);
+  }});
 },30_000);
 
 withBrowser("answers a general question in the composer, preserving the separate legacy audience field",async()=>{
