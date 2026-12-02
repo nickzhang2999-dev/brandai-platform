@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { ApiException } from "./api-exception";
 import { isDeepFlareV2Enabled } from "./deepflare-v2/feature";
 
@@ -20,15 +21,35 @@ export class PilotBindingUnavailable extends ApiException {
   constructor() { super(503, "试点专用模型绑定不可用，本次调用已停止。"); }
 }
 
+// Ops creates this short-lived receipt inside the original preview service. The
+// dedicated source never leaves that service. Usage continues to use scope.bindingId.
+function approvedFlashSource(scope: PilotScope, binding: string, grant: string, provider: PilotModel) {
+  const { expiresAt, proof } = JSON.parse(grant);
+  const now = Math.floor(Date.now() / 1000);
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt - now > 12 * 60 * 60
+    || typeof proof !== "string" || provider.model !== "deepseek-v4.1-flash"
+    || !provider.baseUrl.startsWith("https://") || /^(?:[*.•]+|redacted|disabled|unset|placeholder|revoked)$/i.test(provider.apiKey)
+    || binding !== process.env.SOL_PILOT_TEXT_BINDING_SECRET) return false;
+  const expected = createHash("sha256").update(JSON.stringify([
+    "df-sol-pilot-text-source-v1", binding, scope.userId, scope.workspaceId, scope.bindingId, expiresAt,
+  ])).digest("hex");
+  return proof === expected;
+}
+
 export function pilotModel(scope: PilotScope, operation: PilotOperation): PilotModel {
   if (pilotScope(scope.workspaceId, scope.userId).bindingId !== scope.bindingId) throw new PilotBindingUnavailable();
   try {
-    const raw = JSON.parse(process.env["SOL_PILOT_" + operation.toUpperCase() + "_BINDING"] ?? "");
-    if (raw.bindingId !== scope.bindingId || ![raw.model, raw.apiKey, raw.baseUrl].every(
+    const binding = process.env["SOL_PILOT_" + operation.toUpperCase() + "_BINDING"] ?? "";
+    const raw = JSON.parse(binding);
+    if (typeof raw.bindingId !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(raw.bindingId) || ![raw.model, raw.apiKey, raw.baseUrl].every(
       v => typeof v === "string" && v.length > 0 && v.trim() === v && !/[\r\n]/.test(v))) throw new PilotBindingUnavailable();
     const url = new URL(raw.baseUrl);
     if ((url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1")) ||
         url.username || url.password || url.search || url.hash) throw new PilotBindingUnavailable();
+    const grant = operation === "text" && process.env.SOL_PILOT_TEXT_REUSE_GRANT;
+    if (grant ? raw.bindingId === scope.bindingId || !approvedFlashSource(scope, binding, grant, raw) : raw.bindingId !== scope.bindingId) {
+      throw new PilotBindingUnavailable();
+    }
     return { model: raw.model, apiKey: raw.apiKey, baseUrl: raw.baseUrl };
   } catch { throw new PilotBindingUnavailable(); }
 }
