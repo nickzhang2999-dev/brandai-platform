@@ -16,12 +16,14 @@ import { generatedPsdIntent } from "./studio-generated-psd-state";
 import type { StudioConversationReference, StudioConversationIntent, StudioImageToolSpec, StudioLayerRepairContext, StudioProjectContextSnapshot } from "@brandai/contracts";
 import { inspectStudioLayerRepair } from "./studio-layer-repair";
 import { assertStudioProjectContextSources } from "./studio-project-context";
+import type { SolDecompositionTarget } from "./sol-decomposition-identity";
 
 /** Only a server-persisted conversation may supply this snapshot. It is never
  * accepted as part of StudioGenerationInput or from browser JSON. */
 export type StudioConversationAcceptance = {
   solPilotBindingId?: string;
   solKnowledgeBriefId?: string;
+  solLayer?: SolDecompositionTarget;
   solIteration?: import("./sol-iteration").IterationOrigin & { reviewBriefId:string };
   solReference?: import("@brandai/contracts").SolReferenceKey;
   canvas: string;
@@ -81,10 +83,21 @@ export async function prepareStudioGeneration(db: Prisma.TransactionClient, ws: 
   if (!accepted && (input.sizeSelection.ratioKey === "custom" || input.sizeSelection.customRatio)) throw new ApiException(422, "当前生成仅支持预设比例，请选择预设比例后重试。");
   const materials = active.length || modifying ? await listStudioProjectMaterials(db, ws, input.projectId) : [];
   const view = workflowAssets(input.projectId, document?.canvas ?? "", materials);
-  if (workflowIssues({ ...workflow, references: workflow.references.filter(ref => !accepted || ref.shapeId !== null) }, view.assets).some(issue => issue.blocking)) throw new ApiException(422, "参与生成的素材已删除、替换或不可用，请重新选择。");
+  const layer=accepted?.solLayer;
+  if (layer) {
+    if (!modifying || !workflow.target || !pilotBindingId || !accepted.solKnowledgeBriefId || accepted.imageTool ||
+      active.length || accepted.references.length!==1 || selectedTarget?.assetId!==layer.assetId ||
+      workflow.target.shapeId!==layer.shapeId || workflow.target.assetSha256!==layer.assetSha256 ||
+      accepted.intent.requestedSize?.width!==layer.width || accepted.intent.requestedSize?.height!==layer.height)
+      throw new ApiException(409,"请重新确认要修改的单个图层、来源版本和原尺寸。");
+    const {resolveSolDecompositionTarget}=await import("./sol-decomposition-target");
+    if (!await resolveSolDecompositionTarget(db,{workspaceId:ws,projectId:input.projectId,userId:user},workflow.target,{expected:layer,documentRevision:input.documentRevision}))
+      throw new ApiException(409,"已选图层被替换，请重新确认。");
+  } else if (workflowIssues({ ...workflow, references: workflow.references.filter(ref => !accepted || ref.shapeId !== null) }, view.assets).some(issue => issue.blocking)) throw new ApiException(422, "参与生成的素材已删除、替换或不可用，请重新选择。");
   const store = document?.canvas && (active.length || modifying) ? JSON.parse(gunzipSync(Buffer.from(document.canvas.slice(EDITOR_DOCUMENT_PREFIX.length), "base64"), { maxOutputLength: EDITOR_DOCUMENT_MAX_DECODED_BYTES }).toString("utf8")).tldrawSnapshot.document.store : {};
   if (accepted?.imageTool && (!modifying || active.length)) throw new ApiException(422, "图片工具只能操作明确的一张原图，不能携带其他参考。");
-  const edit = modifying ? accepted?.imageTool
+  const edit = layer ? {snapshot:{assetId:layer.assetId,shapeId:layer.shapeId,sha256:layer.assetSha256,width:layer.width,
+    height:layer.height,recipeHash:layer.fileVersion,decomposition:layer},postprocess:null} : modifying ? accepted?.imageTool
     ? await resolveStudioEditSource(db, ws, input.projectId, workflow.target!, document?.canvas ?? "", true)
     : await resolveStudioEditSource(db, ws, input.projectId, workflow.target!, document?.canvas ?? "") : null;
   const expectedDigests: Array<[string, string]> = [];
@@ -138,12 +151,12 @@ export async function prepareStudioGeneration(db: Prisma.TransactionClient, ws: 
     ...generatedPsdIntent(input.psdLayerCount, input.psdLayerMode), ...(accepted?.imageTool ? { studioImageTool: accepted.imageTool, studioImageToolInputHash: accepted.imageToolInputHash } : {}),
     ...(accepted?.layerRepair ? { studioLayerRepair: accepted.layerRepair } : {}), ...(accepted?.projectContext ? { studioProjectContext: accepted.projectContext } : {}),
     studioExpectedAssetSha256: Object.fromEntries(expectedDigests), ...(exactLayout ? { studioExactLayout: exactLayout } : {}), ...(edit ? { studioEdit: edit.snapshot } : {}) };
-  return { ...prepared, jobData, contextHash: await studioGenerationContextHash(db, ws, input.projectId, jobData) };
+  return { ...prepared, jobData, contextHash: await studioGenerationContextHash(db, ws, input.projectId, jobData,user) };
 }
 
 /** A queued intent keeps its accepted selection while the user keeps editing.
  * Revalidate the authoritative sources and brand policy, not later canvas revisions. */
-export async function studioGenerationContextHash(db: Prisma.TransactionClient, ws: string, projectId: string, job: { assetUsages?: {assetId: string}[]; generationId?: string; studioExpectedAssetSha256?: Record<string, string>; studioEdit?: StudioEditSourceSnapshot; studioGeneratedPsd?: unknown; studioImageTool?: StudioImageToolSpec; studioLayerRepair?: StudioLayerRepairContext; studioProjectContext?: StudioProjectContextSnapshot }) {
+export async function studioGenerationContextHash(db: Prisma.TransactionClient, ws: string, projectId: string, job: { assetUsages?: {assetId: string}[]; generationId?: string; studioExpectedAssetSha256?: Record<string, string>; studioEdit?: StudioEditSourceSnapshot; studioGeneratedPsd?: unknown; studioImageTool?: StudioImageToolSpec; studioLayerRepair?: StudioLayerRepairContext; studioProjectContext?: StudioProjectContextSnapshot; solPilotBindingId?:string; solKnowledgeBriefId?:string }, layerUserId?:string) {
   // The PSD choice is immutable and remains in the context hash. Its terminal
   // continuation journal is operational state, never an accepted AI input.
   const { generationId: _generationId, studioGeneratedPsd: _continuationJournal, ...snapshot } = job;
@@ -151,7 +164,13 @@ export async function studioGenerationContextHash(db: Prisma.TransactionClient, 
   if (job.studioProjectContext !== undefined) await assertStudioProjectContextSources(db, ws, projectId, job.studioProjectContext);
   if (job.studioLayerRepair !== undefined) await inspectStudioLayerRepair(db, ws, projectId, job.studioLayerRepair, job.studioEdit, job.studioImageTool?.operation);
   if (job.studioEdit) {
-    if (job.studioImageTool) await inspectStudioEditSource(db, ws, projectId, job.studioEdit, true);
+    if (job.studioEdit.decomposition) {
+      if (!layerUserId || !job.solPilotBindingId || !job.solKnowledgeBriefId || job.studioImageTool) throw new ApiException(409,"此图层未绑定到已确认的 Sol 改稿。");
+      const {resolveSolDecompositionTarget}=await import("./sol-decomposition-target");
+      const expected=job.studioEdit.decomposition;
+      if (!await resolveSolDecompositionTarget(db,{workspaceId:ws,projectId,userId:layerUserId},{shapeId:expected.shapeId,assetSha256:expected.assetSha256},{expected}))
+        throw new ApiException(409,"已确认的图层已变化，请重新选择。");
+    } else if (job.studioImageTool) await inspectStudioEditSource(db, ws, projectId, job.studioEdit, true);
     else await inspectStudioEditSource(db, ws, projectId, job.studioEdit);
   }
   const [rules, prohibitions, assets] = await Promise.all([

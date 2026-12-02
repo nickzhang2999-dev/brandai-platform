@@ -123,6 +123,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
   const requireVisualCheck = path === "/v1/compliance/check" && options?.requireRealVlmProvider === true;
   const requireStudioEdit = path === "/v1/studio/edit";
   const requireStudioImageTools = requireStudioEdit && !!(body as { imageTool?: unknown }).imageTool;
+  const requireStudioLayerRepaint = requireStudioImageTools && (body as StudioEditRequest).imageTool?.operation === "repaint-layer";
   const requireStudioDecomposition = path === "/v1/decompose" && options?.requireRealLayerProvider === true;
   const requireStudioDecompositionQueue = path === "/v1/decompose/submit" || path === "/v1/decompose/poll";
   const requireStudioLayerPlan = path === "/v1/studio/layer-plan";
@@ -136,6 +137,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
     ...(requireVisualCheck ? { requireVisualCheck: true } : {}), ...(requireSingleAttempt ? { requireSingleAttempt: true } : {}),
     ...(requireStudioEdit ? { requireStudioEdit: true } : {}),
     ...(requireStudioImageTools ? { requireStudioImageTools: true } : {}),
+    ...(requireStudioLayerRepaint ? { requireStudioLayerRepaint:true } : {}),
     ...(requireStudioDecomposition ? { requireStudioDecomposition: true } : {}),
     ...(requireStudioDecompositionQueue ? { requireStudioDecompositionQueue: true } : {}),
     ...(requireStudioLayerPlan ? { requireStudioLayerPlan: true } : {}),

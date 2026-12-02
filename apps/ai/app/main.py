@@ -194,6 +194,7 @@ async def health():
         "studioImageReceiptRevision": receipt_revision(),
         "studioEditRevision": STUDIO_EDIT_REVISION,
         "studioImageToolsRevision": STUDIO_IMAGE_TOOLS_REVISION,
+        "studioLayerRepaintRevision": "archived-rgba-repaint-r1",
         "studioDecompositionRevision": STUDIO_DECOMPOSITION_REVISION,
         "studioDecompositionQueueRevision": STUDIO_DECOMPOSITION_QUEUE_REVISION,
         "studioLayerPlanRevision": STUDIO_LAYER_PLAN_REVISION,

@@ -19,7 +19,7 @@ import { storeStudioCleanBase } from "@/lib/studio-generation-base";
 import { StudioEditSourceSnapshot, lockStudioEditPublicationSource } from "@/lib/studio-generation-edit";
 import { sizeStudioConversationImage } from "@/lib/studio-conversation-image-size";
 import { requireStudioLayerPixelProtection, requireStudioTransparentForeground } from "@/lib/studio-image-tool-alpha";
-import { SolDecompositionTarget } from "@/lib/sol-decomposition-identity";
+import { matchesSolLayerApproval } from "@/lib/sol-decomposition-identity";
 import { inspectStudioLayerRepair, studioImageToolPixelEvidence } from "@/lib/studio-layer-repair";
 import { assertStudioProjectContextSources } from "@/lib/studio-project-context";
 import { StudioProjectContextSnapshot } from "@brandai/contracts";
@@ -150,10 +150,7 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
           const brief=await tx.asyncTask.findFirst({where:{id:briefId,workspaceId:row.workspaceId,refId:row.projectId,
             kind:"SOL_POSTER_BRIEF_V1",status:"SUCCEEDED",inputJson:{path:["userId"],equals:row.userId}},
             select:{inputJson:true,resultJson:true}});
-          const saved=object(brief?.inputJson), acceptedLayer=SolDecompositionTarget.safeParse(saved.layerTarget);
-          if (!acceptedLayer.success || !isDeepStrictEqual(acceptedLayer.data,layer) ||
-            saved.pilotBindingId!==jobData.solPilotBindingId || saved.withdrawnAt || saved.sessionStopped ||
-            object(brief?.resultJson).editRequestId!==row.requestId)
+          if (!matchesSolLayerApproval(brief,layer,jobData.solPilotBindingId,row.requestId))
             throw new ApiException(409,"这次图层修改的确认记录已变化，未发布修改稿。");
         } else if (imageTool) await lockStudioEditPublicationSource(tx, row.workspaceId, row.projectId, editSource, true);
         else await lockStudioEditPublicationSource(tx, row.workspaceId, row.projectId, editSource);

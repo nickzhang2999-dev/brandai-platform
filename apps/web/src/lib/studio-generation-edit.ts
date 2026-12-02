@@ -11,6 +11,7 @@ import { StudioExactSnapshot, studioExactIntent } from "./studio-generation-exac
 import { readStudioCleanBase, type StudioCleanBase } from "./studio-generation-base";
 import { artifactDeadline, inspectArtifactImage, readArtifactImageBytes } from "./studio-generation-artifacts-image";
 import { studioBrandMaterialSourceDigest } from "./studio-brand-materials-trust";
+import { SolDecompositionTarget } from "./sol-decomposition-identity";
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
@@ -19,7 +20,14 @@ export const StudioEditSourceSnapshot = z.object({
   assetId: id, sha256: sha, width: dimension, height: dimension,
   shapeId: StudioWorkflowTarget.shape.shapeId,
   versionId: id.optional(), outputId: id.optional(), sourceGenerationId: id.optional(), recipeHash: sha,
+  decomposition: SolDecompositionTarget.optional(),
 }).strict().superRefine((value, context) => {
+  const layer=value.decomposition;
+  if (layer && (value.versionId || value.outputId || value.sourceGenerationId || value.assetId!==layer.assetId ||
+    value.shapeId!==layer.shapeId || value.sha256!==layer.assetSha256 || value.width!==layer.width ||
+    value.height!==layer.height || value.recipeHash!==layer.fileVersion)) {
+    context.addIssue({code:"custom",message:"Archived layer identity and edit source disagree"});
+  }
   if ([value.versionId, value.outputId, value.sourceGenerationId].filter(Boolean).length % 3 !== 0) {
     context.addIssue({ code: "custom", message: "Generated sources require the complete version/output/generation identity" });
   }
@@ -208,6 +216,10 @@ export async function resolveStudioSelectedMaterial(db: Db, workspaceId: string,
 
 export async function resolveStudioEditSource(db: Db, workspaceId: string, projectId: string, rawTarget: unknown, canvas: string, displayedFile = false) {
   const { assetId, target, store } = await resolveStudioSelectedMaterial(db, workspaceId, projectId, rawTarget, canvas);
+  if (target.shapeId.startsWith("shape:layer-") || assetId.startsWith("sdl_")) {
+    const {isSolDecompositionShape}=await import("./sol-decomposition-target");
+    if (await isSolDecompositionShape(canvas,target.shapeId)) throw fail("TARGET_EFFECTS_UNSUPPORTED","请在 Sol 中选择修改当前图层，以保留透明边缘和其他图层。");
+  }
   const source = await sourceRecord(db, workspaceId, projectId, assetId, target.shapeId, displayedFile);
   if (source.snapshot.sha256 !== target.assetSha256) throw fail("TARGET_DIGEST_MISMATCH");
   wholeImageTarget(store, target.shapeId, source.snapshot.width, source.snapshot.height);
@@ -220,9 +232,21 @@ export async function inspectStudioEditSource(db: Db, workspaceId: string, proje
   return { snapshot: source.snapshot, postprocess: source.postprocess };
 }
 
-export async function loadStudioEditSource(workspaceId: string, projectId: string, rawSnapshot: StudioEditSourceSnapshot, signal: AbortSignal, displayedFile = false) {
+export async function loadStudioEditSource(workspaceId: string, projectId: string, rawSnapshot: StudioEditSourceSnapshot, signal: AbortSignal, displayedFile = false,
+  layerAccess?: {userId:string; currentSelection?:boolean}) {
   signal.throwIfAborted();
   const snapshot = StudioEditSourceSnapshot.parse(rawSnapshot);
+  if (snapshot.decomposition) {
+    if (!layerAccess) throw fail("SOURCE_RECEIPT_UNAVAILABLE");
+    const {readSolDecompositionTarget,readSolDecompositionArchive}=await import("./sol-decomposition-target");
+    const scope={workspaceId,projectId,userId:layerAccess.userId};
+    const read=layerAccess.currentSelection ? readSolDecompositionTarget : readSolDecompositionArchive;
+    const body=await read(scope,snapshot.decomposition,signal);
+    const meta=await inspectArtifactImage(body,signal);
+    if (meta.mimeType!=="image/png" || meta.width!==snapshot.width || meta.height!==snapshot.height || meta.sha256!==snapshot.sha256)
+      throw fail("SOURCE_BYTES_CHANGED");
+    return {imageUrl:`data:image/png;base64,${body.toString("base64")}`,...meta,postprocess:null};
+  }
   const source = await artifactDeadline(sourceRecord(prisma, workspaceId, projectId, snapshot.assetId, snapshot.shapeId, displayedFile), signal);
   if (!equal(source.snapshot, snapshot)) throw fail("SOURCE_SNAPSHOT_CHANGED");
   const key = source.asset.storageKey;
@@ -252,8 +276,14 @@ export function assertStudioEditNotModelReference(
 
 /** Root must call inside the final publish transaction, after its project lock.
  * Legacy disable/remove routes do not take that lock, so lock their actual rows. */
-export async function lockStudioEditPublicationSource(db: Db, workspaceId: string, projectId: string, rawSnapshot: StudioEditSourceSnapshot, displayedFile = false) {
+export async function lockStudioEditPublicationSource(db: Db, workspaceId: string, projectId: string, rawSnapshot: StudioEditSourceSnapshot, displayedFile = false, layerUserId?:string) {
   const snapshot = StudioEditSourceSnapshot.parse(rawSnapshot);
+  if (snapshot.decomposition) {
+    if (!layerUserId) throw fail("SOURCE_PUBLICATION_UNAVAILABLE");
+    const {inspectSolDecompositionArchive}=await import("./sol-decomposition-target");
+    await inspectSolDecompositionArchive(db,{workspaceId,projectId,userId:layerUserId},snapshot.decomposition,true);
+    return;
+  }
   const rows = await db.$queryRaw<Array<{ id: string }>>`SELECT a."id" FROM "Asset" a JOIN "ProjectAsset" p ON p."assetId" = a."id"
     WHERE a."id" = ${snapshot.assetId} AND a."workspaceId" = ${workspaceId} AND p."projectId" = ${projectId}
       AND a."availableForGeneration" = true AND a."deprecatedAt" IS NULL FOR SHARE OF a, p`;

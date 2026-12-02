@@ -6,6 +6,7 @@ export const REQUIRED_AI_VISUAL_CHECK_REVISION = "studio-visual-check-evidence-r
 export const REQUIRED_AI_PROVIDER_RETRY_REVISION = "single-provider-attempt-r2";
 export const REQUIRED_AI_STUDIO_EDIT_REVISION = "studio-whole-image-edit-r1";
 export const REQUIRED_AI_STUDIO_IMAGE_TOOLS_REVISION = "studio-image-tools-r1";
+export const REQUIRED_AI_STUDIO_LAYER_REPAINT_REVISION = "archived-rgba-repaint-r1";
 export const REQUIRED_AI_STUDIO_DECOMPOSITION_REVISION = "studio-real-layer-single-attempt-r2";
 export const REQUIRED_AI_STUDIO_DECOMPOSITION_QUEUE_REVISION = "studio-layer-queue-r2";
 export const REQUIRED_AI_STUDIO_LAYER_PLAN_REVISION = "semantic-layer-plan-r3";
@@ -29,6 +30,7 @@ export type AiServiceResolution = {
   providerRetryRevision?: string;
   studioEditRevision?: string;
   studioImageToolsRevision?: string;
+  studioLayerRepaintRevision?: string;
   studioDecompositionRevision?: string;
   studioDecompositionQueueRevision?: string;
   studioLayerPlanRevision?: string;
@@ -38,7 +40,7 @@ export type AiServiceResolution = {
   imageReceiptsAvailable?: boolean;
 };
 
-export type AiServiceRequirements = { preferImageReceipts?: boolean; requireVisualCheck?: boolean; requireSingleAttempt?: boolean; requireStudioEdit?: boolean; requireStudioDecomposition?: boolean; requireStudioDecompositionQueue?: boolean; requireStudioLayerPlan?: boolean; requireStudioImageTools?: boolean; requireStudioConversationIntent?: boolean; requireSolPosterBrief?: boolean; requireStudioWritingParser?: boolean };
+export type AiServiceRequirements = { preferImageReceipts?: boolean; requireVisualCheck?: boolean; requireSingleAttempt?: boolean; requireStudioEdit?: boolean; requireStudioDecomposition?: boolean; requireStudioDecompositionQueue?: boolean; requireStudioLayerPlan?: boolean; requireStudioImageTools?: boolean; requireStudioLayerRepaint?:boolean; requireStudioConversationIntent?: boolean; requireSolPosterBrief?: boolean; requireStudioWritingParser?: boolean };
 
 let cachedResolution: { value: AiServiceResolution; expiresAt: number; checkedForReceipts?: boolean } | null =
   null;
@@ -63,6 +65,7 @@ async function probe(base: string): Promise<AiServiceResolution | null> {
       providerRetryRevision?: unknown;
       studioEditRevision?: unknown;
       studioImageToolsRevision?: unknown;
+      studioLayerRepaintRevision?: unknown;
       studioDecompositionRevision?: unknown;
       studioDecompositionQueueRevision?: unknown;
       studioLayerPlanRevision?: unknown;
@@ -89,6 +92,7 @@ async function probe(base: string): Promise<AiServiceResolution | null> {
       providerRetryRevision: typeof body.providerRetryRevision === "string" ? body.providerRetryRevision : undefined,
       studioEditRevision: typeof body.studioEditRevision === "string" ? body.studioEditRevision : undefined,
       studioImageToolsRevision: typeof body.studioImageToolsRevision === "string" ? body.studioImageToolsRevision : undefined,
+      studioLayerRepaintRevision: typeof body.studioLayerRepaintRevision === "string" ? body.studioLayerRepaintRevision : undefined,
       studioDecompositionRevision: typeof body.studioDecompositionRevision === "string" ? body.studioDecompositionRevision : undefined,
       studioDecompositionQueueRevision: typeof body.studioDecompositionQueueRevision === "string" ? body.studioDecompositionQueueRevision : undefined,
       studioLayerPlanRevision: typeof body.studioLayerPlanRevision === "string" ? body.studioLayerPlanRevision : undefined,
@@ -117,7 +121,8 @@ export async function resolveAiService(requirements: AiServiceRequirements = {})
   const now = Date.now();
   const requireVisualCheck = requirements.requireVisualCheck === true;
   const requireStudioEdit = requirements.requireStudioEdit === true;
-  const requireStudioImageTools = requirements.requireStudioImageTools === true;
+  const requireStudioLayerRepaint = requirements.requireStudioLayerRepaint === true;
+  const requireStudioImageTools = requirements.requireStudioImageTools === true || requireStudioLayerRepaint;
   const requireStudioDecomposition = requirements.requireStudioDecomposition === true;
   const requireStudioDecompositionQueue = requirements.requireStudioDecompositionQueue === true;
   const requireStudioLayerPlan = requirements.requireStudioLayerPlan === true;
@@ -129,6 +134,7 @@ export async function resolveAiService(requirements: AiServiceRequirements = {})
       (!requirements.preferImageReceipts || cachedResolution.checkedForReceipts || cachedResolution.value.imageReceiptsAvailable) &&
       (!requireStudioEdit || cachedResolution.value.studioEditRevision === REQUIRED_AI_STUDIO_EDIT_REVISION) &&
       (!requireStudioImageTools || cachedResolution.value.studioImageToolsRevision === REQUIRED_AI_STUDIO_IMAGE_TOOLS_REVISION) &&
+      (!requireStudioLayerRepaint || cachedResolution.value.studioLayerRepaintRevision === REQUIRED_AI_STUDIO_LAYER_REPAINT_REVISION) &&
       (!requireStudioDecomposition || cachedResolution.value.studioDecompositionRevision === REQUIRED_AI_STUDIO_DECOMPOSITION_REVISION) &&
       (!requireStudioDecompositionQueue || cachedResolution.value.studioDecompositionQueueRevision === REQUIRED_AI_STUDIO_DECOMPOSITION_QUEUE_REVISION) &&
       (!requireStudioLayerPlan || cachedResolution.value.studioLayerPlanRevision === REQUIRED_AI_STUDIO_LAYER_PLAN_REVISION) &&
@@ -158,6 +164,7 @@ export async function resolveAiService(requirements: AiServiceRequirements = {})
         throw new Error("Configured AI service does not support the required whole-image-edit revision");
       }
       if (requireStudioImageTools && health?.studioImageToolsRevision !== REQUIRED_AI_STUDIO_IMAGE_TOOLS_REVISION) throw new Error("Configured AI service does not support transparent background and masked image tools");
+      if (requireStudioLayerRepaint && health?.studioLayerRepaintRevision !== REQUIRED_AI_STUDIO_LAYER_REPAINT_REVISION) throw new Error("当前图像服务不支持保留原始透明度的图层修改。");
       if (requireStudioDecomposition && health?.studioDecompositionRevision !== REQUIRED_AI_STUDIO_DECOMPOSITION_REVISION) {
         throw new Error("Configured AI service does not support the required real-layer decomposition revision");
       }
@@ -191,6 +198,7 @@ export async function resolveAiService(requirements: AiServiceRequirements = {})
         result.generationRevision === REQUIRED_AI_GENERATION_REVISION &&
         (!requireStudioEdit || result.studioEditRevision === REQUIRED_AI_STUDIO_EDIT_REVISION) &&
         (!requireStudioImageTools || result.studioImageToolsRevision === REQUIRED_AI_STUDIO_IMAGE_TOOLS_REVISION) &&
+        (!requireStudioLayerRepaint || result.studioLayerRepaintRevision === REQUIRED_AI_STUDIO_LAYER_REPAINT_REVISION) &&
         (!requireStudioDecomposition || result.studioDecompositionRevision === REQUIRED_AI_STUDIO_DECOMPOSITION_REVISION) &&
         (!requireStudioDecompositionQueue || result.studioDecompositionQueueRevision === REQUIRED_AI_STUDIO_DECOMPOSITION_QUEUE_REVISION) &&
         (!requireStudioLayerPlan || result.studioLayerPlanRevision === REQUIRED_AI_STUDIO_LAYER_PLAN_REVISION) &&

@@ -1,5 +1,6 @@
 import { StudioWorkflowTarget } from "@brandai/contracts";
 import { z } from "zod";
+import { isDeepStrictEqual } from "node:util";
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const sha = StudioWorkflowTarget.shape.assetSha256;
@@ -14,3 +15,16 @@ export const SolDecompositionTarget = z.object({
   fileVersion: sha, generationVersionId: id.optional(),
 }).strict();
 export type SolDecompositionTarget = z.infer<typeof SolDecompositionTarget>;
+
+const approval = z.object({ layerTarget:SolDecompositionTarget, pilotBindingId:z.string(),
+  withdrawnAt:z.string().optional(), sessionStopped:z.boolean().optional() });
+const edited = z.object({editRequestId:z.string()});
+
+/** The worker and publisher must act on the same edit the designer confirmed. */
+export function matchesSolLayerApproval(brief:{inputJson:unknown;resultJson:unknown}|null,
+  layer:unknown,bindingId:unknown,requestId:string) {
+  const saved=approval.safeParse(brief?.inputJson);
+  const result=edited.safeParse(brief?.resultJson);
+  return saved.success && result.success && !saved.data.withdrawnAt && !saved.data.sessionStopped &&
+    saved.data.pilotBindingId===bindingId && result.data.editRequestId===requestId && isDeepStrictEqual(saved.data.layerTarget,layer);
+}

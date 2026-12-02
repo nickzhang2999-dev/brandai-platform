@@ -67,7 +67,9 @@ export async function runStudioGenerationComplianceJob(job: CheckJob) {
       try {
         let totalBytes = references.totalBytes;
         if (snapshot.editSource) {
-          const original = await loadStudioEditSource(row.workspaceId, row.projectId, snapshot.editSource, signal, true);
+          const original = snapshot.editSource.decomposition
+            ? await loadStudioEditSource(row.workspaceId,row.projectId,snapshot.editSource,signal,true,{userId:row.userId})
+            : await loadStudioEditSource(row.workspaceId, row.projectId, snapshot.editSource, signal, true);
           if (original.sha256 !== snapshot.editSource.sha256) throw new Error("source changed");
           totalBytes += original.sizeBytes;
           if (!Number.isSafeInteger(totalBytes) || totalBytes > STUDIO_ARTIFACT_MAX_BYTES) throw new Error("source budget exceeded");
@@ -81,7 +83,8 @@ export async function runStudioGenerationComplianceJob(job: CheckJob) {
     async function checkSourceBindings(tx: Prisma.TransactionClient) {
       if (!snapshot?.plan || snapshot.unavailableReason || sourceError) return;
       try {
-        if (snapshot.editSource) await lockStudioEditPublicationSource(tx, row.workspaceId, row.projectId, snapshot.editSource, true);
+        if (snapshot.editSource?.decomposition) await lockStudioEditPublicationSource(tx,row.workspaceId,row.projectId,snapshot.editSource,true,row.userId);
+        else if (snapshot.editSource) await lockStudioEditPublicationSource(tx, row.workspaceId, row.projectId, snapshot.editSource, true);
         await assertStudioFidelityReferenceBindings(tx, row.workspaceId, snapshot.referenceImages, fidelityReferenceBindings);
       } catch { sourceError = "主体或参考素材在检查期间已变更或停用，本次保真结果待重新核验。"; }
     }

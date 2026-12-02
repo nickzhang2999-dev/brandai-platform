@@ -12,6 +12,7 @@ def test_health(client):
         "providerRetryRevision": "single-provider-attempt-r2",
         "studioEditRevision": "studio-whole-image-edit-r1",
         "studioImageToolsRevision": "studio-image-tools-r1",
+        "studioLayerRepaintRevision": "archived-rgba-repaint-r1",
         "studioDecompositionRevision": "studio-real-layer-single-attempt-r2",
         "studioDecompositionQueueRevision": "studio-layer-queue-r2",
         "studioLayerPlanRevision": "semantic-layer-plan-r3",

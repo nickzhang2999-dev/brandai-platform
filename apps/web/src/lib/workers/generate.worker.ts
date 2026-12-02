@@ -25,6 +25,7 @@ import {
 import { connection, queuePrefix } from "@/lib/queue";
 import { ai } from "@/lib/ai";
 import { StudioImageReceiptUnavailable, StudioOutputCommitUnconfirmed } from "@/lib/ai-failure";
+import { ApiException } from "@/lib/api-exception";
 import { uploadDataUrlImage } from "@/lib/s3";
 import { mirrorGenerationVersionToAsset } from "@/lib/asset-mirror";
 import {
@@ -169,6 +170,7 @@ export interface GenerateJobData {
   studioExpectedAssetSha256?: Record<string, string>;
   studioExactLayout?: StudioExactSnapshot;
   solPilotBindingId?: string;
+  solKnowledgeBriefId?: string;
   studioEdit?: StudioEditSourceSnapshot;
   studioImageTool?: StudioImageToolSpec;
   studioImageToolInputHash?: string;
@@ -531,11 +533,19 @@ export async function runGenerateJob(
   }
 
   async function runGenerationInner(): Promise<GenerateJobResult> {
+    const layer = job.data.studioEdit?.decomposition;
+    if (layer && (!studio || !solPilot || !job.data.solKnowledgeBriefId || job.data.studioImageTool)) {
+      throw new ApiException(409,"图层改稿缺少试点授权或已确认的修改建议。");
+    }
     const studioExact = studio ? studioExactIntent(job.data) : null;
     if (studioExact) await preflightStudioExactSources(workspaceId, generation.projectId, studioExact.layout, controller!.signal);
-    const studioEdit = studio && job.data.studioEdit ? job.data.studioImageTool
-      ? await loadStudioEditSource(workspaceId, generation.projectId, job.data.studioEdit, controller!.signal, true)
-      : await loadStudioEditSource(workspaceId, generation.projectId, job.data.studioEdit, controller!.signal) : null;
+    const studioEdit = studio && job.data.studioEdit
+      ? layer
+        ? await loadStudioEditSource(workspaceId, generation.projectId, job.data.studioEdit, controller.signal, true, {userId:studio.userId,currentSelection:true})
+        : job.data.studioImageTool
+          ? await loadStudioEditSource(workspaceId, generation.projectId, job.data.studioEdit, controller.signal, true)
+          : await loadStudioEditSource(workspaceId, generation.projectId, job.data.studioEdit, controller.signal)
+      : null;
     if (studioEdit && targets?.length !== 1) throw new Error("Product edits require exactly one output size");
     // §V0.02 #6 — latest-first ONLY for the generation prompt: newly created /
     // just re-enabled rules take precedence in the constraint. Snapshots and the
@@ -1115,6 +1125,15 @@ export async function runGenerateJob(
     });
     aiConstraints = chatBrandPolicy.aiConstraints;
 
+    if (layer) {
+      // Repainting an isolated layer cannot composite a mandatory mark or send another image.
+      // Optional inspiration can be omitted; keep textual constraints and all hard blocks.
+      if (studioExact?.layout || resolvedOutputOverlays.some(overlay => overlay.enabled) ||
+        aiConstraints.referenceImages.some(ref => ref.mode !== "INSPIRATION" || ref.polarity !== "positive")) {
+        throw new ApiException(422,"当前品牌或项目要求额外的图像参考、标识或水印，无法只修改这一层。请使用整稿编辑。");
+      }
+      aiConstraints = {...aiConstraints, referenceImages:[]};
+    }
     const studioReferences = studio ? await inlineStudioGenerationReferences(workspaceId, aiConstraints.referenceImages, controller!.signal, studioExact!.modelExpected) : null;
     if (studioReferences) assertStudioExactNotModelInput(studioExact!.layout, studioReferences.audit);
     if (studioEdit && job.data.studioEdit && studioReferences) assertStudioEditNotModelReference(job.data.studioEdit, studioExact?.layout, studioReferences.audit);
@@ -1386,13 +1405,14 @@ export async function runGenerateJob(
             // deliverables but invalid model inputs. Only adapt the transport;
             // jobData retains the exact output size for archival/composition.
             // Pixel mask tools already adapt their source size in the AI layer.
-            targets: [studio && job.data.studioConversationSize && !job.data.studioImageTool
+            targets: [studio && job.data.studioConversationSize && !job.data.studioImageTool && !layer
               ? { ...t, ...studioConversationProviderSize(t) } : t],
           });
           targetSignal.throwIfAborted();
           const targetTransport = { ...imageTransport, signal: targetSignal };
+          const imageTool = layer ? { operation:"repaint-layer" as const, sourceSha256:layer.assetSha256 } : job.data.studioImageTool;
           const result = studioEdit
-            ? StudioEditResponse.parse(await ai.studioEdit(StudioEditRequest.parse({ imageUrl: studioEdit.imageUrl, generation: request, ...(job.data.studioImageTool ? { imageTool: job.data.studioImageTool } : {}) }), targetTransport))
+            ? StudioEditResponse.parse(await ai.studioEdit(StudioEditRequest.parse({ imageUrl: studioEdit.imageUrl, generation: request, ...(imageTool && {imageTool}) }), targetTransport))
             : GenerateResponse.parse(await ai.generate(request, targetTransport));
           if (studio) traceStudioDelivery("model_response_received", studio.id);
           targetSignal.throwIfAborted();

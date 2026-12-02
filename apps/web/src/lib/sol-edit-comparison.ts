@@ -69,16 +69,18 @@ export async function resolveSolEditComparison(db:Db,pilot:PilotScope,projectId:
     (archivedGrant && (archivedGrant.reviewBriefId!==child.id || archivedGrant.briefId!==parent?.id ||
       archivedGrant.versionId!==grant?.versionId || archivedGrant.targetRequestId!==grant?.targetRequestId)))throw mismatch();
   const source=job.data.studioEdit,target=child.saved.input.target;
-  if(source.assetId===outputAssetId || source.versionId===outputVersionId || source.assetId!==child.saved.assetId ||
+  const sourceVersionId=source.decomposition?.generationVersionId??source.versionId;
+  if(source.assetId===outputAssetId || sourceVersionId===outputVersionId || source.assetId!==child.saved.assetId ||
     source.shapeId!==target.shapeId || source.sha256!==target.assetSha256 ||
-    (review.checkedHash && review.checkedHash!==source.sha256) || (review.versionId && review.versionId!==source.versionId) ||
-    (grant && grant.versionId!==source.versionId))throw mismatch();
+    (review.checkedHash && review.checkedHash!==source.sha256) || (review.versionId && review.versionId!==sourceVersionId) ||
+    (grant && grant.versionId!==sourceVersionId))throw mismatch();
   if(source.versionId) {
     const original=await db.studioGeneratedMaterial.findFirst({where:{...scope,assetId:source.assetId,sha256:source.sha256,
       versionId:source.versionId,outputId:source.outputId,status:"SUCCEEDED",...(grant && {requestId:grant.targetRequestId})},select:{assetId:true}});
     if(!original)throw mismatch();
   }
-  await lockStudioEditPublicationSource(db,workspaceId,projectId,source,true);
+  if (source.decomposition) await lockStudioEditPublicationSource(db,workspaceId,projectId,source,true,userId);
+  else await lockStudioEditPublicationSource(db,workspaceId,projectId,source,true);
   const edit=await db.studioGenerationRequest.findFirst({where:{...scope,id:requestId,status:"SUCCEEDED"},select:{prompt:true}});
   const approved=grant ? iterationInstruction(grant) : review.editInstruction;
   if(!edit || edit.prompt!==approved)throw mismatch();
@@ -102,6 +104,6 @@ export async function requireSolEditComparison(db:Db,pilot:PilotScope,projectId:
 export async function assertSolEditComparisonCurrent(db:Db,pilot:PilotScope,projectId:string,briefId:string,
   outputAssetId:string,comparison:SolEditComparison,comparisonPlanHash:string) {
   const current=await resolveSolEditComparison(db,pilot,projectId,briefId,outputAssetId,comparison.outputSha256,comparison.outputVersionId);
-  if((current.source.versionId??null)!==comparison.sourceVersionId || current.source.sha256!==comparison.sourceSha256 ||
+  if((current.source.decomposition?.generationVersionId??current.source.versionId??null)!==comparison.sourceVersionId || current.source.sha256!==comparison.sourceSha256 ||
     current.plan.inputSha256!==comparisonPlanHash)throw mismatch();
 }

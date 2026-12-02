@@ -4,17 +4,31 @@ import { z } from "zod";
 import { ApiException } from "./api-exception";
 import { designMemoryScopeVersion, requireBriefMemoryScope, searchConfirmedDesignMemories } from "./sol-memory";
 import { liveSourceCards, sameSource } from "./sol-poster-references";
+import { SolDecompositionTarget } from "./sol-decomposition-identity";
 
 export const sessionKnowledge=z.object({
   memoryScopeVersion:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   memoryEvidence:SolPosterReceipt.shape.memoryEvidence,
   seenReferences:z.array(SolReferenceKey).max(160).optional(),
+  seenLayers:z.array(SolDecompositionTarget).max(8).optional(),
 });
 type Knowledge=z.infer<typeof sessionKnowledge>;
 
+export async function sessionLayerSourcesCurrent(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,layers:Knowledge["seenLayers"]) {
+  if (!layers?.length) return true;
+  const {inspectSolDecompositionArchive}=await import("./sol-decomposition-target");
+  try {
+    for (const layer of layers) await inspectSolDecompositionArchive(db,{workspaceId,projectId,userId},layer);
+    return true;
+  } catch (error) {
+    if (error instanceof ApiException && [403,404,409,422].includes(error.status)) return false;
+    throw error;
+  }
+}
+
 export async function sessionKnowledgeCurrent(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,state:Knowledge) {
   if(state.memoryScopeVersion && state.memoryScopeVersion!==await designMemoryScopeVersion(db,workspaceId,projectId,userId))return false;
-  return referencesCurrent(db,workspaceId,projectId,state.seenReferences);
+  return await sessionLayerSourcesCurrent(db,workspaceId,projectId,userId,state.seenLayers) && await referencesCurrent(db,workspaceId,projectId,state.seenReferences);
 }
 
 export async function referencesCurrent(db:Prisma.TransactionClient,workspaceId:string,projectId:string,keys:Knowledge["seenReferences"]) {
@@ -24,6 +38,8 @@ export async function referencesCurrent(db:Prisma.TransactionClient,workspaceId:
 export async function requireSessionKnowledge(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,raw:unknown, checkComparisonHistory = true) {
   const state=sessionKnowledge.parse(raw);
   await requireBriefMemoryScope(db,workspaceId,projectId,userId,state);
+  if(!await sessionLayerSourcesCurrent(db,workspaceId,projectId,userId,state.seenLayers))
+    throw new ApiException(409,"本次对话引用的图层已撤回或访问权限已变化，请重新选择。");
   if(!await referencesCurrent(db,workspaceId,projectId,state.seenReferences))
     throw new ApiException(409,"参考来源已更新或撤回，请重新确认简报。");
   if (checkComparisonHistory && raw && typeof raw === "object" && ("confirmedComparison" in raw || "comparisonParents" in raw)) {

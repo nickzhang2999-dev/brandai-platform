@@ -35,7 +35,7 @@ async function claimOnce(request: StudioRequest) {
     if(current.jobData && typeof current.jobData==="object" && "solIteration" in current.jobData)
       await (await import("./sol-iteration")).requireIterationDispatch(tx,current);
     const contextHash = await studioGenerationContextHash(tx, current.workspaceId, current.projectId,
-      current.jobData as { assetUsages?: {assetId: string}[]; generationId?: string });
+      current.jobData as { assetUsages?: {assetId: string}[]; generationId?: string },current.userId);
     if (contextHash !== current.contextHash) throw new ApiException(409, "Accepted brand rules or image sources changed; confirm them before a new request.");
     const now = new Date();
     const expiresAt = new Date(now.getTime() + STUDIO_GENERATION_TTL_MS);
@@ -104,6 +104,13 @@ export async function assertStudioGenerationReady(request: StudioRequest, signal
         workspaceId:current.workspaceId,refId:current.projectId,inputJson:{path:["userId"],equals:current.userId}},select:{inputJson:true,resultJson:true}});
       if(!brief || !brief.inputJson || typeof brief.inputJson!=="object" || "withdrawnAt" in brief.inputJson || "sessionStopped" in brief.inputJson)
         throw new ApiException(409,"原设计方案已撤回或终止。");
+      const job=current.jobData as Prisma.JsonObject;
+      const edit=job.studioEdit;
+      if (edit && typeof edit==="object" && !Array.isArray(edit) && "decomposition" in edit) {
+        const {matchesSolLayerApproval}=await import("./sol-decomposition-identity");
+        if (!matchesSolLayerApproval(brief,edit.decomposition,job.solPilotBindingId,current.id))
+          throw new ApiException(409,"本次改图与已确认的图层或任务不一致，请重新核对。");
+      }
       const {requireSessionKnowledge}=await import("./sol-session-knowledge");
       await requireSessionKnowledge(tx,current.workspaceId,current.projectId,current.userId,brief.inputJson);
       const {PosterSources,requireSelectedSource}=await import("./sol-poster-references");
@@ -119,7 +126,7 @@ export async function assertStudioGenerationReady(request: StudioRequest, signal
     let contextHash: string;
     try {
       contextHash = await studioGenerationContextHash(tx, current.workspaceId, current.projectId,
-        current.jobData as { assetUsages?: {assetId: string}[]; generationId?: string });
+        current.jobData as { assetUsages?: {assetId: string}[]; generationId?: string },current.userId);
     } catch (error) {
       const sourceReason = recordEditSourceFailure(current.id, "preflight", error);
       if (error instanceof ApiException && error.status === 422) {

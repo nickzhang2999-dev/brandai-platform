@@ -16,6 +16,15 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe("product visual-check service capability gate", () => {
+  it("keeps existing mask tools usable but rechecks cached services for layer repaint support", async () => {
+    const masks={...editable,studioImageToolsRevision:"studio-image-tools-r1"};
+    f.fetch.mockImplementation(async () => Response.json(masks));
+    const {resolveAiService}=await load();
+    await resolveAiService({requireStudioImageTools:true});
+    await expect(resolveAiService({requireStudioLayerRepaint:true})).rejects.toThrow();
+    f.fetch.mockImplementation(async () => Response.json({...masks,studioLayerRepaintRevision:"archived-rgba-repaint-r1"}));
+    await expect(resolveAiService({requireStudioLayerRepaint:true})).resolves.toMatchObject({studioLayerRepaintRevision:"archived-rgba-repaint-r1"});
+  });
   it("rejects pre-caption AI instances before new planner or layer submissions", async () => {
     f.fetch.mockImplementation(async () => Response.json({ ...planned, studioLayerPlanRevision: "semantic-layer-plan-r1",
       studioDecompositionRevision: "studio-real-layer-single-attempt-r1", studioDecompositionQueueRevision: "studio-layer-queue-r1" }));
