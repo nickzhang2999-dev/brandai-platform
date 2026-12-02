@@ -85,9 +85,11 @@ export function SolPosterBriefPanel(props: Props) {
   const latest = rows[0];
   const savedDirection=visibleRows.find(row=>row.id===remembered && !row.withdrawnAt && !stale(row))?.result?.choices;
   const intent = posterFollowUp(message);
-  const formatEdit = !editTarget && sessionMode && access!=="review" && !pending && !startFresh && latest?.design
+  const pinnedEditSelected = editTarget && editTarget.shapeId===props.selectionId &&
+    editTarget.assetId===props.selectionAssetId && editTarget.assetSha256===props.selectionHash;
+  const formatEdit = !pinnedEditSelected && sessionMode && access!=="review" && !pending && !startFresh && latest?.design
     ? designFormatEdit(message,latest.design.items,latest.deliveries ?? []) : null;
-  const followUp = formatEdit ?? (!editTarget && (!agentMode || intent.kind==="status" || intent.kind==="stop" || (intent.kind==="edit" && access!=="review")) && !pending && !startFresh && sessionMode && latest && (latest.imageSet || intent.kind==="stop" || intent.kind==="status")
+  const followUp = formatEdit ?? (!pinnedEditSelected && (!agentMode || intent.kind==="status" || intent.kind==="stop" || (intent.kind==="edit" && access!=="review")) && !pending && !startFresh && sessionMode && latest && (latest.imageSet || intent.kind==="stop" || intent.kind==="status")
     ? intent : { kind: "plan" as const });
   const [notice, setNotice] = useState("");
   useEffect(()=>{setAudience(""); setStyleChoice(null); setSourceChoice(undefined); setInspectImage(false);setReturnFor(null);setIteration(null);setReuse(false);},[props.selectionId,props.selectionHash]);
