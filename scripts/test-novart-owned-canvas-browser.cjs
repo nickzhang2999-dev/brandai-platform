@@ -318,8 +318,8 @@ async function fixtureSettled(condition) {const deadline=Date.now()+10000;while(
   if(targetOnly) {
     await require('./check-owned-target-interactions.cjs').runOwnedTargetChecks({page,surface,origin,fixture,check,fixtureSettled,
       setStage:value=>{stage=value;},state:()=>({conversationDraft,conversationWrites,conversationPosts,workflowWrites,workflow,draft,materialReads,writes,shapes:shapes()}),
-      delays:values=>{materialDelays=[...values];},seed:async()=>{const doc=contracts.emptyOwnedDocument();for(let i=0;i<3;i++){
-        const id='target-'+String.fromCharCode(97+i),bytes=fixturePng(192,128,()=>[124,92,255,255]);
+      delays:values=>{materialDelays=[...values];},seed:async(distinct=false)=>{const doc=contracts.emptyOwnedDocument();for(let i=0;i<3;i++){
+        const id='target-'+String.fromCharCode(97+i),bytes=fixturePng(192,128,()=>[distinct?124+i*20:124,92,255,255]);
         const image={id,assetId:id,assetSha256:crypto.createHash('sha256').update(bytes).digest('hex'),kind:'image',mimeType:'image/png',fileName:id+'.png',sizeBytes:bytes.length,width:192,height:128,url:`/api/workspaces/${fixture.workspaceId}/assets/${id}/raw`};experienceAssets.set(id,image);
         if(i<2)doc.items.push({id:'shape:'+id,kind:'image',x:100+i*260,y:180,w:192,h:128,rotation:0,opacity:1,url:image.url,assetId:id,assetSha256:image.assetSha256,imageNumber:i+1});
       }canvas=await contracts.encodeOwnedCanvas(doc);revision++;}});

@@ -81,6 +81,80 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   check('sol-edit-pins-archived-scene-and-keeps-instruction-in-scoped-agent-without-changing-studio-draft');
   await opener.click(); await page.unroute(receiptUrl);
   check('sol-edit-locks-before-task-read-and-binds-the-selected-archived-image-after-recovery');
+  setStage('sol-ordered-delivery-edit');
+  await page.unroute('**/sol-poster-brief');
+  await seed(true);await page.reload();await image('b').waitFor();await ready();
+  const archivedHash=state().shapes.find(item=>item.id==='shape:target-b')?.meta.novartAssetSha256;
+  assert.ok(archivedHash && archivedHash!==product.assetSha256);
+  const groupId='spb_'+'d'.repeat(64);
+  const group={...brief,id:groupId,imageSet:undefined,result:null,goalStatus:'delivered',
+    conversation:{message:'规划两张同画幅图',audience:'',question:null,resumed:false,reusedDirection:false},
+    design:{items:[{title:'第一张主题稿',ratio:'1:1',direction:'桌面陈列'},{title:'第二张主题稿',ratio:'1:1',direction:'靠窗陈列'}]},
+    deliveries:ids.slice(0,2)};
+  const posts=[];
+  await page.route('**/sol-poster-brief',route=>{
+    if(route.request().method()==='GET') return route.fulfill({headers:{'X-Sol-Conversation':'1','X-Sol-Pilot':'1','X-Sol-Agent':'1','X-Sol-Appearance':'1'},json:[group]});
+    if(route.request().method()==='POST') posts.push(route.request().postDataJSON());
+    return route.fulfill({status:422,json:{error:'合成验收，只检查请求'}});
+  });
+  let archived=false, archiveReads=0;
+  await page.route(receiptUrl,route=>{
+    archiveReads++;
+    const results=archived?[{versionId:'version-b',assetId:'target-b',assetSha256:archivedHash,width:192,height:128,mimeType:'image/png',url:assetUrl}]:[];
+    return route.fulfill({json:{requestId:ids[1],mutationId:crypto.randomUUID(),projectId:fixture.projectId,
+      generationId:'generation-fixture',status:'SUCCEEDED',progress:null,expiresAt:now,archiveExpiresAt:null,
+      archiveProcessingExpiresAt:null,displayText:'第二张主题稿',resultState:archived?'READY':'RUNNING',results,error:null,archiveError:null,canRetryArchive:false}});
+  });
+  try {
+    await opener.click();await page.getByText('第二张主题稿',{exact:true}).waitFor();
+    await page.getByLabel('这次要 Sol 做什么').selectOption('suggest');
+    await page.getByLabel('从新需求开始').uncheck();
+    await image('a').click();await target('a');
+    const submit=name=>page.getByRole('button',{name,exact:true});
+    const exactInstruction='这两张里改第二张，把背景改暖，第一张保持原样';
+    await followUp.fill(exactInstruction);await submit('准备修改这张图').click();
+    await page.getByText('归档版本尚未确认，请查看画布提示并重新选择。',{exact:true}).waitFor();
+    assert.ok(archiveReads>0);assert.equal(posts.length,0);
+    check('sol-ordinal-edit-waits-for-the-requested-archive-without-posting');
+    await submit('取消这次改稿选择').click();
+    await followUp.fill('第一张和第二张都改暖');await submit('核对修改对象').click();
+    await page.getByText('请在要改的作品旁点「修改这张图」，确认具体版本。',{exact:true}).waitFor();
+    assert.equal(posts.length,0);
+    check('sol-ambiguous-ordinal-edit-asks-for-a-version-without-posting');
+    const readsBeforeText=archiveReads;
+    await followUp.fill('我不想改第二张');await submit('核对修改对象').click();
+    await page.getByText('请在要改的作品旁点「修改这张图」，确认具体版本。',{exact:true}).waitFor();
+    assert.equal(posts.length,0);assert.equal(archiveReads,readsBeforeText);
+    check('sol-explicit-negation-does-not-prepare-or-send-an-edit');
+    await followUp.fill('你觉得第二张哪里需要改？');await submit('发送给 Sol').click();
+    await page.getByText('合成验收，只检查请求',{exact:true}).waitFor();
+    assert.equal(posts.length,1);assert.equal(posts[0].conversation.access,'suggest');assert.equal(archiveReads,readsBeforeText);
+    check('sol-ordinal-image-advice-remains-a-consultation');
+    await followUp.fill('只改第二个创意方向');await submit('发送给 Sol').click();
+    await page.getByText('合成验收，只检查请求',{exact:true}).waitFor();
+    assert.equal(posts.length,2);assert.equal(posts[1].conversation.access,'suggest');assert.equal(posts[1].conversation.parentId,groupId);
+    assert.equal(posts[1].target.shapeId,'shape:target-a');assert.equal(posts[1].target.assetSha256,product.assetSha256);
+    check('sol-ordinal-text-direction-continues-as-a-text-turn');
+    archived=true;
+    await followUp.fill(exactInstruction);await submit('准备修改这张图').click();
+    await selectedScene.waitFor();
+    await page.getByText('本次改稿对象 · 第二张主题稿 · 归档版本 version-b',{exact:true}).waitFor();
+    assert.equal(await followUp.inputValue(),exactInstruction);assert.equal(posts.length,2);
+    await followUp.fill('只改第一张，把背景改暖');await submit('发送给 Sol').click();
+    await page.getByText('需求里指定的作品与已选版本不一致，请在要改的作品旁点「修改这张图」。',{exact:true}).waitFor();
+    assert.equal(posts.length,2);
+    check('sol-ordinal-edit-rejects-changed-scope-after-version-selection');
+    await followUp.fill(exactInstruction);await submit('发送给 Sol').click();
+    await fixtureSettled(()=>posts.length===3);
+    assert.equal(posts[2].target.shapeId,'shape:target-b');assert.equal(posts[2].target.assetSha256,archivedHash);
+    assert.equal(posts[2].conversation.access,'prepare-edit');assert.equal(posts[2].conversation.parentId,groupId);
+    assert.equal(posts[2].conversation.message,exactInstruction);assert.equal(state().conversationPosts.length,0);
+    check('sol-ordinal-edit-pins-the-second-archive-before-sending-an-edit-plan');
+    await page.getByText('合成验收，只检查请求',{exact:true}).waitFor();
+  } finally {
+    await opener.click();await page.unroute(receiptUrl);await page.unroute('**/sol-poster-brief');
+    await seed();await page.reload();await image('b').waitFor();await ready();
+  }
   setStage('reopened-draft-has-stale-target');
   await image('b').click(); await target('b');
   const storedTarget=()=>state().conversationDraft.references.find(ref=>ref.referenceId==='shape:target-b');

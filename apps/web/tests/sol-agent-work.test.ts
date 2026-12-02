@@ -1,18 +1,44 @@
 import { describe, expect, it } from "vitest";
-import { designFormatEdit, posterFollowUp, posterTaskLabel } from "../src/components/owned-canvas/sol-poster-work";
+import { designDeliveryEdit, posterFollowUp, posterTaskLabel } from "../src/components/owned-canvas/sol-poster-work";
 import { SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
 import type { GenerationTask } from "../src/components/owned-canvas/owned-editor-api";
 
 describe("Sol poster follow-up", () => {
   it("binds an explicit format to its delivered request and asks for a choice when ambiguous",()=>{
     const formats=[{ratio:"16:9"},{ratio:"4:5"}], ids=["landscape","portrait"];
-    expect(designFormatEdit("只改横版，把背景改暖",formats,ids)).toEqual({kind:"edit-delivery",requestId:"landscape"});
-    expect(designFormatEdit("请只修改竖版标题",formats,ids)).toEqual({kind:"edit-delivery",requestId:"portrait"});
-    expect(designFormatEdit("只改横版",[{ratio:"16:9"},{ratio:"4:3"}],ids)).toEqual({kind:"choose-delivery"});
-    expect(designFormatEdit("只改横版和竖版",formats,ids)).toEqual({kind:"choose-delivery"});
-    expect(designFormatEdit("只改方图",formats,ids)).toEqual({kind:"choose-delivery"});
-    expect(designFormatEdit("只改横版",formats,[])).toEqual({kind:"choose-delivery"});
-    expect(designFormatEdit("先看看横版有什么能改",formats,ids)).toBeNull();
+    expect(designDeliveryEdit("只改横版，把背景改暖",formats,ids)).toEqual({kind:"edit-delivery",requestId:"landscape"});
+    expect(designDeliveryEdit("请只修改竖版标题",formats,ids)).toEqual({kind:"edit-delivery",requestId:"portrait"});
+    expect(designDeliveryEdit("只改横版",[{ratio:"16:9"},{ratio:"4:3"}],ids)).toEqual({kind:"choose-delivery"});
+    expect(designDeliveryEdit("只改横版和竖版",formats,ids)).toEqual({kind:"choose-delivery"});
+    expect(designDeliveryEdit("只改方图",formats,ids)).toEqual({kind:"choose-delivery"});
+    expect(designDeliveryEdit("只改横版",formats,[])).toEqual({kind:"choose-delivery"});
+    expect(designDeliveryEdit("先看看横版有什么能改",formats,ids)).toBeNull();
+  });
+  const drafts=[{ratio:"1:1"},{ratio:"1:1"}], deliveries=["first","second"];
+  it.each([
+    "这两张里改第二张，把背景改暖",
+    "第一张保持原样，只把第 ２ 幅图的背景调暖",
+    "请把第2张图片的背景改暖，第一张不要动",
+    "改第二张的背景，其他稿都不变",
+  ])("prepares the second planned result for %s", prompt=>{
+    expect(designDeliveryEdit(prompt,drafts,deliveries)).toEqual({kind:"edit-delivery",requestId:"second"});
+  });
+  it.each([
+    "第一张和第二张都调亮",
+    "改第二张，第二张不要动",
+    "不要改第二张",
+    "我不想改第二张",
+    "把第三张改暖",
+  ])("asks for an exact version without guessing for %s", prompt=>{
+    expect(designDeliveryEdit(prompt,drafts,deliveries)).toEqual({kind:"choose-delivery"});
+  });
+  it("does not turn an unproduced draft, a writing change or a review into an image edit",()=>{
+    expect(designDeliveryEdit("把第二张背景改暖",drafts,["first"])).toEqual({kind:"choose-delivery"});
+    expect(designDeliveryEdit("把第二张背景改暖",[],[])).toEqual({kind:"choose-delivery"});
+    expect(designDeliveryEdit("只改第二个创意方向",drafts,deliveries)).toBeNull();
+    expect(designDeliveryEdit("只改第二个创意方向，第一张和第二张保持原样",drafts,deliveries)).toBeNull();
+    expect(designDeliveryEdit("看看第二张要不要改",drafts,deliveries)).toBeNull();
+    expect(designDeliveryEdit("你觉得第二张哪里需要改？",drafts,deliveries)).toBeNull();
   });
   it.each([
     ["把第二张的墙色调暖，保留标题", {kind:"edit",role:"scene"}],

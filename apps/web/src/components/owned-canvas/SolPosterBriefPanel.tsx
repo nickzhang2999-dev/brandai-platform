@@ -8,7 +8,7 @@ import { SolResearchEvidence } from "./SolResearchEvidence";
 import { referenceLookupNotice } from "../../lib/sol-reference-notice";
 import { SolBudgetSummary, readCanvasBudget, pilotActionAvailable, SolIterationComparison, SolIterationPermission, type IterationDraft, type SolCanvasBudget } from "./SolTaskAuthorization";
 import { SolPosterStop } from "@brandai/contracts";
-import { designFormatEdit, posterFollowUp, posterRoles, posterRoleLabels, posterTaskLabel } from "./sol-poster-work";
+import { designDeliveryEdit, posterFollowUp, posterRoles, posterRoleLabels, posterTaskLabel } from "./sol-poster-work";
 import { SolImageSet, SolPosterConfirm, SolPosterInput, SolPosterReceipt, StudioGenerationView } from "@brandai/contracts";
 
 type ArchivedTarget=SolPosterInput["target"] & {requestId:string;assetId:string;versionId:string};
@@ -111,9 +111,9 @@ export function SolPosterBriefPanel(props: Props) {
   const intent = posterFollowUp(message);
   const pinnedEditSelected = editTarget && editTarget.shapeId===props.selectionId &&
     editTarget.assetId===props.selectionAssetId && editTarget.assetSha256===props.selectionHash;
-  const formatEdit = !pinnedEditSelected && sessionMode && access!=="review" && !pending && !startFresh && latest?.design
-    ? designFormatEdit(message,latest.design.items,latest.deliveries ?? []) : null;
-  const followUp = formatEdit ?? (!pinnedEditSelected && (!agentMode || intent.kind==="status" || intent.kind==="stop" || (intent.kind==="edit" && access!=="review")) && !pending && !startFresh && sessionMode && latest && (latest.imageSet || intent.kind==="stop" || intent.kind==="status")
+  const requestedDelivery = sessionMode && access!=="review" && !pending && !startFresh && (latest?.design || (agentMode && !latest?.imageSet))
+    ? designDeliveryEdit(message,latest?.design?.items ?? [],latest?.deliveries ?? []) : null;
+  const followUp = (!pinnedEditSelected ? requestedDelivery : null) ?? (!pinnedEditSelected && (!agentMode || intent.kind==="status" || intent.kind==="stop" || (intent.kind==="edit" && access!=="review")) && !pending && !startFresh && sessionMode && latest && (latest.imageSet || intent.kind==="stop" || intent.kind==="status")
     ? intent : { kind: "plan" as const });
   const [notice, setNotice] = useState("");
   useEffect(()=>{setAudience(""); setStyleChoice(null); setSourceChoice(undefined); setInspectImage(false);setReturnFor(null);setIteration(null);setReuse(false);},[props.selectionId,props.selectionHash]);
@@ -241,9 +241,12 @@ export function SolPosterBriefPanel(props: Props) {
     locked.current = true; setBusy(true); setError("");
     try {
       const last=rows[0];
+      if (followUp.kind === "choose-delivery") throw new Error(last?.deliveries
+        ? "请在要改的作品旁点「修改这张图」，确认具体版本。"
+        : "当前方案没有可选的组稿。请先读取作品进度，或在已有作品旁点「修改这张图」。");
+      if (editTarget && requestedDelivery && (requestedDelivery.kind!=="edit-delivery" || requestedDelivery.requestId!==editTarget.requestId))
+        throw new Error("需求里指定的作品与已选版本不一致，请在要改的作品旁点「修改这张图」。");
       if (followUp.kind !== "plan" && last) {
-        if (followUp.kind === "choose-delivery") throw new Error(last.deliveries
-          ? "请在要改的作品旁点「修改这张图」，确认具体版本。" : "这个方案还没有已生成的作品。");
         if (followUp.kind === "edit-delivery") {
           const inSet = props.generations.some(task=>last.deliveries?.includes(task.requestId) &&
             task.results.some(image=>image.assetId===props.selectionAssetId && image.assetSha256===props.selectionHash));
