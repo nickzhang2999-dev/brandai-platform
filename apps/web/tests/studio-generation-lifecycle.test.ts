@@ -95,7 +95,7 @@ describe("product single execution and private output atomicity", () => {
       await expect(assertStudioGenerationReady(claim!)).rejects.toMatchObject({ status: 409 });
       expect(f.context).toHaveBeenCalledTimes(2);
     }
-    expect(f.context).toHaveBeenCalledWith(tx, "w", "p", expect.objectContaining({ studioLayerRepair: layerRepair }));
+    expect(f.context).toHaveBeenCalledWith(tx, "w", "p", expect.objectContaining({ studioLayerRepair: layerRepair }), "u");
     expect(f.output).not.toHaveBeenCalled();
   });
   it("logs only the fixed source reason and safe request identity before failing an unclaimed request", async () => {
@@ -184,7 +184,7 @@ describe("product single execution and private output atomicity", () => {
     await assertStudioGenerationReady(claim!);
     expect(f.query).toHaveBeenCalled();
     expect(f.gate).toHaveBeenCalledWith(tx, "w", "p", "u");
-    expect(f.context).toHaveBeenCalledWith(tx, "w", "p", row.jobData);
+    expect(f.context).toHaveBeenCalledWith(tx, "w", "p", row.jobData, "u");
     expect(f.update).not.toHaveBeenCalled(); expect(row.status).toBe("RUNNING");
     // EditorDocument/WorkbenchProjectState are deliberately absent from this
     // DB fixture: ordinary later document autosaves are not a cancellation.
@@ -232,7 +232,7 @@ describe("product single execution and private output atomicity", () => {
     expect(await claimStudioGeneration(row)).toBeNull(); expect(f.generation).toHaveBeenCalledTimes(1);
     expect(f.update).toHaveBeenCalledWith({ where: expect.objectContaining({ status: "PENDING", providerStartedAt: null, expiresAt: { gt: expect.any(Date) } }),
       data: { status: "RUNNING", providerStartedAt: first!.providerStartedAt, expiresAt: first!.expiresAt } });
-    expect(f.context).toHaveBeenCalledWith(tx, "w", "p", row.jobData);
+    expect(f.context).toHaveBeenCalledWith(tx, "w", "p", row.jobData, "u");
   });
   it("rejects changed permissions or accepted source identity before claiming", async () => {
     f.context.mockResolvedValue("changed"); expect(await claimStudioGeneration(row)).toBeNull();
