@@ -1,7 +1,6 @@
-import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { pilotScope, pilotHeaders, pilotModel } from "../src/lib/sol-pilot-binding";
-import { bindTestPilot } from "./sol-pilot-fixture";
+import { pilotScope, pilotHeaders, pilotModel, pilotTextLimit } from "../src/lib/sol-pilot-binding";
+import { bindTestPilot, bindTestFlashReuse as installGrant, flashTestSource as original } from "./sol-pilot-fixture";
 
 beforeEach(() => {
   vi.stubEnv("DEEPFLARE_V2_ENABLED","1");
@@ -27,24 +26,31 @@ it("rejects a rotated grant, even when the old owner still has access",()=>{
   expect(()=>pilotModel(scope,"text")).toThrow();
 });
 
-const original = JSON.stringify({ bindingId:"previous-round", model:"deepseek-v4.1-flash",
-  baseUrl:"https://approved.invalid/v1", apiKey:"unit-test-only" });
-function installGrant(overrides: { binding?:string; scopeUser?:string; workspace?:string; round?:string; expiresAt?:number }={}) {
-  const {binding=original,scopeUser="pilot",workspace="workspace",round="new-round",expiresAt=Math.floor(Date.now()/1000)+1800}=overrides;
-  vi.stubEnv("SOL_PILOT_BINDING_ID", "new-round");
-  vi.stubEnv("SOL_PILOT_TEXT_BINDING_SECRET",binding);
-  vi.stubEnv("SOL_PILOT_TEXT_BINDING",binding);
-  const proof=createHash("sha256").update(JSON.stringify(["df-sol-pilot-text-source-v1",binding,scopeUser,workspace,round,expiresAt])).digest("hex");
-  vi.stubEnv("SOL_PILOT_TEXT_REUSE_GRANT",JSON.stringify({expiresAt,proof}));
-}
-
 it("reuses the designated HTTPS Flash source while reserving under the independent new round",()=>{
   installGrant();
   const scope=pilotScope("workspace","pilot");
   expect(scope.bindingId).toBe("new-round");
   expect(pilotModel(scope,"text").model).toBe("deepseek-v4.1-flash");
+  expect(pilotTextLimit(scope)).toBe(32);
   vi.stubEnv("SOL_PILOT_TEXT_REUSE_GRANT","");
   expect(()=>pilotModel(scope,"text")).toThrow();
+});
+
+it("uses the approved limit and rejects any change to it or the grant version",()=>{
+  const grant=installGrant({textLimit:24});
+  const scope=pilotScope("workspace","pilot");
+  expect(pilotModel(scope,"text").model).toBe("deepseek-v4.1-flash");
+  expect(pilotTextLimit(scope)).toBe(24);
+  for (const textLimit of [32,undefined]) {
+    vi.stubEnv("SOL_PILOT_TEXT_REUSE_GRANT",JSON.stringify({...grant,textLimit}));
+    expect(()=>pilotTextLimit(scope)).toThrow();
+    expect(()=>pilotModel(scope,"text")).toThrow();
+  }
+});
+
+it.each([0,33,1.5])("rejects an invalid approved text limit %s",textLimit=>{
+  installGrant({textLimit});
+  expect(()=>pilotTextLimit(pilotScope("workspace","pilot"))).toThrow();
 });
 it.each([
   {scopeUser:"other"}, {workspace:"second"}, {round:"previous-round"},

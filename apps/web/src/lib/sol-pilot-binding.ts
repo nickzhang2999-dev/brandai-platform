@@ -6,6 +6,8 @@ export type PilotOperation = "text" | "vision" | "generate" | "edit";
 export type PilotScope = { workspaceId: string; userId: string; bindingId: string };
 export type PilotModel = { baseUrl: string; model: string; apiKey: string };
 
+const maxTextCalls = 32;
+
 export function pilotAccount(workspaceId: string, userId: string) {
   return !!userId && isDeepFlareV2Enabled(workspaceId) && userId === process.env.SOL_PILOT_USER_ID;
 }
@@ -23,20 +25,26 @@ export class PilotBindingUnavailable extends ApiException {
 
 // Ops creates this short-lived receipt inside the original preview service. The
 // dedicated source never leaves that service. Usage continues to use scope.bindingId.
-function approvedFlashSource(scope: PilotScope, binding: string, grant: string, provider: PilotModel) {
-  const { expiresAt, proof } = JSON.parse(grant);
+function approvedFlashTextLimit(scope: PilotScope, binding: string, grant: string, provider: PilotModel): number {
+  const { expiresAt, proof, textLimit } = JSON.parse(grant);
   const now = Math.floor(Date.now() / 1000);
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt - now > 12 * 60 * 60
     || typeof proof !== "string" || provider.model !== "deepseek-v4.1-flash"
     || !provider.baseUrl.startsWith("https://") || /^(?:[*.•]+|redacted|disabled|unset|placeholder|revoked)$/i.test(provider.apiKey)
-    || binding !== process.env.SOL_PILOT_TEXT_BINDING_SECRET) return false;
-  const expected = createHash("sha256").update(JSON.stringify([
-    "df-sol-pilot-text-source-v1", binding, scope.userId, scope.workspaceId, scope.bindingId, expiresAt,
-  ])).digest("hex");
-  return proof === expected;
+    || binding !== process.env.SOL_PILOT_TEXT_BINDING_SECRET
+    || (textLimit !== undefined && (!Number.isSafeInteger(textLimit) || textLimit < 1 || textLimit > maxTextCalls))) {
+    throw new PilotBindingUnavailable();
+  }
+  const identity = [binding, scope.userId, scope.workspaceId, scope.bindingId, expiresAt];
+  const signedFields = textLimit === undefined
+    ? ["df-sol-pilot-text-source-v1", ...identity]
+    : ["df-sol-pilot-text-source-v2", ...identity, textLimit];
+  const expected = createHash("sha256").update(JSON.stringify(signedFields)).digest("hex");
+  if (proof !== expected) throw new PilotBindingUnavailable();
+  return textLimit ?? maxTextCalls;
 }
 
-export function pilotModel(scope: PilotScope, operation: PilotOperation): PilotModel {
+function resolvePilotBinding(scope: PilotScope, operation: PilotOperation): { provider: PilotModel; textLimit: number } {
   if (pilotScope(scope.workspaceId, scope.userId).bindingId !== scope.bindingId) throw new PilotBindingUnavailable();
   try {
     const binding = process.env["SOL_PILOT_" + operation.toUpperCase() + "_BINDING"] ?? "";
@@ -47,11 +55,21 @@ export function pilotModel(scope: PilotScope, operation: PilotOperation): PilotM
     if ((url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1")) ||
         url.username || url.password || url.search || url.hash) throw new PilotBindingUnavailable();
     const grant = operation === "text" && process.env.SOL_PILOT_TEXT_REUSE_GRANT;
-    if (grant ? raw.bindingId === scope.bindingId || !approvedFlashSource(scope, binding, grant, raw) : raw.bindingId !== scope.bindingId) {
+    if (grant ? raw.bindingId === scope.bindingId : raw.bindingId !== scope.bindingId) {
       throw new PilotBindingUnavailable();
     }
-    return { model: raw.model, apiKey: raw.apiKey, baseUrl: raw.baseUrl };
+    const provider = { model: raw.model, apiKey: raw.apiKey, baseUrl: raw.baseUrl };
+    const textLimit = grant ? approvedFlashTextLimit(scope, binding, grant, provider) : maxTextCalls;
+    return { provider, textLimit };
   } catch { throw new PilotBindingUnavailable(); }
+}
+
+export function pilotModel(scope: PilotScope, operation: PilotOperation): PilotModel {
+  return resolvePilotBinding(scope, operation).provider;
+}
+
+export function pilotTextLimit(scope: PilotScope): number {
+  return process.env.SOL_PILOT_TEXT_REUSE_GRANT ? resolvePilotBinding(scope, "text").textLimit : maxTextCalls;
 }
 
 export function pilotOperation(path: string, hasImage: boolean): PilotOperation {

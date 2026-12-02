@@ -1,10 +1,11 @@
 import { prisma, type Prisma } from "@brandai/db";
 import { ApiException } from "./api-exception";
-import type { PilotScope, PilotOperation } from "./sol-pilot-binding";
+import { pilotTextLimit, type PilotScope, type PilotOperation } from "./sol-pilot-binding";
 
-const limits = { text:32, generate:2, edit:1, vision:1 } as const;
+const mediaLimits = { generate:2, edit:1, vision:1 } as const;
 
 export async function readPilotBudget(scope:PilotScope) {
+  const limits = { text:pilotTextLimit(scope), ...mediaLimits };
   const rows=await prisma.solPilotUsage.findMany({where:{bindingId:scope.bindingId},select:{operation:true,used:true}});
   return Object.fromEntries(Object.entries(limits).map(([operation,limit])=>
     [operation,{limit,used:rows.find(row=>row.operation===operation)?.used??0}]));
@@ -13,7 +14,7 @@ export async function readPilotBudget(scope:PilotScope) {
 // The same binding has one allowance across sessions, projects and workers.
 // A missing upstream receipt keeps the reservation, including after a crash.
 export async function reservePilotCalls(tx: Prisma.TransactionClient, scope:PilotScope, operation:PilotOperation, wanted:number) {
-  const limit=limits[operation];
+  const limit=operation==="text" ? pilotTextLimit(scope) : mediaLimits[operation];
   await tx.$executeRaw`INSERT INTO "SolPilotUsage" ("bindingId", operation) VALUES (${scope.bindingId}, ${operation})
     ON CONFLICT DO NOTHING`;
   const [row]=await tx.$queryRaw<{used:number}[]>`SELECT used FROM "SolPilotUsage" WHERE "bindingId"=${scope.bindingId}
