@@ -13,6 +13,7 @@ import type { GenerateJobData } from "./workers/generate.worker";
 import type { StudioConversationAcceptance } from "./studio-generation-policy";
 import { lockStudioIntake } from "./studio-intake-lock";
 import { generatedPsdLayerCount, generatedPsdLayerMode } from "./studio-generated-psd-state";
+import { SolDecompositionTarget } from "./sol-decomposition-identity";
 type Receipt = Prisma.StudioGenerationRequestGetPayload<Record<string, never>>;
 export type StudioGenerationLease = { messageId: string; attemptToken: string };
 async function requireConversationLease(tx: Prisma.TransactionClient, workspaceId: string, userId: string, projectId: string, lease: StudioGenerationLease) {
@@ -26,12 +27,29 @@ async function requireConversationLease(tx: Prisma.TransactionClient, workspaceI
 
 async function receipt(row: Receipt, canWrite = true) {
   const results = await readStudioGenerationResults(row);
-  const edited = (row.jobData as {studioEdit?: {shapeId?: unknown}})?.studioEdit;
+  const edited = (row.jobData as {studioEdit?: {shapeId?: unknown;decomposition?:unknown}})?.studioEdit;
   const sourceShape = StudioWorkflowTarget.shape.shapeId.safeParse(edited?.shapeId);
+  const layer = SolDecompositionTarget.safeParse(edited?.decomposition);
+  let layerEdit;
+  if (layer.success && layer.data.shapeId===sourceShape.data) {
+    const {assetId,assetSha256,shapeId,width,height}=layer.data;
+    const output=results.results[0];
+    let alphaVerified=false;
+    if (row.status==="SUCCEEDED" && results.resultState==="READY" && results.results.length===1 &&
+      output?.mimeType==="image/png" && output.width===width && output.height===height) {
+      const version=await prisma.generationVersion.findFirst({where:{id:output.versionId,generationId:row.generationId,
+        width,height,params:{path:["solLayerAlphaVerified"],equals:true},studioGeneratedMaterial:{requestId:row.id,
+          workspaceId:row.workspaceId,projectId:row.projectId,userId:row.userId,status:"SUCCEEDED",assetId:output.assetId,
+          sha256:output.assetSha256}},select:{id:true}});
+      alphaVerified=!!version;
+    }
+    layerEdit={assetId,shapeId,assetSha256,width,height,alphaVerified};
+  }
   const grace = STUDIO_GENERATION_COMMIT_GRACE_MS + (row.receiptCheckpoint ? STUDIO_IMAGE_RECEIPT_RECOVERY_MS : 0);
   const visibleUntil = row.status === "RUNNING" ? new Date(row.expiresAt.getTime() + grace) : row.expiresAt;
   return StudioGenerationView.parse({ mode: (row.jobData as {studioEdit?: unknown})?.studioEdit ? "modify" : "generate", psdLayerCount: generatedPsdLayerCount(row.jobData), psdLayerMode: generatedPsdLayerMode(row.jobData), requestId: row.id, mutationId: row.mutationId, projectId: row.projectId, generationId: row.generationId,
     ...(edited && sourceShape.success ? { sourceShapeId: sourceShape.data } : {}),
+    ...(layerEdit ? {layerEdit} : {}),
     status: row.status, progress: null, expiresAt: visibleUntil.toISOString(), displayText: row.prompt, error: row.error,
     ...results, canRetryArchive: canWrite && results.canRetryArchive });
 }

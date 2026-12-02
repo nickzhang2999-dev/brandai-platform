@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const f = vi.hoisted(() => ({ tx: vi.fn(), gate: vi.fn(), projectGate: vi.fn(), read: vi.fn(), many: vi.fn(), expiring: vi.fn(), count: vi.fn(), create: vi.fn(), update: vi.fn(), gen: vi.fn(), clear: vi.fn(), query: vi.fn(), config: vi.fn(), prepare: vi.fn(), quota: vi.fn(), enqueue: vi.fn(), results: vi.fn() }));
-vi.mock("../../../packages/db/src/index", () => ({ prisma: { $transaction: f.tx, studioGenerationRequest: { findUnique: f.read, findMany: f.many }, project: { findFirst: async () => ({ id: "p" }) } }, Prisma: { TransactionIsolationLevel: { Serializable: "Serializable" }, PrismaClientKnownRequestError: class extends Error {} } }));
+const verifiedVersion=vi.hoisted(()=>vi.fn());
+vi.mock("../../../packages/db/src/index", () => ({ prisma: { $transaction: f.tx, studioGenerationRequest: { findUnique: f.read, findMany: f.many }, generationVersion:{findFirst:verifiedVersion}, project: { findFirst: async () => ({ id: "p" }) } }, Prisma: { TransactionIsolationLevel: { Serializable: "Serializable" }, PrismaClientKnownRequestError: class extends Error {} } }));
 vi.mock("../src/lib/api", () => ({ ApiException: class extends Error { constructor(public status: number, message: string) { super(message); } } }));
 vi.mock("../src/lib/workspace", () => ({ requireWorkspaceRole: f.gate }));
 vi.mock("../src/lib/studio-materials", () => ({ requireStudioMaterialProject: f.projectGate }));
@@ -19,6 +20,26 @@ beforeEach(() => {
   f.tx.mockImplementation(fn => fn(tx)); f.results.mockResolvedValue({ resultState: "NOT_REQUESTED", results: [], archiveError: null, archiveExpiresAt: null, archiveProcessingExpiresAt: null, canRetryArchive: false });
 });
 describe("generation acceptance and DB outbox (transaction fixtures)", () => {
+  it.each(["PENDING","FAILED","NO_MARK","WRONG_SIZE","MULTIPLE","VERIFIED"])("reopens exact layer scope and only trusts a single published verified archive: %s",async scenario=>{
+    const sha="a".repeat(64);
+    const src={assetId:"sdl_origin_1",assetSha256:sha,shapeId:"shape:layer1",width:48,height:32};
+    const layer={...src,decompositionRequestId:"origin",order:1,sizeBytes:199,sourceShapeId:"shape:original",sourceAssetId:"original",
+      sourceSha256:"c".repeat(64),fileVersion:"b".repeat(64)};
+    f.prepare.mockResolvedValue({contextHash:"h",generationData:{},jobData:{studioEdit:{shapeId:src.shapeId,decomposition:layer}}});
+    await submitStudioGeneration("w","u",input);
+    row.status=scenario==="PENDING"?"RUNNING":"SUCCEEDED";
+    const out={assetId:"output",versionId:"version",assetSha256:"d".repeat(64),width:scenario==="WRONG_SIZE"?12:48,height:32,mimeType:"image/png",url:"/api/workspaces/w/assets/output/raw"};
+    f.results.mockResolvedValue({resultState:["PENDING","FAILED"].includes(scenario)?scenario:"READY",results:["PENDING","FAILED"].includes(scenario)?[]:
+      scenario==="MULTIPLE"?[out,out]:[out],archiveError:null,archiveExpiresAt:null,archiveProcessingExpiresAt:null,canRetryArchive:false});
+    verifiedVersion.mockResolvedValue(scenario==="VERIFIED"?{id:"version"}:null);
+    f.many.mockImplementation(async({where})=>where.userId?[row]:[]);
+    const view=await readStudioGeneration("w","u",{projectId:"p",requestId:row.id});
+    expect(view).toMatchObject({layerEdit:{...src,alphaVerified:scenario==="VERIFIED"}});
+    expect(JSON.stringify(view)).not.toMatch(/fileVersion|sourceSha256|decompositionRequestId/);
+    if(["NO_MARK","VERIFIED"].includes(scenario)) expect(verifiedVersion).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({
+      id:"version",generationId:"g",params:{path:["solLayerAlphaVerified"],equals:true},studioGeneratedMaterial:{requestId:row.id,workspaceId:"w",userId:"u",projectId:"p",assetId:"output",sha256:out.assetSha256,status:"SUCCEEDED"}})}));
+    else expect(verifiedVersion).not.toHaveBeenCalled();
+  });
   it.each(["P2034", "P2002"])("rechecks allocation in a fresh serializable transaction after %s", async code => {
     const conflict = Object.assign(new Error("database write conflict from another module instance"), { code });
     f.tx.mockRejectedValueOnce(conflict);

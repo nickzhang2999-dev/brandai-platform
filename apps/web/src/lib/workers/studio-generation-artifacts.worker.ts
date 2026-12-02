@@ -1,5 +1,6 @@
 import { checkBrandColourFidelity } from "@/lib/brand-colour-fidelity";
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { Worker, type Job } from "bullmq";
 import { prisma, Prisma } from "@brandai/db";
 import { connection, queuePrefix } from "@/lib/queue";
@@ -17,7 +18,8 @@ import { compositeStudioExactImage } from "@/lib/studio-exact-image";
 import { storeStudioCleanBase } from "@/lib/studio-generation-base";
 import { StudioEditSourceSnapshot, lockStudioEditPublicationSource } from "@/lib/studio-generation-edit";
 import { sizeStudioConversationImage } from "@/lib/studio-conversation-image-size";
-import { requireStudioTransparentForeground } from "@/lib/studio-image-tool-alpha";
+import { requireStudioLayerPixelProtection, requireStudioTransparentForeground } from "@/lib/studio-image-tool-alpha";
+import { SolDecompositionTarget } from "@/lib/sol-decomposition-identity";
 import { inspectStudioLayerRepair, studioImageToolPixelEvidence } from "@/lib/studio-layer-repair";
 import { assertStudioProjectContextSources } from "@/lib/studio-project-context";
 import { StudioProjectContextSnapshot } from "@brandai/contracts";
@@ -55,6 +57,16 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
     const exact = processing.exactLayout === undefined ? null : StudioExactSnapshot.parse(processing.exactLayout);
     const editSource = processing.editSource === undefined ? null : StudioEditSourceSnapshot.parse(processing.editSource);
     const imageTool = processing.imageTool;
+    const jobData=object(row.request.jobData);
+    const layer=editSource?.decomposition;
+    if (layer || object(jobData.studioEdit).decomposition !== undefined) {
+      const accepted=StudioEditSourceSnapshot.safeParse(jobData.studioEdit);
+      if (!layer || !accepted.success || !isDeepStrictEqual(accepted.data,editSource) ||
+        typeof jobData.solPilotBindingId!=="string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(jobData.solPilotBindingId) ||
+        typeof jobData.solKnowledgeBriefId!=="string" || !/^spb_[a-f0-9]{64}$/.test(jobData.solKnowledgeBriefId) ||
+        params.imageKind!=="EDITED" || imageTool!==undefined || jobData.studioImageTool!==undefined)
+        throw new ApiException(409,"归档的改稿和本次接受的 Sol 图层任务不一致。");
+    }
     const layerRepair = object(row.request.jobData).studioLayerRepair;
     const contextRaw = object(row.request.jobData).studioProjectContext;
     const projectContext = contextRaw === undefined ? undefined : StudioProjectContextSnapshot.parse(contextRaw);
@@ -111,6 +123,11 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
       return { imageUrl: asset.url, objectKey: asset.storageKey || artifactOwnObjectKey(asset.url, storage.publicUrl, row.workspaceId) };
     }, signal, processing.assetSha256);
     const logoId = typeof processing.automaticBrandLogoAssetId === "string" ? processing.automaticBrandLogoAssetId : null;
+    if (layer) {
+      const {readSolDecompositionArchive}=await import("@/lib/sol-decomposition-target");
+      const original=await readSolDecompositionArchive({workspaceId:row.workspaceId,projectId:row.projectId,userId:row.userId},layer,signal);
+      await requireStudioLayerPixelProtection(original,final.body,layer.width,layer.height,signal);
+    }
     if (imageTool === "remove-background") await requireStudioTransparentForeground(final.body, signal);
     if (logoId && !final.appliedAssetIds.includes(logoId)) throw new ApiException(422, "品牌标志合成未完成，未发布图片。");
     signal.throwIfAborted();
@@ -126,7 +143,19 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
       if (projectContext) await assertStudioProjectContextSources(tx, row.workspaceId, row.projectId, projectContext, true);
       if (exact) await lockStudioExactPublicationSources(tx, row.workspaceId, row.projectId, exact);
       if (editSource) {
-        if (imageTool) await lockStudioEditPublicationSource(tx, row.workspaceId, row.projectId, editSource, true);
+        if (layer) {
+          await lockStudioEditPublicationSource(tx,row.workspaceId,row.projectId,editSource,true,row.userId);
+          const briefId=jobData.solKnowledgeBriefId as string;
+          await tx.$queryRaw`SELECT id FROM "AsyncTask" WHERE id=${briefId} FOR SHARE`;
+          const brief=await tx.asyncTask.findFirst({where:{id:briefId,workspaceId:row.workspaceId,refId:row.projectId,
+            kind:"SOL_POSTER_BRIEF_V1",status:"SUCCEEDED",inputJson:{path:["userId"],equals:row.userId}},
+            select:{inputJson:true,resultJson:true}});
+          const saved=object(brief?.inputJson), acceptedLayer=SolDecompositionTarget.safeParse(saved.layerTarget);
+          if (!acceptedLayer.success || !isDeepStrictEqual(acceptedLayer.data,layer) ||
+            saved.pilotBindingId!==jobData.solPilotBindingId || saved.withdrawnAt || saved.sessionStopped ||
+            object(brief?.resultJson).editRequestId!==row.requestId)
+            throw new ApiException(409,"这次图层修改的确认记录已变化，未发布修改稿。");
+        } else if (imageTool) await lockStudioEditPublicationSource(tx, row.workspaceId, row.projectId, editSource, true);
         else await lockStudioEditPublicationSource(tx, row.workspaceId, row.projectId, editSource);
       }
       const verifiedLayerRepair = layerRepair === undefined ? null : await inspectStudioLayerRepair(tx, row.workspaceId, row.projectId, layerRepair, editSource, imageTool, true);
@@ -134,7 +163,7 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
       const current = await tx.studioGeneratedMaterial.findUnique({ where: { outputId }, include: { output: { select: { expiresAt: true } } } });
       if (!current || current.status !== "RUNNING" || current.attemptToken !== token || current.expiresAt.getTime() <= Date.now() || current.output.expiresAt.getTime() <= Date.now()) throw new ApiException(409, "归档任务已结束或超时，迟到结果未发布。");
       signal.throwIfAborted();
-      const { studioPostprocess: _privateSnapshot, studioSourceRetention: _privateRetention, imageToolPixelEvidence: pixelEvidence, layerRepair: _untrustedRepair, projectContext: _untrustedContext, ...publicParams } = params;
+      const { studioPostprocess: _privateSnapshot, studioSourceRetention: _privateRetention, imageToolPixelEvidence: pixelEvidence, layerRepair: _untrustedRepair, projectContext: _untrustedContext, solLayerAlphaVerified: _untrustedAlpha, ...publicParams } = params;
       const finalParams = { ...publicParams, ...(colourFidelity ? { colourFidelity } : {}), actualSize: { actualWidth: final.width, actualHeight: final.height },
         ...studioImageToolPixelEvidence(imageTool, object(pixelEvidence), final.width, final.height),
         ...(verifiedLayerRepair ? { layerRepair: verifiedLayerRepair } : {}),
@@ -143,8 +172,9 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
           materials: projectContext.materials.map(({ assetId, assetSha256, role, versionId }) => ({ assetId, assetSha256, role, versionId })) } } : {}),
         ...(sized ? { requestedSize: sized.requestedSize, providerSize: imageTool && params.imageToolProviderSize ? params.imageToolProviderSize : sized.providerSize, outputSize: { width: final.width, height: final.height },
           sizeSource: conversationSize.sizeSource, outputSizeMethod: imageTool === "inpaint" ? "masked-source-pixel-composite" : imageTool === "remove-background" ? "preserve-alpha-source-size" : sized.resized ? "deterministic-contain" : "provider-native" } : {}),
+        ...(layer ? {solLayerAlphaVerified:true} : {}),
         ...(editSource ? { source: { assetId: editSource.assetId, sha256: editSource.sha256,
-          ...(editSource.versionId ? { versionId: editSource.versionId, generationId: editSource.sourceGenerationId } : {}), operation: imageTool ?? "whole-image-edit" } } : {}),
+          ...(editSource.versionId ? { versionId: editSource.versionId, generationId: editSource.sourceGenerationId } : {}), operation: layer ? "layer-repaint" : imageTool ?? "whole-image-edit" } } : {}),
         ...(exact ? { appliedExactAssetIds, exactComposition: "deterministic-source-overlay" } : {}),
         appliedWatermarkAssetIds: final.appliedAssetIds,
         ...(logoId ? { appliedBrandLogoAssetId: logoId, brandLogoComposition: "deterministic-source-overlay" } : {}) } as Prisma.InputJsonValue;

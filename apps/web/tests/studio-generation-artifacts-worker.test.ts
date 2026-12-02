@@ -14,7 +14,9 @@ vi.mock("@/lib/studio-generation-artifacts-image", () => ({ artifactDeadline: as
 vi.mock("@/lib/studio-generation-artifacts-queue", () => ({ enqueueStudioArtifact: f.enqueue }));
 vi.mock("@/lib/studio-generation-compliance", () => ({ registerStudioGenerationCompliance: f.check }));
 vi.mock("@/lib/studio-generation-compliance-queue", () => ({ enqueueStudioCompliance: f.enqueueCheck }));
-vi.mock("@/lib/studio-image-tool-alpha", () => ({ requireStudioTransparentForeground: f.alpha }));
+const protectedLayer=vi.hoisted(()=>({read:vi.fn(),pixels:vi.fn()}));
+vi.mock("@/lib/sol-decomposition-target",()=>({readSolDecompositionArchive:protectedLayer.read}));
+vi.mock("@/lib/studio-image-tool-alpha", () => ({ requireStudioTransparentForeground: f.alpha, requireStudioLayerPixelProtection:protectedLayer.pixels }));
 vi.mock("@/lib/studio-generated-psd", () => ({ registerStudioGeneratedPsd: f.psd }));
 vi.mock("@/lib/studio-exact-image", () => ({ compositeStudioExactImage: f.exact }));
 vi.mock("@/lib/studio-generation-base", () => ({ storeStudioCleanBase: f.base, requireStudioBaseEncryption: vi.fn() }));
@@ -64,6 +66,40 @@ function enableExact() {
 }
 
 describe("generation archive worker (unit fixtures; no provider or remote storage)", () => {
+  it.each(["valid","pixels-changed","wrong-receipt","unconfirmed","no-pilot","revoked","wrong-brief"])("checks pinned source, final pixels and confirmations before publication: %s",async scenario=>{
+    const layer={decompositionRequestId:"d",order:1,shapeId:"shape:layer",assetId:"sdl_d_1",assetSha256:sha,
+      width:48,height:32,sizeBytes:28,sourceShapeId:"shape:original",sourceAssetId:"original",sourceSha256:sha,fileVersion:sha};
+    const source={shapeId:layer.shapeId,assetId:layer.assetId,sha256:sha,width:48,height:32,recipeHash:sha,decomposition:layer};
+    row.output.params.imageKind="EDITED";row.output.params.solLayerAlphaVerified=true;
+    row.output.params.studioPostprocess.editSource=source;
+    row.request.jobData={studioEdit:structuredClone(source),solKnowledgeBriefId:"spb_"+sha,solPilotBindingId:"pilot",targets:[{width:48,height:32}]};
+    const original=Buffer.from("independently loaded original"),postprocessed=Buffer.from("final after composition");
+    protectedLayer.read.mockResolvedValue(original);
+    f.process.mockResolvedValue({body:postprocessed,mimeType:"image/png",width:48,height:32,sizeBytes:postprocessed.length,sha256:sha,appliedAssetIds:[]});
+    tx.asyncTask={findFirst:vi.fn().mockResolvedValue({inputJson:{userId:"u",pilotBindingId:"pilot",layerTarget:layer},
+      resultJson:{editRequestId:scenario==="wrong-brief"?"different-request":row.requestId}})};
+    if(scenario==="pixels-changed")protectedLayer.pixels.mockRejectedValue(new ApiException(422,"Alpha changed"));
+    if(scenario==="wrong-receipt")row.request.jobData.studioEdit.decomposition.order=0;
+    if(scenario==="unconfirmed")delete row.request.jobData.solKnowledgeBriefId;
+    if(scenario==="no-pilot")delete row.request.jobData.solPilotBindingId;
+    if(scenario==="revoked")f.editLock.mockRejectedValue(new ApiException(409,"Source withdrawn"));
+    await runStudioGenerationArtifactJob(job());
+    if(scenario==="valid"){
+      expect(protectedLayer.read).toHaveBeenCalledWith({workspaceId:"w",projectId:"p",userId:"u"},layer,expect.any(AbortSignal));
+      expect(protectedLayer.pixels).toHaveBeenCalledWith(original,postprocessed,48,32,expect.any(AbortSignal));
+      expect(protectedLayer.pixels.mock.invocationCallOrder[0]).toBeLessThan(f.upload.mock.invocationCallOrder[0]);
+      expect(f.editLock).toHaveBeenCalledWith(tx,"w","p",source,true,"u");
+      expect(f.version.mock.calls[0][0].create.params).toMatchObject({solLayerAlphaVerified:true,source:{operation:"layer-repaint"}});
+      expect(row.status).toBe("SUCCEEDED");
+    }else{
+      expect(f.version).not.toHaveBeenCalled();expect(row.status).toBe("FAILED"); expect(row.output.imageUrl).not.toBeNull();
+      if(!["revoked","wrong-brief"].includes(scenario))expect(f.upload).not.toHaveBeenCalled();
+    }
+  });
+  it("strips an unsolicited alpha claim from an ordinary output",async()=>{
+    row.output.params.solLayerAlphaVerified=true; await runStudioGenerationArtifactJob(job());
+    expect(row.status).toBe("SUCCEEDED");expect(f.version.mock.calls[0][0].create.params).not.toHaveProperty("solLayerAlphaVerified");
+  });
   it.each([false, true])("revalidates frozen project sources under locks and publishes only server-owned lineage; revoked=%s", async revoked => {
     const context = { projectId: "p", revision: 2, facts: { goal: "任务资料", audience: "", approvedCopy: "内部确认文案", visualRequirements: "" }, materials: [],
       master: { assetId: "master", assetSha256: sha, shapeId: null, name: "主稿", versionId: "v1", width: 48, height: 32 }, updatedAt: null };
