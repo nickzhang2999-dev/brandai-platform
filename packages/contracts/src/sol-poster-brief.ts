@@ -70,22 +70,33 @@ export const SolDesignPlan=z.object({items:z.array(z.object({
 export type SolDesignPlan=z.infer<typeof SolDesignPlan>;
 export const SolReadTool = z.enum(["search_references","read_reference","search_design_memory","read_skill_reference","get_brand_context","get_project_context","get_selected_product","observe_canvas","inspect_visual","read_work_result","prepare_generation","prepare_edit"]);
 export const SolLayerChange=z.discriminatedUnion("kind",[z.object({kind:z.literal("opacity"),value:z.number().min(0.05).max(1)}).strict(),z.object({kind:z.literal("flip-horizontal"),value:z.boolean()}).strict()]);
+const briefId = z.string().regex(/^spb_[0-9a-f]{64}$/);
+const contentHash = z.string().regex(/^[a-f0-9]{64}$/);
+export const SolEditComparison = z.object({
+  sourceVersionId: evidenceId.nullable(), sourceSha256: contentHash,
+  outputVersionId: evidenceId, outputSha256: contentHash,
+  outcome: z.enum(["pass", "fail", "unknown"]),
+}).strict();
+export type SolEditComparison = z.infer<typeof SolEditComparison>;
 export const SolReview = z.object({
   question:z.string().trim().min(1).max(320).optional(),
   directions:z.object({requested:z.number().int().min(1).max(12).optional(),
     items:z.array(z.object({title:z.string().trim().min(1).max(80),idea:z.string().trim().min(1).max(400)})).min(1).max(12)}).optional(),
   recommendation: z.string().trim().min(1).max(800), editInstruction: z.string().trim().min(1).max(600).nullable(),
   layerChange:SolLayerChange.optional(), evidence: z.array(z.string().max(320)).max(8), versionId:z.string().nullable(), checkedHash:z.string().nullable(),
+  comparison: SolEditComparison.optional(),
 }).strict();
 const SolSessionTurn = z.object({
   message: z.string().trim().min(1).max(600),
   inspectImage:z.literal(true).optional(),
+  compareEditFor: briefId.optional(),
   access: z.enum(["suggest","review","prepare-edit"]).optional(),
-  parentId: z.string().regex(/^spb_[0-9a-f]{64}$/).optional(),
+  parentId: briefId.optional(),
   direction: SolPosterChoices.optional(),
   reference: z.union([SolReferenceKey,z.literal("current-only")]).optional(),
   audience: z.string().trim().min(1).max(160).optional(),
-}).strict();
+}).strict().refine(turn => !turn.compareEditFor || (turn.inspectImage === true && turn.access === "review"),
+  {path: ["compareEditFor"], message: "两版图片对照需要明确授权一次视觉审阅。"});
 
 export const SolPosterInput = z.object({
   mutationId: z.string().uuid(), target: StudioWorkflowTarget,
@@ -95,7 +106,6 @@ export const SolPosterInput = z.object({
 }).strict();
 export type SolPosterInput = z.infer<typeof SolPosterInput>;
 
-const briefId = z.string().regex(/^spb_[0-9a-f]{64}$/);
 export const SolIterationGrant = z.object({
   index:z.number().int().min(0).max(2), change:z.string().trim().min(1).max(240),
   preserve:z.string().trim().min(1).max(240), maxVision:z.literal(1), maxEdits:z.literal(1),

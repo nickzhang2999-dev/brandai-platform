@@ -17,6 +17,16 @@ describe("poster conversation input",()=>{
     expect(SolPosterInput.parse(request)).toEqual(request);
     expect(SolPosterInput.parse({...request,conversation:{message:"沿用构图",direction}}).conversation?.direction).toEqual(direction);
   });
+  it("requires explicit review of the two archived images and accepts only a Sol edit receipt",()=>{
+    const comparison = {message:"对照修改前后", compareEditFor:"spb_"+"a".repeat(64), access:"review", inspectImage:true};
+    expect(SolPosterInput.parse({...request,conversation:comparison}).conversation).toEqual(comparison);
+    for (const change of [{inspectImage:undefined},{access:"prepare-edit"},{access:"suggest"},
+      {compareEditFor:"asset-somewhere-else"},{sourceUrl:"https://example.invalid/another.png"}]) {
+      expect(SolPosterInput.safeParse({...request,conversation:{...comparison,...change}}).success).toBe(false);
+    }
+    const single = {message:"只看看这张",access:"review",inspectImage:true};
+    expect(SolPosterInput.parse({...request,conversation:single}).conversation).toEqual(single);
+  });
   it("separates portable design choices from product facts and runtime identity",()=>{
     for(const conversation of [{message:"继续",direction:{...direction,approvedCopy:"old product"}},
       {message:"继续",sessionId:"client supplied"}, {message:"继续",parentId:"foreign"}]){
