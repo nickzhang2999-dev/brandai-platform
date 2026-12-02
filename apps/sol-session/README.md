@@ -1,32 +1,30 @@
-# Sol 海报会话本地试点
+# Sol 设计助手运行说明
 
-在完整画布选中已保存的商品图，展开「对话改图 → Sol 设计助手」。在海报流程中填写设计需求，即可准备外观图、场景图和卖点图的文字方案。简报需要补受众时，在同一面板回答。点击「记住这组构图」，可在同一浏览器标签页换项目后明确选择沿用。浏览器只携带三个构图选项。新选区的品牌、卖点、受众由服务端重新读取。项目内的简报历史保存在数据库，可跨刷新打开。
+在 DeepFlare 完整画布中选中已保存的商品图，从「Sol 设计助手」提交需求。Sol 可以提出文字方向、查阅有权限的资料和记忆，或准备作品方案。从方案确认初稿时，可为其中一张明确授权一次视觉检查与定向改稿。已归档原稿、改稿和任务状态在重新打开项目后仍可查阅。
 
-## 本地运行
+## 组件与权限
 
-1. 使用工作区已有的 Web、PostgreSQL、Redis 和文案 Worker，按原有 Sol 工作区开关启用测试品牌。
-2. 在本目录执行 `cargo build --release --locked`。准备 Node 24 和含 `@deepseek-ai/dsh` **0.2.1-rc.2** 的 SDK 运行目录。这里的 `SOL_DSH_MODULE_ROOT` 应指向含 `package.json`、`node_modules` 的目录。桌面安装提供的 `resources/app/dsh` 可用于本机验证。
-3. 在本机启动支持 OpenAI Chat Completions 和工具调用的文本模型。实测组合为 llama.cpp、Qwen2.5-1.5B-Instruct Q4_K_M 和 8192 token 上下文。模型地址仅允许回环 HTTP。
-4. 在 Web 和文案 Worker 设置 `SOL_DSH_ENABLED=1`。Worker 还需以下配置。完成后重启这两个本地服务。
+Rust 会话程序连接固定版本的 DSH SDK。DSH 提供 Agent Loop、技能目录、工具调用和会话恢复。DeepFlare 校验账号、品牌、项目、画布节点和作品版本，同时管理启用开关、调用额度与确认记录。
 
-| Worker 配置 | 值 |
+Sol 可以按需要调用已加载技能中的只读工具。已查询的案例与设计经验带有当前版本。资料撤回或变更后，服务端会阻止使用过期会话继续调用或执行。DSH 会话目录可能包含本轮读取的设计内容，按项目资料同样的访问范围保管。
+
+## 本机验证
+
+1. 按工作区说明启动独立测试 Web、数据库、队列与 Worker，使用测试品牌和测试用户。公司模型配置由独立预览管理。
+2. 在本目录执行 `cargo build --locked` 和 `cargo test --locked`。使用 Node 24 及 `runtime/package-lock.json` 中的固定 DSH SDK。可使用包含对应依赖的本机 SDK 目录运行协议回归。
+3. 设置下列运行路径，执行 `python tools/sol-brief-eval/session-protocol.py`。该脚本在环回地址启动协议替身，验证工具可见范围、额度、会话恢复和拒绝未知会话。
+
+| 运行配置 | 用途 |
 | --- | --- |
-| `SOL_DSH_EXECUTABLE` | 上一步编译的 Rust 可执行文件的绝对路径 |
-| `SOL_DSH_NODE`、`SOL_DSH_SIDECAR` | Node 可执行文件、本目录 sidecar.mjs 的绝对路径 |
-| `SOL_DSH_MODULE_ROOT` | 固定版本 SDK 的安装目录 |
-| `SOL_DSH_HOME` | 服务账号专用、可持久写入的绝对路径 |
-| `SOL_DSH_MODEL_URL`、`SOL_DSH_MODEL` | 本地文本模型的 /v1 地址及注册名 |
+| `SOL_DSH_EXECUTABLE` | 已编译 Rust 会话程序的绝对路径 |
+| `SOL_DSH_NODE`、`SOL_DSH_SIDECAR` | Node 和本目录 `sidecar.mjs` 的绝对路径 |
+| `SOL_DSH_MODULE_ROOT` | 固定 DSH SDK 安装目录 |
+| `SOL_DSH_HOME` | 服务账号可写的专用会话目录 |
 
-服务端先验用户、项目、选区和资料版本，再将快照交给 Worker。每轮文本规划启动隔离的 SDK 进程。Rust 校验工具名、当前会话和空参数；Skill 取出三组资料，模型可按需再调同一组只读工具。DSH 的会话日志记录模型看到的资料，运行目录应与数据库按同一访问范围管理。成功回执在数据库中保存工具读取、事件序号和模型返回的下一步。进程未交回可验证结果时任务失败，需核对该次文本调用。关闭开关后，历史简报仍可阅读。
+数据库和浏览器验证使用专用回环测试环境。可在 Web 包下运行 Sol 相关 PostgreSQL 用例。测试替身用于校验调用次数、版本、权限和恢复；商业设计质量以独立预览的真实交付为准。
 
-## 复验
+## 独立预览
 
-### Sol 独立预览镜像
+`df-2-sol` 使用 Web Dockerfile 的 `sol-pilot` 构建目标，内含 Linux Rust 程序、Node 24 和固定版本 DSH。发布使用当前提交对应的不可变镜像，核实 Web、AI、文案 Worker 和生成 Worker 的实际运行版本。
 
-`df-2-sol` 使用 Web Dockerfile 的 `sol-pilot` 构建目标。该目标包含 Linux Rust 程序、独立 Node 24 和按 npm lockfile 安装的 DSH SDK。构建时在回环端口验证工具调用、恢复已有会话和拒绝未知会话。其他分支沿用 `web` 目标。
-
-运行时通过原有的工作区开关选择规划路径。启用 DSH 的 Web 和文案 Worker 设置 `SOL_DSH_ENABLED=1`，文案 Worker 还要配置 `SOL_DSH_HOME` 的专用持久卷、`SOL_DSH_MODEL_URL` 的回环推理服务以及 `SOL_DSH_MODEL`。同一会话的后续任务需要能读取同一份会话目录。四个程序路径由镜像提供。首次启用前用试点账号核对方案记录中的实际规划路径。模型配置与试点授权由部署环境管理。
-
-- `cargo test --locked` 检查 Rust 权限和字段投影。
-- 设置上述 Worker 变量后执行 `python tools/sol-brief-eval/session-protocol.py`。它在本机启动可控的文本协议端点，验证 DSH 发出工具请求、读取结果、重启恢复和拒绝不存在的会话。
-- 独立测试栈使用本机 26490 端口。预置测试用户和两份 fixture 对应的虚构品牌，商品样本位于 `tools/sol-brief-eval/fixtures`。设置 `TEST_CHROME` 和 `SOL_TEST_DATABASE_URL` 后执行 `node tools/sol-brief-eval/session-canvas.cjs`。它只接受本机 26488 端口的 brief 测试库，核对两品牌归属，每次新建测试项目，实际上传素材、保存资料并提交简报。
+模型按已获准的试点账号和工作区启用。文字、视觉、生图、改图分别使用与当轮账本相符的绑定。模型不可用时保留已有任务和作品，使用当前绑定前校验用途与额度。完成独立验收后移除临时绑定并核对历史仍可读取。调用回执不明确时保留账本记录，由管理员对账。

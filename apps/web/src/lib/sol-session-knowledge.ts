@@ -2,7 +2,7 @@ import { prisma, type Prisma } from "@brandai/db";
 import { SolPosterReceipt,SolReferenceKey } from "@brandai/contracts";
 import { z } from "zod";
 import { ApiException } from "./api-exception";
-import { designMemoryScopeVersion, searchConfirmedDesignMemories } from "./sol-memory";
+import { designMemoryScopeVersion, requireBriefMemoryScope, searchConfirmedDesignMemories } from "./sol-memory";
 import { liveSourceCards, sameSource } from "./sol-poster-references";
 
 export const sessionKnowledge=z.object({
@@ -21,6 +21,13 @@ export async function referencesCurrent(db:Prisma.TransactionClient,workspaceId:
   return !keys?.length || (await liveSourceCards(db,workspaceId,projectId,keys)).length===keys.length;
 }
 
+export async function requireSessionKnowledge(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,raw:unknown) {
+  const state=sessionKnowledge.parse(raw);
+  await requireBriefMemoryScope(db,workspaceId,projectId,userId,state);
+  if(!await referencesCurrent(db,workspaceId,projectId,state.seenReferences))
+    throw new ApiException(409,"参考来源已更新或撤回，请重新确认简报。");
+}
+
 /** Save the scope the model saw, without copying notes or case bodies into the task log. */
 export function sessionKnowledgeTools(taskId:string,workspaceId:string,projectId:string,userId:string,raw:unknown,
   userRequest:string,validateTask:()=>Promise<void>) {
@@ -34,8 +41,7 @@ export function sessionKnowledgeTools(taskId:string,workspaceId:string,projectId
   }
   return {
     async check() {
-      if(!await sessionKnowledgeCurrent(prisma,workspaceId,projectId,userId,state))
-        throw new ApiException(409,"设计经验或案例权限已变化，请用当前资料继续。");
+      await requireSessionKnowledge(prisma,workspaceId,projectId,userId,state);
     },
     async rememberReferences(keys:SolReferenceKey[]) {
       const seen=[...(state.seenReferences??[])];

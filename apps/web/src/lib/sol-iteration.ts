@@ -6,6 +6,7 @@ import { SOL_TASK_KIND } from "./sol-agent-work";
 import { resolveStudioSelectedMaterial } from "./studio-generation-edit";
 import { listStudioProjectMaterials } from "./studio-project-materials";
 import { workflowAssets } from "./studio-workflow-codec";
+import { requireSessionKnowledge } from "./sol-session-knowledge";
 
 export type IterationGrant=z.infer<typeof SolIterationGrant>;
 export const iterationOrigin=z.object({
@@ -37,6 +38,7 @@ export async function requireIteration(db:Prisma.TransactionClient,scope:WorkSco
     !grant || grant.targetRequestId!==origin.targetRequestId || grant.versionId!==origin.versionId || grant.reviewBriefId!==childId ||
     result.returnState!=="reviewing" || (forEdit && grant.editRequestId))
     throw new ApiException(409,"这张作品的复核授权已变更或结束。");
+  await requireSessionKnowledge(db,scope.workspaceId,scope.projectId,scope.userId,parent.inputJson);
   const archived=await db.studioGeneratedMaterial.findFirst({where:{...scope,requestId:grant.targetRequestId,
     versionId:grant.versionId,assetId,sha256:target.assetSha256,status:"SUCCEEDED"}});
   if(!archived)throw new ApiException(409,"已授权的初稿版本已变化，请核对原始作品。");

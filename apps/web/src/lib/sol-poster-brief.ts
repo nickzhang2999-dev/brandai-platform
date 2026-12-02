@@ -1,8 +1,8 @@
 import { taskExecutionJournal } from "./sol-execution-journal";
 import { completeDelivery, requestedQuantity, reviseOneDirection, singleDirectionRevision } from "./sol-delivery-goal";
 import { createReferenceTool } from "./sol-reference-tool";
-import { designMemoryScopeVersion, requireBriefMemoryScope } from "./sol-memory";
-import { referencesCurrent, sessionKnowledge, sessionKnowledgeCurrent, sessionKnowledgeTools } from "./sol-session-knowledge";
+import { designMemoryScopeVersion } from "./sol-memory";
+import { referencesCurrent, requireSessionKnowledge, sessionKnowledge, sessionKnowledgeCurrent, sessionKnowledgeTools } from "./sol-session-knowledge";
 import { iterationInstruction, iterationOrigin, locateDelivery, matchGrant, readDelivery, requireIteration, type IterationOrigin } from "./sol-iteration";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
@@ -64,7 +64,7 @@ async function previousDirections(workspaceId:string,projectId:string,userId:str
     if(!previous)return;
     const stored=Stored.parse(previous.inputJson);
     if(stored.session?.id!==sessionId || stored.withdrawnAt || stored.sessionStopped)return;
-    await requireBriefMemoryScope(prisma,workspaceId,projectId,userId,stored);
+    await requireSessionKnowledge(prisma,workspaceId,projectId,userId,stored);
     const old=receipt(previous).review?.directions;
     if(old){
       const priorSource=savedSources(previous);
@@ -343,7 +343,7 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
     if((grant || view.iteration) && view.imageRequestId)throw new ApiException(409,"已有确认记录，不能更换这批初稿的复核授权。");
     if (view.withdrawnAt) throw new ApiException(409, "方案已撤回，请提交新方案后确认。");
     const { input, assetId, facts, session, brandRulesHash, styleHash } = Stored.parse(row.inputJson);
-    await requireBriefMemoryScope(tx,workspaceId,projectId,userId,row.inputJson);
+    await requireSessionKnowledge(tx,workspaceId,projectId,userId,row.inputJson);
     if (view.status !== "SUCCEEDED" || (!view.result && !view.design) || !session || view.conversation?.question ||
         (input.conversation?.access && input.conversation.access!=="suggest"))
       throw new ApiException(409, "请先完成可出图的设计方案并答复待确认问题。");
@@ -453,7 +453,7 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
     const row=await tx.asyncTask.findFirstOrThrow({where});
     const view=receipt(row);
     if(view.editRequestId)return {id:view.editRequestId,job:null};
-    await requireBriefMemoryScope(tx,workspaceId,projectId,userId,row.inputJson);
+    await requireSessionKnowledge(tx,workspaceId,projectId,userId,row.inputJson);
     const saved=Stored.parse(row.inputJson);
     if(!saved.session || saved.planner!=="dsh" || saved.input.conversation?.access!=="prepare-edit" || !view.review?.editInstruction || view.withdrawnAt)
       throw new ApiException(409,"本轮没有可确认的修改建议。");
@@ -511,7 +511,7 @@ export async function prepareSolCanvas(workspaceId:string,projectId:string,userI
     const row=await tx.asyncTask.findFirst({where:{...scope,id:cmd.briefId}});
     if(!row || row.status!=="SUCCEEDED")throw new ApiException(409,"请打开当前任务的最新方案。");
     const view=receipt(row), stored=Stored.parse(row.inputJson);
-    await requireBriefMemoryScope(tx,workspaceId,projectId,userId,stored);
+    await requireSessionKnowledge(tx,workspaceId,projectId,userId,stored);
     if(view.withdrawnAt || view.sessionStopped || !stored.session || stored.planner!=="dsh" || posterPlanner(workspaceId)!=="dsh" ||
       (await sessionWork(tx,workspaceId,projectId,userId,stored.session.id)).stopped)throw new ApiException(409,"这项任务已经结束。");
     const doc=await tx.editorDocument.findUniqueOrThrow({where:{projectId}});
@@ -609,6 +609,7 @@ export async function returnSolResults(){
       if(!isDeepFlareV2Enabled(workspaceId) || posterPlanner(workspaceId)!=="dsh" || saved.pilotBindingId!==pilot.bindingId)
         throw new ApiException(409,"试点权限或模型绑定已变更，已暂停这次回读。");
       await requireStudioMaterialProject(workspaceId,userId,projectId,true);
+      await requireSessionKnowledge(prisma,workspaceId,projectId,userId,row.inputJson);
       await requireSelectedSource(prisma,workspaceId,projectId,savedSources(row));
       const grant=view.iteration;
       if(view.returnState==="editing" && grant?.editRequestId){

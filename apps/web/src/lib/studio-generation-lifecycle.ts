@@ -100,8 +100,8 @@ export async function assertStudioGenerationReady(request: StudioRequest, signal
         workspaceId:current.workspaceId,refId:current.projectId,inputJson:{path:["userId"],equals:current.userId}},select:{inputJson:true,resultJson:true}});
       if(!brief || !brief.inputJson || typeof brief.inputJson!=="object" || "withdrawnAt" in brief.inputJson || "sessionStopped" in brief.inputJson)
         throw new ApiException(409,"原设计方案已撤回或终止。");
-      const {requireBriefMemoryScope}=await import("./sol-memory");
-      await requireBriefMemoryScope(tx,current.workspaceId,current.projectId,current.userId,brief.inputJson);
+      const {requireSessionKnowledge}=await import("./sol-session-knowledge");
+      await requireSessionKnowledge(tx,current.workspaceId,current.projectId,current.userId,brief.inputJson);
       const {PosterSources,requireSelectedSource}=await import("./sol-poster-references");
       if(brief.resultJson && typeof brief.resultJson==="object" && "sources" in brief.resultJson)
         await requireSelectedSource(tx,current.workspaceId,current.projectId,PosterSources.parse(brief.resultJson.sources));
