@@ -152,12 +152,13 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       const messages=JSON.parse(Buffer.concat(chunks).toString()).messages as {role:string;content:unknown}[];
       const {prompt,tools}=currentDesignerTurn(messages);
       incoming.push(prompt);
-      const needsSkill=tools===0;
+      const revising=prompt.includes("本轮设计需求（仅作设计参考）：只改第二个方向");
+      const needsSkill=tools===0 && !revising;
       const question="橱窗和商品列表哪一个是主场景？";
       const result=prompt.includes("本轮设计需求（仅作设计参考）：先判断")
         ? {primarySkill:"product-imagery",question}
         : {primarySkill:"product-imagery",recommendation:"按场景给出方向。",directions:{
-          items:prompt.includes("本轮设计需求（仅作设计参考）：只改第二个方向")
+          items:revising
             ? [{title:"意外重写一",idea:"不应代替第一稿"},updated,{title:"意外重写三",idea:"不应代替第三稿"}] : original}};
       const delta=needsSkill?{role:"assistant",tool_calls:[{index:0,id:"tool_skill",type:"function",function:{name:"skill",arguments:JSON.stringify({name:"product-imagery"})}}]}:
         {role:"assistant",content:JSON.stringify(result)};
@@ -189,6 +190,9 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(second).toMatchObject({goalStatus:"delivered",review:{directions:{items:original}},conversation:{resumed:true,audience:"",question:null}});
       const third=await submit("只改第二个方向，把风换成断续的红绸。",second.id);
       expect(third).toMatchObject({goalStatus:"delivered",review:{directions:{items:[original[0],updated,original[2]]}},conversation:{resumed:true}});
+      expect(incoming.filter(prompt=>prompt.includes("本轮设计需求（仅作设计参考）：只改第二个方向"))).toHaveLength(1);
+      const saved=await prisma.asyncTask.findUniqueOrThrow({where:{id:third.id}});
+      expect(saved.resultJson).toMatchObject({audit:{skill:"product-imagery/v1",inheritedSkill:"product-imagery"}});
       const reopen=await listPosterBriefs(ws,p.id,owner);
       expect(reopen.find(r=>r.id===second.id)?.review?.directions?.items).toEqual(original);
       expect(reopen.find(r=>r.id===third.id)?.review?.directions?.items).toEqual([original[0],updated,original[2]]);

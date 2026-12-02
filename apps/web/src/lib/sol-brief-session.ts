@@ -14,7 +14,7 @@ const reply = z.object({
   sessionId:z.string(), messageId:z.string().min(1), seq:z.number().int().nonnegative(),
   providerCalls:z.number().int().min(1).max(8),
   libraryRevision:z.string().regex(/^[a-f0-9]{64}$/),
-  skills:z.array(SolSkillName).min(1).max(12),
+  skills:z.array(SolSkillName).max(12),
   reads:z.array(z.object({name:SolReadTool,
     source:z.enum(["snapshot","agent"]),skill:SolSkillName.optional(),scene:z.string().max(48).optional()})).max(24),
   events:z.array(z.object({seq:z.number().int(),kind:z.string()})).max(192), text:z.string().max(8192),
@@ -26,6 +26,7 @@ export type SolObservation = {
   work:{requestId:string;status:string;versions:string[]}[];
   vision:{versionId:string|null;checkedHash:string|null;evidence:string[]};
 };
+export type SolTextSkill = {name:z.infer<typeof SolSkillName>;libraryRevision:string};
 export class SolSessionReplyError extends Error {}
 class RepairableOutputError extends SolSessionReplyError {
   constructor(message:string, readonly skill?:z.infer<typeof SolSkillName>){super(message);}
@@ -40,7 +41,7 @@ function formatError(skill:z.infer<typeof SolSkillName>, label:string, issues:z.
 
 export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullable<SolPosterInput["conversation"]>,
   binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:import("./sol-pilot-binding").PilotModel, searchReferences?:(args:unknown)=>Promise<unknown>, journal?:ExecutionJournal, reviewingReturnedWork=false,
-  liveTools?:{readReference?:(args:unknown)=>Promise<unknown>;searchMemory?:(args:unknown)=>Promise<unknown>}) {
+  liveTools?:{readReference?:(args:unknown)=>Promise<unknown>;searchMemory?:(args:unknown)=>Promise<unknown>;previousTextSkill?:SolTextSkill}) {
   const exe=process.env.SOL_DSH_EXECUTABLE;
   if (!exe) throw new Error("Sol session runtime unavailable");
   const prompt = [
@@ -136,19 +137,30 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     return r;
   };
   function validate(r:z.infer<typeof reply>, expectedSkill?:z.infer<typeof SolSkillName>){
+    const previous=liveTools?.previousTextSkill;
+    // A text revision can reuse the verified session skill without reloading it.
+    // Image proposals and tool authorization still rely on the current turn.
+    const inherited=!r.skills.length && previous?.libraryRevision===r.libraryRevision && binding.resume &&
+      !reviewingReturnedWork && !turn.inspectImage && !turn.reference && (!turn.access || turn.access==="suggest")
+      ? previous.name : undefined;
+    if(!r.skills.length && !inherited)throw new SolSessionReplyError("答复缺少可验证的技能");
     const json=r.text.trim().replace(/^\x60\x60\x60(?:json)?\s*/i,"").replace(/\s*\x60\x60\x60$/,"");
     let parsed: unknown;
     try { parsed=JSON.parse(json); } catch { throw new RepairableOutputError("最终答复无法解析为 JSON"); }
     const declared=z.object({primarySkill:SolSkillName.optional()}).safeParse(parsed);
     if(!declared.success)throw new SolSessionReplyError("答复格式或主技能标识无效");
     const primary=declared.data.primarySkill;
-    const skill=primary ?? r.skills.at(-1)!;
-    if(expectedSkill && expectedSkill!==skill)throw new SolSessionReplyError("纠错答复更换了原技能");
-    if(!r.skills.includes(skill))throw new SolSessionReplyError("答复指定了本轮未加载的技能");
     const output={...(parsed as Record<string,unknown>)};
     delete output.primarySkill;
+    if(inherited && (!("recommendation" in output) || !("directions" in output) || "question" in output))
+      throw new SolSessionReplyError("沿用的技能只支持修改已保存的文字方向");
+    const skills=inherited ? [inherited] : r.skills;
+    const skill=primary ?? skills.at(-1)!;
+    if(expectedSkill && expectedSkill!==skill)throw new SolSessionReplyError("纠错答复更换了原技能");
+    if(!skills.includes(skill))throw new SolSessionReplyError("答复指定了本轮未加载的技能");
     const called=(tool:z.infer<typeof SolReadTool>)=>r.reads.some(read=>read.source==="agent" && read.name===tool);
-    const trace={providerCalls:r.providerCalls,libraryRevision:r.libraryRevision,skill:SolSkillVersion.parse(skill+"/v1"),skills:[...new Set(r.skills)],
+    const trace={providerCalls:r.providerCalls,libraryRevision:r.libraryRevision,skill:SolSkillVersion.parse(skill+"/v1"),skills:[...new Set(skills)],
+      ...(inherited && {inheritedSkill:inherited}),
       messageId:r.messageId,seq:r.seq,reads:r.reads,events:r.events,version:r.version};
     if(reviewingReturnedWork && !called("read_work_result"))throw new SolSessionReplyError("缺少本次归档任务的实际读取记录");
     const prose=(recommendation:string)=>({recommendation,editInstruction:null,versionId:null,checkedHash:null,evidence:[]});

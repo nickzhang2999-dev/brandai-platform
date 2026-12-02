@@ -6,7 +6,7 @@ import { referencesCurrent, requireSessionKnowledge, sessionKnowledge, sessionKn
 import { iterationInstruction, iterationOrigin, locateDelivery, matchGrant, readDelivery, requireIteration, type IterationOrigin } from "./sol-iteration";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
-import { SolDesignPlan, SolSkillVersion, SolImageSet, type SolImageRole, SolPosterConfirm, SolPosterInput, SolPosterModelInput, SolPosterModelReply, SolPosterReceipt, StudioGenerationInput, StudioGenerationView } from "@brandai/contracts";
+import { SolDesignPlan, SolSkillName, SolSkillVersion, SolImageSet, type SolImageRole, SolPosterConfirm, SolPosterInput, SolPosterModelInput, SolPosterModelReply, SolPosterReceipt, StudioGenerationInput, StudioGenerationView } from "@brandai/contracts";
 import { acceptStudioGeneration, readStudioGeneration, expireStudioGenerations, runStudioGenerationIntake } from "./studio-generation";
 import { hashStudioPayload, requireStudioGenerationServices } from "./studio-generation-policy";
 import { lockStudioIntake } from "./studio-intake-lock";
@@ -66,14 +66,19 @@ async function previousDirections(workspaceId:string,projectId:string,userId:str
     const stored=Stored.parse(previous.inputJson);
     if(stored.session?.id!==sessionId || stored.withdrawnAt || stored.sessionStopped)return;
     await requireSessionKnowledge(prisma,workspaceId,projectId,userId,stored);
-    const old=receipt(previous).review?.directions;
+    const prior=receipt(previous);
+    const old=prior.review?.directions;
     if(old){
       const priorSource=savedSources(previous);
       if(priorSource?.selected){
         if(!sources?.selected || !sameSource(priorSource.selected,sources.selected))return;
         await requireSelectedSource(prisma,workspaceId,projectId,priorSource);
       }
-      return old;
+      const plan=prior.planningRecord;
+      const textSkill=plan?.planner==="dsh" && plan.libraryRevision
+        ? {name:SolSkillName.parse(plan.skill.split("/")[0]),libraryRevision:plan.libraryRevision}
+        : undefined;
+      return {directions:old, textSkill};
     }
     next=stored.session.resume ? stored.input.conversation?.parentId : undefined;
   }
@@ -763,6 +768,7 @@ export async function runPosterBrief(id: string) {
           'visualAttempt','confirmed','iterationFinding',${finding}::text)) WHERE id=${id} AND "inputJson"->>'visualAttempt'='requested'`;
         await recordUsage({workspaceId:row.workspaceId,userId,kind:"SOL_IMAGE_INSPECTION",status:"SUCCEEDED"});
       }
+      const ordinal=singleDirectionRevision(turn.message);
       async function plan(referenceStyle:string[]|undefined, referencePlanning:boolean, resume = session!.resume) {
         const request=SolPosterModelInput.parse({...facts,audience:session!.audience,designNotes:session!.designNotes,
           referencePlanning,referenceDate:row!.createdAt.toISOString().slice(0,10),referenceStyle});
@@ -770,6 +776,10 @@ export async function runPosterBrief(id: string) {
           const reply=SolPosterModelReply.parse(await ai.solPosterBrief(request,signal,pilot));
           return {reply:{...reply,choices:turn.direction??reply.choices},audit:{planner,nextStep:"ready"}};
         }
+        const previousTextSkill=ordinal!==undefined && resume && turn.parentId && !turn.inspectImage && !turn.reference &&
+          (!turn.access || turn.access==="suggest") && !returnedRequests?.length
+          ? (await previousDirections(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources))?.textSkill
+          : undefined;
         const budget=await reserveModelSteps();
         const abort=new AbortController();
         let checking=false;
@@ -780,7 +790,7 @@ export async function runPosterBrief(id: string) {
           catch{abort.abort();}finally{checking=false;}
         },1000);
         const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal,pilotModel(pilot,"text"),referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,validate),!!returnedRequests?.length,
-          {readReference:referencePlanning?referenceTool.read:undefined,searchMemory:knowledge.recall})
+          {readReference:referencePlanning?referenceTool.read:undefined,searchMemory:knowledge.recall,previousTextSkill})
           .finally(()=>clearInterval(monitor));
         const unused=budget-dsh.audit.providerCalls;
         await prisma.$transaction(async tx=>{
@@ -807,9 +817,10 @@ export async function runPosterBrief(id: string) {
         const needsSource=sources && !sources.currentOnly && !sources.selected;
         let review=needsSource ? {...pass.review,directions:undefined,recommendation:sources!.candidates.length
           ? (sources!.alternative ? "未确认你指定的参考。已找到备选案例，请选一个，或仅使用当前项目资料。" : "找到候选参考。请选择要分析的案例，或仅使用当前项目资料。") : referenceTool.issue ? "部分资料未能读取。请补充获准使用的参考，或确认仅用当前项目资料。" : "没有找到可引用的案例。请调整检索线索，或确认仅使用当前项目资料。"} : pass.review;
-        const ordinal=singleDirectionRevision(turn.message);
         if(ordinal!==undefined && review.directions && !needsSource){
-          const original=session!.resume && turn.parentId ? await previousDirections(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources) : undefined;
+          const original=session!.resume && turn.parentId
+            ? (await previousDirections(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources))?.directions
+            : undefined;
           const items=original && reviseOneDirection(original.items,review.directions.items,ordinal);
           if(items)review={...review,directions:{...original,items},recommendation:"已更新第"+ordinal+"个文字方向，其余方向沿用上一版。"};
           else {
