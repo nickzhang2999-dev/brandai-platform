@@ -94,6 +94,14 @@ export const SolPosterInput = z.object({
 export type SolPosterInput = z.infer<typeof SolPosterInput>;
 
 const briefId = z.string().regex(/^spb_[0-9a-f]{64}$/);
+export const SolIterationGrant = z.object({
+  index:z.number().int().min(0).max(2), change:z.string().trim().min(1).max(240),
+  preserve:z.string().trim().min(1).max(240), maxVision:z.literal(1), maxEdits:z.literal(1),
+}).strict();
+export const SolIterationReceipt = SolIterationGrant.extend({
+  targetRequestId:imageId, versionId:z.string().min(1).optional(), reviewBriefId:briefId.optional(),
+  editRequestId:imageId.optional(), editedVersionId:z.string().min(1).optional(),
+});
 export const SolPosterStop = z.discriminatedUnion("action", [
   z.object({ action: z.literal("stop-session"), briefId }).strict(),
   z.object({ action: z.literal("withdraw-brief"), briefId }).strict(),
@@ -102,10 +110,11 @@ export const SolPosterStop = z.discriminatedUnion("action", [
 export const SOL_QUEUED_IMAGE_CANCELLED = "已取消排队，未提交生图。";
 
 export const SolPosterConfirm = SolPosterInput.pick({ target: true, documentRevision: true, contextRevision: true }).extend({
+  iteration:SolIterationGrant.optional(),
   returnResult:z.boolean().optional(), action: z.enum(["confirm-appearance","confirm-set"]), briefId: z.string().regex(/^spb_[0-9a-f]{64}$/),
 }).strict();
 
-export const SolConfirmEdit = SolPosterConfirm.omit({action:true}).extend({action:z.literal("confirm-edit")}).strict();
+export const SolConfirmEdit = SolPosterConfirm.omit({action:true,iteration:true}).extend({action:z.literal("confirm-edit")}).strict();
 export const SolPosterModelInput = z.object({
   product: z.string().min(1).max(512), brand: z.string().max(512),
   goal: z.string().max(1000), audience: z.string().max(1000), visualRequirements: z.string().max(2000),
@@ -131,7 +140,9 @@ export const SolPosterReceipt = z.object({
     parentId: briefId.nullable(), lastSequence: z.number().int().nonnegative().nullable(),
     toolReads: z.array(SolReadTool),
   }).optional(),
-  returnState:z.enum(["waiting","queued","attention"]).optional(), review: SolReview.optional(), editRequestId:imageId.optional(), sessionStopped:z.boolean().optional(),
+  returnState:z.enum(["waiting","waiting_canvas","queued","reviewing","editing","complete","attention"]).optional(),
+  returnNote:z.string().max(240).optional(), iteration:SolIterationReceipt.optional(),
+  review: SolReview.optional(), editRequestId:imageId.optional(), sessionStopped:z.boolean().optional(),
   design:SolDesignPlan.optional(),deliveries:z.array(imageId).min(1).max(3).optional(),
   imageRequestId: imageId.optional(), imageSet: SolImageSet.optional(),
   references: z.object({ search: SolReferenceLookup, candidates: z.array(SolReferenceCard), selected: SolReferenceCard.nullable(), stale: z.boolean(), currentOnly: z.boolean(), research:z.array(SolResearchCase).max(4).optional() }).optional(),
