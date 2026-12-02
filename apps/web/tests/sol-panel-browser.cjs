@@ -6,15 +6,16 @@ const {chromium}=require("playwright");
 const web=path.resolve(__dirname,"..");
 const fromWeb=createRequire(path.join(web,"package.json"));
 const fromVite=createRequire(createRequire(fromWeb.resolve("vitest/package.json")).resolve("vite/package.json"));
-module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,memoryHandler}){
+module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,memoryHandler,editTargets={},generations=[],styleOptions=[],exercise}){
   const entry=[
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolPosterBriefPanel} from "./src/components/owned-canvas/SolPosterBriefPanel";',
     'import {placeSolDesign} from "./src/components/owned-canvas/sol-design-placement";',
     'import {emptyOwnedDocument,parseOwnedDocument,serializeOwnedDocument} from "./src/lib/owned-canvas-model";',
-    'const config='+JSON.stringify({workspaceId,projectId,userId,scope})+';',
+    'const config='+JSON.stringify({workspaceId,projectId,userId,scope,editTargets,generations,styleOptions})+';',
     'async function applyCanvas(row,command){const doc=localStorage.detail?parseOwnedDocument(JSON.parse(localStorage.detail)):emptyOwnedDocument();if(!doc.items.length)doc.items.push({id:row.target.shapeId,assetSha256:row.target.assetSha256,kind:"image",url:"/source",parentId:doc.pageId,x:0,y:0,w:100,h:100,rotation:0,opacity:1});localStorage.detail=JSON.stringify(serializeOwnedDocument(placeSolDesign(doc,config.workspaceId,row,command)));window.headings=parseOwnedDocument(JSON.parse(localStorage.detail)).items.filter(i=>i.kind==="text").map(i=>i.text);}',
-    'createRoot(document.getElementById("root")).render(<SolPosterBriefPanel {...config} name="测试作品" selectionId={config.scope.target.shapeId} selectionHash={config.scope.target.assetSha256} prepare={async()=>config.scope} readOnly={false} styleOptions={[]} generations={[]} onReadTasks={async()=>{}} onEditTask={async id=>{window.editTarget=id;return config.scope.target;}} onApplyCanvas={applyCanvas} onGeneration={t=>window.accepted=t.requestId} onOpenTask={id=>window.opened=id}/>);'
+    'function Fixture(){const [selected,setSelected]=React.useState(config.scope.target);return <SolPosterBriefPanel {...config} name="测试作品" selectionId={selected.shapeId} selectionAssetId={selected.assetId} selectionHash={selected.assetSha256} prepare={async()=>({...config.scope,target:{shapeId:selected.shapeId,assetSha256:selected.assetSha256}})} readOnly={false} onReadTasks={async ids=>{window.readTasks=ids;}} onEditTask={async (id,version)=>{const target=config.editTargets[id]??{...config.scope.target,assetId:"archived",versionId:"v1",requestId:id};window.editTarget=id;window.attemptedVersion=version;setSelected(target);return target;}} onApplyCanvas={applyCanvas} onGeneration={t=>window.accepted=t.requestId} onOpenTask={id=>window.opened=id}/>;}',
+    'createRoot(document.getElementById("root")).render(<Fixture/>);'
   ].join("\n");
   const bundle=await fromVite("esbuild").build({stdin:{contents:entry,resolveDir:web,loader:"tsx"},bundle:true,write:false,jsx:"automatic",
     define:{"process.env.NODE_ENV":JSON.stringify("production")},logLevel:"silent",platform:"browser"});
@@ -37,6 +38,7 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     });
     await page.goto(base);
     await page.locator("summary").first().click();
+    if(exercise)return await exercise(page,requests);
     if(memoryHandler){
       const note="留白让包装成为视觉中心";
       const revised="包装顶部留白，保留产品轮廓";

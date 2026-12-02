@@ -1,0 +1,210 @@
+import { randomUUID } from "node:crypto";
+import { it, expect } from "vitest";
+import type { Page } from "playwright";
+import { SolPosterReceipt } from "@brandai/contracts";
+import { locateArchivedWork } from "../src/components/owned-canvas/sol-poster-work";
+
+const project="project-a",ws="brand-a",owner="designer";
+const endpoint="/api/workspaces/"+ws+"/projects/"+project+"/sol-poster-brief";
+const target={shapeId:"shape:product",assetSha256:"a".repeat(64)};
+const scope={target,documentRevision:2,contextRevision:1};
+const now="2026-12-02T00:00:00.000Z";
+const first="spb_"+"1".repeat(64),old="spb_"+"2".repeat(64), archived="sgr_"+"3".repeat(32);
+const choices={appearance:"斜向透视和大片留白",scene:"柔和侧光下的窗台",detail:"以轮廓线标注真实尺寸"};
+const allowance={text:{limit:8,used:2},generate:{limit:3,used:0},edit:{limit:1,used:0},vision:{limit:1,used:0}};
+it("locates the exact archived asset on the real editor's canvas, including pre-version canvas records",()=>{
+  const image={assetId:"asset-2",versionId:"v2",assetSha256:"b".repeat(64),width:1024,height:1024,mimeType:"image/png" as const,url:"/raw"};
+  const task={requestId:archived,results:[{...image,assetId:"product",versionId:"v1"},image]};
+  const product={id:"shape:product",kind:"image" as const,assetId:"product",assetSha256:image.assetSha256,versionId:"v1"};
+  const wrongVersion={...product,assetId:image.assetId,versionId:"old-v2"};
+  const legacy={...wrongVersion,id:"shape:second",versionId:undefined};
+  expect(()=>locateArchivedWork(task,{requestId:archived},[product,legacy])).toThrow("多个归档版本");
+  expect(()=>locateArchivedWork(task,{requestId:archived,versionId:"v2"},[product,wrongVersion])).toThrow("放入画布");
+  expect(()=>locateArchivedWork(task,{requestId:"foreign",versionId:"v2"},[legacy])).toThrow("请求已变化");
+  expect(locateArchivedWork(task,{requestId:archived,versionId:"v2"},[product,wrongVersion,legacy])).toEqual({shapeId:legacy.id,asset:image});
+});
+function receipt(fields:Partial<SolPosterReceipt>={}):SolPosterReceipt{
+  return {id:first,mutationId:randomUUID(),product:"试验商品",brand:"试验品牌",createdAt:now,
+    status:"SUCCEEDED",goalStatus:"delivered",target,documentRevision:2,contextRevision:1,error:null,
+    result:{choices,approvedCopy:"",visualRequirements:"",rules:[]},conversation:{message:"给我一张主图",audience:"",question:null,resumed:false,reusedDirection:false},...fields};
+}
+async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any[],view:{rows:SolPosterReceipt[];budget:string|null;reads:number})=>Promise<void>,
+  options:{generations?:object[];styleOptions?:{assetId:string;name:string}[]}={}) {
+  const view={rows:initial,budget:JSON.stringify(allowance) as string|null,reads:0};
+  const handler=async(req:Request)=>{
+    const headers=new Headers({"X-Sol-Pilot":"1","X-Sol-Agent":"1","X-Sol-Conversation":"1","X-Sol-Appearance":"1"});
+    if(view.budget!==null) headers.set("X-Sol-Pilot-Budget",view.budget);
+    if(req.method==="GET"){view.reads++;return Response.json(view.rows,{headers});}
+    const body=await req.json();
+    if(body.action==="confirm-appearance"){
+      return Response.json({requestId:archived,mutationId:randomUUID(),projectId:project,generationId:"gen",status:"PENDING",progress:null,
+        expiresAt:now,archiveExpiresAt:null,archiveProcessingExpiresAt:null,displayText:"等待出图",resultState:"PENDING",results:[],error:null,archiveError:null,canRetryArchive:false},{headers});
+    }
+    if(body.action)return Response.json({error:"本场景没有授权这项操作"},{status:422});
+    const submitted=receipt({id:"spb_"+"f".repeat(64),mutationId:body.mutationId,target:body.target,
+      conversation:{...initial[0]!.conversation!,message:body.conversation.message,question:null}});
+    view.rows=[submitted,...view.rows];return Response.json(submitted,{headers});
+  };
+  return require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:project,userId:owner,scope,endpoint,handler,...options,
+    editTargets:{[archived]:{requestId:archived,shapeId:"shape:second",assetId:"asset-second",assetSha256:"b".repeat(64),versionId:"version-second"}},
+    exercise:(page:Page,requests:any[])=>exercise(page,requests,view)});
+}
+const withBrowser=it.skipIf(!process.env.TEST_CHROME);
+
+withBrowser("retains only an explicit project-scoped composition pointer and removes recalled memory on reopen",async()=>{
+  const memory={id:"9".repeat(64),version:2,source:"成员在本项目确认",scope:"项目经验" as const,category:"构图" as const,confirmedAt:now};
+  const initial=receipt({memoryEvidence:[memory]});
+  await panel([initial],async(page,requests,view)=>{
+    await page.getByText("本轮查到的设计经验",{exact:true}).click();
+    await page.getByText(/成员在本项目确认 · 第 2 版/).waitFor();
+    const remember=page.getByRole("button",{name:"记住这组构图",exact:true});
+    await remember.click();
+    const saved=await page.evaluate(()=>Object.entries(sessionStorage).filter(([key])=>key.startsWith("sol-composition/")));
+    expect(saved).toEqual([["sol-composition/v2/"+JSON.stringify([owner,ws,project]),first]]);
+    expect(await page.getByLabel("沿用本项目已记住的构图").isChecked()).toBe(false);
+    await page.getByLabel("沿用本项目已记住的构图").check();
+    await page.getByLabel("设计需求",{exact:true}).fill("按我选中的构图再拟文案");
+    await page.getByRole("button",{name:"发送给 Sol"}).click();
+    await page.getByText("按我选中的构图再拟文案",{exact:true}).waitFor();
+    expect(requests[0].conversation.direction).toEqual(choices);
+    view.rows=[{...initial,memoryStale:true}];
+    await page.reload();await page.locator("summary").first().click();
+    await page.getByText("本轮引用的设计经验或对应品牌规范已更新。请重新查找后继续。").waitFor();
+    expect(await page.getByText("本轮查到的设计经验",{exact:true}).count()).toBe(0);
+    expect(await page.getByText(choices.appearance,{exact:false}).count()).toBe(0);
+    expect(await page.getByRole("checkbox",{name:/沿用.*构图/}).count()).toBe(0);
+    expect(requests).toHaveLength(1);
+  });
+},30_000);
+
+withBrowser("answers a general question in the composer, preserving the separate legacy audience field",async()=>{
+  const question=receipt({goalStatus:"waiting_user",conversation:{message:"做一张产品图",audience:"",question:"本次希望突出哪个卖点？",questionKind:"brief",resumed:false,reusedDirection:false}});
+  await panel([question],async(page,requests,view)=>{
+    await page.getByText("本次希望突出哪个卖点？",{exact:true}).waitFor();
+    expect(await page.getByRole("button",{name:/确认简报，生成/}).count()).toBe(0);
+    expect(await page.getByRole("button",{name:"发送给 Sol"}).isDisabled()).toBe(true);
+    await page.getByLabel("设计需求",{exact:true}).fill("这次突出防水收纳");
+    await page.getByRole("button",{name:"发送给 Sol"}).click();
+    await page.getByText("这次突出防水收纳",{exact:true}).waitFor();
+    expect(requests[0]?.conversation).toMatchObject({message:"这次突出防水收纳",parentId:first});
+    expect(requests[0]?.conversation).not.toHaveProperty("audience");
+    view.rows=[receipt({goalStatus:"waiting_user",conversation:{...question.conversation!,question:"这张海报主要给谁看？",questionKind:"audience"}})];
+    await page.getByRole("button",{name:"刷新记录"}).click();
+    await page.getByLabel("这张海报主要给谁看？").fill("户外运动用户");
+    await page.getByRole("button",{name:"发送给 Sol"}).click();
+    await page.waitForFunction(()=>document.querySelectorAll("article").length===2);
+    expect(requests[1]?.conversation.audience).toBe("户外运动用户");
+  });
+},30_000);
+
+withBrowser("compares individually sourced images and discards stale derived research on foreground recovery",async()=>{
+  const key={kind:"inspiration" as const,id:"case-a",libraryId:"library",version:"c".repeat(64)};
+  const research={key,title:"跨行业案例",url:"/case",summary:"借用几何结构",industries:["包装"],imageCount:2,nextOffset:null,statements:[],
+    sources:[{sourceId:"author",url:"/source"}],images:["a","b"].map((id,i)=>({imageId:id,title:"原图 "+(i+1),url:"/picture/"+id,
+      evidence:[{claimId:id,kind:"visual_observation" as const,text:i?"分块铺陈":"对角留白",sourceIds:["author"]}]}))};
+  const initial=receipt({references:{search:{kind:"inspiration",query:"构图",year:null},selected:null,candidates:[],currentOnly:false,stale:false,research:[research]}});
+  await panel([initial],async(page,requests,view)=>{
+    await page.getByLabel("对比 跨行业案例 原图 1").check();
+    await page.getByLabel("对比 跨行业案例 原图 2").check();
+    const compare=page.getByRole("region",{name:"两张参考图对比"});
+    await compare.waitFor();
+    expect(await compare.getByRole("link",{name:"跨行业案例 · 原图 2 · 打开原图"}).getAttribute("href")).toBe("/picture/b");
+    expect(await compare.getByText("分块铺陈",{exact:false}).count()).toBe(1);
+    const reads=view.reads;
+    view.rows=[{...initial,references:{...initial.references!,stale:true}}];
+    await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+    await page.getByText("本轮参考资料已更新或撤回。请重新查找后继续。").waitFor();
+    expect(view.reads).toBeGreaterThan(reads);
+    expect(await page.getByText("分块铺陈",{exact:false}).count()).toBe(0);
+    expect(await page.getByText(choices.appearance,{exact:false}).count()).toBe(0);
+    expect(await page.getByRole("button",{name:/确认简报，生成/}).count()).toBe(0);
+    expect(requests).toHaveLength(0);
+  });
+},30_000);
+
+withBrowser("keeps old groups isolated while a current archived edit resumes its own parent and pins the actual version",async()=>{
+  const style={assetId:"approved-style",name:"品牌风格图"};
+  const initial=receipt({styleReference:style,imageSet:{appearance:"sgr_"+"a".repeat(32),scene:archived,detail:"sgr_"+"c".repeat(32)}});
+  const oldRow=receipt({id:old,imageRequestId:archived,imageSet:initial.imageSet,conversation:{...initial.conversation!,message:"老活动"}});
+  await panel([initial,oldRow],async(page,requests,view)=>{
+    const current=page.locator('[data-brief-id="'+first+'"]');
+    await current.getByRole("button",{name:"修改这张图",exact:true}).nth(1).click();
+    await page.getByText(/本次改稿对象 · 场景图 · 归档版本 version-second/).waitFor();
+    expect(await page.getByLabel("从新需求开始").isChecked()).toBe(false);
+    await page.getByLabel("设计需求",{exact:true}).fill("只改第二张的背景");
+    await page.getByRole("button",{name:"发送给 Sol"}).click();
+    await page.getByText("只改第二张的背景",{exact:true}).waitFor();
+    expect(requests[0]).toMatchObject({target:{shapeId:"shape:second",assetSha256:"b".repeat(64)},styleAssetId:style.assetId,conversation:{parentId:first,access:"prepare-edit"}});
+    view.rows=[initial,oldRow];
+    await page.reload();await page.locator("summary").first().click();
+    await page.locator('[data-brief-id="'+old+'"]').getByRole("button",{name:"修改这张图",exact:true}).nth(1).click();
+    expect(await page.getByLabel("从新需求开始").isChecked()).toBe(true);
+    await page.getByLabel("设计需求",{exact:true}).fill("改这份旧活动");
+    await page.getByRole("button",{name:"发送给 Sol"}).click();
+    await page.getByText("改这份旧活动",{exact:true}).waitFor();
+    expect(requests[1].conversation).not.toHaveProperty("parentId");
+    expect(requests).toHaveLength(2);
+  },{styleOptions:[style]});
+},30_000);
+
+withBrowser("shows only known account budgets and sends an optional scoped iteration only after explicit confirmation",async()=>{
+  await panel([receipt()],async(page,requests,view)=>{
+    await page.getByText("查看试点额度",{exact:true}).click();
+    await page.getByText("已用 2 / 8",{exact:true}).waitFor();
+    const generate=page.getByRole("button",{name:"确认简报，生成一张外观图（1:1）"});
+    await generate.waitFor();
+    expect(await generate.isEnabled()).toBe(true);
+    const check=page.getByLabel("授权 Sol 审阅一张归档初稿，必要时修改一次");
+    expect(await check.isChecked()).toBe(false);
+    await check.check();expect(await generate.isDisabled()).toBe(true);
+    await page.getByLabel("允许修改的内容").fill("只调墙色");await page.getByLabel("必须保留的内容").fill("商品与标题");
+    await page.getByLabel("授权作品").selectOption("1");expect(await generate.isDisabled()).toBe(true);
+    await page.getByLabel("授权作品").selectOption("0");await generate.click();
+    await page.waitForFunction(()=>!!(window as any).accepted);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({action:"confirm-appearance",iteration:{index:0,change:"只调墙色",preserve:"商品与标题",maxVision:1,maxEdits:1}});
+    view.budget="invalid";
+    await page.getByRole("button",{name:"刷新记录"}).click();
+    await page.getByText("额度暂时无法读取。",{exact:true}).waitFor();
+    expect(await page.getByText("已用 2 / 8",{exact:true}).count()).toBe(0);
+    expect(requests).toHaveLength(1);
+  });
+},30_000);
+
+withBrowser("generates without an iteration grant by default and locates both resulting archived versions on reopen",async()=>{
+  const revised="sgr_"+"d".repeat(32);
+  await panel([receipt()],async(page,requests,view)=>{
+    await page.getByRole("button",{name:"确认简报，生成一张外观图（1:1）"}).click();
+    await page.waitForFunction(()=>!!(window as any).accepted);
+    expect(requests[0].iteration).toBeUndefined();expect(requests[0].returnResult).toBe(false);
+    view.rows=[receipt({imageRequestId:archived,returnState:"complete",returnNote:"已按指定范围保存一版新图。",
+      iteration:{index:0,change:"墙色改暖",preserve:"保留商品文字",maxVision:1,maxEdits:1,
+        targetRequestId:archived,versionId:"初稿-v1",editRequestId:revised,editedVersionId:"修改-v2"}})];
+    await page.reload();await page.locator("summary").first().click();
+    await page.getByText(/可改 墙色改暖 · 保留 保留商品文字 · 归档版本 初稿-v1/).waitFor();
+    await page.getByText(/修改完成的归档版本 · 修改-v2/).waitFor();
+    await page.getByText("对照原稿和改稿",{exact:true}).click();
+    expect(await page.getByRole("link",{name:"查看原稿原图"}).getAttribute("href")).toBe("/api/workspaces/brand-a/assets/original/raw");
+    expect(await page.getByRole("link",{name:"查看改稿原图"}).getAttribute("href")).toBe("/api/workspaces/brand-a/assets/revision/raw");
+    await page.getByRole("button",{name:"查看定向修改结果"}).click();
+    expect(await page.evaluate(()=>(window as any).opened)).toBe(revised);
+    expect(requests).toHaveLength(1);
+  },{generations:[
+    {requestId:archived,status:"SUCCEEDED",results:[{versionId:"初稿-v1",url:"/api/workspaces/brand-a/assets/original/raw"}]},
+    {requestId:revised,status:"SUCCEEDED",results:[{versionId:"其他版本",url:"/unused"},{versionId:"修改-v2",url:"/api/workspaces/brand-a/assets/revision/raw"}]},
+  ]});
+},30_000);
+
+withBrowser("rejects a changed archived version and never submits the prior product as the edit target",async()=>{
+  await panel([receipt({imageRequestId:archived})],async(page,requests)=>{
+    await page.getByRole("button",{name:"修改版本 1 · archive-before"}).click();
+    await page.getByRole("alert").filter({hasText:"无法确认所选作品的归档版本"}).waitFor();
+    expect(await page.evaluate(()=>(window as any).attemptedVersion)).toBe("archive-before");
+    await page.getByLabel("设计需求",{exact:true}).fill("请调整包装颜色");
+    expect(await page.getByRole("button",{name:"发送给 Sol",exact:true}).isDisabled()).toBe(true);
+    expect(requests).toHaveLength(0);
+    await page.getByRole("button",{name:"修改版本 2 · version-second"}).click();
+    await page.getByText(/本次改稿对象.*归档版本 version-second/).waitFor();
+    expect(await page.getByRole("button",{name:"发送给 Sol",exact:true}).isEnabled()).toBe(true);
+  },{generations:[{requestId:archived,status:"SUCCEEDED",results:[{versionId:"archive-before"},{versionId:"version-second"}]}]});
+},30_000);

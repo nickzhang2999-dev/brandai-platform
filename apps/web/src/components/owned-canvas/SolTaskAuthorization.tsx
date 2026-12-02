@@ -1,0 +1,71 @@
+"use client";
+
+import { useState } from "react";
+import { z } from "zod";
+import type { SolPosterReceipt, StudioGenerationView } from "@brandai/contracts";
+import { posterRoles, posterRoleLabels } from "./sol-poster-work";
+
+const quota=z.object({limit:z.number().int().nonnegative(),used:z.number().int().nonnegative()});
+const budget=z.object({text:quota,generate:quota,edit:quota,vision:quota});
+export type SolCanvasBudget=z.infer<typeof budget>;
+export function readCanvasBudget(header:string | null):SolCanvasBudget | null {
+  if(!header)return null;
+  try { const value=budget.safeParse(JSON.parse(header)); return value.success?value.data:null; }
+  catch {return null;}
+}
+export function SolBudgetSummary({value}:{value:SolCanvasBudget | null}) {
+  const labels={text:"文字规划",generate:"初稿生成",edit:"定向改图",vision:"视觉检查"};
+  return <details><summary>查看试点额度</summary>{value?<dl className="grid grid-cols-2 gap-x-2">
+    {(Object.keys(labels) as (keyof typeof labels)[]).map(key=><div key={key}>
+      <dt>{labels[key]}</dt><dd>已用 {value[key].used} / {value[key].limit}</dd></div>)}</dl>:<p>额度暂时无法读取。</p>}</details>;
+}
+export type IterationDraft={briefId:string;index:number;change:string;preserve:string};
+export function SolIterationPermission({row,draft,onChange,disabled}:{row:SolPosterReceipt;draft:IterationDraft|null;onChange:(next:IterationDraft|null)=>void;disabled:boolean}){
+  const items=row.design?.items.map(item=>item.title+" · "+item.ratio)??posterRoles.map(role=>posterRoleLabels[role]);
+  const active=draft?.briefId===row.id?draft:null;
+  return <fieldset disabled={disabled} className="space-y-1">
+    <label className="flex items-start gap-2"><input type="checkbox" checked={!!active}
+      onChange={e=>onChange(e.target.checked?{briefId:row.id,index:0,change:"",preserve:""}:null)}/>
+      授权 Sol 审阅一张归档初稿，必要时修改一次</label>
+    {active && <>
+      <label className="block">授权作品<select className="block w-full rounded border p-1" value={active.index}
+        onChange={e=>onChange({...active,index:Number(e.target.value)})}>{items.map((title,index)=>
+        <option key={index} value={index}>第 {index+1} 张 · {title}</option>)}</select></label>
+      <label className="block">允许修改的内容<input className="block w-full rounded border p-1" maxLength={240} value={active.change}
+        onChange={e=>onChange({...active,change:e.target.value})}/></label>
+      <label className="block">必须保留的内容<input className="block w-full rounded border p-1" maxLength={240} value={active.preserve}
+        onChange={e=>onChange({...active,preserve:e.target.value})}/></label>
+      <p>本次可使用试点文字额度、最多一次视觉检查和一次改图。归档作品加入画布后再审阅。</p>
+    </>}
+  </fieldset>;
+}
+
+export function SolIterationComparison({grant,tasks,onRead}:{
+  grant:NonNullable<SolPosterReceipt["iteration"]>;
+  tasks:z.infer<typeof StudioGenerationView>[];
+  onRead:(ids:string[])=>Promise<void>;
+}) {
+  const [busy,setBusy]=useState(false), [error,setError]=useState("");
+  const pair=[{label:"原稿",request:grant.targetRequestId,version:grant.versionId},
+    {label:"改稿",request:grant.editRequestId,version:grant.editedVersionId}].map(item=>({
+      ...item,image:tasks.find(task=>task.requestId===item.request)?.results.find(result=>result.versionId===item.version),
+    }));
+  async function read() {
+    if(busy || !grant.editRequestId || pair.every(item=>item.image))return;
+    setBusy(true);setError("");
+    try{await onRead([grant.targetRequestId,grant.editRequestId]);}
+    catch{setError("暂时无法读取这两个归档版本。");}
+    finally{setBusy(false);}
+  }
+  return <details onToggle={e=>{if(e.target===e.currentTarget && e.currentTarget.open)void read();}}>
+    <summary className="cursor-pointer">对照原稿和改稿</summary>
+    <div className="grid grid-cols-2 gap-2">{pair.map(({label,version,image})=><figure key={label} className="min-w-0">
+      {image?<a href={image.url} target="_blank" rel="noreferrer" aria-label={"查看"+label+"原图"}>
+        <img src={image.url} alt={label} loading="lazy" className="aspect-square w-full rounded border border-border object-contain"/>
+      </a>:<p className="text-muted-foreground">{busy?"正在读取归档图片…":"此版本的原图暂不可见。"}</p>}
+      <figcaption>{label} · {version}</figcaption>
+    </figure>)}</div>
+    {error && <p role="status">{error}</p>}
+    {pair.some(item=>!item.image) && <button type="button" className="underline" disabled={busy} onClick={()=>void read()}>重新读取归档版本</button>}
+  </details>;
+}

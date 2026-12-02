@@ -22,6 +22,7 @@ import { selectedOwnedConversationReferences } from "./owned-conversation-refere
 import { OwnedBrandMaterialsDrawer } from "./OwnedBrandMaterialsDrawer";
 import { placeSolDesign } from "./sol-design-placement";
 import { SolPosterBriefPanel } from "./SolPosterBriefPanel";
+import { locateArchivedWork } from "./sol-poster-work";
 import { OwnedProjectSidebar } from "./OwnedProjectSidebar";
 import { OwnedImageResize } from "./OwnedImageResize";
 import { OwnedImageMask } from "./OwnedImageMask";
@@ -250,7 +251,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
     if (!saveBusy.current && !pendingSave.current) setSaveState("dirty");
   }, []);
 
-  const chooseCanvasTarget = useCallback(async (target: string | { requestId: string }) => {
+  const chooseCanvasTarget = useCallback(async (target: string | { requestId: string; versionId?: string }) => {
     const choice = ++targetChoice.current, api = apiRef.current;
     if (!api || !docRef.current || !writableRef.current) return;
     targetSendBlocked.current = true;
@@ -261,11 +262,10 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       // the task so a fast Enter cannot use the previously selected product.
       const task = typeof target === "string" ? null : await api.getGeneration(target.requestId);
       if (!alive.current || apiRef.current !== api || choice !== targetChoice.current || !docRef.current) return;
-      const asset = task?.results[0];
-      if (task && !asset) throw new Error("图片尚未归档，请先查看这张图的任务。");
-      const id = typeof target === "string" ? target : docRef.current.items.find(item =>
-        item.assetId === asset?.assetId && item.assetSha256 === asset?.assetSha256 && item.kind === "image")?.id;
-      if (!id) throw new Error("请先在任务记录中把成品放入画布。");
+      const archive = task && typeof target!=="string" ? locateArchivedWork(task,target,docRef.current.items) : null;
+      const asset = archive?.asset;
+      const id = typeof target === "string" ? target : archive?.shapeId;
+      if (!id) throw new Error("请先在任务记录中把这个归档版本放入画布。");
       const materials = asset ? null : await api.listMaterials();
       if (!alive.current || apiRef.current !== api || choice !== targetChoice.current || !docRef.current) return;
       const reference = selectedOwnedConversationReferences(docRef.current, [id], asset ? [asset] : materials ?? [])[0];
@@ -275,7 +275,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       if (task) { setFocusImageId(id); setFocusRequest(n=>n+1); }
       targetSendBlocked.current = false;
       setPanel("generate");
-      return { shapeId:id, assetSha256:reference.assetSha256 };
+      return { shapeId:id, assetSha256:reference.assetSha256, ...(task && asset && {requestId:task.requestId,assetId:asset.assetId,versionId:asset.versionId}) };
     } catch (error) {
       if (alive.current && apiRef.current === api && choice === targetChoice.current) {
         setTargetError(messageOf(error));
@@ -1085,10 +1085,11 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
               if (alive.current && apiRef.current===api)
                 setGenerations(current=>tasks.reduce((list,task)=>mergeTask(list,task,value=>value.requestId),current));
             }}
-            onEditTask={async requestId => {
-              const target = await chooseCanvasTarget({ requestId });
-              if (!target) throw new Error("底图尚未确认，请查看画布提示并重新选择。");
-              return target;
+            onEditTask={async (requestId,versionId) => {
+              const target = await chooseCanvasTarget({ requestId,versionId });
+              if (!target || target.requestId!==requestId || !target.versionId || !target.assetId)
+                throw new Error("归档版本尚未确认，请查看画布提示并重新选择。");
+              return {...target,requestId,versionId:target.versionId,assetId:target.assetId};
             }}
             styleOptions={projectContextState?.server?.materials.filter(item => item.role === "STYLE" && item.assetId !== briefImage?.assetId) ?? []}
             onOpenProjectMaterials={() => setProjectContentOpen(true)}

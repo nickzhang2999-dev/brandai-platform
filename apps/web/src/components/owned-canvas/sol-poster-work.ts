@@ -1,8 +1,22 @@
 import { SOL_QUEUED_IMAGE_CANCELLED, type SolImageRole } from "@brandai/contracts";
 import type { GenerationTask } from "./owned-editor-api";
+import type { OwnedCanvasItem } from "../../lib/owned-canvas-model";
 
 export const posterRoles = ["appearance", "scene", "detail"] as const;
 export const posterRoleLabels = { appearance: "外观图", scene: "场景图", detail: "卖点图" } as const;
+
+export function locateArchivedWork(task:Pick<GenerationTask,"requestId"|"results">,
+  target:{requestId:string;versionId?:string},items:readonly Pick<OwnedCanvasItem,"id"|"kind"|"assetId"|"assetSha256"|"versionId">[]) {
+  if(task.requestId!==target.requestId)throw new Error("归档请求已变化，请重新读取作品进度。");
+  if(!target.versionId && task.results.length>1)throw new Error("这个任务有多个归档版本，请先读取作品进度并指定具体版本。");
+  const asset=target.versionId?task.results.find(item=>item.versionId===target.versionId):task.results[0];
+  if(!asset)throw new Error(target.versionId?"所选归档版本暂不可用，请重新读取作品进度。":"图片尚未归档，请先查看这张图的任务。");
+  // Historical shapes may lack versionId. The archive ties each assetId to a unique version.
+  const shape=items.find(item=>item.kind==="image" && item.assetId===asset.assetId &&
+    item.assetSha256===asset.assetSha256 && (!item.versionId || item.versionId===asset.versionId));
+  if(!shape)throw new Error("请先在任务记录中把这个归档版本放入画布。");
+  return {shapeId:shape.id,asset};
+}
 
 // A ratio identifies a delivered slot only when exactly one item has that orientation.
 export function designFormatEdit(text: string, items: readonly {ratio:string}[], requests: readonly string[]) {
