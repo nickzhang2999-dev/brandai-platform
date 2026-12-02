@@ -4,6 +4,8 @@ import {SolReadTool,SolSkillName} from "@brandai/contracts";
 import {z} from "zod";
 import {requireAdmin} from "./admin";
 import {SOL_TASK_KIND,resultIds} from "./sol-agent-work";
+import {ApiException} from "./api-exception";
+import {confirmedComparison,requireComparisonHistory} from "./sol-comparison-receipt";
 
 const pass=z.object({skills:z.array(SolSkillName),tools:z.array(SolReadTool),calls:z.number().int().nonnegative(),model:z.string().max(160)});
 const meta=z.object({userId:z.string(),session:z.object({id:z.string()}).optional(),sessionStopped:z.boolean().optional(),
@@ -11,6 +13,27 @@ const meta=z.object({userId:z.string(),session:z.object({id:z.string()}).optiona
   executionEvidence:z.array(savedExecutionEvent).optional(),
   visualAttempt:z.enum(["requested","confirmed"]).optional()});
 const audit=z.object({skills:z.array(SolSkillName).optional(),reads:z.array(z.object({name:SolReadTool,source:z.string()})).optional()});
+const linkedEdit=z.object({input:z.object({conversation:z.object({compareEditFor:z.string()})})});
+const checkedTurn=z.object({
+  userId:z.string(),assetId:z.string(),pilotBindingId:z.string(),confirmedComparison,
+  input:z.object({target:z.object({assetSha256:z.string()}),conversation:z.object({
+    compareEditFor:z.string().regex(/^spb_[0-9a-f]{64}$/),inspectImage:z.literal(true),access:z.literal("review"),
+  })}),
+});
+async function visualEvidence(raw:unknown,owner:z.infer<typeof meta>,workspaceId:string,projectId:string,legacyHash?:string|null){
+  if(owner.withdrawnAt || owner.sessionStopped)return false;
+  if(!linkedEdit.safeParse(raw).success)return !!legacyHash;
+  if(owner.visualAttempt!=="confirmed")return false;
+  const saved=checkedTurn.safeParse(raw);
+  if(!saved.success || saved.data.input.target.assetSha256!==saved.data.confirmedComparison.comparison.outputSha256)return false;
+  try {
+    await prisma.$transaction(tx=>requireComparisonHistory(tx,workspaceId,projectId,owner.userId,undefined,saved.data));
+    return true;
+  } catch(error) {
+    if(error instanceof ApiException && [403,404,409,422].includes(error.status))return false;
+    throw error;
+  }
+}
 function cause(error:string|null){
   if(!error)return null;
   if(/取消|撤回|终止/.test(error))return "已停止或撤回";
@@ -50,16 +73,17 @@ export async function solTrace(brief?:string){
   const requests=await prisma.studioGenerationRequest.findMany({where:{workspaceId:anchor.workspaceId,projectId:anchor.refId,userId,
     id:{in:rows.flatMap(row=>resultIds(row.resultJson))}},select:{id:true,status:true,error:true,providerStartedAt:true,
     artifacts:{select:{versionId:true,status:true}}}});
-  const turns=rows.map(row=>{
+  const turns=await Promise.all(rows.map(async row=>{
     const input=meta.parse(row.inputJson),result=z.object({audit:audit.optional(),model:z.string().optional(),totalTokens:z.number().optional(),
       editRequestId:z.string().optional(),review:z.object({checkedHash:z.string().nullable().optional()}).optional()}).parse(row.resultJson??{});
     const ids=resultIds(row.resultJson),passes=input.tracePasses??[],evidence=input.executionEvidence??[];
     return {id:row.id,status:row.status,when:row.createdAt,stop:input.sessionStopped?"用户终止任务":input.withdrawnAt?"方案已撤回":cause(row.error),
       evidence,textRequests:textRequestEvidence(evidence),passes,reserved:input.modelSteps,legacySkills:result.audit?.skills??[],legacyTools:result.audit?.reads?.filter(r=>r.source==="agent").map(r=>r.name)??[],
       // A reservation survives a lost receipt. Preserve this uncertainty, even for otherwise successful older turns.
-      calls:passes.length?passes.reduce((sum,p)=>sum+p.calls,0):null,tokens:result.totalTokens,visualAttempt:input.visualAttempt,visualEvidence:!!result.review?.checkedHash,
+      calls:passes.length?passes.reduce((sum,p)=>sum+p.calls,0):null,tokens:result.totalTokens,visualAttempt:input.visualAttempt,
+      visualEvidence:await visualEvidence(row.inputJson,input,anchor.workspaceId,anchor.refId!,result.review?.checkedHash),
       outputs:requests.filter(r=>ids.includes(r.id)).map(r=>({id:r.id,kind:r.id===result.editRequestId?"改图":"初稿",status:r.status,
         submitted:!!r.providerStartedAt,versions:r.artifacts.filter(a=>a.status==="SUCCEEDED" && a.versionId).map(a=>a.versionId),reason:cause(r.error)}))};
-  });
+  }));
   return {recent,turns};
 }

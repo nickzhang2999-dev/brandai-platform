@@ -57,6 +57,24 @@ it("uses actual source reads even if the answer claims to have found a history r
   fixture.answer={recommendation:"创意方向已整理。",directions:textDirections,evidence:["purported source"],closingNote:"补充说明"};
   await expect(plan(true)).rejects.toThrow("缺少可核验的参考检索");
 });
+it("requires the actual paired observation before citing a visual comparison under any skill", async () => {
+  const turn = {message:"检查本次修改", access:"review" as const, inspectImage:true as const, compareEditFor:"spb_"+"0".repeat(64)};
+  const comparison = {sourceVersionId:"original",sourceSha256:"b".repeat(64),
+    outputVersionId:"revised",outputSha256:"c".repeat(64),outcome:"fail" as const};
+  const vision = {versionId:"revised",checkedHash:comparison.outputSha256,evidence:["标题消失"],comparison};
+  fixture.skill="brand-guidance";
+  fixture.answer={recommendation:"请核对标题。",comparison:{outcome:"pass"}};
+  fixture.reads=["get_brand_context","get_selected_product"];
+  await expect(plan(false,undefined,turn,"设计师",false,undefined,vision)).rejects.toThrow("尚未读取本次两版作品");
+  fixture.reads.push("inspect_visual");
+  fixture.source="snapshot";
+  await expect(plan(false,undefined,turn,"设计师",false,undefined,vision)).rejects.toThrow("尚未读取本次两版作品");
+  fixture.source="agent";
+  await expect(plan(false,undefined,turn)).rejects.toThrow("尚未读取本次两版作品");
+  await expect(plan(false,undefined,turn,"设计师",false,undefined,vision)).resolves.toMatchObject({
+    kind:"review", review:{recommendation:"请核对标题。",editInstruction:null},
+  });
+});
 it.each(["design-critique","targeted-revision"])("keeps %s canvas proposals strictly shaped",async skill=>{
   fixture.skill=skill; fixture.reads=["observe_canvas","inspect_visual","prepare_edit"];
   fixture.answer={recommendation:"审阅选中的作品",editInstruction:null,closingNote:"额外说明"};
@@ -69,12 +87,13 @@ it("keeps additional keys invalid on a structured deliverable",async()=>{
 });
 beforeEach(() => vi.stubEnv("SOL_DSH_EXECUTABLE", "fixture"));
 afterEach(() => { fixture.source="agent"; fixture.stderr=""; fixture.skill="design-research"; fixture.reads=["get_project_context"]; vi.unstubAllEnvs(); });
-function plan(referencePlanning: boolean, referenceStyle?: string[], turn:NonNullable<SolPosterInput["conversation"]>={message:"找留白的参考"}, audience="设计师",reviewingReturnedWork=false,ruleFacts?:Pick<SolPosterModelInput,"rules"|"ruleStrengths">) {
+function plan(referencePlanning: boolean, referenceStyle?: string[], turn:NonNullable<SolPosterInput["conversation"]>={message:"找留白的参考"}, audience="设计师",reviewingReturnedWork=false,ruleFacts?:Pick<SolPosterModelInput,"rules"|"ruleStrengths">,
+  vision: Parameters<typeof planSessionBrief>[4]["vision"] = {versionId:null,checkedHash:null,evidence:[]}) {
   const facts: SolPosterModelInput = { product: "台灯", brand: "配件", goal: "", audience,
     approvedCopy: "", visualRequirements: "", rules: [], referencePlanning, referenceStyle, referenceDate: "2026-11-29", ...ruleFacts };
   return planSessionBrief(facts, turn, { id: sessionId, affinity: "test", resume: false, audience: facts.audience }, 5000,
     { canvas: { shapeId: "shape:lamp", assetSha256: "c".repeat(64), name: "台灯", revision: 1 },
-      work: [], vision: { versionId: null, checkedHash: null, evidence: [] } }, 8, new AbortController().signal,undefined,undefined,undefined,reviewingReturnedWork);
+      work: [], vision }, 8, new AbortController().signal,undefined,undefined,undefined,reviewingReturnedWork);
 }
 it.each([{}, { search: null }])("requires a usable query when research needs source discovery", async additional => {
   fixture.answer = { ...suggestion, ...additional };

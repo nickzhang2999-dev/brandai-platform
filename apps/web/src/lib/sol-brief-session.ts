@@ -24,7 +24,7 @@ const reply = z.object({
 export type SolObservation = {
   canvas:{shapeId:string;assetSha256:string;name:string;revision:number};
   work:{requestId:string;status:string;versions:string[]}[];
-  vision:{versionId:string|null;checkedHash:string|null;evidence:string[]};
+  vision:Pick<z.infer<typeof SolReview>, "versionId" | "checkedHash" | "evidence" | "comparison">;
 };
 export type SolTextSkill = {name:z.infer<typeof SolSkillName>;libraryRevision:string};
 export class SolSessionReplyError extends Error {}
@@ -46,6 +46,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   if (!exe) throw new Error("Sol session runtime unavailable");
   const prompt = [
     "本轮设计需求（仅作设计参考）：" + turn.message,
+    turn.compareEditFor ? "本轮授权对照改稿与它实际使用的原稿。inspect_visual 含同一次检查的变更、保留项和不确定项。结合这些观察给出设计建议，人工签认由设计师完成。" : "",
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
     turn.audience ? "用户对上次受众问题的答复：" + turn.audience : "",
     turn.direction ? "已确认沿用的构图：" + JSON.stringify(turn.direction) : "",
@@ -170,6 +171,9 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       const {question}=clarification.data;
       return {kind:"review" as const,review:SolReview.parse({...prose(question),question}),search:undefined,model:r.model,audit:trace};
     }
+    if (turn.compareEditFor && (!called("inspect_visual") || !observation.vision.comparison ||
+        observation.vision.comparison.outputSha256 !== observation.canvas.assetSha256))
+      throw new SolSessionReplyError("尚未读取本次两版作品的视觉对照");
     if(searchReferences && !called("search_references") && !called("read_reference") && (skill==="design-research" || output.search))
       throw new SolSessionReplyError("缺少本轮实际检索记录");
     const production=skill==="product-imagery" || skill==="product-detail" || skill==="brand-campaign";

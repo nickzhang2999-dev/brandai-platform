@@ -1,5 +1,5 @@
 import { prisma, type Prisma } from "@brandai/db";
-import { ComplianceCheckRequest,ComplianceCheckResponse,SolImageSet, SolSkillVersion,SolReview,VisualFidelityPlan } from "@brandai/contracts";
+import { ComplianceCheckRequest,ComplianceCheckResponse,SolImageSet, SolSkillVersion,SolReview,VisualFidelityPlan, type SolEditComparison } from "@brandai/contracts";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { ApiException } from "./api";
@@ -8,7 +8,9 @@ import { pilotModel, type PilotScope } from "./sol-pilot-binding";
 import { requireTrustedStudioBrandProjectMaterial } from "./studio-brand-materials";
 import { getConfirmedRules } from "./rules";
 import { loadTermLib } from "./compliance";
-import { inspectArtifactImage,readArtifactImageBytes } from "./studio-generation-artifacts-image";
+import { inspectArtifactImage,readArtifactImageBytes, STUDIO_ARTIFACT_MAX_BYTES } from "./studio-generation-artifacts-image";
+import { loadStudioEditSource } from "./studio-generation-edit";
+import { resolveSolEditComparison, assertSolEditComparisonCurrent } from "./sol-edit-comparison";
 import { ai } from "./ai";
 import type { SolObservation } from "./sol-brief-session";
 import { reviewFidelity } from "./studio-visual-fidelity-review";
@@ -64,25 +66,54 @@ export async function observeSolWork(workspaceId:string,projectId:string,userId:
 }
 
 /** Invoked once by the claimed turn, after the user authorized image inspection. */
-export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal,beforeSend:(()=>Promise<void>)|undefined, solPilot:PilotScope, grant?:IterationGrant){
+export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal,beforeSend:(()=>Promise<void>)|undefined, solPilot:PilotScope, grant?:IterationGrant, compareEditFor?:string){
   pilotModel(solPilot,"vision");
+  if(workspaceId!==solPilot.workspaceId || (grant && compareEditFor))throw new ApiException(409,"审阅的项目或阶段与本次授权不一致。");
   const material=await requireTrustedStudioBrandProjectMaterial(prisma,workspaceId,projectId,assetId,sha);
+  if(compareEditFor && !material.generationVersionId)throw new ApiException(409,"请先选择已归档的修改稿。");
+  const pair=compareEditFor ? await prisma.$transaction(db=>resolveSolEditComparison(db,solPilot,projectId,compareEditFor,assetId,sha,material.generationVersionId!)) : null;
   const bytes=await readArtifactImageBytes({imageUrl:material.imageUrl,objectKey:material.storageKey},signal);
   const meta=await inspectArtifactImage(bytes,signal);
-  if(meta.sha256!==sha)throw new ApiException(409,"作品内容已变化，无法核验。");
-  const [brandRules,termLib]=await Promise.all([getConfirmedRules(workspaceId,{respectKitAvailability:true}),loadTermLib(workspaceId)]);
-  const plan=grant && VisualFidelityPlan.parse({revision:"visual-fidelity-guard/1",
+  if(meta.sha256!==sha || (pair && (meta.width!==pair.width || meta.height!==pair.height || meta.mimeType!==pair.mimeType)))
+    throw new ApiException(409,"作品内容已变化，无法核验。");
+  const original=pair && await loadStudioEditSource(workspaceId,projectId,pair.source,signal,true);
+  if(pair && original && (original.sha256!==pair.source.sha256 || original.width!==pair.source.width || original.height!==pair.source.height))
+    throw new ApiException(409,"改稿实际使用的原图已变化。");
+  if(original && meta.sizeBytes+original.sizeBytes>STUDIO_ARTIFACT_MAX_BYTES)throw new ApiException(422,"两张图片合计超过视觉检查上限。");
+  const [brandRules,termLib]=await Promise.all([pair?.brandRules ?? getConfirmedRules(workspaceId,{respectKitAvailability:true}),loadTermLib(workspaceId)]);
+  const plan=pair?.plan ?? (grant && VisualFidelityPlan.parse({revision:"visual-fidelity-guard/1",
     inputSha256:createHash("sha256").update(JSON.stringify([sha,material.generationVersionId,grant.change,grant.preserve])).digest("hex"),
     constraints:[{id:"change",target:"指定修改区域",attribute:"目标是否已经满足",expected:grant.change,strength:"hard",source:"user"},
-      {id:"preserve",target:"指定保留内容",attribute:"初稿中可辨识的内容",expected:grant.preserve,strength:"hard",source:"user"}]});
+      {id:"preserve",target:"指定保留内容",attribute:"初稿中可辨识的内容",expected:grant.preserve,strength:"hard",source:"user"}]}));
   const request=ComplianceCheckRequest.parse({imageUrl:"data:"+meta.mimeType+";base64,"+bytes.toString("base64"),
+    ...(pair && original && {fidelitySourceImages:[{id:pair.source.assetId,role:"edit-source",sourceHint:"UPLOAD",url:original.imageUrl,sha256:original.sha256}]}),
     ...(plan && {visualFidelityPlan:plan,outputSha256:sha}),brandRules,termLib,referenceImages:[],providerRetryPolicy:"never"});
+  const comparison:SolEditComparison|null=pair ? {sourceVersionId:pair.source.versionId??null,sourceSha256:pair.source.sha256,
+    outputVersionId:material.generationVersionId!,outputSha256:sha,outcome:"unknown"} : null;
+  async function revalidatePair(){
+    if(pair && compareEditFor && comparison)await prisma.$transaction(db=>assertSolEditComparisonCurrent(db,solPilot,projectId,compareEditFor,assetId,comparison,pair.plan.inputSha256));
+  }
+  await revalidatePair();
   signal.throwIfAborted();
   await beforeSend?.();
   signal.throwIfAborted();
   const raw=await ai.complianceCheck(request,{signal,maxResponseBytes:4*1024*1024,requireRealVlmProvider:true,solPilot});
-  const report=ComplianceCheckResponse.parse(raw);
+  // Invalid optional fidelity evidence must never promote or erase a real brand inspection.
+  const report=ComplianceCheckResponse.parse(pair ? {...raw,visualFidelityReport:undefined} : raw);
   if(!report.visualCheckPerformed)throw new ApiException(502,"未收到有效的视觉模型检查回执。");
+  if(pair && comparison){
+    await revalidatePair();
+    const checked=reviewFidelity(pair.snapshot,sha,raw.visualFidelityReport,true)!;
+    comparison.outcome=checked.overall==="pass" || checked.overall==="fail" ? checked.overall : "unknown";
+    const priority={fail:0,unknown:1,pass:2};
+    const checks=checked.checkPerformed ? [...checked.checks].sort((a,b)=>priority[a.status]-priority[b.status]) : [];
+    const evidence=checks.slice(0,8).map(check=>{
+      const constraint=pair.plan.constraints.find(c=>c.id===check.id);
+      return ((constraint?.expected??"检查项").slice(0,95)+" · "+check.status+" · "+check.observation+" · "+check.evidence).slice(0,320);
+    });
+    if(!evidence.length)evidence.push("前后对照 · 待核对 · 未取得与本次两版图片相符的有效视觉依据。");
+    return {versionId:comparison.outputVersionId,checkedHash:sha,evidence,comparison,comparisonPlanHash:pair.plan.inputSha256};
+  }
   const evidence=report.report.visualResults.slice(0,plan ? 6 : 8).map(item=>(item.level+" · "+item.reason).slice(0,320));
   const checked={versionId:material.generationVersionId??null,checkedHash:sha,evidence};
   if(!plan)return checked;

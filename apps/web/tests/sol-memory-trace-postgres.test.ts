@@ -77,6 +77,20 @@ it.skipIf(!db)("scopes confirmed memory and replays a full Sol trace only for ad
     expect(page).toContain("收到 HTTP 回应 2 次");
     expect(page).toContain("待核对发送记录 1 条");
     expect(page).toContain("文字预算占用 8");
+    const outputHash="a".repeat(64),sourceHash="b".repeat(64),origin="spb_"+"c".repeat(64);
+    const check={planHash:"d".repeat(64),evidence:["本地测试敏感视觉描述"],comparison:{
+      sourceVersionId:"v1",sourceSha256:sourceHash,outputVersionId:"v2",outputSha256:outputHash,outcome:"pass"}};
+    const pairInput={userId:owner,session:{id:session},pilotBindingId:"closed-test",assetId:"output",
+      input:{target:{assetSha256:outputHash},conversation:{compareEditFor:origin,inspectImage:true,access:"review"}}};
+    for(const state of ["requested","intent-only","withdrawn","wrong-origin"]){
+      const inputJson={...pairInput,visualAttempt:state==="requested"?"requested":"confirmed",
+        ...(state!=="intent-only" && {confirmedComparison:check}),...(state==="withdrawn" && {withdrawnAt:at})};
+      await prisma.asyncTask.create({data:{...data,id:state+session,status:"FAILED",inputJson,
+        resultJson:{review:{checkedHash:outputHash}}}});
+    }
+    const protectedTrace=await solTrace(brief);
+    expect(protectedTrace.turns.filter(t=>t.id.endsWith(session)).map(t=>t.visualEvidence)).toEqual([false,false,false,false]);
+    expect(JSON.stringify(protectedTrace)).not.toContain(check.evidence[0]);
   }finally{
     await prisma.asyncTask.deleteMany({where:{workspaceId:ws}});
     await prisma.brandWorkspace.deleteMany({where:{id:ws}});

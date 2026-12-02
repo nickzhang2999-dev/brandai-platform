@@ -93,7 +93,7 @@ const tools = {
   observe_canvas: "Read the saved canvas selection and revision.",
   read_skill_reference:"Read a named scenario from an already loaded design skill. Use exact skill and scene names.",
   read_work_result: "Read the status and archived versions of work performed in this conversation.",
-  inspect_visual: "Read the verified vision report for this selected image version. Missing evidence stays unknown.",
+  inspect_visual: "Read the verified visual observations for the selected image. An explicitly authorized edit comparison also identifies its original and revised versions. Missing evidence stays unknown.",
   get_selected_product: "Read only the selected product and its verified copy.",
   get_brand_context: "Read the current brand name and approved rules.",
   get_project_context: "Read the current project's audience and visual requirements."

@@ -305,6 +305,17 @@ jobs:
         run: |
           pnpm db:generate
           pnpm -F @brandai/db exec prisma migrate deploy
+      - name: Compare both archived edits through PostgreSQL and the Python visual adapter
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SOL_PAIR_AI_TEST_URL=http://127.0.0.1:31874
+          export SOL_AGENT_TEST_DB="$DATABASE_URL"
+          apps/ai/.venv/bin/python -m uvicorn app.main:app --app-dir apps/ai --host 127.0.0.1 --port 31874 > "$RUNNER_TEMP/sol-pair-ai.log" 2>&1 &
+          ai_pid=$!
+          trap 'kill "$ai_pid" 2>/dev/null || true' EXIT
+          curl --silent --show-error --fail --retry 15 --retry-connrefused --retry-delay 1 "$SOL_PAIR_AI_TEST_URL/health" > /dev/null
+          pnpm -F web exec vitest run tests/sol-edit-comparison-postgres.test.ts
       - name: Start private disposable object storage
         shell: bash
         run: |

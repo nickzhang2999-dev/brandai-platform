@@ -21,11 +21,15 @@ export async function referencesCurrent(db:Prisma.TransactionClient,workspaceId:
   return !keys?.length || (await liveSourceCards(db,workspaceId,projectId,keys)).length===keys.length;
 }
 
-export async function requireSessionKnowledge(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,raw:unknown) {
+export async function requireSessionKnowledge(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,raw:unknown, checkComparisonHistory = true) {
   const state=sessionKnowledge.parse(raw);
   await requireBriefMemoryScope(db,workspaceId,projectId,userId,state);
   if(!await referencesCurrent(db,workspaceId,projectId,state.seenReferences))
     throw new ApiException(409,"参考来源已更新或撤回，请重新确认简报。");
+  if (checkComparisonHistory && raw && typeof raw === "object" && ("confirmedComparison" in raw || "comparisonParents" in raw)) {
+    const {requireStoredComparisonHistory} = await import("./sol-comparison-receipt");
+    await requireStoredComparisonHistory(db, workspaceId, projectId, userId, raw);
+  }
 }
 
 /** Save the scope the model saw, without copying notes or case bodies into the task log. */
