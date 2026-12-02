@@ -7,7 +7,7 @@ import { createSnapshotImport, syncSnapshotTick } from "../src/lib/inspiration/s
 import { readReferenceEvidence, requireResearchEvidence, requireSelectedSource, searchPosterSources, sourceView } from "../src/lib/sol-poster-references";
 import { researchSelection } from "../src/lib/inspiration/sol-case-knowledge";
 import { embeddingCacheKey, embeddingConfig, embeddingSpace } from "../src/lib/inspiration/semantic";
-import { caseEmbeddingText } from "../src/lib/inspiration/sol-retrieval";
+import { caseEmbeddingText } from "../src/lib/inspiration/catalog";
 import { currentCases } from "../src/lib/inspiration/service";
 import { bytes, fixture, keys, recipient, replaceParts } from "./helpers/inspiration-snapshot-fixture";
 

@@ -3,13 +3,12 @@ import { prisma } from "@brandai/db";
 import { resolveLibrary } from "./library";
 import { currentCases } from "./service";
 import { inspirationEnabled } from "./config";
+import { caseEmbeddingText } from "./catalog";
 import { designEvidenceScore,paletteAndLightSimilarity } from "./sol-case-knowledge";
 import { addKnownImageMeasurements,measurementKey } from "./sol-image-measurements";
 import { hashStudioPayload } from "../studio-generation-policy";
 import { embeddingCacheKey,embeddingConfig,embeddingSpace,rankEmbeddings,rankHybrid,validCachedEmbedding,type CachedEmbedding } from "./semantic";
 
-// Same input text as the existing Inspiration worker. Reuse only vectors in the same model space and workspace+library.
-export const caseEmbeddingText=(c:InspirationCaseCard)=>[c.title,c.summary,...Object.values(c.tags).flat()].join("\n").slice(0,3500);
 type Vectors={query:CachedEmbedding;items:Map<string,CachedEmbedding>};
 export type SolImageQuery={key:SolReferenceKey;imageId:string;measurements:SolImageMeasurements};
 export function rankDesignCases(cases:InspirationCaseCard[],query:string,limit:number,vectors?:Vectors) {

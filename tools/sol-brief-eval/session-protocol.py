@@ -8,7 +8,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SNAPSHOT = {"get_selected_product", "get_brand_context", "get_project_context"}
-TOOLS = SNAPSHOT | {"search_references","read_skill_reference","skill","observe_canvas","read_work_result","inspect_visual","prepare_generation","prepare_edit"}
+TOOLS = SNAPSHOT | {"search_references","read_reference","search_design_memory","read_skill_reference","skill","observe_canvas","read_work_result","inspect_visual","prepare_generation","prepare_edit"}
 seen = []
 
 

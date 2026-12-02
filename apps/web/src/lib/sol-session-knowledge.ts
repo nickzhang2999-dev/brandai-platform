@@ -14,7 +14,10 @@ type Knowledge=z.infer<typeof sessionKnowledge>;
 
 export async function sessionKnowledgeCurrent(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,state:Knowledge) {
   if(state.memoryScopeVersion && state.memoryScopeVersion!==await designMemoryScopeVersion(db,workspaceId,projectId,userId))return false;
-  const keys=state.seenReferences;
+  return referencesCurrent(db,workspaceId,projectId,state.seenReferences);
+}
+
+export async function referencesCurrent(db:Prisma.TransactionClient,workspaceId:string,projectId:string,keys:Knowledge["seenReferences"]) {
   return !keys?.length || (await liveSourceCards(db,workspaceId,projectId,keys)).length===keys.length;
 }
 

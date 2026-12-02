@@ -2,7 +2,7 @@ import { taskExecutionJournal } from "./sol-execution-journal";
 import { completeDelivery, requestedQuantity, reviseOneDirection, singleDirectionRevision } from "./sol-delivery-goal";
 import { createReferenceTool } from "./sol-reference-tool";
 import { designMemoryScopeVersion, requireBriefMemoryScope } from "./sol-memory";
-import { sessionKnowledge, sessionKnowledgeCurrent, sessionKnowledgeTools } from "./sol-session-knowledge";
+import { referencesCurrent, sessionKnowledge, sessionKnowledgeCurrent, sessionKnowledgeTools } from "./sol-session-knowledge";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
 import { SolDesignPlan, SolSkillVersion, SolImageSet, type SolImageRole, SolPosterConfirm, SolPosterInput, SolPosterModelInput, SolPosterModelReply, SolPosterReceipt, StudioGenerationInput, StudioGenerationView } from "@brandai/contracts";
@@ -132,11 +132,12 @@ function permit(workspaceId: string, writing: boolean) {
 }
 
 async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:string,memoryStamp?:string){
-  const r=receipt(row), sources=savedSources(row), {memoryScopeVersion}=Stored.parse(row.inputJson);
+  const r=receipt(row), sources=savedSources(row), {memoryScopeVersion,seenReferences}=Stored.parse(row.inputJson);
   const references=sources ? await sourceView(prisma,workspaceId,projectId,sources) : undefined;
   const memoryStale=!!memoryScopeVersion && memoryScopeVersion!==(memoryStamp??await designMemoryScopeVersion(prisma,workspaceId,projectId,userId));
-  if(!memoryStale && !references?.stale)return {...r,references};
-  return {...r,references:references && {...references,selected:null,research:undefined},memoryStale,
+  const sourceStale=references?.stale || !await referencesCurrent(prisma,workspaceId,projectId,seenReferences);
+  if(!memoryStale && !sourceStale)return {...r,references};
+  return {...r,references:references && {...references,stale:sourceStale,selected:null,research:undefined},memoryStale,
     goalStatus:"waiting_user" as const,review:undefined,result:null,design:undefined,deliveryCount:undefined,memoryEvidence:undefined,
     conversation:r.conversation && {...r.conversation,designNotes:undefined,question:null,questionKind:undefined}};
 }
@@ -475,6 +476,7 @@ export async function prepareSolCanvas(workspaceId:string,projectId:string,userI
     const row=await tx.asyncTask.findFirst({where:{...scope,id:cmd.briefId}});
     if(!row || row.status!=="SUCCEEDED")throw new ApiException(409,"请打开当前任务的最新方案。");
     const view=receipt(row), stored=Stored.parse(row.inputJson);
+    await requireBriefMemoryScope(tx,workspaceId,projectId,userId,stored);
     if(view.withdrawnAt || view.sessionStopped || !stored.session || stored.planner!=="dsh" || posterPlanner(workspaceId)!=="dsh" ||
       (await sessionWork(tx,workspaceId,projectId,userId,stored.session.id)).stopped)throw new ApiException(409,"这项任务已经结束。");
     const doc=await tx.editorDocument.findUniqueOrThrow({where:{projectId}});

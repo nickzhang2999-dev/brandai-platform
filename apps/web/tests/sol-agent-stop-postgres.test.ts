@@ -267,6 +267,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         expect(stale.review).toBeUndefined();
         const next=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message:"沿用当前资料",parentId:start.id}});
         expect(next.conversation?.resumed).toBe(false);
+        await stopPosterWork(ws,p.id,owner,{action:"stop-session",briefId:next.id});
       }
       if(skill==="brand-campaign"){
         expect(row.planningRecord?.skills).toEqual(["design-research","brand-guidance","brand-campaign"]);

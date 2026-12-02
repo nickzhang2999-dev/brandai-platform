@@ -12,6 +12,12 @@ export type CatalogFilters = { q?: string; kind?: string; industry?: string; med
 export type CatalogPage = { limit?: number; cursor?: string | null };
 export const CATALOG_PAGE_SIZE = 50;
 export const CATALOG_MAX_PAGE_SIZE = 200;
+
+/** Stable text for the existing Inspiration embedding cache. */
+export function caseEmbeddingText(card: InspirationCaseCard) {
+  return [card.title, card.summary, ...Object.values(card.tags).flat()].join("\n").slice(0, 3500);
+}
+
 export function tagLabel(group: string, value: string): string {
   return (taxonomy as Record<string, Record<string, string>>)[group]?.[value] ?? value;
 }

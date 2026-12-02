@@ -166,7 +166,7 @@ export async function requireSelectedSource(db:Db,ws:string,p:string,s:PosterSou
   const key=s.selected;
   if(!key)throw new ApiException(409,"请选择参考，或选择仅用当前项目资料。");
   const [card]=await liveSourceCards(db,ws,p,[key]);
-  if(!card)throw new ApiException(409,"引用来源已更新或撤回，请重新选择参考。");
+  if(!card)throw new ApiException(409,"参考来源已更新或撤回，请重新选择参考。");
   await requireResearchEvidence(db,ws,p,s);
   return card;
 }

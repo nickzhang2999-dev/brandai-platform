@@ -3,7 +3,7 @@ import { Prisma, prisma } from '@brandai/db';
 import { currentAnalysisCases, requireActiveEditor } from './access';
 import { keywordScore, currentCases } from './service';
 import { embeddingConfig, embedTexts, rankHybrid, type CachedEmbedding } from './semantic';
-import { caseEmbeddingText } from './sol-retrieval';
+import { caseEmbeddingText } from './catalog';
 
 export async function retrieveInspirationCases(workspaceId:string,userId:string,question:string,signal:AbortSignal,libraryId?:string) {
   await requireActiveEditor(workspaceId,userId);
