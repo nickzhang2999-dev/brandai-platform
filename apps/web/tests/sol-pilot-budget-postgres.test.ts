@@ -33,11 +33,11 @@ it.skipIf(!process.env.SOL_AGENT_TEST_DB)("shares a lower approved allowance acr
   bindTestPilot(scope.userId);
   bindTestFlashReuse({activeRound:scope.bindingId,round:scope.bindingId,textLimit:24});
   try {
-    expect(await readPilotBudget(scope)).toMatchObject({text:{limit:24,used:0},generate:{limit:2,used:0}});
+    expect(await readPilotBudget(scope)).toMatchObject({text:{limit:24,used:0,state:"available"},generate:{limit:0,used:0,state:"unconfigured"}});
     const results=await Promise.allSettled(Array.from({length:5},()=>prisma.$transaction(tx=>reservePilotCalls(tx,scope,"text",8))));
     expect(results.filter(result=>result.status==="fulfilled").map(result=>result.value)).toEqual([8,8,8]);
     for(const result of results)if(result.status==="rejected")expect(result.reason).toMatchObject({status:429});
-    expect((await readPilotBudget(scope)).text).toEqual({limit:24,used:24});
+    expect((await readPilotBudget(scope)).text).toEqual({limit:24,used:24,remaining:0,state:"exhausted"});
     await expect(prisma.$transaction(tx=>reservePilotCalls(tx,scope,"text",1))).rejects.toMatchObject({status:429});
   }finally{
     vi.unstubAllEnvs();

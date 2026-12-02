@@ -1,7 +1,10 @@
 import { describe,expect,it,vi } from "vitest";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { SolResearchCase, type InspirationCaseCard, type SolReferenceCard, type SolReferenceKey } from "@brandai/contracts";
 import { createReferenceTool, referenceHandle } from "../src/lib/sol-reference-tool";
-import { designEvidenceScore,paletteAndLightSimilarity,readCaseKnowledge,renderResearchGrounding,researchSelection } from "../src/lib/inspiration/sol-case-knowledge";
+import { designEvidenceScore,paletteAndLightSimilarity,readCampaignKnowledge,readCaseKnowledge,renderResearchGrounding,researchBasis,researchSelection } from "../src/lib/inspiration/sol-case-knowledge";
+import { SolResearchEvidence } from "../src/components/owned-canvas/SolResearchEvidence";
 import { measureDesignImage } from "../src/lib/inspiration/sol-image-measurements";
 import sharp from "sharp";
 import { compareLabeledQueries,evaluateResearchLibrary,researchCorpusFingerprint,withRetainedResearchVectors,type PrivateRerankShortlist,type RetrievalExperiment } from "../src/lib/inspiration/sol-retrieval-evaluation";
@@ -21,6 +24,59 @@ const raw:InspirationCaseCard={libraryId:"studio",caseId:"one",revision:1,title:
     {claimId:"editor",kind:"media_statement",text:"设计师采访",sourceIds:["a"],imageIds:[]},
     {claimId:"interpret",kind:"analysis_inference",text:"可能在传达递进关系",sourceIds:["b"],imageIds:["b"]}]};
 describe("image-level design evidence",()=>{
+  it("distinguishes explicit campaign notes from proposed methods in search, reading, generation and reopened history",async()=>{
+    const key:SolReferenceKey={kind:"campaign",id:"archive",version:"b".repeat(64)};
+    const card:SolReferenceCard={...key,title:"秋日活动",style:[],date:null,url:"/projects/archive",thumbnail:null};
+    const search={kind:"campaign" as const,query:"秋日活动",mode:"exact" as const,year:null};
+    const item=readCampaignKnowledge(card,key,{campaign:"新品上市"})!;
+    const tool=createReferenceTool(async()=>{},async()=>({sources:{search,candidates:[key],selected:key,currentOnly:false},cards:[card]}),
+      "",{read:async()=>[item]});
+    expect(await tool.search(search)).toMatchObject({basis:expect.stringContaining("目录卡"),cards:[{title:card.title}]});
+    const result=await tool.read({ref:"selected"});
+    expect(result).toMatchObject({status:"read",cases:[{summary:"新品上市",imageCount:0,images:[],statements:[],
+      basis:{scope:"campaign-metadata-only",note:expect.stringContaining("Sol 的设计建议")}}]});
+    expect(JSON.parse(renderResearchGrounding([item]))[0]).toMatchObject({summary:"新品上市",basis:expect.stringContaining("没有原图")});
+    const saved=SolResearchCase.parse(JSON.parse(JSON.stringify(item)));
+    const html=renderToStaticMarkup(React.createElement(SolResearchEvidence,{cases:[saved],selected:card}));
+    expect(html.match(/data-sol-evidence-scope="campaign-metadata-only"/g)).toHaveLength(1);
+    expect(html).toContain("新品上市");expect(html).toContain("Sol 的设计建议");expect(html).not.toContain("<img");
+    const cardOnly=renderToStaticMarkup(React.createElement(SolResearchEvidence,{cases:[],selected:card}));
+    expect(cardOnly).toContain('data-sol-evidence-scope="campaign-metadata-only"');
+    expect(cardOnly).toContain("目录卡");
+    const linked=readCampaignKnowledge({...card,thumbnail:"/raw/photo"},key,{campaign:"新品上市",assetId:"photo"})!;
+    expect(researchBasis(linked).note).toContain("原图链接");
+    expect(researchBasis(linked).note).not.toContain("逐图观察记录");
+    const notRead=renderToStaticMarkup(React.createElement(SolResearchEvidence,{cases:[{...linked,images:[]}]}));
+    expect(notRead).toContain("本次引用 0 张，案例共 1 张");
+    expect(notRead).toContain("本次引用未包含原图");
+  });
+  it("keeps measurements, interpretations, sources and traced image observations distinct",()=>{
+    const inferred=readCaseKnowledge(raw,link,first,{imageId:"b"})!;
+    inferred.images[0]!.measurements={width:36,height:36,palette:["#556677"],lightness:Array(9).fill(40)};
+    expect(researchBasis(inferred).note).toContain("像素测量");
+    expect(researchBasis(inferred).note).toContain("分析推断");
+    expect(researchBasis(inferred).note).toContain("没有可核对的逐图观察");
+    const observed=readCaseKnowledge({...raw,claims:[...raw.claims,{claimId:"author",kind:"author_statement",sourceIds:["a"],imageIds:[],text:"为纸面设计"}]},link,first,{imageId:"c"})!;
+    const basis=researchBasis(observed);
+    expect(basis.note).toContain("作者说明");expect(basis.note).toContain("来源说明");
+    expect(basis.note).toContain("逐图观察记录");expect(basis.note).not.toContain("分析推断");
+    expect(researchBasis({...observed,sources:[]}).note).toContain("尚无逐图观察或来源说明");
+    const html=renderToStaticMarkup(React.createElement(SolResearchEvidence,{cases:[observed]}));
+    expect(html).toContain('href="https://example.invalid/a"');
+    expect(html).toContain('href="https://example.invalid/c"');
+  });
+  it("excludes unsourced archived claims from generation, even alongside sourced explanations and pixel measurements",()=>{
+    const item=readCaseKnowledge(raw,link,first,{imageId:"c"})!;
+    const claim=item.images[0]!.evidence[0]!;
+    item.images[0]!.evidence=[{...claim,claimId:"untraceable",text:"无出处的构图断言",sourceIds:[]}];
+    item.statements.unshift({...claim,claimId:"missing-source",text:"不存在的采访",sourceIds:["a","withdrawn"]});
+    item.images[0]!.measurements={width:36,height:36,palette:["#556677"],lightness:Array(9).fill(40)};
+    const text=renderResearchGrounding([item]);
+    expect(text).not.toMatch(/无出处的构图断言|不存在的采访|untraceable|missing-source/);
+    expect(JSON.parse(text)[0]).toMatchObject({basis:expect.stringContaining("没有可核对的逐图观察"),
+      evidence:[{claimId:"editor",kind:"媒体说明",text:"设计师采访"}],palette:{imageId:"c",colors:["#556677"]}});
+    expect(text).toContain("Sol 的设计建议");
+  });
   it("returns the relevant image, its actual source, and the signed observation kind",()=>{
     const found=readCaseKnowledge(raw,link,first,{query:"阶梯色块"})!;
     expect(SolResearchCase.parse(found).images[0]).toMatchObject({imageId:"c",sourceId:"c",evidence:[{claimId:"area",sourceIds:["c"],kind:"visual_observation"}]});

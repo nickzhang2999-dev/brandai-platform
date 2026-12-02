@@ -70,6 +70,48 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       const scope={target:{shapeId,assetSha256},documentRevision:1,contextRevision:0};
     return {p,scope,assetId,assetSha256,shapeId};
   }
+  it("returns the original pilot's effective route allowances to the Studio panel without a model submission",async()=>{
+    const {GET}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+    const {reservePilotPost}=await import("../src/lib/sol-pilot-budget");
+    const {p,scope}=await designProject();
+    const endpoint="/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief";
+    const current={workspaceId:ws,userId:owner,bindingId:owner};
+    const handler=(request:Request)=>GET(request,{params:Promise.resolve({wsId:ws,projectId:p.id})});
+    const read=async()=>{const res=await handler(new Request("http://127.0.0.1:26490"+endpoint,{headers:{"X-Novart-User":owner}}));
+      expect(res.status).toBe(200);
+      return {budget:JSON.parse(res.headers.get("X-Sol-Pilot-Budget")!),appearance:res.headers.get("X-Sol-Appearance")};};
+    const priorNative=process.env.DEEPFLARE_V2_NATIVE_DISPATCH,priorDsh=process.env.SOL_DSH_ENABLED;
+    try {
+      vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","1");vi.stubEnv("SOL_DSH_ENABLED","1");
+      await reservePilotPost(current,"edit");
+      for(const op of ["GENERATE","EDIT","VISION"])vi.stubEnv("SOL_PILOT_"+op+"_BINDING","");
+      expect(await read()).toMatchObject({appearance:"0",budget:{text:{state:"available",remaining:32},
+        generate:{state:"unconfigured",remaining:0,limit:0},edit:{state:"unconfigured",remaining:0,used:1},vision:{state:"unconfigured",remaining:0}}});
+      if(process.env.TEST_CHROME)await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope,endpoint,handler,
+        exercise:async(page:import("playwright").Page,requests:unknown[])=>{
+          await page.getByText("查看试点额度",{exact:true}).click();
+          await page.getByText("未配置 · 已占用 1",{exact:true}).waitFor();
+          expect(await page.getByLabel("缺少视觉报告时，允许模型检查本次选中的图片一次").isDisabled()).toBe(true);
+          await page.getByLabel("设计需求",{exact:true}).fill("只给文字建议");
+          expect(await page.getByRole("button",{name:"发送给 Sol"}).isEnabled()).toBe(true);
+          expect(requests).toHaveLength(0);
+        }});
+      bindTestPilot(owner,undefined,owner);
+      expect((await read()).budget.edit).toMatchObject({state:"exhausted",used:1,remaining:0});
+      const settings=await import("../src/lib/settings");
+      const config=await settings.getEffectiveStorage();
+      const missingStore=vi.spyOn(settings,"getEffectiveStorage").mockResolvedValue({...config,configured:false});
+      try {
+        expect((await read()).budget).toMatchObject({generate:{state:"requires_storage",remaining:0},vision:{state:"available",remaining:1}});
+      } finally { missingStore.mockRestore(); }
+      vi.stubEnv("SOL_PILOT_TEXT_BINDING","");
+      expect((await read()).budget).toMatchObject({generate:{state:"requires_text"},vision:{state:"requires_text"},text:{state:"unconfigured"}});
+    } finally {
+      bindTestPilot(owner,undefined,owner);
+      vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH",priorNative);
+      vi.stubEnv("SOL_DSH_ENABLED",priorDsh);
+    }
+  },30_000);
   async function fixture() {
     const briefId="spb_"+id()+id(), ids={appearance:"sgr_"+id(),scene:"sgr_"+id(),detail:"sgr_"+id()};
     const genIds:string[]=[];
@@ -439,13 +481,13 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
     try {
       const address=server.address();if(!address || typeof address==="string") throw new Error("missing loopback port");
+      const base="http://127.0.0.1:"+address.port;
+      const settings=await import("../src/lib/settings");
+      vi.spyOn(settings,"getEffectiveStorage").mockResolvedValue({endpoint:base,region:"test",bucket:"test",accessKey:"fixture",
+        secretKey:"fixture",publicUrl:base+"/objects",configured:true,forcePathStyle:true});
       if(auto){
-        const base="http://127.0.0.1:"+address.port;
         const s3=await import("../src/lib/s3"),aiService=await import("../src/lib/ai-service");
-        const settings=await import("../src/lib/settings");
         vi.spyOn(aiService,"resolveAiService").mockResolvedValue({base,source:"configured"});
-        vi.spyOn(settings,"getEffectiveStorage").mockResolvedValue({endpoint:base,region:"test",bucket:"test",accessKey:"fixture",
-          secretKey:"fixture",publicUrl:base+"/objects",configured:true,forcePathStyle:true});
         vi.spyOn(s3,"getObjectStream").mockImplementation(async key=>{
           const buffer=storedObjects.get(key);if(!buffer)throw Error("missing local fixture object");
           return {body:Readable.from([buffer]),contentLength:buffer.length,contentType:"image/png"};
@@ -670,6 +712,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       if(process.env.TEST_CHROME){
         const {GET,POST}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
         const handler=(request:Request)=>(request.method==="POST"?POST:GET)(request,{params:Promise.resolve({wsId:ws,projectId:p.id})});
+        const capabilities=await handler(new Request("http://127.0.0.1:26490/api/sol",{headers:{"X-Novart-User":owner}}));
+        expect(JSON.parse(capabilities.headers.get("X-Sol-Pilot-Budget")!).edit.state).toBe("available");
         browserRequest=await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope:selected,
           endpoint:"/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief",handler});
       }

@@ -11,7 +11,7 @@ const scope={target,documentRevision:2,contextRevision:1};
 const now="2026-12-02T00:00:00.000Z";
 const first="spb_"+"1".repeat(64),old="spb_"+"2".repeat(64), archived="sgr_"+"3".repeat(32);
 const choices={appearance:"斜向透视和大片留白",scene:"柔和侧光下的窗台",detail:"以轮廓线标注真实尺寸"};
-const allowance={text:{limit:8,used:2},generate:{limit:3,used:0},edit:{limit:1,used:0},vision:{limit:1,used:0}};
+const allowance={text:{limit:8,used:2,state:"available"},generate:{limit:3,used:0,state:"available"},edit:{limit:1,used:0,state:"available"},vision:{limit:1,used:0,state:"available"}};
 it("locates the exact archived asset on the real editor's canvas, including pre-version canvas records",()=>{
   const image={assetId:"asset-2",versionId:"v2",assetSha256:"b".repeat(64),width:1024,height:1024,mimeType:"image/png" as const,url:"/raw"};
   const task={requestId:archived,results:[{...image,assetId:"product",versionId:"v1"},image]};
@@ -28,11 +28,11 @@ function receipt(fields:Partial<SolPosterReceipt>={}):SolPosterReceipt{
     status:"SUCCEEDED",goalStatus:"delivered",target,documentRevision:2,contextRevision:1,error:null,
     result:{choices,approvedCopy:"",visualRequirements:"",rules:[]},conversation:{message:"给我一张主图",audience:"",question:null,resumed:false,reusedDirection:false},...fields};
 }
-async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any[],view:{rows:SolPosterReceipt[];budget:string|null;reads:number})=>Promise<void>,
+async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any[],view:{rows:SolPosterReceipt[];budget:string|null;appearance:boolean;reads:number})=>Promise<void>,
   options:{generations?:object[];styleOptions?:{assetId:string;name:string}[]}={}) {
-  const view={rows:initial,budget:JSON.stringify(allowance) as string|null,reads:0};
+  const view={rows:initial,budget:JSON.stringify(allowance) as string|null,appearance:true,reads:0};
   const handler=async(req:Request)=>{
-    const headers=new Headers({"X-Sol-Pilot":"1","X-Sol-Agent":"1","X-Sol-Conversation":"1","X-Sol-Appearance":"1"});
+    const headers=new Headers({"X-Sol-Pilot":"1","X-Sol-Agent":"1","X-Sol-Conversation":"1","X-Sol-Appearance":view.appearance?"1":"0"});
     if(view.budget!==null) headers.set("X-Sol-Pilot-Budget",view.budget);
     if(req.method==="GET"){view.reads++;return Response.json(view.rows,{headers});}
     const body=await req.json();
@@ -50,6 +50,52 @@ async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any
     exercise:(page:Page,requests:any[])=>exercise(page,requests,view)});
 }
 const withBrowser=it.skipIf(!process.env.TEST_CHROME);
+
+withBrowser("shows the effective media permissions without blocking text or native layer changes",async()=>{
+  const review=receipt({result:null,review:{versionId:null,checkedHash:null,evidence:[],recommendation:"可调整图层",editInstruction:"调整背景",
+    layerChange:{kind:"opacity",value:0.5}}});
+  await panel([review],async(page,requests,view)=>{
+    const inspect=page.getByLabel("缺少视觉报告时，允许模型检查本次选中的图片一次");
+    const edit=page.getByRole("button",{name:"确认对所选作品改图一次"});
+    const native=page.getByRole("button",{name:"确认设置不透明度 50%"});
+    const refresh=page.getByRole("button",{name:"刷新记录"});
+    const closed={limit:0,used:0,state:"unconfigured"};
+    await inspect.check();
+    view.appearance=false;
+    view.budget=JSON.stringify({...allowance,generate:closed,edit:closed,vision:closed});
+    await refresh.click();
+    await page.getByText("查看试点额度",{exact:true}).click();
+    await page.getByText("未配置",{exact:true}).first().waitFor();
+    expect(await inspect.isChecked()).toBe(true);
+    expect(await page.getByRole("button",{name:"发送给 Sol"}).isDisabled()).toBe(true);
+    await inspect.uncheck();
+    expect(await inspect.isDisabled()).toBe(true);
+    expect(await edit.count()).toBe(0);
+    expect(await native.isEnabled()).toBe(true);
+    await page.getByLabel("设计需求",{exact:true}).fill("只给建议");
+    expect(await page.getByRole("button",{name:"发送给 Sol"}).isEnabled()).toBe(true);
+    await page.getByLabel("设计需求",{exact:true}).fill("");
+    view.budget=JSON.stringify({...allowance,generate:closed,vision:{limit:1,used:1,state:"exhausted"}});
+    await refresh.click();
+    await edit.waitFor();
+    expect(await edit.isEnabled()).toBe(true);
+    expect(await inspect.isDisabled()).toBe(true);
+    view.budget=JSON.stringify({...allowance,text:{limit:8,used:8,state:"exhausted"},edit:{limit:1,used:0,state:"requires_text"}});
+    await refresh.click();
+    await page.getByText("需可用文字额度",{exact:true}).waitFor();
+    expect(await native.isEnabled()).toBe(true);
+    expect(await edit.count()).toBe(0);
+    expect(await page.getByRole("button",{name:"发送给 Sol"}).isDisabled()).toBe(true);
+    // An older Web reports numbers but supplies no per-route proof for editing or vision.
+    view.budget=JSON.stringify(Object.fromEntries(Object.entries(allowance).map(([key,{limit,used}])=>[key,{limit,used}])));
+    await refresh.click();
+    await page.getByText("已占用 2 / 8 · 可用状态未知",{exact:true}).waitFor();
+    expect(await inspect.isDisabled()).toBe(true);
+    expect(await edit.count()).toBe(0);
+    expect(await page.getByRole("button",{name:"发送给 Sol"}).isEnabled()).toBe(true);
+    expect(requests).toHaveLength(0);
+  });
+},30_000);
 
 withBrowser("retains only an explicit project-scoped composition pointer and removes recalled memory on reopen",async()=>{
   const memory={id:"9".repeat(64),version:2,source:"成员在本项目确认",scope:"项目经验" as const,category:"构图" as const,confirmedAt:now};
@@ -150,7 +196,7 @@ withBrowser("keeps old groups isolated while a current archived edit resumes its
 withBrowser("shows only known account budgets and sends an optional scoped iteration only after explicit confirmation",async()=>{
   await panel([receipt()],async(page,requests,view)=>{
     await page.getByText("查看试点额度",{exact:true}).click();
-    await page.getByText("已用 2 / 8",{exact:true}).waitFor();
+    await page.getByText("剩余 6 · 已占用 2 / 8",{exact:true}).waitFor();
     const generate=page.getByRole("button",{name:"确认简报，生成一张外观图（1:1）"});
     await generate.waitFor();
     expect(await generate.isEnabled()).toBe(true);
@@ -166,7 +212,7 @@ withBrowser("shows only known account budgets and sends an optional scoped itera
     view.budget="invalid";
     await page.getByRole("button",{name:"刷新记录"}).click();
     await page.getByText("额度暂时无法读取。",{exact:true}).waitFor();
-    expect(await page.getByText("已用 2 / 8",{exact:true}).count()).toBe(0);
+    expect(await page.getByText("剩余 6 · 已占用 2 / 8",{exact:true}).count()).toBe(0);
     expect(requests).toHaveLength(1);
   });
 },30_000);

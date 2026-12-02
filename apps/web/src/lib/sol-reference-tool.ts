@@ -3,7 +3,7 @@ import { z } from "zod";
 import { SolReferenceLookup, SolResearchSelection, type SolReferenceKey, type SolResearchCase } from "@brandai/contracts";
 import { ApiException } from "./api-exception";
 import type { PosterSources } from "./sol-poster-references";
-import { researchSelection } from "./inspiration/sol-case-knowledge";
+import { researchBasis,researchSelection,searchCardBasis } from "./inspiration/sol-case-knowledge";
 import type { SolImageQuery } from "./inspiration/sol-retrieval";
 
 type Card = {title:string; style:string[]; date:string|null};
@@ -33,7 +33,7 @@ function mergeSelections(existing:SolResearchSelection[],read:SolResearchCase[])
 function toolCase(c:SolResearchCase) {
   const claim=(x:SolResearchCase["statements"][number])=>({claimId:x.claimId,kind:x.kind,text:x.text.slice(0,200),sourceIds:x.sourceIds});
   return {ref:referenceHandle(c.key),kind:c.key.kind,title:c.title.slice(0,160),summary:c.summary.slice(0,320),
-    industries:c.industries,imageCount:c.imageCount,nextOffset:c.nextOffset,
+    basis:researchBasis(c),industries:c.industries,imageCount:c.imageCount,nextOffset:c.nextOffset,
     images:c.images.map(i=>({imageId:i.imageId,...(i.sourceId&&{sourceId:i.sourceId}),evidence:i.evidence.map(claim),
       ...(i.measurements&&{measurements:i.measurements})})),
     statements:c.statements.map(claim)};
@@ -125,6 +125,7 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         }
         return {status:result.selected?"selected":result.candidates.length?"choose":"empty",
           ...(alternative && {alternative:true}),
+          ...(found.cards.length>0 && {basis:searchCardBasis}),
           ...(image&&{comparison:"palette_and_lightness_with_text"}),
           cards:found.cards.map((c,i)=>({title:c.title.slice(0,160),style:c.style.slice(0,8),date:c.date,
             ...(result.candidates[i]&&{ref:referenceHandle(result.candidates[i]!)})})),

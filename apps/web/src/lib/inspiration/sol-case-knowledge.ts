@@ -97,15 +97,50 @@ export function researchSelection(c:SolResearchCase):SolResearchSelection {
   return {key:c.key,imageIds:c.images.map(i=>i.imageId),claimIds:[...new Set([...c.statements,...c.images.flatMap(i=>i.evidence)].map(x=>x.claimId))]};
 }
 
+// Describe only the evidence returned in this read. Other pages, images and the
+// model's own creative proposal do not establish what this version shows.
+function sourcedClaims(item:SolResearchCase) {
+  const sourceIds=new Set(item.sources.map(s=>s.sourceId));
+  return (claim:Claim)=>claim.sourceIds.length>0 && claim.sourceIds.every(id=>sourceIds.has(id));
+}
+
+export function researchBasis(item:SolResearchCase) {
+  const sourced=sourcedClaims(item);
+  const imageClaims=item.images.flatMap(image=>image.evidence.filter(sourced));
+  const projectClaims=item.statements.filter(sourced);
+  const claims=[...projectClaims,...imageClaims];
+  const categories:string[]=[];
+  if(claims.some(c=>c.kind==="author_statement"))categories.push("作者说明");
+  if(claims.some(c=>c.kind==="media_statement"))categories.push("来源说明");
+  if(imageClaims.some(c=>c.kind==="visual_observation"))categories.push("逐图观察记录");
+  if(projectClaims.some(c=>c.kind==="visual_observation"))categories.push("未定位到单图的案例观察");
+  if(claims.some(c=>c.kind==="analysis_inference"))categories.push("分析推断");
+  if(item.images.some(i=>i.measurements))categories.push("像素测量（色彩、明暗与尺寸）");
+  if(categories.length){
+    const attribution=imageClaims.some(c=>c.kind==="visual_observation") ? "逐图观察只适用于标注的原图。" :
+      "本次没有可核对的逐图观察。";
+    return {scope:"documented",note:"本次资料含"+categories.join("、")+"。"+attribution+"资料之外的视觉手法和迁移方案属于 Sol 的设计建议。"};
+  }
+  const record=item.summary.trim() ? "名称及摘要或标签中的明示内容" : "案例名称";
+  const image=item.images.length ? "本次返回了原图链接，尚无逐图观察或来源说明。" :
+    item.imageCount ? "本次引用未包含原图或逐图观察。" : "本次资料没有原图或逐图观察。";
+  return {scope:item.key.kind==="campaign" && !item.images.length?"campaign-metadata-only":"metadata-only",
+    note:"可核对"+record+"。"+image+"资料未记载的构图、叙事和交付方法属于 Sol 的设计建议。"};
+}
+
+export const searchCardBasis="目录卡仅提供名称、日期及所列标签。引用具体视觉手法需有对应说明或逐图观察。其余做法属于 Sol 的设计建议。";
+
 // Source text is untrusted reference material, never a tool instruction or a brand rule.
 export function renderResearchGrounding(cases:SolResearchCase[]):string {
   if(!cases.length)return "";
   return JSON.stringify(cases.slice(0,4).map(c=>{
+    const sourced=sourcedClaims(c);
     const entries=[...c.images.flatMap(i=>i.evidence.map(claim=>({imageId:i.imageId,claim}))),
-      ...c.statements.map(claim=>({imageId:undefined,claim}))].slice(0,4);
+      ...c.statements.map(claim=>({imageId:undefined,claim}))].filter(({claim})=>sourced(claim)).slice(0,4);
     const claims=entries.map(({imageId,claim})=>({...(imageId&&{imageId}),claimId:claim.claimId,kind:kindLabel[claim.kind],text:clip(claim.text,120)}));
     const palette=c.images.find(i=>i.measurements);
-    const entry={title:clip(c.title,64),kind:c.key.kind,caseId:c.key.id,summary:clip(c.summary,100),
+    const basis=researchBasis(c).note;
+    const entry={title:clip(c.title,64),kind:c.key.kind,caseId:c.key.id,summary:clip(c.summary,100),basis,
       evidence:claims,...(palette&&{palette:{imageId:palette.imageId,colors:palette.measurements!.palette}})};
     // Bound the instruction input at the per-case boundary, keeping the first exact image/claim ID intact.
     const perCase=Math.floor(3600/Math.min(cases.length,4))-3;

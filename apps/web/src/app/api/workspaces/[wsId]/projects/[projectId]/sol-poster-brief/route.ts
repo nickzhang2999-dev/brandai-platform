@@ -3,8 +3,8 @@ import { isWorkbenchSameOrigin } from "@/lib/workbench-origin";
 import { readWorkbenchJson } from "@/lib/workbench-request";
 import { listPosterBriefs, createPosterBrief, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, prepareSolCanvas, stopPosterWork } from "@/lib/sol-poster-brief";
 import { ZodError } from "zod";
-import { nativeDispatchEnabled, posterPlanner } from "@/lib/deepflare-v2/feature";
-import { pilotAccount, pilotScope, pilotModel } from "@/lib/sol-pilot-binding";
+import { posterPlanner } from "@/lib/deepflare-v2/feature";
+import { pilotAccount, pilotScope, PilotBindingUnavailable } from "@/lib/sol-pilot-binding";
 import { readPilotBudget } from "@/lib/sol-pilot-budget";
 type Context = { params: Promise<{ wsId: string; projectId: string }> };
 async function handle(req: Request, ctx: Context) {
@@ -13,15 +13,18 @@ async function handle(req: Request, ctx: Context) {
     if (req.headers.get("X-Novart-User") !== user.id) throw new ApiException(409, "账号已切换，请刷新。");
     const { wsId, projectId } = await ctx.params;
     if (req.method === "GET") {
-      let ready=false, imagesReady=false;
-      if(pilotAccount(wsId,user.id)) {try{const scope=pilotScope(wsId,user.id);pilotModel(scope,"text");ready=true;pilotModel(scope,"generate");imagesReady=true;}catch{/* history remains readable */}}
       const rows=await listPosterBriefs(wsId, projectId, user.id, new URL(req.url).searchParams.get("before"));
-      const budget=ready ? await readPilotBudget(pilotScope(wsId,user.id)) : undefined;
+      let budget;
+      if(pilotAccount(wsId,user.id)) {
+        try { budget=await readPilotBudget(pilotScope(wsId,user.id)); }
+        catch(error) {if(!(error instanceof PilotBindingUnavailable))throw error;}
+      }
+      const ready=budget?.text.state==="available" || budget?.text.state==="exhausted";
       return Response.json(rows, { headers: {
       ...(budget && {"X-Sol-Pilot-Budget":JSON.stringify(budget)}),
       "Cache-Control": "no-store", "X-Sol-Pilot":ready ? "1" : "0", "X-Sol-Conversation":posterPlanner(wsId) ? "1" : "0",
       "X-Sol-Agent":ready && posterPlanner(wsId)==="dsh" ? "1":"0",
-      "X-Sol-Appearance": imagesReady && nativeDispatchEnabled(wsId) ? "1" : "0" } });
+      "X-Sol-Appearance":budget?.generate.state==="available" ? "1" : "0" } });
     }
     if (!isWorkbenchSameOrigin(req)) throw new ApiException(403, "请求来源无效。");
     const input = await readWorkbenchJson(req, 8192);

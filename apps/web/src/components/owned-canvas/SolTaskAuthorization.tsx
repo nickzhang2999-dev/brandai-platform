@@ -5,7 +5,9 @@ import { z } from "zod";
 import type { SolPosterReceipt, StudioGenerationView } from "@brandai/contracts";
 import { posterRoles, posterRoleLabels } from "./sol-poster-work";
 
-const quota=z.object({limit:z.number().int().nonnegative(),used:z.number().int().nonnegative()});
+const quota=z.object({limit:z.number().int().nonnegative(),used:z.number().int().nonnegative(),
+  remaining:z.number().int().nonnegative().optional(),
+  state:z.enum(["available","exhausted","disabled","unconfigured","requires_text","requires_storage"]).optional()});
 const budget=z.object({text:quota,generate:quota,edit:quota,vision:quota});
 export type SolCanvasBudget=z.infer<typeof budget>;
 export function readCanvasBudget(header:string | null):SolCanvasBudget | null {
@@ -17,7 +19,20 @@ export function SolBudgetSummary({value}:{value:SolCanvasBudget | null}) {
   const labels={text:"文字规划",generate:"初稿生成",edit:"定向改图",vision:"视觉检查"};
   return <details><summary>查看试点额度</summary>{value?<dl className="grid grid-cols-2 gap-x-2">
     {(Object.keys(labels) as (keyof typeof labels)[]).map(key=><div key={key}>
-      <dt>{labels[key]}</dt><dd>已用 {value[key].used} / {value[key].limit}</dd></div>)}</dl>:<p>额度暂时无法读取。</p>}</details>;
+      <dt>{labels[key]}</dt><dd>{quotaLabel(value[key])}</dd></div>)}</dl>:<p>额度暂时无法读取。</p>}</details>;
+}
+function quotaLabel({state,used,limit,remaining}:z.infer<typeof quota>) {
+  if(state && state!=="available" && state!=="exhausted"){
+    const reason={unconfigured:"未配置",disabled:"未启用",requires_text:"需可用文字额度",requires_storage:"需配置图片存储"}[state];
+    return reason+(used?" · 已占用 "+used:"");
+  }
+  if(!state)return "已占用 "+used+" / "+limit+" · 可用状态未知";
+  return (used>=limit?"已用完":"剩余 "+(remaining??limit-used))+" · 已占用 "+used+" / "+limit;
+}
+export function pilotActionAvailable(budget:SolCanvasBudget|null,operation:keyof SolCanvasBudget,legacyReady=false) {
+  const allowance=budget?.[operation];
+  if(allowance?.state)return allowance.state==="available" && (allowance.remaining??allowance.limit-allowance.used)>0;
+  return legacyReady && (!allowance || allowance.used<allowance.limit);
 }
 export type IterationDraft={briefId:string;index:number;change:string;preserve:string};
 export function SolIterationPermission({row,draft,onChange,disabled}:{row:SolPosterReceipt;draft:IterationDraft|null;onChange:(next:IterationDraft|null)=>void;disabled:boolean}){
