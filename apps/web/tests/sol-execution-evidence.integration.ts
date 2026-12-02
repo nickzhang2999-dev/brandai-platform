@@ -31,9 +31,13 @@ async function evidence(id:string){
 
 async function run(){
   const db=new URL(process.env.DATABASE_URL??"");
-  assert.equal(db.host,"127.0.0.1:56491");
+  assert.equal(db.hostname,"127.0.0.1");
+  assert.ok(db.port,"Use an explicit port for the dedicated local PostgreSQL instance");
   assert.equal(db.pathname,"/sol_evidence_test");
   if(process.argv[2]==="worker"){await plan(process.argv[3]!,4);return;}
+  const owner=await prisma.user.upsert({where:{email:"test-sol-evidence@example.invalid"},update:{},
+    create:{email:"test-sol-evidence@example.invalid"}});
+  await prisma.brandWorkspace.upsert({where:{id:"test"},update:{},create:{id:"test",ownerId:owner.id,name:"Sol journal fixture"}});
   const home=await mkdtemp(join(tmpdir(),"sol-evidence-"));
   process.env.SOL_DSH_HOME=home;
   process.env.SOL_DSH_MODEL="offline-fixture";
