@@ -277,8 +277,9 @@ withBrowser("answers a general question in the composer, preserving the separate
 withBrowser("compares individually sourced images and discards stale derived research on foreground recovery",async()=>{
   const key={kind:"inspiration" as const,id:"case-a",libraryId:"library",version:"c".repeat(64)};
   const research={key,title:"跨行业案例",url:"/case",summary:"借用几何结构",industries:["包装"],imageCount:2,nextOffset:null,statements:[],
-    sources:[{sourceId:"author",url:"/source"}],images:["a","b"].map((id,i)=>({imageId:id,title:"原图 "+(i+1),url:"/picture/"+id,
-      evidence:[{claimId:id,kind:"visual_observation" as const,text:i?"分块铺陈":"对角留白",sourceIds:["author"]}]}))};
+    sources:[{sourceId:"author",url:"/source"},...["a","b"].map(id=>({sourceId:id,url:"/source/"+id}))],
+    images:["a","b"].map((id,i)=>({imageId:id,sourceId:id,title:"原图 "+(i+1),url:"/picture/"+id,
+      evidence:i?[{claimId:id,kind:"visual_observation" as const,text:"分块铺陈",sourceIds:["author"]}]:[]}))};
   const initial=receipt({references:{search:{kind:"inspiration",query:"构图",year:null},selected:null,candidates:[],currentOnly:false,stale:false,research:[research]}});
   await panel([initial],async(page,requests,view)=>{
     await page.getByLabel("对比 跨行业案例 原图 1").check();
@@ -286,7 +287,18 @@ withBrowser("compares individually sourced images and discards stale derived res
     const compare=page.getByRole("region",{name:"两张参考图对比"});
     await compare.waitFor();
     expect(await compare.getByRole("link",{name:"跨行业案例 · 原图 2 · 打开原图"}).getAttribute("href")).toBe("/picture/b");
+    for(const [index,id] of ["a","b"].entries()){
+      const source=compare.getByRole("link",{name:"跨行业案例 · 原图 "+(index+1)+" · 图片出处"});
+      expect(await source.count()).toBe(1);
+      expect(await source.getAttribute("href")).toBe("/source/"+id);
+    }
+    expect(await compare.getByRole("link",{name:"出处",exact:true}).getAttribute("href")).toBe("/source");
     expect(await compare.getByText("分块铺陈",{exact:false}).count()).toBe(1);
+    const missingImageSource={...research,sources:research.sources.filter(source=>source.sourceId!=="b")};
+    view.rows=[{...initial,references:{...initial.references!,research:[missingImageSource]}}];
+    await page.getByRole("button",{name:"刷新记录"}).click();
+    await compare.getByRole("link",{name:"跨行业案例 · 原图 2 · 图片出处"}).waitFor({state:"detached"});
+    expect(await compare.getByRole("link",{name:"出处",exact:true}).getAttribute("href")).toBe("/source");
     const reads=view.reads;
     view.rows=[{...initial,references:{...initial.references!,stale:true}}];
     await page.evaluate(()=>window.dispatchEvent(new Event("focus")));

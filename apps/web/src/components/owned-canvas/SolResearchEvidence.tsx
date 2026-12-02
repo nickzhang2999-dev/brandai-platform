@@ -18,12 +18,15 @@ function ClaimEvidence({ item, claim }: { item:SolResearchCase; claim:SolResearc
 
 function ImageEvidence({ item, picture }: { item: SolResearchCase; picture: Picture }) {
   const report = picture.measurements;
+  const imageSource = item.sources.find(source => source.sourceId === picture.sourceId);
   return <div className="min-w-0 space-y-1">
     <a href={picture.url} target="_blank" rel="noreferrer" className="block text-primary underline" aria-label={item.title+" · "+picture.title+" · 打开原图"}>
       <img src={picture.url} alt={item.title+" · "+picture.title} loading="lazy" referrerPolicy="no-referrer"
         className="aspect-[4/3] w-full rounded border border-border bg-muted object-contain"/>
       {picture.title} · 查看原图
     </a>
+    {imageSource && <a href={imageSource.url} target="_blank" rel="noreferrer" className="text-primary underline"
+      aria-label={item.title+" · "+picture.title+" · 图片出处"}>图片出处</a>}
     {report && <p>{report.width} × {report.height} 像素 · 主色 {report.palette.join("、")}</p>}
     {picture.evidence.length ? <ul className="space-y-1">{picture.evidence.map(claim=><ClaimEvidence key={claim.claimId} item={item} claim={claim}/>)}</ul>
       : <p className="text-muted-foreground">这张图暂无单独的观察记录。</p>}
