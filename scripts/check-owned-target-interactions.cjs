@@ -155,6 +155,8 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
     await opener.click();await page.unroute(receiptUrl);await page.unroute('**/sol-poster-brief');
     await seed();await page.reload();await image('b').waitFor();await ready();
   }
+  setStage('sol-edit-visual-comparison');
+  await checkEditComparison({page,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp});
   setStage('reopened-draft-has-stale-target');
   await image('b').click(); await target('b');
   const storedTarget=()=>state().conversationDraft.references.find(ref=>ref.referenceId==='shape:target-b');
@@ -224,3 +226,114 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   check('refresh-with-unknown-request-is-read-only-and-restores-frozen-target');
   void surface;void origin;
 };
+
+async function checkEditComparison({page,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp}) {
+  await seed(true);await page.reload();await image('b').waitFor();await ready();
+  const hash=id=>state().shapes.find(item=>item.id==='shape:target-'+id).meta.novartAssetSha256;
+  const [sourceSha256,outputSha256]=['a','b'].map(hash);
+  assert.notEqual(sourceSha256,outputSha256);
+  const originalId='spb_'+'5'.repeat(64), comparedId='spb_'+'6'.repeat(64), editRequestId='sgr_'+'7'.repeat(32);
+  const outputVersionId='version-comparison-output',sourceVersionId='version-comparison-source';
+  const sourceTarget={shapeId:'shape:target-a',assetSha256:sourceSha256}, outputTarget={shapeId:'shape:target-b',assetSha256:outputSha256};
+  const receipt={id:originalId,mutationId:crypto.randomUUID(),product:'改稿夹具',brand:'测试品牌',createdAt:new Date().toISOString(),
+    status:'SUCCEEDED',error:null,target:sourceTarget,contextRevision:0,documentRevision:1,result:null,
+    review:{versionId:sourceVersionId,checkedHash:null,evidence:[],recommendation:'原建议测试夹具',editInstruction:'墙面改暖，保留商品'},editRequestId};
+  let readOnlyResult, gate, release, reads=0, visionAvailable=false;
+  const posts=[];
+  const briefUrl='**/sol-poster-brief';
+  const editUrl=url=>url.pathname.endsWith('/studio/generation')&&url.searchParams.get('requestId')===editRequestId;
+  await page.route(editUrl,async route=>{
+    reads++;
+    if(gate)await gate;
+    return route.fulfill({json:{requestId:editRequestId,mutationId:crypto.randomUUID(),projectId:fixture.projectId,
+      generationId:'generation-edit',mode:'modify',status:'SUCCEEDED',progress:null,expiresAt:receipt.createdAt,archiveExpiresAt:null,
+      archiveProcessingExpiresAt:null,displayText:'修改稿测试夹具',resultState:'READY',results:[{versionId:outputVersionId,
+        assetId:'target-b',assetSha256:outputSha256,width:192,height:128,mimeType:'image/png',url:`/api/workspaces/${fixture.workspaceId}/assets/target-b/raw`}],
+      error:null,archiveError:null,canRetryArchive:false}});
+  });
+  await page.route(briefUrl,route=>{
+    if (route.request().method()==='GET') {
+      const available=limit=>({limit,used:0,remaining:limit,state:'available'});
+      const exhausted=limit=>({limit,used:limit,remaining:0,state:'exhausted'});
+      const budget={text:available(24),generate:exhausted(2),edit:exhausted(1),vision:visionAvailable?available(1):exhausted(1)};
+      return route.fulfill({headers:{'X-Sol-Conversation':'1','X-Sol-Pilot':'1','X-Sol-Agent':'1','X-Sol-Pilot-Budget':JSON.stringify(budget)},
+        json:[readOnlyResult,receipt].filter(Boolean)});
+    }
+    const input=route.request().postDataJSON();posts.push(input);
+    if(!input.conversation?.compareEditFor)return route.fulfill({status:422,json:{error:'合成测试捕获单图请求'}});
+    readOnlyResult={...receipt,id:comparedId,editRequestId:undefined,mutationId:input.mutationId,target:input.target,
+      status:'FAILED',error:'合成测试的后续文字失败',review:{versionId:outputVersionId,checkedHash:outputSha256,evidence:[],
+        recommendation:'仅显示机器对照已存，需人工复核',editInstruction:null,
+        comparison:{sourceVersionId,sourceSha256,outputVersionId,outputSha256,outcome:'pass'}}};
+    return route.fulfill({status:202,json:readOnlyResult});
+  });
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const selected=id=>page.locator('[data-owned-id="shape:target-'+id+'"][data-selected="true"]');
+  const compare=button('核对修改前后'), confirm=button('确认使用 1 次视觉检查');
+  try {
+    const draft='合成测试的未提交文字草稿';
+    await page.getByRole('textbox',{name:'对话设计需求',exact:true}).fill('保留普通画布草稿');await saved();
+    await image('a').click();await selected('a').waitFor();
+    await opener.click();await button('打开改稿任务').waitFor();
+    assert.equal(await compare.count(),0);
+    visionAvailable=true;
+    await button('刷新记录').click();await compare.waitFor();
+    await followUp.fill(draft);
+    const beforeLate=reads;
+    gate=new Promise(resolve=>{release=resolve;});
+    await compare.click();
+    await fixtureSettled(()=>reads===beforeLate+1);
+    await image('b').click();await selected('b').waitFor();
+    release();gate=undefined;
+    await button('取消这次视觉对照选择').waitFor();
+    assert.equal(await confirm.count(),0);assert.equal(posts.length,0);
+    await button('取消这次视觉对照选择').click();assert.equal(await followUp.inputValue(),draft);
+    check('sol-edit-comparison-discards-archived-response-after-selection-changed');
+
+    await image('a').click();await selected('a').waitFor();
+    await followUp.fill(draft);
+    await compare.click();await confirm.waitFor();await selected('b').waitFor();
+    await page.getByText('确认后，两张图会一起交给视觉模型，使用 1 次视觉检查。结果供人工核对。',{exact:true}).waitFor();
+    assert.equal(posts.length,0);assert.equal(await followUp.inputValue(),draft);
+    await image('a').click();await selected('a').waitFor();
+    assert.equal(await confirm.isDisabled(),true);assert.equal(posts.length,0);
+    await button('取消视觉对照').click();assert.equal(await confirm.count(),0);
+    check('sol-edit-comparison-preparation-is-read-only-and-blocks-wrong-selected-asset');
+
+    await page.getByLabel('这次要 Sol 做什么').selectOption('review');
+    await page.getByRole('checkbox',{name:'缺少视觉报告时，允许模型检查本次选中的图片一次'}).check();
+    await button('发送给 Sol').click();await page.getByText('合成测试捕获单图请求',{exact:true}).waitFor();
+    assert.equal(posts.length,1);
+    assert.equal(posts[0].conversation.access,'review');assert.equal(posts[0].conversation.inspectImage,true);
+    assert.equal(posts[0].conversation.compareEditFor,undefined);assert.deepEqual(posts[0].target,sourceTarget);
+    check('sol-single-image-review-keeps-existing-authorization');
+
+    await compare.click();await confirm.waitFor();await selected('b').waitFor();
+    assert.equal(posts.length,1);assert.equal(await confirm.isEnabled(),true);
+    await confirm.click();
+    const result=page.getByRole('region',{name:'视觉对照结果'});
+    await result.getByText('Sol 的文字说明尚未完成，已保存本次视觉对照。',{exact:true}).waitFor();
+    assert.equal(posts.length,2);assert.equal(posts[1].conversation.access,'review');assert.equal(posts[1].conversation.inspectImage,true);
+    assert.equal(posts[1].conversation.compareEditFor,originalId);assert.equal(posts[1].conversation.reference,undefined);
+    assert.deepEqual(posts[1].target,outputTarget);assert.equal(await followUp.inputValue(),draft);
+    check('sol-explicit-two-image-review-submits-one-archived-edit-identity');
+
+    await page.reload();await ready();await opener.click();
+    await result.getByText(`原稿 · 归档版本 ${sourceVersionId} · ${sourceSha256.slice(0,12)}`,{exact:true}).waitFor();
+    await result.getByText(`修改稿 · 归档版本 ${outputVersionId} · ${outputSha256.slice(0,12)}`,{exact:true}).waitFor();
+    await result.getByText('视觉对照 · 机器未发现不符项。请在改稿任务的「核对修改前后」确认人工验收。',{exact:true}).waitFor();
+    assert.equal(posts.length,2);check('sol-edit-comparison-reopens-paired-evidence-after-text-failure-with-human-signoff-separate');
+    const verified=readOnlyResult;
+    const current=page.locator(`[data-brief-id="${comparedId}"]`);
+    readOnlyResult={...verified,status:'RUNNING',error:null};
+    await button('刷新记录').click();await result.waitFor({state:'hidden'});
+    assert.equal(await current.getByText('机器建议',{exact:false}).count(),0);
+    readOnlyResult={...verified,status:'SUCCEEDED',withdrawnAt:new Date().toISOString()};
+    await button('刷新记录').click();await current.getByText('方案已撤回',{exact:true}).waitFor();
+    assert.equal(await result.count(),0);assert.equal(await current.getByText('机器建议',{exact:false}).count(),0);
+    assert.equal(posts.length,2);check('sol-edit-comparison-does-not-display-an-incomplete-or-withdrawn-pair-as-passed');
+  } finally {
+    release?.();await page.unroute(briefUrl);await page.unroute(editUrl);
+    await seed();await page.reload();await image('b').waitFor();await ready();
+  }
+}
