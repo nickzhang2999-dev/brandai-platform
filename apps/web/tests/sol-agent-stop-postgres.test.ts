@@ -385,7 +385,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       }
     }finally{server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));await rm(home,{recursive:true,force:true});}
   },60000);
-  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["manual","unknown","finished","withdrawn","claimed-withdrawal","satisfied","uncertain-scope","missing-vision-receipt"] as const)("resumes three posters and edits the correct archive; bounded iteration %s",async(mode)=>{
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["manual","unknown","finished","withdrawn","claimed-withdrawal","satisfied","uncertain-scope","missing-vision-receipt","missing-edit-instruction"] as const)("resumes three posters and edits the correct archive; bounded iteration %s",async(mode)=>{
     const auto=mode!=="manual";
     const bytes=await sharp({create:{width:100,height:100,channels:3,background:"#769682"}}).png().toBuffer();
     const outputBytes=await sharp({create:{width:100,height:100,channels:3,background:"#a34c40"}}).png().toBuffer();
@@ -428,7 +428,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       const steps=review ? [["skill",{name:"design-critique"}],["observe_canvas",{}],["read_work_result",{}],["inspect_visual",{}],["prepare_edit",{}]] as const : [["skill",{name:"brand-poster"}],["read_work_result",{}],["prepare_generation",{}]] as const;
       const step=steps[completed];
       const delta=step ? {role:"assistant",tool_calls:[{index:0,id:"call_"+textTurns.length,type:"function",function:{name:step[0],arguments:JSON.stringify(step[1])}}]} :
-        {role:"assistant",content:JSON.stringify(review ? {recommendation:"核对背景与商品的对比度。",editInstruction:"仅将背景改为暖黄色，保留商品与标题。"} : choices)};
+        {role:"assistant",content:JSON.stringify(review ? {recommendation:"核对背景与商品的对比度。",editInstruction:mode==="missing-edit-instruction"?null:"仅将背景改为暖黄色，保留商品与标题。"} : choices)};
       for(const choice of [{delta,finish_reason:null},{delta:{},finish_reason:step?"tool_calls":"stop"}])
         res.write("data: "+JSON.stringify({id:"fixture",model:"protocol",object:"chat.completion.chunk",created:1,choices:[{index:0,...choice}]})+"\n\n");
       res.end("data: [DONE]\n\n");
@@ -496,7 +496,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       await prisma.studioGenerationOutput.create({data:{id:outputId,requestId:ids[1]!,workspaceId:ws,projectId:p.id,index:0,widthHint:100,heightHint:100,params:{studioPostprocess:{brandRules:[],watermarkOverlays:[]}},expiresAt}});
       await prisma.studioGeneratedMaterial.create({data:{outputId,requestId:ids[1]!,workspaceId:ws,projectId:p.id,userId:owner,status:"SUCCEEDED",
         objectKey:imageKey,assetId:imageAsset,versionId,sha256:sha,width:100,height:100,mimeType:"image/png",expiresAt}});
-      if(mode==="finished"){
+      if(mode==="finished" || mode==="missing-edit-instruction"){
         for(const i of [0,2]){
           const request=accepted.requests[i]!,asset=id(),version=id(),output=id();
           const url="/api/workspaces/"+ws+"/assets/"+asset+"/raw";
@@ -552,6 +552,28 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         expect(review.review).toMatchObject({checkedHash:sha,versionId});
         await Promise.all([returnSolResults(),returnSolResults()]);
         const parent=(await history()).find(item=>item.id===next.id)!;
+        if(mode==="missing-edit-instruction"){
+          expect((await prisma.asyncTask.findUniqueOrThrow({where:{id:review.id}})).inputJson).toMatchObject({iterationFinding:"needs_change",visualAttempt:"confirmed"});
+          expect(review.review?.editInstruction).toBeNull();
+          expect(parent.returnState,parent.returnNote).toBe("attention");
+          expect(parent.returnNote).toContain("可执行的改图建议");
+          await expect(confirmSolEdit(ws,p.id,owner,{...selected,action:"confirm-edit",briefId:review.id})).rejects.toMatchObject({status:409});
+          await returnSolResults();
+          expect((await history()).find(item=>item.id===next.id)).toMatchObject({returnState:"attention",returnNote:parent.returnNote});
+          // Reopen a historical order with the exact receipt emitted by the previous worker.
+          await prisma.$executeRaw`UPDATE "AsyncTask" SET "resultJson"="resultJson" || jsonb_build_object(
+            'returnState','complete','returnNote','已核对选定初稿，本轮未提出定向改动。') WHERE id=${next.id}`;
+          expect((await history()).find(item=>item.id===next.id)).toMatchObject({returnState:"attention",returnNote:parent.returnNote});
+          expect(parent.iteration!.editRequestId).toBeUndefined();
+          expect(originalVersions).toHaveLength(3);
+          expect(await initialVersions()).toEqual(originalVersions);
+          expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(3);
+          expect(received).toEqual({vision:1,edits:0});
+          const usage=await prisma.$queryRaw<{operation:string;used:number}[]>`SELECT operation,used FROM "SolPilotUsage"
+            WHERE "bindingId"=${owner} AND operation IN ('vision','edit') ORDER BY operation`;
+          expect(usage).toEqual([{operation:"vision",used:1}]);
+          return;
+        }
         if(mode==="satisfied" || mode==="uncertain-scope"){
           expect(parent.returnState,parent.returnNote).toBe(mode==="satisfied"?"complete":"attention");
           await expect(confirmSolEdit(ws,p.id,owner,{...selected,action:"confirm-edit",briefId:review.id})).rejects.toMatchObject({status:409});

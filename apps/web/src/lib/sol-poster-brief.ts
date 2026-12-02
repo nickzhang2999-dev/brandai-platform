@@ -84,6 +84,8 @@ async function previousDirections(workspaceId:string,projectId:string,userId:str
   }
 }
 
+const missingEditInstructionNote="视觉复核发现选定初稿需要修改，但未收到可执行的改图建议。请在画布上核对原稿。";
+
 function receipt(row: Row) {
   const { input, facts, session, sessionStopped,withdrawnAt, skill, planner,memoryEvidence } = Stored.parse(row.inputJson);
   const reviewed=row.status==="SUCCEEDED" ? ReviewResult.safeParse(row.resultJson) : null;
@@ -114,9 +116,13 @@ function receipt(row: Row) {
     {requested:wanted,provided:directions?.items.length ?? saved?.design?.items.length ?? 0}:undefined;
   const goalStatus=row.status!=="SUCCEEDED" ? undefined : (needsInput || question) ? "waiting_user" :
     delivered ? "delivered" : "partial";
+  // This exact former completion note was only written after a confirmed needs_change with no edit instruction.
+  const oldUnmadeEdit=saved?.returnState==="complete" && saved.returnNote==="已核对选定初稿，本轮未提出定向改动。" &&
+    saved.iteration?.reviewBriefId && !saved.iteration.editRequestId && !saved.iteration.editedVersionId;
+  const resultJson=row.resultJson as Prisma.JsonObject|null;
   return SolPosterReceipt.parse({ goalStatus,deliveryCount,memoryEvidence,id: row.id, withdrawnAt, mutationId: input.mutationId, target: input.target,
-    returnState:(row.resultJson as Prisma.JsonObject|null)?.returnState,returnNote:(row.resultJson as Prisma.JsonObject|null)?.returnNote,
-    iteration:(row.resultJson as Prisma.JsonObject|null)?.iteration,review:review?.review,editRequestId:review?.editRequestId,sessionStopped,
+    returnState:oldUnmadeEdit?"attention":resultJson?.returnState,returnNote:oldUnmadeEdit?missingEditInstructionNote:resultJson?.returnNote,
+    iteration:resultJson?.iteration,review:review?.review,editRequestId:review?.editRequestId,sessionStopped,
     design:saved?.design,deliveries:saved?.deliveries,
     planningRecord: loaded && planner ? { skill:loaded,libraryRevision:(review?.audit??saved?.audit)?.libraryRevision,skills:(review?.audit??saved?.audit)?.skills, planner, parentId: input.conversation?.parentId ?? null,
       lastSequence: trace.success ? trace.data.seq : null,
@@ -641,7 +647,7 @@ export async function returnSolResults(){
         await requireIteration(prisma,scope,pilot.bindingId,childInput.iterationOrigin,child.id,childInput.assetId,childInput.input.target);
         if(childInput.iterationFinding==="satisfied"){await finish("complete","复核显示该初稿已满足修改要求，保留原版。");continue;}
         if(childInput.iterationFinding!=="needs_change"){await finish("attention","视觉证据未能确认修改区域或保留内容，请对照初稿核对。");continue;}
-        if(!review.editInstruction){await finish("complete","已核对选定初稿，本轮未提出定向改动。");continue;}
+        if(!review.editInstruction){await finish("attention",missingEditInstructionNote);continue;}
         const doc=await prisma.editorDocument.findUnique({where:{projectId},select:{revision:true}});
         if(!doc)throw new ApiException(409,"项目画布已变化。");
         await confirmSolEdit(workspaceId,projectId,userId,{action:"confirm-edit",briefId:child.id,target:childInput.input.target,
