@@ -28,7 +28,9 @@ describe("archived layer pixel verification on the actual PNG",()=>{
     await expect(compare(rgba(changed))).rejects.toMatchObject({status:422});
   });
   it("requires a decodable, unscaled, 8-bit RGBA PNG",async()=>{
-    for (const invalid of [rgba(samples.slice(0,8),2),rgba(samples.slice(0,9),3,8,3),rgba(samples.flatMap(v=>[v,v]),3,16),rgba(samples).subarray(0,38),rgba(samples,3,8,4,true)])
+    const brokenCrc=rgba(samples);brokenCrc[32]^=1;
+    for (const invalid of [rgba(samples.slice(0,8),2),rgba(samples.slice(0,9),3,8,3),rgba(samples.flatMap(v=>[v,v]),3,16),
+      rgba(samples).subarray(0,38),rgba(samples).subarray(0,-12),brokenCrc,rgba(samples,3,8,4,true)])
       await expect(compare(invalid)).rejects.toMatchObject({status:422});
   });
 });

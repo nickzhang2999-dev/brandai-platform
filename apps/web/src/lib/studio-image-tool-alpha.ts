@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import {crc32} from "node:zlib";
 import { ApiException } from "./api";
 import { artifactDeadline, STUDIO_ARTIFACT_MAX_BYTES } from "./studio-generation-artifacts-image";
 import { STUDIO_IMAGE_TOOL_MAX_PIXELS } from "@brandai/contracts";
@@ -32,14 +33,16 @@ export async function requireStudioLayerPixelProtection(source:Buffer, output:Bu
       body.toString("ascii",12,16) !== "IHDR" || body.readUInt32BE(16) !== width || body.readUInt32BE(20) !== height ||
       body[24] !== 8 || body[25] !== 6) throw invalid();
     // PNG decoders may display only frame zero of an APNG while browsers animate it.
-    let end=8;
+    let end=8, ended=false;
     while (end+12<=body.length) {
       const type=body.toString("ascii",end+4,end+8);
+      const chunkStart=end+4;
       end+=12+body.readUInt32BE(end);
-      if (end>body.length || type==="acTL" || type==="fcTL" || type==="fdAT") throw invalid();
-      if (type==="IEND") break;
+      if (end>body.length || crc32(body.subarray(chunkStart,end-4))!==body.readUInt32BE(end-4) ||
+        type==="acTL" || type==="fcTL" || type==="fdAT") throw invalid();
+      if (type==="IEND") { ended=end-chunkStart===8; break; }
     }
-    if (end!==body.length) throw invalid();
+    if (!ended || end!==body.length) throw invalid();
     const png = sharp(body, {limitInputPixels:STUDIO_IMAGE_TOOL_MAX_PIXELS, failOn:"warning", ignoreIcc:true});
     const abort = () => png.destroy();
     signal.addEventListener("abort",abort,{once:true});
