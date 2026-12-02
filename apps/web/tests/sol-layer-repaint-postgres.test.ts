@@ -186,7 +186,9 @@ async function seedLayers(storage: Map<string, Buffer>, fixture: Awaited<ReturnT
   };
 }
 
-it.skipIf(!db || !python || !process.env.SOL_DSH_EXECUTABLE).each(["valid", "forged-opacity"] as const)(
+it
+  .skipIf(!db || !python || !process.env.SOL_DSH_EXECUTABLE)
+  .each(["valid", "forged-opacity", "replaced-approval"] as const)(
   "confirms one archived layer, verifies alpha on archive and reopens it: %s",
   async (mode) => {
     const database = new URL(db!);
@@ -398,6 +400,38 @@ it.skipIf(!db || !python || !process.env.SOL_DSH_EXECUTABLE).each(["valid", "for
         runGenerateJob({ data: { generationId: sg.generationId }, updateProgress: async () => {} } as Parameters<
           typeof runGenerateJob
         >[0]);
+      if (mode === "replaced-approval") {
+        const replacement = randomUUID();
+        const changed = await prisma.$executeRaw`UPDATE "AsyncTask"
+          SET "resultJson" = jsonb_set("resultJson", '{editRequestId}', to_jsonb(${replacement}::text))
+          WHERE id = ${receipt.id} AND "workspaceId" = ${workspaceId} AND "resultJson"->>'editRequestId' = ${sg.id}`;
+        expect(changed).toBe(1);
+        await expect(run()).rejects.toThrow("本次改图与已确认的图层或任务不一致");
+        const rejectedOrder = await prisma.studioGenerationRequest.findUniqueOrThrow({
+          where: { id: sg.id },
+          select: { status: true, outputs: true, artifacts: true },
+        });
+        expect(rejectedOrder).toMatchObject({ status: "FAILED", outputs: [], artifacts: [] });
+        await run();
+        expect(imageCalls).toHaveLength(0);
+        expect((await generation()).results).toHaveLength(0);
+        expect(await open(layers[0]!.assetId)).toEqual(siblingBytes);
+        expect(await open(layers[1]!.assetId)).toEqual(sourceBytes);
+        if (process.env.SOL_LAYER_TEST_TRACE === "1")
+          console.info(
+            "SOL_LAYER_APPROVAL_REPLACED",
+            JSON.stringify({
+              confirmed: accepted.status,
+              changedMatchingBriefs: changed,
+              status: rejectedOrder.status,
+              providerPostsAfterWorkerReplay: imageCalls.length,
+              archivedOutputs: rejectedOrder.outputs.length,
+              enqueuedArtifacts: rejectedOrder.artifacts.length,
+              sourceAndSiblingUnchanged: true,
+            }),
+          );
+        return;
+      }
       await run();
       await run();
       const staged = await prisma.studioGenerationRequest.findUniqueOrThrow({
