@@ -7,7 +7,8 @@ import { caseEmbeddingText } from "./catalog";
 import { designEvidenceScore,paletteAndLightSimilarity } from "./sol-case-knowledge";
 import { addKnownImageMeasurements,measurementKey } from "./sol-image-measurements";
 import { hashStudioPayload } from "../studio-generation-policy";
-import { embeddingCacheKey,embeddingConfig,embeddingSpace,rankEmbeddings,rankHybrid,validCachedEmbedding,type CachedEmbedding } from "./semantic";
+import { embeddingConfig,rankEmbeddings,rankHybrid,type CachedEmbedding } from "./semantic";
+import { readRetainedVectors } from "./sol-retained-vectors";
 
 type Vectors={query:CachedEmbedding;items:Map<string,CachedEmbedding>};
 export type SolImageQuery={key:SolReferenceKey;imageId:string;measurements:SolImageMeasurements};
@@ -71,21 +72,14 @@ export async function findDesignCases(ws:string,query:string,expanded:string,bra
   }
   const config=embeddingConfig();
   if(!config)return rankDesignCases(lexical,expanded,6);
-  const cachedKey=(text:string)=>library.id+":"+embeddingCacheKey(ws+":"+library.id,config,text);
-  const q=await prisma.inspirationEmbedding.findUnique({where:{workspaceId_key:{workspaceId:ws,key:cachedKey(query)}},select:{payloadJson:true}});
-  const space=embeddingSpace(config);
-  if(!validCachedEmbedding(q?.payloadJson,space,config.dimensions))return rankDesignCases(lexical,expanded,6);
+  const q=(await readRetainedVectors(ws,library.id,config,new Map([["query",query]]))).get("query");
+  if(!q)return rankDesignCases(lexical,expanded,6);
 
   // The bounded active pool enables recall with zero shared words. No image or query leaves DeepFlare on this path.
   const pool=(await currentCases(ws,library.id)).cases.filter(eligible).slice(0,500);
   const cases=[...new Map([...pool,...lexical].map(c=>[c.caseId,c])).values()];
-  const keys=new Map(cases.map(c=>[c.caseId,cachedKey(caseEmbeddingText(c))]));
-  const existing=await prisma.inspirationEmbedding.findMany({where:{workspaceId:ws,key:{in:[...new Set(keys.values())]}},select:{key:true,payloadJson:true}});
-  const valid=new Map<string,CachedEmbedding>();
-  for(const e of existing)if(validCachedEmbedding(e.payloadJson,space,config.dimensions))valid.set(e.key,e.payloadJson);
-  const items=new Map<string,CachedEmbedding>();
-  for(const [caseId,key] of keys){const vector=valid.get(key);if(vector)items.set(caseId,vector);}
-  const ranked=rankDesignCases(cases,expanded,6,{query:q.payloadJson,items});
+  const items=await readRetainedVectors(ws,library.id,config,new Map(cases.map(c=>[c.caseId,caseEmbeddingText(c)])));
+  const ranked=rankDesignCases(cases,expanded,6,{query:q,items});
   const fresh=(await currentCases(ws,library.id,ranked.map(c=>c.caseId))).cases;
   return ranked.filter(c=>fresh.some(f=>eligible(f)&&f.caseId===c.caseId&&f.revision===c.revision));
 }

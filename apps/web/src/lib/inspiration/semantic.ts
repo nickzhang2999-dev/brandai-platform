@@ -12,31 +12,36 @@ import { assertSafePublicUrl } from '@/lib/ssrf';
 import { boundedBody } from './config';
 
 export type EmbeddingConfig = { endpoint: string; apiKey: string; model: string; dimensions: number; version: string; timeoutMs: number };
+export type EmbeddingProfile = Pick<EmbeddingConfig, 'endpoint'|'model'|'dimensions'|'version'>;
 export type CachedEmbedding = { space: string; dimensions: number; vector: number[] };
 export type EmbeddingResult = { ok: true; space: string; vectors: number[][] } | { ok: false; reason: 'not-configured'|'invalid-input'|'cancelled'|'timeout'|'provider-unavailable' };
 export type EmbeddingCache = { get(key: string): Promise<unknown>; put(key: string, value: CachedEmbedding): Promise<void> };
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
-export function embeddingConfig(env: Record<string,string|undefined> = process.env): EmbeddingConfig | null {
+export function embeddingCacheProfile(env: Record<string,string|undefined> = process.env): EmbeddingProfile | null {
   const endpoint = env.INSPIRATION_EMBEDDING_ENDPOINT?.trim() || '';
   const model = env.INSPIRATION_EMBEDDING_MODEL?.trim() || '';
-  const apiKey = env.INSPIRATION_EMBEDDING_API_KEY?.trim() || '';
   const dimensions = Number(env.INSPIRATION_EMBEDDING_DIMENSIONS);
   const version = env.INSPIRATION_EMBEDDING_VERSION?.trim() || '1';
-  const timeoutMs = Number(env.INSPIRATION_EMBEDDING_TIMEOUT_MS || '15000');
   try {
     const url = new URL(endpoint);
     if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
-        (url.port && url.port !== '443') || !model || model.length > 200 || !apiKey ||
-        !Number.isInteger(dimensions) || dimensions < 1 || dimensions > 4096 ||
-        !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 30000 || !version || version.length > 100) return null;
-    return { endpoint: url.toString(), apiKey, model, dimensions, version, timeoutMs };
+        (url.port && url.port !== '443') || !model || model.length > 200 ||
+        !Number.isInteger(dimensions) || dimensions < 1 || dimensions > 4096 || !version || version.length > 100) return null;
+    return { endpoint: url.toString(), model, dimensions, version };
   } catch { return null; }
 }
-export function embeddingSpace(config: EmbeddingConfig): string {
+export function embeddingConfig(env: Record<string,string|undefined> = process.env): EmbeddingConfig | null {
+  const profile = embeddingCacheProfile(env);
+  const apiKey = env.INSPIRATION_EMBEDDING_API_KEY?.trim() || '';
+  const timeoutMs = Number(env.INSPIRATION_EMBEDDING_TIMEOUT_MS || '15000');
+  return profile && apiKey && Number.isInteger(timeoutMs) && timeoutMs >= 100 && timeoutMs <= 30000
+    ? { ...profile, apiKey, timeoutMs } : null;
+}
+export function embeddingSpace<T extends EmbeddingProfile>(config: T): string {
   return hash(JSON.stringify([config.endpoint, config.model, config.dimensions, config.version]));
 }
-export function embeddingCacheKey(scope: string, config: EmbeddingConfig, text: string): string {
+export function embeddingCacheKey(scope: string, config: EmbeddingProfile, text: string): string {
   return hash(JSON.stringify([scope, embeddingSpace(config), text]));
 }
 export function validVector(value: unknown, dimensions: number): value is number[] {

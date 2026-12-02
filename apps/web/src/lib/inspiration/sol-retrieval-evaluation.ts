@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { InspirationCaseCard, SolImageMeasurements } from "@brandai/contracts";
 import { z } from "zod";
-import { catalogKeywordScore } from "./catalog";
-import { rankEmbeddings,validVector,type CachedEmbedding } from "./semantic";
+import { caseEmbeddingText,catalogKeywordScore } from "./catalog";
+import { embeddingCacheProfile,embeddingSpace,rankEmbeddings,validVector,type CachedEmbedding } from "./semantic";
+import { readRetainedVectors } from "./sol-retained-vectors";
 import { rankDesignCases,rankVisualMatches } from "./sol-retrieval";
 
 const id=z.string().min(1).max(128);
@@ -16,15 +17,37 @@ export const RetrievalExperiment=z.object({
   workspaceId:id,projectId:id,userId:id,libraryId:id.optional(),corpusSha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   queries:z.array(query).max(100).default([]),
   // These are optional receipts from a separately approved run on this exact corpus. This evaluator never calls a model.
-  embeddings:z.object({providerRunId:id,usage,space:id,dimensions:z.number().int().min(1).max(4096),
+  embeddings:z.object({providerRunId:id,usage,space:id,dimensions:z.number().int().min(1).max(4096),queryHandles:z.record(id).optional(),
     queries:z.record(z.array(score)),cases:z.record(z.array(score))}).optional(),
-  reranker:z.object({providerRunId:id,usage,queries:z.record(z.object({input:z.array(id),scores:z.record(score)}))}).optional(),
+  reranker:z.object({providerRunId:id,usage,format:z.literal("scoped-handles-v1").optional(),
+    queries:z.record(z.object({queryHandle:id.optional(),input:z.array(id).max(20),scores:z.record(score)}))}).optional(),
 }).strict();
 export type RetrievalExperiment=z.infer<typeof RetrievalExperiment>;
 type Measurements=Map<string,Map<string,SolImageMeasurements>>;
+export type PrivateRerankShortlist={queryHandle:string;input:string[]};
+const digest=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
+export function researchQueryHandle(args:Pick<RetrievalExperiment,"workspaceId"|"projectId"|"userId">,corpus:string,q:RetrievalExperiment["queries"][number]){
+  return digest(["sol-rerank-v1",corpus,args.workspaceId,args.projectId,args.userId,q.id,q.query,q.image?.caseId??null,q.image?.imageId??null]);
+}
 export function researchCorpusFingerprint(scope:{workspaceId:string;libraryId:string},cases:InspirationCaseCard[]){
   const versions=cases.map(c=>[c.caseId,c.revision] as const).sort((a,b)=>a[0].localeCompare(b[0]));
   return createHash("sha256").update(JSON.stringify([scope.workspaceId,scope.libraryId,versions])).digest("hex");
+}
+export async function withRetainedResearchVectors(args:RetrievalExperiment,libraryId:string,cases:InspirationCaseCard[],
+  profile=embeddingCacheProfile(),read=readRetainedVectors){
+  if(cases.some(c=>c.libraryId!==libraryId||!c.analysisAllowed)||!unique(cases.map(c=>c.caseId)))throw new Error("INVALID_CORPUS_SCOPE");
+  const corpus=researchCorpusFingerprint({workspaceId:args.workspaceId,libraryId},cases);
+  if(args.corpusSha256 && args.corpusSha256!==corpus)throw new Error("CORPUS_CHANGED");
+  if(args.embeddings)return {experiment:args,source:"provided_receipt" as const};
+  if(!profile)return {experiment:args,source:"profile_not_configured" as const};
+  if(!args.corpusSha256 || cases.length<200 || cases.length>500 || !args.queries.length)
+    return {experiment:args,source:"awaiting_frozen_study" as const};
+  const queries=await read(args.workspaceId,libraryId,profile,new Map(args.queries.map(q=>[q.id,q.query])));
+  const items=await read(args.workspaceId,libraryId,profile,new Map(cases.map(c=>[c.caseId,caseEmbeddingText(c)])));
+  const vectors=(items:Map<string,CachedEmbedding>)=>Object.fromEntries([...items].map(([id,value])=>[id,value.vector]));
+  const embeddings={providerRunId:"retained-cache",space:embeddingSpace(profile),dimensions:profile.dimensions,
+    queries:vectors(queries),cases:vectors(items),queryHandles:Object.fromEntries(args.queries.map(q=>[q.id,researchQueryHandle(args,corpus,q)]))};
+  return {experiment:{...args,embeddings},source:"retained_cache" as const};
 }
 function judge(ranking:string[],relevant:Set<string>){
   const first=ranking.slice(0,5), pos=first.findIndex(id=>relevant.has(id)), hits=first.filter(id=>relevant.has(id)).length;
@@ -32,7 +55,8 @@ function judge(ranking:string[],relevant:Set<string>){
 }
 function unique(ids:string[]){return new Set(ids).size===ids.length;}
 function rounded(value:number){return Math.round(value*10_000)/10_000;}
-export function evaluateResearchLibrary(args:RetrievalExperiment,libraryId:string,cases:InspirationCaseCard[],measurements:Measurements) {
+export function evaluateResearchLibrary(args:RetrievalExperiment,libraryId:string,cases:InspirationCaseCard[],measurements:Measurements,
+  prepare?:(row:PrivateRerankShortlist)=>void) {
   if(cases.some(c=>!c.analysisAllowed||c.libraryId!==libraryId)||!unique(cases.map(c=>c.caseId)))throw new Error("INVALID_CORPUS_SCOPE");
   const corpusSha256=researchCorpusFingerprint({workspaceId:args.workspaceId,libraryId},cases);
   const inventory={corpusSha256,cases:cases.length,images:cases.reduce((n,c)=>n+c.images.length,0),
@@ -42,11 +66,13 @@ export function evaluateResearchLibrary(args:RetrievalExperiment,libraryId:strin
   if(cases.length<200 || cases.length>500)return {status:"insufficient_authorized_cases",inventory};
   if(!args.queries.length)return {status:"awaiting_relevance_judgments",inventory};
   if(!args.corpusSha256 || !unique(args.queries.map(q=>q.id)))throw new Error("JUDGMENTS_MUST_IDENTIFY_ONE_FROZEN_CORPUS");
-  return {...compareLabeledQueries(args,cases,measurements),inventory};
+  return {...compareLabeledQueries(args,cases,measurements,prepare),inventory};
 }
 // Same scoring function for the large gated run and small offline regressions.
-export function compareLabeledQueries(args:RetrievalExperiment,cases:InspirationCaseCard[],measurements:Measurements){
+export function compareLabeledQueries(args:RetrievalExperiment,cases:InspirationCaseCard[],measurements:Measurements,
+  prepare?:(row:PrivateRerankShortlist)=>void){
   const corpusIds=new Set(cases.map(c=>c.caseId)), vectorData=args.embeddings;
+  const corpusBinding=args.corpusSha256??researchCorpusFingerprint({workspaceId:args.workspaceId,libraryId:cases[0]?.libraryId??""},cases);
   const vectors=new Map<string,CachedEmbedding>();
   if(vectorData)for(const c of cases){
     const vector=vectorData.cases[c.caseId];
@@ -57,7 +83,9 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
     if([...relevant].some(id=>!corpusIds.has(id)||id===q.image?.caseId) || (q.image&&!cases.some(c=>c.caseId===q.image!.caseId&&c.images.some(i=>i.imageId===q.image!.imageId))))
       throw new Error("JUDGMENT_OUTSIDE_CORPUS");
     const candidates=cases.filter(c=>c.caseId!==q.image?.caseId);
-    const qVector=vectorData?.queries[q.id], queryEmbedding=vectorData&&validVector(qVector,vectorData.dimensions)?
+    const queryHandle=researchQueryHandle(args,corpusBinding,q);
+    const boundVector=!args.corpusSha256||vectorData?.queryHandles?.[q.id]===queryHandle;
+    const qVector=vectorData?.queries[q.id], queryEmbedding=boundVector&&vectorData&&validVector(qVector,vectorData.dimensions)?
       {space:vectorData.space,dimensions:vectorData.dimensions,vector:qVector}:null;
     const pixelQuery=q.image?measurements.get(q.image.caseId)?.get(q.image.imageId):undefined;
     const pixels=new Map(candidates.map(c=>[c.caseId,[...(measurements.get(c.caseId)?.values()??[])]]));
@@ -78,11 +106,17 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
       timed("imageText",()=> (pixelQuery?rankVisualMatches(candidates,q.query,pixelQuery,pixels,20):rankDesignCases(candidates,q.query,20)).map(c=>c.caseId),
         pixelsReady?undefined:"missing_measured_images"),
     ];
-    const rerank=args.reranker?.queries[q.id], complete=!!rerank && shortlist.length>0 &&
-      JSON.stringify(rerank.input)===JSON.stringify(shortlist) && Object.keys(rerank.scores).length===shortlist.length &&
-      shortlist.every(id=>Number.isFinite(rerank.scores[id]));
-    measures.push(timed("rerank",()=>[...shortlist].sort((a,b)=>rerank!.scores[b]!-rerank!.scores[a]!).slice(0,5),
-      complete?undefined:"missing_reranker_receipt_for_this_shortlist"));
+    const handles=shortlist.map(id=>digest([queryHandle,id]));
+    prepare?.({queryHandle,input:handles});
+    const useHandles=args.reranker?.format==="scoped-handles-v1";
+    const expected=useHandles?handles:shortlist;
+    const rerank=args.reranker?.queries[useHandles?queryHandle:q.id], complete=!!rerank && shortlist.length>0 &&
+      (useHandles||!args.corpusSha256||rerank.queryHandle===queryHandle) &&
+      JSON.stringify(rerank.input)===JSON.stringify(expected) && Object.keys(rerank.scores).length===shortlist.length &&
+      expected.every(id=>Number.isFinite(rerank.scores[id]));
+    measures.push(timed("rerank",()=>shortlist.map((caseId,index)=>({caseId,score:rerank!.scores[expected[index]!]!}))
+      .sort((a,b)=>b.score-a.score).slice(0,5).map(row=>row.caseId),
+      complete?undefined:shortlist.length?"missing_reranker_receipt_for_this_shortlist":"missing_image_text_shortlist"));
     return {queryId:q.id,measures};
   });
   const common=runs.filter(r=>r.measures.every(s=>s.unavailable===undefined));

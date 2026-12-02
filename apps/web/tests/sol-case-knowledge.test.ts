@@ -4,7 +4,9 @@ import { createReferenceTool, referenceHandle } from "../src/lib/sol-reference-t
 import { designEvidenceScore,paletteAndLightSimilarity,readCaseKnowledge,renderResearchGrounding,researchSelection } from "../src/lib/inspiration/sol-case-knowledge";
 import { measureDesignImage } from "../src/lib/inspiration/sol-image-measurements";
 import sharp from "sharp";
-import { compareLabeledQueries, evaluateResearchLibrary, type RetrievalExperiment } from "../src/lib/inspiration/sol-retrieval-evaluation";
+import { compareLabeledQueries,evaluateResearchLibrary,researchCorpusFingerprint,withRetainedResearchVectors,type PrivateRerankShortlist,type RetrievalExperiment } from "../src/lib/inspiration/sol-retrieval-evaluation";
+import { readRetainedVectors } from "../src/lib/inspiration/sol-retained-vectors";
+import { embeddingCacheKey,embeddingCacheProfile,embeddingSpace,type CachedEmbedding } from "../src/lib/inspiration/semantic";
 import { ApiException } from "../src/lib/api-exception";
 import { PosterSources } from "../src/lib/sol-poster-references";
 vi.mock("../src/auth",()=>({auth:vi.fn()}));
@@ -122,5 +124,61 @@ describe("frozen-corpus comparison",()=>{
     expect(result.onIdenticalQueries.every(m=>m.total===1&&m.mrrAt5===1)).toBe(true);
     inputs.reranker.queries.direction.input=["two"];
     expect(compareLabeledQueries(inputs,cases,new Map()).comparableQueries).toBe(0);
+  });
+  it("reads only retained vectors of the exact workspace, library, model version and input without provider credentials",async()=>{
+    const env={INSPIRATION_EMBEDDING_ENDPOINT:"https://fixture.invalid/v1/embeddings",INSPIRATION_EMBEDDING_MODEL:"fixture",INSPIRATION_EMBEDDING_DIMENSIONS:"2"};
+    const profile=embeddingCacheProfile(env)!;
+    const key="studio:"+embeddingCacheKey("brand:studio",profile,"exact input");
+    const staleKey="studio:"+embeddingCacheKey("brand:studio",profile,"bad payload");
+    const entry={space:embeddingSpace(profile),dimensions:2,vector:[1,0]};
+    const rows=vi.fn(async(workspace:string,keys:string[])=>workspace==="brand"?[{key,payloadJson:entry},
+      {key:staleKey,payloadJson:{...entry,space:"old"}}].filter(row=>keys.includes(row.key)):[]);
+    const texts=new Map([["first","exact input"],["duplicate","exact input"],["bad","bad payload"],["changed","edited input"]]);
+    const found=await readRetainedVectors("brand","studio",profile,texts,rows);
+    expect([...found.keys()]).toEqual(["first","duplicate"]);
+    expect(rows.mock.calls[0]![1]).toHaveLength(3);
+    expect((await readRetainedVectors("brand","other",profile,texts,rows)).size).toBe(0);
+    expect((await readRetainedVectors("other","studio",profile,texts,rows)).size).toBe(0);
+    expect((await readRetainedVectors("brand","studio",{...profile,version:"2"},texts,rows)).size).toBe(0);
+  });
+  it("prepares then replays the same top twenty in a 240-case synthetic study; edited queries, withdrawals and a changed version invalidate evidence",async()=>{
+    const cards=Array.from({length:240},(_,i)=>({...raw,caseId:"fixture-private-"+String(i).padStart(3,"0")}));
+    const relevant=cards[1]!.caseId;
+    const args:RetrievalExperiment={...study,corpusSha256:researchCorpusFingerprint({workspaceId:"brand",libraryId:"studio"},cards),queries:[
+      {id:"internal-first",query:"阶梯色块",relevant:[relevant]},
+      {id:"internal-second",query:"编辑设计",image:{caseId:cards[0]!.caseId,imageId:"c"},relevant:[relevant]},
+    ]};
+    const profile={endpoint:"https://fixture.invalid/v1/embeddings",model:"fixture",version:"1",dimensions:2};
+    const vector:CachedEmbedding={space:embeddingSpace(profile),dimensions:2,vector:[1,0]};
+    const read=vi.fn(async(_ws:string,_lib:string,_profile:typeof profile,texts:ReadonlyMap<string,string>)=>new Map([...texts.keys()].map(id=>[id,vector])));
+    const {experiment,source}=await withRetainedResearchVectors(args,"studio",cards,profile,read);
+    expect(source).toBe("retained_cache");
+    expect(read).toHaveBeenCalledTimes(2);
+    const pixels=new Map(cards.map(c=>[c.caseId,new Map([["c",{width:36,height:36,palette:["#556677"],lightness:Array(9).fill(40)}]])]));
+    const batches:PrivateRerankShortlist[]=[];
+    const initial=evaluateResearchLibrary(experiment,"studio",cards,pixels,row=>batches.push(row));
+    expect(initial).toMatchObject({comparableQueries:0,inventory:{cases:240,casesWithPixelMeasurements:240}});
+    expect(batches.map(row=>row.input.length)).toEqual([20,20]);
+    for(const row of batches)for(const token of [row.queryHandle,...row.input])expect(token).toMatch(/^[a-f0-9]{64}$/);
+    const reranker={format:"scoped-handles-v1" as const,providerRunId:"synthetic-only",queries:Object.fromEntries(batches.map(row=>
+      [row.queryHandle,{input:row.input,scores:Object.fromEntries(row.input.map((handle,i)=>[handle,20-i]))}]))};
+    const replay={...experiment,reranker};
+    expect(evaluateResearchLibrary(replay,"studio",cards,pixels)).toMatchObject({status:"four_methods_replayed",judgedQueries:2,comparableQueries:2});
+    const changed={...replay,queries:replay.queries.map(q=>({...q,query:q.query+" "}))};
+    expect(evaluateResearchLibrary(changed,"studio",cards,pixels)).toMatchObject({comparableQueries:0});
+    const withoutCandidates={...experiment,queries:[{...args.queries[0]!,query:"not-in-any-synthetic-card"}]};
+    const emptyShortlist:PrivateRerankShortlist[]=[];
+    const empty=evaluateResearchLibrary(withoutCandidates,"studio",cards,pixels,row=>emptyShortlist.push(row));
+    expect(empty).toMatchObject({comparableQueries:0,runs:[{measures:expect.arrayContaining([
+      {method:"rerank",unavailable:"missing_image_text_shortlist"},
+    ])}]});
+    expect(emptyShortlist).toEqual([{queryHandle:expect.stringMatching(/^[a-f0-9]{64}$/),input:[]}]);
+    reranker.queries[batches[0]!.queryHandle]!.input=[...batches[0]!.input].reverse();
+    expect(evaluateResearchLibrary(replay,"studio",cards,pixels)).toMatchObject({comparableQueries:1});
+    const withdrawn=cards.map((c,i)=>i===1?{...c,analysisAllowed:false}:c);
+    await expect(withRetainedResearchVectors(args,"studio",withdrawn,profile,read)).rejects.toThrow("INVALID_CORPUS_SCOPE");
+    expect(()=>evaluateResearchLibrary(replay,"studio",cards.slice(1),pixels)).toThrow("CORPUS_CHANGED");
+    expect(()=>evaluateResearchLibrary(replay,"studio",cards.map((c,i)=>i===1?{...c,revision:2}:c),pixels)).toThrow("CORPUS_CHANGED");
+    expect(read).toHaveBeenCalledTimes(2);
   });
 });
