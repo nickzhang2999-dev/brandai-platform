@@ -47,8 +47,8 @@ async function transaction<T>(run: (db: Db) => Promise<T>): Promise<T> {
     try {
       return await prisma.$transaction(run, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 5000 });
     } catch (error) {
-      if (attempt < 2 && error instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(error.code)) continue;
-      throw error;
+      const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      if (attempt >= 2 || (code !== "P2002" && code !== "P2034")) throw error;
     }
   }
 }
@@ -58,17 +58,24 @@ export async function createWorkOrder(rawScope: DeepFlareV2Scope, userId: string
   const payloadHash = hash(input);
   return transaction(async db => {
     await authorize(db, scope, userId, true);
-    const existing = await db.deepFlareWorkOrder.findFirst({ where: { ...scope, createdBy: userId, mutationId: input.mutationId } });
-    if (existing) {
-      if (existing.payloadHash !== payloadHash) throw new V2AccessError(409, "同一次创建不能换成其他内容");
-      return receipt(db, userId, existing.id, scope, existing.state);
-    }
+    const identity = { ...scope, createdBy: userId, mutationId: input.mutationId };
     const state = initialState(input.brief);
-    const row = await db.deepFlareWorkOrder.create({ data: { ...scope, createdBy: userId,
-      mutationId: input.mutationId, payloadHash, state: json(state),
-      events: { create: { actorId: userId, mutationId: input.mutationId, payloadHash,
-        revision: state.revision, command: { type: "CREATE" }, snapshot: json(state) } } } });
-    return receipt(db, userId, row.id, scope, row.state);
+    // Let the unique index claim this submission. Reading a missing key first creates
+    // serializable read/write conflicts even between different concurrent submissions.
+    const [created] = await db.deepFlareWorkOrder.createManyAndReturn({
+      data: { ...identity, payloadHash, state: json(state) }, skipDuplicates: true, select: { id: true },
+    });
+    if (created) {
+      await db.deepFlareWorkOrderEvent.create({ data: { workOrderId: created.id, actorId: userId,
+        mutationId: input.mutationId, payloadHash, revision: state.revision,
+        command: { type: "CREATE" }, snapshot: json(state) } });
+      return receipt(db, userId, created.id, scope, state);
+    }
+    const existing = await db.deepFlareWorkOrder.findUniqueOrThrow({
+      where: { workspaceId_projectId_createdBy_mutationId: identity }, select: { id: true, payloadHash: true, state: true },
+    });
+    if (existing.payloadHash !== payloadHash) throw new V2AccessError(409, "同一次创建不能换成其他内容");
+    return receipt(db, userId, existing.id, scope, existing.state);
   });
 }
 
