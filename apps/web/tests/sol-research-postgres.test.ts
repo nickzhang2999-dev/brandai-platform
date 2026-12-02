@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { initializeDailyPolicy } from "../src/lib/inspiration/daily-receipts";
 import { canonical, sha256 } from "../src/lib/inspiration/protocol";
 import { createSnapshotImport, syncSnapshotTick } from "../src/lib/inspiration/snapshot-import";
+import { createReferenceTool } from "../src/lib/sol-reference-tool";
 import { readReferenceEvidence, requireResearchEvidence, requireSelectedSource, searchPosterSources, sourceView } from "../src/lib/sol-poster-references";
 import { researchSelection } from "../src/lib/inspiration/sol-case-knowledge";
 import { embeddingCacheKey, embeddingConfig, embeddingSpace } from "../src/lib/inspiration/semantic";
@@ -36,9 +37,22 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     await prisma.user.createMany({data:[owner,outsider].map(id=>({id,email:id+"@example.invalid"}))});
     await prisma.brandWorkspace.create({ data: { id: workspace, name: "研究测试", ownerId: owner } });
     await prisma.project.create({ data: { id: project, name: "案例参考", workspaceId: workspace } });
+    const lookup = (ws=workspace,projectId=project) => createReferenceTool(async()=>{},async query=>{
+      const sources=await searchPosterSources(ws,projectId,query);
+      return {sources,cards:(await sourceView(prisma,ws,projectId,sources)).candidates};
+    });
+    const missingTitle={kind:"inspiration",mode:"exact",query:"不存在的案例",year:null};
+    // An uninitialized configured receiver, a disabled library and an authorized library without a release
+    // are indistinguishable to the designer. None is evidence of a keyword miss.
+    const notReady={status:"library_not_ready",remaining:2};
+    expect.soft(await lookup().search(missingTitle),"receiver not initialized").toEqual(notReady);
     await prisma.inspirationLibraryIdentity.create({ data: { id: library.id, ownerId: owner } });
     await prisma.inspirationLibrary.create({ data: library });
     await initializeDailyPolicy(owner);
+    vi.stubEnv("INSPIRATION_ENABLED","false");
+    expect.soft(await lookup().search(missingTitle),"disabled").toEqual(notReady);
+    vi.stubEnv("INSPIRATION_ENABLED","true");
+    expect.soft(await lookup().search(missingTitle),"active package absent").toEqual(notReady);
 
     const input = await fixture(5);
     for (const part of input.parts) for (const record of part.records) {
@@ -67,6 +81,14 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
       }));
     }
     expect(complete).toBe(true);
+    expect(await lookup().search(missingTitle)).toMatchObject({status:"empty",cards:[]});
+    const privateWorkspace = await prisma.brandWorkspace.create({data:{name:"受限参考",ownerId:outsider}});
+    try {
+      const otherProject=await prisma.project.create({data:{workspaceId:privateWorkspace.id,name:"本品牌的项目"}});
+      expect(await lookup(privateWorkspace.id,otherProject.id).search(missingTitle)).toEqual(notReady);
+    } finally {
+      await prisma.brandWorkspace.delete({where:{id:privateWorkspace.id}});
+    }
 
     const results = await searchPosterSources(workspace, project, { kind: "inspiration", query: "合成契约案例", year: null });
     expect(results.candidates.map(entry => entry.id)).toEqual(["synthetic-000000"]);

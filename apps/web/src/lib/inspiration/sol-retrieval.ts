@@ -1,6 +1,7 @@
 import { SolImageMeasurements, type InspirationCaseCard, type SolReferenceKey, type SolResearchCase } from "@brandai/contracts";
 import { prisma } from "@brandai/db";
 import { resolveLibrary } from "./library";
+import { InspirationLibraryNotReady } from "./library-scope";
 import { currentCases } from "./service";
 import { inspirationEnabled } from "./config";
 import { caseEmbeddingText } from "./catalog";
@@ -56,17 +57,22 @@ async function matchPixels(ws:string,libraryId:string,pool:InspirationCaseCard[]
   }
   return rankVisualMatches(allowed,query,seed.measurements,measured,6);
 }
+async function searchableCases(...scope:Parameters<typeof currentCases>) {
+  const {hasActiveRelease,cases}=await currentCases(...scope);
+  if(!hasActiveRelease)throw new InspirationLibraryNotReady();
+  return cases;
+}
 export async function findDesignCases(ws:string,query:string,expanded:string,brand:string|undefined,exact=false,image?:SolImageQuery):Promise<InspirationCaseCard[]> {
-  if(!inspirationEnabled())return [];
+  if(!inspirationEnabled())throw new InspirationLibraryNotReady();
   const library=await resolveLibrary(ws);
   const eligible=(c:InspirationCaseCard)=>c.libraryId===library.id && c.analysisAllowed && (!brand||c.brandOrTeam.toLowerCase()===brand.toLowerCase());
-  const lexical=image&&!query?[]:(await currentCases(ws,undefined,undefined,{query:expanded,exactTitle:exact?query:undefined,brand})).cases.filter(eligible);
+  const lexical=image&&!query?[]:(await searchableCases(ws,undefined,undefined,{query:expanded,exactTitle:exact?query:undefined,brand})).filter(eligible);
   if(exact)return lexical.filter(c=>c.title.toLowerCase()===query.toLowerCase()).sort((a,b)=>a.caseId.localeCompare(b.caseId)).slice(0,6);
   if(image){
     if(image.key.kind!=="inspiration"||image.key.libraryId!==library.id)return [];
-    const pool=(await currentCases(ws,library.id)).cases.filter(eligible).slice(0,500);
+    const pool=(await searchableCases(ws,library.id)).filter(eligible).slice(0,500);
     const ranked=await matchPixels(ws,library.id,[...new Map([...lexical,...pool].map(c=>[c.caseId,c])).values()],expanded,image);
-    const fresh=(await currentCases(ws,library.id,[image.key.id,...ranked.map(c=>c.caseId)])).cases;
+    const fresh=await searchableCases(ws,library.id,[image.key.id,...ranked.map(c=>c.caseId)]);
     if(!fresh.some(c=>c.analysisAllowed&&c.caseId===image.key.id&&hashStudioPayload([library.id,c.caseId,c.revision])===image.key.version&&c.images.some(i=>i.imageId===image.imageId)))return [];
     return ranked.filter(c=>fresh.some(f=>eligible(f)&&f.caseId===c.caseId&&f.revision===c.revision));
   }
@@ -76,10 +82,10 @@ export async function findDesignCases(ws:string,query:string,expanded:string,bra
   if(!q)return rankDesignCases(lexical,expanded,6);
 
   // The bounded active pool enables recall with zero shared words. No image or query leaves DeepFlare on this path.
-  const pool=(await currentCases(ws,library.id)).cases.filter(eligible).slice(0,500);
+  const pool=(await searchableCases(ws,library.id)).filter(eligible).slice(0,500);
   const cases=[...new Map([...pool,...lexical].map(c=>[c.caseId,c])).values()];
   const items=await readRetainedVectors(ws,library.id,profile,new Map(cases.map(c=>[c.caseId,caseEmbeddingText(c)])));
   const ranked=rankDesignCases(cases,expanded,6,{query:q,items});
-  const fresh=(await currentCases(ws,library.id,ranked.map(c=>c.caseId))).cases;
+  const fresh=await searchableCases(ws,library.id,ranked.map(c=>c.caseId));
   return ranked.filter(c=>fresh.some(f=>eligible(f)&&f.caseId===c.caseId&&f.revision===c.revision));
 }

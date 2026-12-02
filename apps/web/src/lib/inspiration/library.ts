@@ -1,6 +1,6 @@
 import { prisma, type Prisma } from '@brandai/db';
 import { ApiException } from '../api';
-import type { LibraryScope } from './library-scope';
+import { InspirationLibraryNotReady, type LibraryScope } from './library-scope';
 export {sourceLibrary} from './library-scope';
 function validatedLibraryId(value:string|undefined) {
   const id=value?.trim();
@@ -29,7 +29,7 @@ export async function resolveLibrary(workspaceId:string,requestedId?:string|null
   }
   if(library?.kind==='WORKSPACE'&&library.legacyWorkspaceId===workspaceId&&library.ownerId===workspace.ownerId)return library;
   if(requestedId)throw new ApiException(404,'灵感库不可访问。');
-  if(configured&&!library)throw new ApiException(503,'公司灵感库尚未由管理员初始化。');
+  if(configured&&!library)throw new InspirationLibraryNotReady('公司灵感库尚未由管理员初始化。');
   // A configured company library never grants other owners access. Their
   // existing private workspace libraries retain the original boundary.
   const own=id===workspaceId?library:await prisma.inspirationLibrary.findUnique({where:{id:workspaceId}});

@@ -1,5 +1,5 @@
 import { prisma, type Prisma } from "@brandai/db";
-import { SolReferenceKey, SolReferenceLookup, SolResearchSelection, type SolResearchCase, type SolReferenceCard, type InspirationCaseCard } from "@brandai/contracts";
+import { SolReferenceKey, SolReferenceLookup, SolReferenceLookupIssue, SolResearchSelection, type SolResearchCase, type SolReferenceCard, type InspirationCaseCard } from "@brandai/contracts";
 import { z } from "zod";
 import { hashStudioPayload } from "./studio-generation-policy";
 import { currentCases } from "./inspiration/service";
@@ -12,6 +12,7 @@ import { ApiException } from "./api";
 export const PosterSources = z.object({
   search: SolReferenceLookup, candidates: z.array(SolReferenceKey).max(6),
   selected: SolReferenceKey.nullable(), currentOnly: z.boolean(), alternative: z.literal(true).optional(),
+  lookupIssue:SolReferenceLookupIssue.optional(),
   consulted:z.array(SolResearchSelection).max(4).optional(),
 });
 export type PosterSources = z.infer<typeof PosterSources>;
@@ -119,7 +120,9 @@ export async function sourceView(db:Db,ws:string,projectId:string,s:PosterSource
     try{research=await requireResearchEvidence(db,ws,projectId,s);}
     catch(e){if(!(e instanceof ApiException)||![403,404,409].includes(e.status))throw e; stale=true;}
   }
-  return {search:s.search,candidates:cards,selected,stale,currentOnly:s.currentOnly,...(s.consulted?.length&&{research})};
+  return {search:s.search,candidates:cards,selected,stale,currentOnly:s.currentOnly,
+    ...(!s.currentOnly && !stale && !s.candidates.length && s.lookupIssue && {lookupIssue:s.lookupIssue}),
+    ...(s.consulted?.length&&{research})};
 }
 const staleRecord=()=>new ApiException(409,"引用的案例、图像或依据已变更，请重新查阅。");
 

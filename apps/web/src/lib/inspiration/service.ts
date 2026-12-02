@@ -22,16 +22,16 @@ export function keywordScore(c:InspirationCaseCard, query:string) {
 }
 /** Internal evidence reads never inherit the UI's page size. Resolve the
  * authorized library and withdrawal-filtered active release on every call. */
-export async function currentCases(workspaceId:string, libraryId?:string, caseIds?:readonly string[],retrieval?:{query:string;exactTitle?:string;brand?:string}): Promise<{cases:InspirationCaseCard[]}> {
-  if(!inspirationEnabled())return {cases:[]};
+export async function currentCases(workspaceId:string, libraryId?:string, caseIds?:readonly string[],retrieval?:{query:string;exactTitle?:string;brand?:string}): Promise<{hasActiveRelease:boolean;cases:InspirationCaseCard[]}> {
+  if(!inspirationEnabled())return {hasActiveRelease:false,cases:[]};
   const library=await resolveLibrary(workspaceId,libraryId);
   const {records,release}=await activeRecords(library,{caseIds,skipSnapshotRecords:!!retrieval});
   if(retrieval&&isSnapshotRelease(release)) {
     const page=await snapshotCatalogPage(library.id,release!.releaseId,{q:retrieval.exactTitle?undefined:retrieval.query.slice(0,500)},{limit:96},{analysisOnly:true,exactTitle:retrieval.exactTitle,brand:retrieval.brand});
-    return {cases:page.records.map(row=>card(workspaceId,row.body,library.id))};
+    return {hasActiveRelease:true,cases:page.records.map(row=>card(workspaceId,row.body,library.id))};
   }
   const ids=caseIds ? new Set(caseIds) : null;
-  return {cases:records.filter(r=>!ids||ids.has(r.caseId)).map(r=>card(workspaceId,r.body,library.id))};
+  return {hasActiveRelease:!!release,cases:records.filter(r=>!ids||ids.has(r.caseId)).map(r=>card(workspaceId,r.body,library.id))};
 }
 export async function listCases(workspaceId:string, filters:CatalogFilters={},libraryId?:string, page:CatalogPage={}): Promise<InspirationListResponse> {
   const enabled=inspirationEnabled();

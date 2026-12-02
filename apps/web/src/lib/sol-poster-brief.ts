@@ -1,6 +1,7 @@
 import { taskExecutionJournal } from "./sol-execution-journal";
 import { completeDelivery, requestedQuantity, reviseOneDirection, singleDirectionRevision } from "./sol-delivery-goal";
 import { createReferenceTool } from "./sol-reference-tool";
+import { referenceLookupNotice } from "./sol-reference-notice";
 import { readDesignMemoryScope } from "./sol-memory";
 import { referencesCurrent, requireSessionKnowledge, sessionKnowledge, sessionKnowledgeCurrent, sessionKnowledgeTools } from "./sol-session-knowledge";
 import { iterationInstruction, iterationOrigin, locateDelivery, matchGrant, readDelivery, requireIteration, type IterationOrigin } from "./sol-iteration";
@@ -863,8 +864,9 @@ export async function runPosterBrief(id: string) {
         await validate();
         await recordUsage({workspaceId:row!.workspaceId,userId,kind,status:"SUCCEEDED",model:pass.model});
         const needsSource=sources && !sources.currentOnly && !sources.selected;
+        const lookupIssue=sources?.lookupIssue??referenceTool.issue;
         let review=needsSource ? {...pass.review,directions:undefined,recommendation:sources!.candidates.length
-          ? (sources!.alternative ? "未确认你指定的参考。已找到备选案例，请选一个，或仅使用当前项目资料。" : "找到候选参考。请选择要分析的案例，或仅使用当前项目资料。") : referenceTool.issue ? "部分资料未能读取。请补充获准使用的参考，或确认仅用当前项目资料。" : "没有找到可引用的案例。请调整检索线索，或确认仅使用当前项目资料。"} : pass.review;
+          ? (sources!.alternative ? "未确认你指定的参考。已找到备选案例，请选一个，或仅使用当前项目资料。" : "找到候选参考。请选择要分析的案例，或仅使用当前项目资料。") : lookupIssue ? referenceLookupNotice[lookupIssue] : "没有找到可引用的案例。请调整检索线索，或确认仅使用当前项目资料。"} : pass.review;
         if(ordinal!==undefined && review.directions && !needsSource){
           const original=session!.resume && turn.parentId
             ? (await previousDirections(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources))?.directions

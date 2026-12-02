@@ -5,6 +5,7 @@ import { z } from "zod";
 import { SolCanvasCommand } from "./sol-design-placement";
 import { SolDesignMemory } from "./SolDesignMemory";
 import { SolResearchEvidence } from "./SolResearchEvidence";
+import { referenceLookupNotice } from "../../lib/sol-reference-notice";
 import { SolBudgetSummary, readCanvasBudget, pilotActionAvailable, SolIterationComparison, SolIterationPermission, type IterationDraft, type SolCanvasBudget } from "./SolTaskAuthorization";
 import { SolPosterStop } from "@brandai/contracts";
 import { designFormatEdit, posterFollowUp, posterRoles, posterRoleLabels, posterTaskLabel } from "./sol-poster-work";
@@ -453,7 +454,8 @@ export function SolPosterBriefPanel(props: Props) {
           value={message} onChange={e=>setMessage(e.target.value)} placeholder={question && !asksAudience && !startFresh?"在这里回答 Sol，也可补充新的设计要求":"例如，为新品设计一张夏季海报，保留标志和商品颜色"} /></label>
         {lastForProduct?.references && !startFresh && <fieldset className="space-y-1"><legend>参考来源</legend>
           <p>{stale(lastForProduct) ? "原依据已更新或撤回，请重新查找或只用当前资料。" :
-            lastForProduct.references.currentOnly ? "本次采用当前品牌资料。" : lastForProduct.references.candidates.length ? "选择与本次需求相符的来源。" : "没有找到可用参考，可以换个线索或只用当前资料。"}</p>
+            lastForProduct.references.currentOnly ? "本次采用当前品牌资料。" : lastForProduct.references.candidates.length ? "选择与本次需求相符的来源。" :
+            lastForProduct.references.lookupIssue ? referenceLookupNotice[lastForProduct.references.lookupIssue] : "本次未取得可用参考，可以换个线索或只用当前资料。"}</p>
           {!stale(lastForProduct) && lastForProduct.references.candidates.map(c=><label key={c.id} className="flex items-center gap-2">
             <input type="radio" name="sol-reference" checked={(selectedSourceKey??lastForProduct.references?.selected?.id)===c.id}
               onChange={()=>setSourceChoice({kind:c.kind,id:c.id,version:c.version,libraryId:c.libraryId})}/>

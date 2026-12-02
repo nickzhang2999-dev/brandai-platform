@@ -1,6 +1,7 @@
 import {expect,it,vi} from "vitest";
 import {createReferenceTool} from "../src/lib/sol-reference-tool";
 import {ApiException} from "../src/lib/api-exception";
+import {InspirationLibraryNotReady} from "../src/lib/inspiration/library-scope";
 import type {SolReferenceSearch} from "@brandai/contracts";
 
 const query:SolReferenceSearch={kind:"inspiration",query:"夏季",year:null};
@@ -30,7 +31,46 @@ it.each([[new ApiException(403,"private"),"denied"],[new Error("internal"),"unav
   "reports lookup failures separately from an empty result",async(error,status)=>{
     const tool=createReferenceTool(async()=>{},async()=>{throw error;});
     expect(await tool.search(query)).toMatchObject({status});
-    expect(tool.sources?.selected).toBeNull();
+    expect(tool.sources).toMatchObject({selected:null,lookupIssue:status});
+});
+it("keeps an unavailable Omni lookup distinct from an empty history search and can still select an authorized alternative",async()=>{
+  const lookup=vi.fn(async(q:SolReferenceSearch)=>{
+    if(q.kind==="inspiration")throw new InspirationLibraryNotReady("internal receiver identity");
+    return q.query==="海报" ? {sources:{...empty(q).sources,candidates:[card],selected:card},
+      cards:[{title:"海报",style:[],date:null}]} : empty(q);
+  });
+  const tool=createReferenceTool(async()=>{},lookup);
+  expect(await tool.search(query)).toEqual({status:"library_not_ready",remaining:2});
+  expect(await tool.search(history)).toMatchObject({status:"empty",cards:[]});
+  expect(tool.sources).toMatchObject({lookupIssue:"library_not_ready",search:{kind:"inspiration",query:"夏季"}});
+  expect(await tool.search({...history,query:"海报"})).toMatchObject({status:"selected"});
+  expect(tool.sources?.lookupIssue).toBeUndefined();
+  expect(tool.sources?.selected).toEqual(card);
+});
+it.each([[new ApiException(403,"private"),"denied"],[new Error("internal"),"unavailable"]] as const)(
+  "retains the original failed source after another source misses, then clears %s when the original source responds",async(error,status)=>{
+    const lookup=vi.fn(async(q:SolReferenceSearch)=>{
+      if(q.kind==="inspiration" && q.query===query.query)throw error;
+      return empty(q);
+    });
+    const tool=createReferenceTool(async()=>{},lookup);
+    expect(await tool.search(query)).toMatchObject({status});
+    expect(await tool.search(history)).toMatchObject({status:"empty"});
+    expect(tool.sources).toMatchObject({search:{kind:"inspiration",query:query.query},lookupIssue:status});
+    expect(await tool.search({...query,query:"灯具"})).toMatchObject({status:"empty"});
+    expect(tool.sources?.lookupIssue).toBeUndefined();
+    expect(tool.sources?.search).toMatchObject({kind:"inspiration",query:"灯具"});
+});
+it("requires confirmation for a broader result when the design's exact reference cannot be read",async()=>{
+  const lookup=vi.fn(async(q:SolReferenceSearch)=>{
+    if(q.kind==="inspiration")throw new InspirationLibraryNotReady();
+    return {sources:{...empty(q).sources,candidates:[card],selected:card},cards:[{title:"其他活动",style:[],date:null}]};
+  });
+  const tool=createReferenceTool(async()=>{},lookup,"参考《原版海报》");
+  expect(await tool.search(query)).toMatchObject({status:"library_not_ready"});
+  expect(await tool.search(history)).toMatchObject({status:"choose",alternative:true});
+  expect(tool.sources).toMatchObject({alternative:true,selected:null,candidates:[card]});
+  expect(tool.sources?.lookupIssue).toBeUndefined();
 });
 it("stops before reading when project access has been revoked",async()=>{
   const lookup=vi.fn(async(q:SolReferenceSearch)=>empty(q));

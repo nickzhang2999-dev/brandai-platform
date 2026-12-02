@@ -385,6 +385,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     const term="样本"+id().slice(0,8);
     const excluded="停用的试点口号",allowed="陶瓷提手",instruction="不要写「"+excluded+"」";
     const userPackets:string[]=[],productResults:string[]=[];
+    let sawLibraryNotReady=false;
     if(skill==="brand-guidance"){
       const {saveStudioProjectContext}=await import("../src/lib/studio-project-context");
       await saveStudioProjectContext(ws,owner,p.id,{mutationId:randomUUID(),expectedRevision:scope.contextRevision,master:null,
@@ -395,6 +396,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       id:id()+id(),workspaceId:ws,projectId:p.id,authorId:owner,category:"构图",note:"用倾斜的窗框组织留白。"}}) : null;
     if(skill==="design-research" || skill==="brand-campaign")await prisma.project.create({data:{workspaceId:ws,name:term,tags:["留白"],startDate:new Date(2025,1)}});
     const home=await mkdtemp(join(tmpdir(),"sol-library-check-"));
+    const originalInspirationEnabled=process.env.INSPIRATION_ENABLED;
     const server=createServer(async(req,res)=>{
       const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
       const messages=JSON.parse(Buffer.concat(chunks).toString()).messages as {role:string;content:unknown}[];
@@ -403,6 +405,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         productResults.push(...messages.filter(m=>m.role==="tool").map(m=>JSON.stringify(m.content)).filter(s=>s.includes("approvedCopy")));
       }
       const {prompt,tools:i}=currentDesignerTurn(messages);
+      const onlyOmni=skill==="design-research" && prompt.includes("仅查本工作区的案例库");
+      if(onlyOmni && messages.some(m=>m.role==="tool" && JSON.stringify(m.content).includes("library_not_ready")))sawLibraryNotReady=true;
       const reviewing=skill==="brand-campaign" && prompt.includes("本轮设计需求（仅作设计参考）：读取刚才获准执行的任务结果");
       const revising=skill==="brand-campaign" && prompt.includes("本轮设计需求（仅作设计参考）：只改动第二项的墙色");
       const steps:[string,object][]=[];
@@ -412,8 +416,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         skill==="targeted-revision"?["observe_canvas","read_work_result","inspect_visual","prepare_edit"]:
         skill==="brand-guidance"?["get_brand_context","get_selected_product"]:["get_project_context"];
       steps.push(...reads.map((name):[string,object]=>[name,{}]));
-      if(skill==="design-research" || skill==="brand-campaign")steps.push(["search_references",{kind:"campaign",query:term}]);
-      if(skill==="design-research")steps.push(["read_reference",{ref:"selected"}],["search_design_memory",{query:"留白"}]);
+      if(skill==="design-research" || skill==="brand-campaign")steps.push(["search_references",{kind:onlyOmni?"inspiration":"campaign",query:term}]);
+      if(skill==="design-research" && !onlyOmni)steps.push(["read_reference",{ref:"selected"}],["search_design_memory",{query:"留白"}]);
       if(reviewing || revising){
         steps.length=0;
         steps.push(["skill",{name:revising?"targeted-revision":"design-critique"}],["observe_canvas",{}],["read_work_result",{}],["inspect_visual",{}]);
@@ -425,7 +429,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         revising?{recommendation:"核对墙色与主体",editInstruction:"只改动第二项的墙色，保留商品"}:
         produced?{primarySkill:skill,design:{items},...(skill==="brand-campaign" && {search:{kind:"campaign",query:term,year:null}})}:{primarySkill:skill,recommendation:"检查留白与主体关系",editInstruction:null,
         ...(skill==="targeted-revision" && {layerChange:{kind:"opacity",value:0.6}}),
-        ...(skill==="design-research" && {search:{kind:"campaign",query:term,year:null}})};
+        ...(skill==="design-research" && {search:{kind:onlyOmni?"inspiration":"campaign",query:term,year:null}})};
       const batch=step ? steps.slice(i,i+(produced && step[0]==="get_brand_context"?2:1)) : [];
       const delta=step?{role:"assistant",tool_calls:batch.map(([name,args],index)=>({index,id:"tool_"+(i+index),type:"function",function:{name,arguments:JSON.stringify(args)}}))}:
         {role:"assistant",content:JSON.stringify(result)};
@@ -587,8 +591,34 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           expect(actual.references?.candidates,actual.error ?? "expected a search result for "+count+" candidates").toHaveLength(count);
           expect(actual.review?.recommendation).toContain(count?"请选择要分析的案例":"没有找到可引用的案例");
         }
+        vi.stubEnv("INSPIRATION_ENABLED","false");
+        const probe=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message:"仅查本工作区的案例库，参考《"+term+"》",access:"review"}});
+        await runPosterBrief(probe.id);
+        const actual=(await listPosterBriefs(ws,p.id,owner))[0]!;
+        expect(actual,actual.error??"DSH did not return the reference receipt").toMatchObject({id:probe.id,goalStatus:"waiting_user",
+          references:{search:{query:term},lookupIssue:"library_not_ready",candidates:[],selected:null}});
+        expect(actual.review?.recommendation).toContain("案例库尚未就绪");
+        expect(sawLibraryNotReady).toBe(true);
+        const journal=await prisma.asyncTask.findUniqueOrThrow({where:{id:probe.id},select:{inputJson:true}});
+        expect(journal.inputJson).toMatchObject({executionEvidence:expect.arrayContaining([expect.objectContaining({
+          event:expect.objectContaining({kind:"tool_result",tool:"search_references",outcome:"library_not_ready"})})])});
+        if(process.env.TEST_CHROME){
+          const {GET}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+          const endpoint="/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief";
+          await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope,endpoint,
+            handler:(request:Request)=>GET(request,{params:Promise.resolve({wsId:ws,projectId:p.id})}),
+            exercise:async(page:import("playwright").Page)=>{
+              const group=page.getByRole("group",{name:"参考来源"});
+              await group.getByText(/案例库尚未就绪/).waitFor();
+              expect(await group.getByText(/换个线索/).count()).toBe(0);
+            }});
+        }
       }
-    }finally{server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));await rm(home,{recursive:true,force:true});}
+    }finally{
+      if(originalInspirationEnabled===undefined)delete process.env.INSPIRATION_ENABLED;
+      else process.env.INSPIRATION_ENABLED=originalInspirationEnabled;
+      server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));await rm(home,{recursive:true,force:true});
+    }
   },60000);
   it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["manual","unknown","finished","target-replaced","withdrawn","claimed-withdrawal","satisfied","uncertain-scope","missing-vision-receipt","missing-edit-instruction"] as const)("resumes three posters and edits the correct archive; bounded iteration %s",async(mode)=>{
     const auto=mode!=="manual";

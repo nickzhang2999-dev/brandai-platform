@@ -22,6 +22,8 @@ export const SolReferenceLookup = SolReferenceSearch.extend({
   campaignType:z.string().trim().min(1).max(128).optional(),
 });
 export type SolReferenceLookup = z.infer<typeof SolReferenceLookup>;
+export const SolReferenceLookupIssue = z.enum(["library_not_ready","denied","unavailable"]);
+export type SolReferenceLookupIssue = z.infer<typeof SolReferenceLookupIssue>;
 export const SolReferenceKey = z.object({
   kind: SolReferenceSearch.shape.kind, id: z.string().min(1).max(128), libraryId: z.string().max(128).optional(),
   version: z.string().regex(/^[a-f0-9]{64}$/),
@@ -146,7 +148,7 @@ export const SolPosterReceipt = z.object({
   review: SolReview.optional(), editRequestId:imageId.optional(), sessionStopped:z.boolean().optional(),
   design:SolDesignPlan.optional(),deliveries:z.array(imageId).min(1).max(3).optional(),
   imageRequestId: imageId.optional(), imageSet: SolImageSet.optional(),
-  references: z.object({ search: SolReferenceLookup, candidates: z.array(SolReferenceCard), selected: SolReferenceCard.nullable(), stale: z.boolean(), currentOnly: z.boolean(), research:z.array(SolResearchCase).max(4).optional() }).optional(),
+  references: z.object({ search: SolReferenceLookup, candidates: z.array(SolReferenceCard), selected: SolReferenceCard.nullable(), stale: z.boolean(), currentOnly: z.boolean(), lookupIssue:SolReferenceLookupIssue.optional(), research:z.array(SolResearchCase).max(4).optional() }).optional(),
   conversation: z.object({message:z.string(), designNotes:z.string().optional(), audience:z.string(), question:z.string().nullable(),
     questionKind:z.enum(["audience","brief"]).optional(),
     resumed:z.boolean(), reusedDirection:z.boolean()}).optional(),

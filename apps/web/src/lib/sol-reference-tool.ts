@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { SolReferenceLookup, SolResearchSelection, type SolReferenceKey, type SolResearchCase } from "@brandai/contracts";
+import { SolReferenceLookup, SolResearchSelection, type SolReferenceKey, type SolReferenceLookupIssue, type SolResearchCase } from "@brandai/contracts";
 import { ApiException } from "./api-exception";
+import { InspirationLibraryNotReady } from "./inspiration/library-scope";
 import type { PosterSources } from "./sol-poster-references";
 import { researchBasis,researchSelection,searchCardBasis } from "./inspiration/sol-case-knowledge";
 import type { SolImageQuery } from "./inspiration/sol-retrieval";
@@ -59,6 +60,8 @@ function userReferenceIntent(message:string){
 
 export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, userMessage="",research?:Research) {
   const {target,year}=userReferenceIntent(userMessage);
+  const matchesTarget=(query:SolReferenceLookup)=>!!target && (!target.kind || target.kind===query.kind) &&
+    query.query.toLowerCase()===target.text.toLowerCase();
   const seen=new Set<string>();
   const reads=new Set<string>();
   const available=new Map<string,SolReferenceKey>();
@@ -66,7 +69,7 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
   for(const k of [...(previous?.candidates??[]),...(previous?.consulted??[]).map(c=>c.key),...(previous?.selected?[previous.selected]:[])])
     available.set(referenceHandle(k),k);
   let latest:PosterSources|undefined;
-  let issue:"denied"|"unavailable"|undefined;
+  let issue:SolReferenceLookupIssue|undefined;
   return {
     hasTarget:!!target,
     get sources(){return latest;},
@@ -111,8 +114,7 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         const found=image?await lookup(query,image):await lookup(query);
         await validate();
         issue=undefined;
-        const literal=target && (!target.kind || target.kind===query.kind) && query.query.toLowerCase()===target.text.toLowerCase();
-        const direct=literal && (query.mode==="exact" || (target.mode==="keyword" && query.mode==="structured"));
+        const direct=matchesTarget(query) && (query.mode==="exact" || (target?.mode==="keyword" && query.mode==="structured"));
         const alternative=!!(target && found.cards.length && !direct);
         const result:PosterSources=alternative?{...found.sources,selected:null,alternative:true}:found.sources;
         result.candidates.forEach(k=>available.set(referenceHandle(k),k));
@@ -120,7 +122,9 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
           const anchor=latest.selected;
           const consulted=mergeSelections(latest.consulted??previous?.consulted??[],inspected);
           if(!consulted)return {status:"limit"};
-          if(!anchor || direct)latest={...result,...(consulted.length&&{consulted})};
+          // A miss in a second source says nothing about the earlier source's availability.
+          const keepFailedSource=!result.candidates.length && latest.lookupIssue && latest.search.kind!==query.kind;
+          if((!anchor || direct) && !keepFailedSource)latest={...result,...(consulted.length&&{consulted})};
           else if(consulted.length)latest={...latest,consulted};
         }
         return {status:result.selected?"selected":result.candidates.length?"choose":"empty",
@@ -131,7 +135,10 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
             ...(result.candidates[i]&&{ref:referenceHandle(result.candidates[i]!)})})),
           remaining:3-seen.size};
       } catch(error){
-        issue=error instanceof ApiException && [401,403].includes(error.status)?"denied":"unavailable";
+        issue=error instanceof InspirationLibraryNotReady ? "library_not_ready" :
+          error instanceof ApiException && [401,403].includes(error.status)?"denied":"unavailable";
+        const keepTargetIssue=latest.lookupIssue && matchesTarget(latest.search) && !matchesTarget(query);
+        if(!latest.candidates.length && !keepTargetIssue)latest={...empty,lookupIssue:issue,...(latest.consulted?.length && {consulted:latest.consulted})};
         return {status:issue,remaining:3-seen.size};
       }
     },
