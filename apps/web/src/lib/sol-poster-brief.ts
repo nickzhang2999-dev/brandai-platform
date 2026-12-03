@@ -29,7 +29,7 @@ import { recordUsage } from "./usage";
 import { z } from "zod";
 import { posterCopyPolicy, proposesExcludedPosterCopy } from "./sol-poster-copy";
 import { PosterSources, asSourceKey, searchPosterSources, sourceView, readReferenceEvidence, requireResearchEvidence, renderResearchGrounding, requireSelectedSource, sameSource } from "./sol-poster-references";
-import { planSessionBrief, SessionBinding, SolSessionReplyError } from "./sol-brief-session";
+import { planSessionBrief, requireSolSessionLog, SessionBinding, SolSessionReplyError } from "./sol-brief-session";
 import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, sessionWork, resultIds } from "./sol-agent-work";
 import { requireSolEditComparison, assertSolEditComparisonCurrent } from "./sol-edit-comparison";
 import { comparisonParents, comparisonReview, confirmedComparison, requireComparisonHistory, type ConfirmedComparison } from "./sol-comparison-receipt";
@@ -861,6 +861,8 @@ export async function runPosterBrief(id: string) {
     let result;
     if (session && input.conversation) {
       if (posterPlanner(row.workspaceId) !== planner) throw new ApiException(503,"简报模型配置已变更，请重新核对。");
+      const textModel=pilotModel(pilot,"text");
+      if(planner==="dsh")await requireSolSessionLog(session);
       const turn=input.conversation;
       async function reserveModelSteps(){
         return prisma.$transaction(async tx=>{
@@ -923,6 +925,7 @@ export async function runPosterBrief(id: string) {
           (!turn.access || turn.access==="suggest") && !returnedRequests?.length
           ? (await previousDirections(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources))?.textSkill
           : undefined;
+        if(resume)await requireSolSessionLog({...session!,resume});
         const budget=await reserveModelSteps();
         const abort=new AbortController();
         let checking=false;
@@ -932,7 +935,7 @@ export async function runPosterBrief(id: string) {
           try{if(!await prisma.asyncTask.count({where:{id,status:"RUNNING",expiresAt:{gt:new Date()}}}))abort.abort();}
           catch{abort.abort();}finally{checking=false;}
         },1000);
-        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal,pilotModel(pilot,"text"),referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,validate),!!returnedRequests?.length,
+        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal,textModel,referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,validate),!!returnedRequests?.length,
           {readReference:referencePlanning?referenceTool.read:undefined,searchMemory:knowledge.recall,previousTextSkill})
           .finally(()=>clearInterval(monitor));
         const unused=budget-dsh.audit.providerCalls;

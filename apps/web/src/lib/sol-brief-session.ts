@@ -1,5 +1,8 @@
 import { createInterface } from "node:readline";
 import { execFile } from "node:child_process";
+import { constants } from "node:fs";
+import { access, lstat, readdir } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import { executionEvent, type ExecutionJournal } from "./sol-execution-evidence";
 import { z } from "zod";
 import { SolLayerChange,SolSkillName, SolSkillVersion, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolPosterModelInput, type SolPosterInput } from "@brandai/contracts";
@@ -28,6 +31,49 @@ export type SolObservation = {
 };
 export type SolTextSkill = {name:z.infer<typeof SolSkillName>;libraryRevision:string};
 export class SolSessionReplyError extends Error {}
+
+export async function requireSolSessionLog(binding:SessionBinding) {
+  if(!binding.resume)return;
+  const home=process.env.SOL_DSH_HOME;
+  const unavailable=new SolSessionReplyError("原对话记录暂不可用。已保存的方案和作品仍可查看，也可以开始新需求");
+  if(!home || !isAbsolute(home) || !SessionBinding.shape.id.safeParse(binding.id).success)throw unavailable;
+  const sessionHome=join(home,binding.id);
+  const sessions=join(sessionHome,"sessions");
+  try {
+    if(!(await lstat(sessionHome)).isDirectory() || !(await lstat(sessions)).isDirectory())throw unavailable;
+    let log:string|undefined;
+    // The pinned DSH backend looks up this session under its project directories
+    // and selects the highest canonical JSONL generation there.
+    for(const project of await readdir(sessions,{withFileTypes:true})){
+      if(!project.isDirectory())continue;
+      const directory=join(sessions,project.name,binding.id);
+      const entry=await lstat(directory).catch(error=>{
+        if(error.code==="ENOENT")return undefined;
+        throw error;
+      });
+      if(!entry?.isDirectory())continue;
+      let latest:{name:string;version:number}|undefined;
+      for(const name of await readdir(directory)){
+        const generation=/^session(?:\.v([1-9]\d*))?\.jsonl(\.zstd)?$/.exec(name);
+        if(!generation)continue;
+        const version=Number(generation[1]??0);
+        if(!Number.isSafeInteger(version))continue;
+        if(generation[2])throw unavailable; // Sol configures uncompressed logs.
+        if(!latest || version>latest.version)latest={name,version};
+      }
+      if(!latest)continue;
+      if(log || latest.version>4)throw unavailable; // DSH 0.2.1-rc.2 format version.
+      log=join(directory,latest.name);
+    }
+    if(!log)throw unavailable;
+    const metadata=await lstat(log);
+    if(!metadata.isFile() || !metadata.size)throw unavailable;
+    await access(log,constants.R_OK);
+  } catch {
+    throw unavailable;
+  }
+}
+
 class RepairableOutputError extends SolSessionReplyError {
   constructor(message:string, readonly skill?:z.infer<typeof SolSkillName>){super(message);}
 }

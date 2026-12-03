@@ -322,6 +322,30 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(reopen.find(r=>r.id===second.id)?.review?.directions?.items).toEqual(original);
       expect(reopen.find(r=>r.id===third.id)?.review?.directions?.items).toEqual([original[0],updated,original[2]]);
       expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(0);
+      const ledger=()=>prisma.solPilotUsage.findMany({where:{bindingId:owner},
+        orderBy:{operation:"asc"},select:{operation:true,used:true}});
+      const beforeMissing=await ledger(), requestsBeforeMissing=incoming.length;
+      vi.stubEnv("SOL_DSH_HOME",join(home,"replacement-worker"));
+      try {
+        const missing=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{
+          message:"继续审核刚才的方向和画布图片。",parentId:third.id,access:"review",inspectImage:true}});
+        expect(missing.conversation?.resumed).toBe(true);
+        await runPosterBrief(missing.id);
+        const afterMissing=await listPosterBriefs(ws,p.id,owner);
+        const blocked=afterMissing.find(r=>r.id===missing.id)!;
+        expect(blocked.status).toBe("FAILED");
+        expect(blocked.error).toContain("开始新需求");
+        expect(afterMissing.find(r=>r.id===third.id)?.review?.directions?.items).toEqual([original[0],updated,original[2]]);
+        const persisted=await prisma.asyncTask.findUniqueOrThrow({where:{id:missing.id}});
+        expect(persisted.inputJson).not.toHaveProperty("modelSteps");
+        expect(persisted.inputJson).not.toHaveProperty("visualAttempt");
+        expect(await ledger()).toEqual(beforeMissing);
+        expect(incoming).toHaveLength(requestsBeforeMissing);
+        const fresh=await submit("请为当前商品另起一组主图方向。");
+        expect(fresh).toMatchObject({status:"SUCCEEDED",conversation:{resumed:false},review:{directions:{items:original}}});
+      } finally {
+        vi.stubEnv("SOL_DSH_HOME",home);
+      }
       const withdrawn=await stopPosterWork(ws,p.id,owner,{action:"withdraw-brief",briefId:second.id});
       const stop={action:"stop-session",briefId:third.id} as const;
       const stopped=await stopPosterWork(ws,p.id,owner,stop);

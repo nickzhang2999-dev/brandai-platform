@@ -860,3 +860,5 @@ Prepared the project-owned one-time production model migration and real provider
 ## 2026-12-03 · 续聊检索与画布收口
 
 本机验证了按本轮名称查找、输入和参考栏选择冲突时的提示、相似图无结果时的原图依据，以及关闭模型后照常应用已确认的透明度或水平翻转。Rust、DSH、PostgreSQL 联测 24 项和完整编辑器 26 项交互通过。[范围与回执](../deepflare-2.0/logs/2026-12-02-sol-design-agent-review.md#12-月-3-日--续聊引用与已确认图层操作)
+
+现役 Worker 的会话临时目录在容器重建后未保留两个旧会话。已交付答复仍可读取。本机用空目录复现，续聊在任何模型调用与额度预留前停止，支持用户查看历史与显式开始新需求。[会话恢复缺口](../deepflare-2.0/logs/2026-12-02-sol-design-agent-review.md#现役预览的原生会话文件)
