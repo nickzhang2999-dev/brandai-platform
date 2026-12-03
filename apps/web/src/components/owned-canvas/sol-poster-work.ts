@@ -60,10 +60,12 @@ export function designDeliveryEdit(text: string, items: readonly {ratio:string}[
   return requestId ? {kind:"edit-delivery" as const,requestId} : clarify;
 }
 
+const scopedStopCommand = /^(?:(?:请|帮我)\s*)?(?:先\s*)?(?:取消|停止|终止)\s*(?:(?:这项|本项|这次|本次|这轮|本轮)(?:设计)?任务|(?:这(?:一)?|本)轮|(?:这次|本次)改稿|任务)[。！!\s]*$/;
+
 // Only resolve explicit references. An ambiguous edit stays in the composer for clarification.
 export function posterFollowUp(text: string): { kind: "plan" | "clarify" | "status" | "stop" } | { kind: "edit"; role: SolImageRole } {
   const value = text.trim();
-  if (/^(?:请|帮我|先)?(?:取消(?:排队|任务|方案|这组|第.{1,2}张|生成)?|撤回(?:方案|这组)?|停止(?:生成|任务)?|别生成了)[。！!\s]*$/.test(value)) return { kind: "stop" };
+  if (scopedStopCommand.test(value) || /^(?:请|帮我|先)?(?:取消(?:排队|任务|方案|这组|第.{1,2}张|生成)?|撤回(?:方案|这组)?|停止(?:生成|任务)?|别生成了)[。！!\s]*$/.test(value)) return { kind: "stop" };
   if (/^(?:查看|看看|查询)?(?:这组|这三张|海报|出图|生成|任务)?(?:进度|状态)(?:怎么样|如何)?[？?。！!]*$/.test(value)) return { kind: "status" };
   if (!/改|换|调|替换|加深|变浅|变亮/.test(value) || /简报|构图方案|修改方案|改方案|下一组/.test(value)) return { kind: "plan" };
   const refs = [/(?:第[一1１]张|外观图)/, /(?:第[二2２]张|场景图)/, /(?:第[三3３]张|卖点图)/];

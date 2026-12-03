@@ -87,6 +87,40 @@ withBrowser("clears a new reference choice without clearing the named follow-up 
   });
 },30_000);
 
+withBrowser("guides explicit stop requests to confirmation without submitting a new planning turn",async()=>{
+  const queued=receipt({imageSet:{appearance:archived,scene:"sgr_"+"a".repeat(32),detail:"sgr_"+"b".repeat(32)}});
+  await panel([queued],async(page,requests)=>{
+    const need=page.getByLabel("设计需求",{exact:true});
+    const guide=page.getByRole("button",{name:"选择要取消的任务",exact:true});
+    const confirm=page.getByRole("button",{name:"终止这项设计任务",exact:true});
+    await page.getByRole("button",{name:"取消排队",exact:true}).waitFor();
+    const guidance=page.getByText(/请在当前会话旁点「终止这项设计任务」/);
+    for(const prompt of ["终止这项设计任务","请先停止这项设计任务。","取消这一轮","取消本次改稿"]){
+      await need.fill(prompt);
+      // A recognized command must never display the paid planning action.
+      expect(await page.getByRole("button",{name:"发送给 Sol",exact:true}).count()).toBe(0);
+      await guide.click();
+      await guidance.waitFor();
+      expect(requests).toHaveLength(0);
+    }
+    for(const prompt of ["取消海报背景上的阴影","做一张海报，标题用「终止这项设计任务」"]){
+      await need.fill(prompt);
+      expect(await guide.count()).toBe(0);
+      expect(await page.getByRole("button",{name:"发送给 Sol",exact:true}).isEnabled()).toBe(true);
+      expect(requests).toHaveLength(0);
+    }
+    await need.fill("终止这项设计任务");
+    await guide.click();
+    await confirm.click();
+    await page.getByText("设计任务已终止；历史作品仍可查看。",{exact:true}).waitFor();
+    expect(requests).toEqual([{action:"stop-session",briefId:queued.id}]);
+  },{generations:[{requestId:archived,status:"PENDING",resultState:"PENDING",results:[]}],
+    onStop:async briefId=>{
+      expect(briefId).toBe(queued.id);
+      return {...queued,sessionStopped:true,withdrawnAt:now};
+    }});
+},30_000);
+
 withBrowser("keeps the latest owned session stoppable after the model binding closes or the project reopens",async()=>{
   const running=receipt({status:"RUNNING",goalStatus:undefined,result:null});
   const earlier=receipt({id:old,conversation:{...running.conversation!,message:"前一个会话"}});
