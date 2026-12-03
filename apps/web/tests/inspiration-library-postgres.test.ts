@@ -84,6 +84,64 @@ suite('shared inspiration real PostgreSQL boundaries',()=>{
     expect((await resolveLibrary(a)).id).toBe(a);
     auth.user={id:other,email:other+'@example.invalid'};expect((await ownerInitialize(request({}),context(foreign))).status).toBe(403);
   });
+  it('exposes pending setup only to the selected actual owner and returns the real library after setup',async()=>{
+    const id=library.id+'-receive-setup';extraIdentities.push(id);
+    vi.stubEnv('INSPIRATION_SHARED_LIBRARY_ID',id);
+    vi.stubEnv('INSPIRATION_SHARED_SETUP_LIBRARY_ID',id);
+    vi.stubEnv('INSPIRATION_SHARED_SETUP_OWNER_ID',owner);
+    vi.stubEnv('INSPIRATION_SHARED_PUBLISHER_URL','');
+    vi.stubEnv('INSPIRATION_SHARED_PUBLISHER_TRANSPORT','storage');
+    vi.stubEnv('NOVART_DATA_SCOPE','novart_preview_receipt_fixture');
+    vi.stubEnv('INSPIRATION_SNAPSHOT_V3_ENABLED','true');
+    vi.stubEnv('INSPIRATION_SHARED_PUBLISHER_STORAGE_CONFIG',JSON.stringify({
+      endpoint:'http://minio:9000',bucket:'private-fixture',accessKey:'fixture-reader',secretKey:'fixture-read-secret',
+    }));
+    vi.stubEnv('INSPIRATION_SHARED_INITIAL_DAILY_TARGET','300');
+    vi.stubEnv('INSPIRATION_DAILY_RECEIPTS_ENABLED','true');
+    vi.stubEnv('INSPIRATION_RECEIPT_OWNER_ID',owner);
+    const selected=new Request(origin+'/api/test?libraryId='+id);
+    for(const input of [request(),selected]){
+      const status=await receiveStatus(input,context(a));
+      expect(status.status).toBe(200);
+      expect(await status.json()).toEqual({enabled:true,configured:true,mode:'manual',
+        canInitializeSharedLibrary:true,canReceive:false,canReceiveReason:'公司灵感库尚未初始化。',
+        sourceLibrary:null,task:null});
+    }
+    expect(await prisma.inspirationLibraryIdentity.count({where:{id}})).toBe(0);
+    expect(await prisma.inspirationDailyPolicy.count({where:{ownerId:owner}})).toBe(0);
+    expect(await prisma.inspirationLibraryTask.count({where:{inspirationLibraryId:id}})).toBe(0);
+    expect((await receive(selected,context(a))).status).toBe(404);
+
+    auth.user={id:member,email:member+'@example.invalid'};
+    expect((await receiveStatus(request(),context(a))).status).toBe(503);
+    expect((await receiveStatus(selected,context(a))).status).toBe(404);
+    auth.user={id:other,email:other+'@example.invalid'};
+    expect((await receiveStatus(selected,context(foreign))).status).toBe(404);
+    expect((await ownerInitialize(request({}),context(foreign))).status).toBe(403);
+    auth.user={id:owner,email:owner+'@example.invalid'};
+    expect((await ownerInitialize(request({}),context(a))).status).toBe(201);
+    const initialized=await receiveStatus(selected,context(a));
+    expect(initialized.status).toBe(200);
+    const result=await initialized.json();
+    expect(result).toMatchObject({sourceLibrary:{id,kind:'SHARED'},canReceive:true,task:null});
+    expect(result).not.toHaveProperty('canInitializeSharedLibrary');
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+  it('keeps setup unavailable for a different active library, an invalid publisher, and a foreign identity',async()=>{
+    const id=library.id+'-receive-conflict';extraIdentities.push(id);
+    vi.stubEnv('INSPIRATION_SHARED_LIBRARY_ID',id);
+    vi.stubEnv('INSPIRATION_SHARED_SETUP_LIBRARY_ID',id+'-different');
+    vi.stubEnv('INSPIRATION_SHARED_SETUP_OWNER_ID',owner);
+    const selected=new Request(origin+'/api/test?libraryId='+id);
+    expect((await receiveStatus(selected,context(a))).status).toBe(404);
+    vi.stubEnv('INSPIRATION_SHARED_SETUP_LIBRARY_ID',id);
+    vi.stubEnv('INSPIRATION_RECEIVER_ORIGIN','http://wrong-origin.example.invalid');
+    expect((await receiveStatus(selected,context(a))).status).toBe(503);
+    await prisma.inspirationLibraryIdentity.create({data:{id,ownerId:other}});
+    expect((await receiveStatus(selected,context(a))).status).toBe(409);
+    expect(await prisma.inspirationLibrary.count({where:{id}})).toBe(0);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
   it('initializes a deployed 500 policy once for an existing library without manufacturing quality evidence',async()=>{
     vi.stubEnv('INSPIRATION_SHARED_SETUP_OWNER_ID',owner);vi.stubEnv('INSPIRATION_SHARED_INITIAL_DAILY_TARGET','500');
     vi.stubEnv('INSPIRATION_DAILY_RECEIPTS_ENABLED','true');vi.stubEnv('INSPIRATION_RECEIPT_OWNER_ID',owner);

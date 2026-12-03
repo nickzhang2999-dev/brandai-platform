@@ -47,6 +47,8 @@ describe('inspiration source library wire identity', () => {
   it('reports a source library and early receive reason without exposing configuration', () => {
     const status = { enabled: true, configured: true, mode: 'manual', canReceive: false, task: null };
     expect(InspirationReceiveStatus.safeParse(status).success).toBe(true);
+    expect(InspirationReceiveStatus.parse({ ...status, canInitializeSharedLibrary: true }).canInitializeSharedLibrary).toBe(true);
+    expect(InspirationReceiveStatus.safeParse({ ...status, canInitializeSharedLibrary: null }).success).toBe(false);
     expect(InspirationReceiveStatus.parse({ ...status, sourceLibrary: library, canReceiveReason: '请联系公司灵感库管理员。' }).sourceLibrary).toEqual(library);
     expect(InspirationReceiveStatus.parse({ ...status, sourceLibrary: null, canReceiveReason: null }).sourceLibrary).toBeNull();
     const listing = { enabled: true, syncConfigured: true, activeRelease: null, caseCount: 0, withdrawalSequence: 0, lastSyncAt: null, error: null, cases: [], searchMode: 'keyword-tags' };

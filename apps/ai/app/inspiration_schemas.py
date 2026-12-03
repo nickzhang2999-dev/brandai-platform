@@ -133,6 +133,7 @@ class InspirationReceiveStatus(BaseModel):
     task: InspirationReceiveTask | None
     sourceLibrary: InspirationSourceLibrary | None = None
     canReceiveReason: str | None = None
+    canInitializeSharedLibrary: bool = Field(default=False, strict=True)
 
 
 class InspirationListResponse(BaseModel):

@@ -17,7 +17,8 @@ const report = {isolated:true,realBackend:false,realAuthentication:false,realPro
 const scenarios = new Map(); let server,browser;
 const check = name => report.checks.push(name);
 const json=(res,data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
-const fresh=()=>({libraryKind:'SHARED',task:null,allowed:true,configured:true,reason:null,posts:0,count:1,mode:'manual',getFailure:false,loseResponse:false});
+const fresh=()=>({libraryKind:'SHARED',task:null,allowed:true,configured:true,reason:null,posts:0,count:1,mode:'manual',getFailure:false,loseResponse:false,
+ needsSetup:false,ownerCanInitialize:false,setupPosts:0,loseSetupResponse:false});
 const task=(status,id='isolated-receipt')=>({id,status,error:status==='FAILED'?'知识包校验未通过，请检查发布端。':null,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+360000).toISOString()});
 function state(ws){if(!scenarios.has(ws))scenarios.set(ws,fresh());return scenarios.get(ws);}
 
@@ -38,13 +39,29 @@ async function start(){
   const match=url.pathname.match(/^\/api\/workspaces\/(receive-[ab])\/inspiration(.*)$/);
   if(!match){report.unexpectedRequests.push(url.pathname);return json(res,{error:'Unknown isolated route'},404);}
   const s=state(match[1]),suffix=match[2];
+  if(suffix==='/library/setup'&&req.method==='POST'){
+   s.setupPosts++;
+   if(!s.ownerCanInitialize)return json(res,{error:'Outside test owner scope'},403);
+   let body='';
+   req.on('data',chunk=>{body+=chunk;});
+   req.on('end',()=>{
+    if(body!=='{}')return json(res,{error:'Initialization requires an empty object'},422);
+    s.needsSetup=false;
+    return json(res,s.loseSetupResponse?{error:'Isolated lost setup response'}:{created:true,sourceLibrary:{id:'shared-fixture',kind:'SHARED'}},s.loseSetupResponse?502:201);
+   });
+   return;
+  }
   if(suffix==='/sync'){
    if(req.method==='POST'){s.posts++;s.task=task('PENDING',match[1]+'-'+s.posts);return setTimeout(()=>json(res,s.loseResponse?{error:'Isolated lost response'}:{id:s.task.id,status:s.task.status},s.loseResponse?502:202),200);}
    if(s.getFailure)return json(res,{error:'Isolated status unavailable'},503);
+   if(s.needsSetup)return s.ownerCanInitialize
+    ? json(res,{enabled:true,configured:true,mode:s.mode,canReceive:false,canInitializeSharedLibrary:true,sourceLibrary:null,task:null})
+    : json(res,{error:'Company library needs initialization'},503);
    return json(res,{enabled:true,configured:s.configured,mode:s.mode,canReceive:s.allowed&&s.configured,canReceiveReason:s.reason,sourceLibrary:{id:'shared-fixture',kind:s.libraryKind},task:s.task});
   }
   if(req.method!=='GET'){report.unexpectedRequests.push(req.method+':'+url.pathname);return json(res,{error:'Forbidden isolated write'},405);}
   if(suffix==='/bookmarks')return json(res,{items:[]});
+  if(suffix===''&&s.needsSetup)return json(res,{error:'Company library needs initialization'},503);
   if(suffix==='')return json(res,{enabled:true,sourceLibrary:{id:'shared-fixture',kind:s.libraryKind},syncConfigured:true,activeRelease:{id:'isolated-'+s.count,sequence:s.count,createdAt:new Date().toISOString()},caseCount:s.count,withdrawalSequence:0,lastSyncAt:null,error:null,searchMode:'keyword-tags',cases:Array.from({length:s.count},(_,i)=>({caseId:match[1]+'-case-'+i,revision:1,title:'隔离案例 '+i,summary:'只验证交互的合成记录',brandOrTeam:'测试',analysisAllowed:false,tags:{},images:[],sources:[],claims:[]}))});
   report.unexpectedRequests.push(url.pathname);return json(res,{error:'Unknown isolated route'},404);
  });
@@ -81,5 +98,32 @@ async function enabled(locator){await locator.waitFor();await locator.page().wai
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);check(spec.name+': no horizontal overflow');
   assert.equal(s.posts,2);await context.close();
  }
+ scenarios.clear();
+ const owner=state('receive-a'),other=state('receive-b');
+ Object.assign(owner,{needsSetup:true,ownerCanInitialize:true,loseSetupResponse:true,count:0});
+ other.needsSetup=true;
+ const setupContext=await browser.newContext({locale:'zh-CN',serviceWorkers:'block'});
+ await setupContext.route('**/*',route=>{if(new URL(route.request().url()).origin!==origin){
+   report.externalRequests.push(route.request().url());return route.abort();
+ }return route.continue();});
+ const setupPage=await setupContext.newPage();setupPage.setDefaultTimeout(10000);
+ setupPage.on('pageerror',error=>report.errors.push(error.message));
+ await setupPage.goto(origin+'/inspiration?workspaceId=receive-a');
+ const init=setupPage.getByRole('button',{name:'初始化公司灵感库',exact:true});
+ await enabled(init);
+ assert.equal(await setupPage.getByText('服务暂时不可用，请稍后重试。',{exact:true}).count(),0);
+ assert.equal(await setupPage.getByRole('button',{name:'接收最新灵感',exact:true}).count(),0);
+ await init.evaluate(button=>{button.click();button.click();});
+ await enabled(setupPage.getByRole('button',{name:'接收最新灵感',exact:true}));
+ await setupPage.getByText('库内 0 个案例',{exact:true}).waitFor();
+ assert.equal(owner.setupPosts,1);
+ assert.equal(owner.posts,0);
+ check('first initialization confirms a lost reply from the authoritative status and leaves reception to the next click');
+ await setupPage.getByTestId('switch-workspace').click();
+ await setupPage.getByRole('alert').filter({hasText:'服务暂时不可用'}).waitFor();
+ assert.equal(await init.count(),0);
+ assert.equal(other.setupPosts,0);
+ check('an ordinary user with an uninitialized-company error never sees the owner action');
+ await setupContext.close();
  assert.deepEqual(report.errors,[]);assert.deepEqual(report.externalRequests,[]);assert.deepEqual(report.unexpectedRequests,[]);report.passed=true;
 })().catch(error=>{report.errors.push(error.stack);process.exitCode=1;}).finally(async()=>{await browser?.close();await new Promise(resolve=>server?server.close(resolve):resolve());fs.writeFileSync(reportPath,JSON.stringify(report,null,2));console.log(JSON.stringify({passed:report.passed,checks:report.checks.length,errors:report.errors,reportPath}));});

@@ -12,7 +12,7 @@ vi.mock('../src/lib/api', () => ({
   handleError: (error: Error) => Response.json({error: error.message}, {status: 500}), parse: vi.fn(),
 }));
 vi.mock('../src/lib/workspace', () => ({requireWorkspaceRole: async () => ({role: 'OWNER'})}));
-import { Prisma } from '@brandai/db';
+import type { Prisma } from '@brandai/db';
 import { InspirationChatInput } from '@brandai/contracts';
 import { currentCases } from '../src/lib/inspiration/service';
 import { snapshotCatalogPage } from '../src/lib/inspiration/snapshot-catalog';
@@ -29,8 +29,9 @@ beforeEach(async () => {
   f.active.mockImplementation(async (_scope, options) => ({state: null, release: {releaseId: 'fixed-release', manifest: sample.manifest}, records: options?.caseIds?.includes(row.caseId) ? [row] : []}));
   f.records.mockResolvedValue([row]);
   f.transaction.mockImplementation(async callback => callback({
-    $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      const query = Prisma.sql(strings, ...values);f.sql.push({text: query.text, values: query.values});
+    $queryRaw: async (query: Prisma.Sql) => {
+      expect(typeof query.text).toBe('string');
+      f.sql.push({text: query.text, values: query.values});
       if (query.text.includes('ORDER BY score DESC')) return [{id: row.id, caseId: row.caseId}];
       return [{count: 1n}];
     }, inspirationRecord: {findMany: f.records},

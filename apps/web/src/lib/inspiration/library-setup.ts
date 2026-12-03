@@ -1,8 +1,9 @@
 import type { InspirationLibraryCreateInput } from '@brandai/contracts';
 import { prisma } from '@brandai/db';
 import { ApiException } from '../api';
-import { sharedLibrarySetupId, sourceLibrary } from './library';
-import { DailyReceiptError, initializeConfiguredDailyPolicy } from './daily-receipts';
+import { receiverOrigin, syncConfigured } from './config';
+import { sharedLibraryId, sharedLibrarySetupId, sourceLibrary } from './library';
+import { DailyReceiptError, dailyReceiptsEnabled, initializeConfiguredDailyPolicy } from './daily-receipts';
 
 function ownerInitialDailyTarget() {
   const raw = process.env.INSPIRATION_SHARED_INITIAL_DAILY_TARGET?.trim();
@@ -23,6 +24,40 @@ export function ownerSharedLibrarySetup(userId: string) {
   return { ownerId, libraryId };
 }
 
+function requireMatchingIdentity(identity: { ownerId: string } | null, ownerId: string) {
+  if (identity && identity.ownerId !== ownerId) throw new ApiException(409, '该库标识已绑定原所有者，不能重新分配。');
+}
+
+/** Caller has verified actual workspace ownership. This is a read-only hint for owner setup. */
+export async function ownerCanInitializeSharedLibrary(userId: string, requestedId?: string) {
+  if (process.env.INSPIRATION_SHARED_SETUP_OWNER_ID?.trim() !== userId) return false;
+  const activeId = sharedLibraryId();
+  if (!activeId || (requestedId !== undefined && requestedId !== activeId) ||
+      ownerSharedLibrarySetup(userId).libraryId !== activeId) return false;
+
+  return prisma.$transaction(async tx => {
+    const existing = await tx.inspirationLibrary.findUnique({ where: { id: activeId }, select: { id: true } });
+    if (existing) return false;
+    requireMatchingIdentity(await tx.inspirationLibraryIdentity.findUnique({
+      where: { id: activeId }, select: { ownerId: true },
+    }), userId);
+    if (!receiverOrigin() || !syncConfigured('SHARED', activeId)) {
+      throw new ApiException(503, '知识发布连接尚未配置。');
+    }
+    const target = ownerInitialDailyTarget();
+    const tracksReceipts = dailyReceiptsEnabled(userId);
+    if (target !== undefined && !tracksReceipts) throw new ApiException(503, '请先启用指定公司的接收计量。');
+    if (tracksReceipts) {
+      const policy = await tx.inspirationDailyPolicy.findUnique({ where: { ownerId: userId }, select: { target: true } });
+      if (!policy && target === undefined) throw new ApiException(503, '请先配置指定公司的首次接收目标。');
+      if (policy && target !== undefined && policy.target !== target) {
+        throw new ApiException(409, '公司已有不同的接收目标，首次初始化不会覆盖现有政策。');
+      }
+    }
+    return true;
+  }, { isolationLevel: 'RepeatableRead' });
+}
+
 /** Caller authenticates either an administrator or the explicitly configured owner. */
 export async function initializeSharedLibrary(input: InspirationLibraryCreateInput, options?: { ownerSelfSetup: true }) {
   if (input.libraryId !== sharedLibrarySetupId()) throw new ApiException(409, '请先配置指定的公司灵感库。');
@@ -40,7 +75,7 @@ export async function initializeSharedLibrary(input: InspirationLibraryCreateInp
       if (brands[0]?.ownerId !== input.ownerId) throw new ApiException(409, '所选品牌归属已变化或品牌不可用，请刷新后重新确认。');
     }
     const identity = await tx.inspirationLibraryIdentity.findUnique({ where: { id: input.libraryId } });
-    if (identity && identity.ownerId !== input.ownerId) throw new ApiException(409, '该库标识已绑定原所有者，不能重新分配。');
+    requireMatchingIdentity(identity, input.ownerId);
     const existing = await tx.inspirationLibrary.findUnique({ where: { id: input.libraryId } });
     if (existing && (existing.kind !== 'SHARED' || existing.ownerId !== input.ownerId)) throw new ApiException(409, '该库标识已属于其他范围，不能覆盖。');
     const owner = await tx.user.findUnique({ where: { id: input.ownerId }, select: { isActive: true } });

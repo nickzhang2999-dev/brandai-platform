@@ -33,6 +33,7 @@ export type InspirationSyncStatus = z.infer<typeof InspirationSyncStatus>;
 export const InspirationReceiveStatus = z.object({
   enabled: z.boolean(), configured: z.boolean(), mode: z.enum(['manual', 'automatic']), canReceive: z.boolean(),
   sourceLibrary: InspirationSourceLibrary.nullable().optional(), canReceiveReason: z.string().nullable().optional(),
+  canInitializeSharedLibrary: z.boolean().optional(),
   task: z.object({
     id: z.string(), status: z.enum(['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED']), error: z.string().nullable(),
     createdAt: z.string().datetime(), updatedAt: z.string().datetime(), expiresAt: z.string().datetime().nullable(),

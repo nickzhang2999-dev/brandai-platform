@@ -36,7 +36,7 @@ export async function readSnapshotImageMeasurements(libraryId: string, targets: 
   const measurements = new Map<string, Map<string, SolImageMeasurements>>();
   const origin = receiverOrigin();
   if (!origin || !targets.length) return measurements;
-  const rows = await prisma.$queryRaw<Array<{ caseId: string; imageId: string; payload: unknown }>>`
+  const rows = await prisma.$queryRaw<Array<{ caseId: string; imageId: string; payload: unknown }>>(Prisma.sql`
     WITH current_images AS (${activeImages(libraryId, origin)})
     SELECT i."caseId", i."imageId", asset."pixelMeasurements" AS payload
     FROM current_images i
@@ -44,7 +44,7 @@ export async function readSnapshotImageMeasurements(libraryId: string, targets: 
       USING ("caseId", revision, "imageId")
     JOIN "InspirationSnapshotObject" asset ON asset."libraryId"=${libraryId} AND asset.sha256=i.sha256
     WHERE asset."pixelMeasurements" IS NOT NULL
-  `;
+  `);
   for (const row of rows) {
     const stored = storedMeasurements.safeParse(row.payload);
     if (!stored.success || !stored.data.data) continue;
@@ -62,7 +62,7 @@ export async function claimSnapshotImageMeasurement(libraryId: string, origin: s
       SELECT pg_try_advisory_xact_lock(hashtext(${"inspiration-pixels:" + libraryId})) AS held
     `;
     if (!lock?.held) return null;
-    const [lease] = await tx.$queryRaw<ClaimedImage[]>`
+    const [lease] = await tx.$queryRaw<ClaimedImage[]>(Prisma.sql`
       WITH current_images AS (${activeImages(libraryId, origin)}),
       next_image AS (
         SELECT asset.sha256
@@ -81,13 +81,13 @@ export async function claimSnapshotImageMeasurement(libraryId: string, origin: s
       FROM next_image
       WHERE asset."libraryId"=${libraryId} AND asset.sha256=next_image.sha256
       RETURNING asset.sha256, asset."pixelMeasurementLeaseUntil" AS until
-    `;
+    `);
     return lease ?? null;
   });
 }
 
 export async function readClaimedSnapshotImage(libraryId: string, origin: string, lease: ClaimedImage) {
-  const [asset] = await prisma.$queryRaw<Array<{ bytes: Uint8Array; size: number }>>`
+  const [asset] = await prisma.$queryRaw<Array<{ bytes: Uint8Array; size: number }>>(Prisma.sql`
     WITH current_images AS (${activeImages(libraryId, origin)})
     SELECT asset.bytes, asset.size
     FROM "InspirationSnapshotObject" asset
@@ -95,14 +95,14 @@ export async function readClaimedSnapshotImage(libraryId: string, origin: string
       AND asset."pixelMeasurementLeaseUntil"=${lease.until}::timestamptz
       AND asset."pixelMeasurementLeaseUntil">clock_timestamp()
       AND EXISTS (SELECT 1 FROM current_images i WHERE i.sha256=asset.sha256)
-  `;
+  `);
   return asset;
 }
 
 /** Undefined abandons an in-flight claim. Null records a verified object that could not be measured. */
 export async function finishSnapshotImageMeasurement(libraryId: string, origin: string, lease: ClaimedImage, data: SolImageMeasurements | null | undefined) {
   const payload = data === undefined ? null : JSON.stringify({ version: 1, data });
-  await prisma.$executeRaw`
+  await prisma.$executeRaw(Prisma.sql`
     WITH current_images AS (${activeImages(libraryId, origin)})
     UPDATE "InspirationSnapshotObject" asset
     SET "pixelMeasurements"=CASE WHEN asset."pixelMeasurementLeaseUntil">clock_timestamp()
@@ -111,5 +111,5 @@ export async function finishSnapshotImageMeasurement(libraryId: string, origin: 
       "pixelMeasurementLeaseUntil"=NULL
     WHERE asset."libraryId"=${libraryId} AND asset.sha256=${lease.sha256}
       AND asset."pixelMeasurementLeaseUntil"=${lease.until}::timestamptz
-  `;
+  `);
 }

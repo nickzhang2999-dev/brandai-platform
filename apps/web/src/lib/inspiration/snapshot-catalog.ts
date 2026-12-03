@@ -57,14 +57,14 @@ export async function snapshotCatalogPage(libraryId:string,releaseId:string,filt
   const matched=Prisma.sql`SELECT * FROM candidates ${query?Prisma.sql`WHERE score>0`:Prisma.empty}`;
   // A repeatable-read page pins counts, cursor and current withdrawals together.
   return prisma.$transaction(async tx=>{
-    const [totals]=await tx.$queryRaw<Array<{count:bigint}>>`SELECT count(*) AS count ${base}`;
-    const [counts]=await tx.$queryRaw<Array<{count:bigint}>>`WITH candidates AS (${candidates}), matched AS (${matched}) SELECT count(*) AS count FROM matched`;
-    const rows=await tx.$queryRaw<Array<{id:string;caseId:string}>>`WITH candidates AS (${candidates}), matched AS (${matched})
+    const [totals]=await tx.$queryRaw<Array<{count:bigint}>>(Prisma.sql`SELECT count(*) AS count ${base}`);
+    const [counts]=await tx.$queryRaw<Array<{count:bigint}>>(Prisma.sql`WITH candidates AS (${candidates}), matched AS (${matched}) SELECT count(*) AS count FROM matched`);
+    const rows=await tx.$queryRaw<Array<{id:string;caseId:string}>>(Prisma.sql`WITH candidates AS (${candidates}), matched AS (${matched})
       SELECT id,"caseId" FROM matched
       ${cursor?Prisma.sql`WHERE EXISTS(SELECT 1 FROM matched WHERE "caseId"=${cursor}) AND
         (score<(SELECT score FROM matched WHERE "caseId"=${cursor}) OR
          (score=(SELECT score FROM matched WHERE "caseId"=${cursor}) AND "caseId" COLLATE "C">${cursor} COLLATE "C"))`:Prisma.empty}
-      ORDER BY score DESC,"caseId" COLLATE "C" ASC LIMIT ${size+1}`;
+      ORDER BY score DESC,"caseId" COLLATE "C" ASC LIMIT ${size+1}`);
     const selected=rows.slice(0,size),hasMore=rows.length>size;
     const records=selected.length?await tx.inspirationRecord.findMany({where:{libraryId,id:{in:selected.map(row=>row.id)},deleted:false}}):[];
     const byId=new Map(records.map(row=>[row.id,row]));

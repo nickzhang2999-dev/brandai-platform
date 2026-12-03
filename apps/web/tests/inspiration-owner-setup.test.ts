@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const f = vi.hoisted(() => ({ user:vi.fn(), role:vi.fn(), enabled:vi.fn(), setup:vi.fn(), transaction:vi.fn(), execute:vi.fn(), brands:vi.fn(), identity:vi.fn(), library:vi.fn(), owner:vi.fn(), createIdentity:vi.fn(), createLibrary:vi.fn(), dailyFind:vi.fn(),dailyCreate:vi.fn() }));
+const f = vi.hoisted(() => ({ user:vi.fn(), role:vi.fn(), enabled:vi.fn(), active:vi.fn(), setup:vi.fn(), receiver:vi.fn(), connected:vi.fn(), transaction:vi.fn(), execute:vi.fn(), brands:vi.fn(), identity:vi.fn(), library:vi.fn(), owner:vi.fn(), createIdentity:vi.fn(), createLibrary:vi.fn(), dailyFind:vi.fn(),dailyCreate:vi.fn() }));
 vi.mock('@/lib/api', () => ({
   ApiException:class extends Error { constructor(public status:number,message:string){super(message);} },
   requireUser:f.user, ok:(value:unknown,init?:ResponseInit)=>Response.json(value,init),
@@ -8,9 +8,11 @@ vi.mock('@/lib/api', () => ({
 }));
 vi.mock('@/lib/workspace',()=>({requireWorkspaceRole:f.role}));
 vi.mock('@/lib/inspiration/service',()=>({requireEnabled:f.enabled}));
-vi.mock('@/lib/inspiration/library',()=>({sharedLibrarySetupId:f.setup,sourceLibrary:(v:{id:string;kind:string})=>({id:v.id,kind:v.kind})}));
+vi.mock('@/lib/inspiration/library',()=>({sharedLibraryId:f.active,sharedLibrarySetupId:f.setup,sourceLibrary:(v:{id:string;kind:string})=>({id:v.id,kind:v.kind})}));
+vi.mock('@/lib/inspiration/config',()=>({receiverOrigin:f.receiver,syncConfigured:f.connected}));
 vi.mock('../../../packages/db/src/index',()=>({prisma:{$transaction:f.transaction}}));
 import { POST } from '../src/app/api/workspaces/[wsId]/inspiration/library/setup/route';
+import { ownerCanInitializeSharedLibrary } from '../src/lib/inspiration/library-setup';
 
 const context=()=>({params:Promise.resolve({wsId:'brand'})});
 const request=(body:unknown={})=>new Request('https://test.invalid/api/workspaces/brand/inspiration/library/setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -19,12 +21,70 @@ beforeEach(()=>{
   vi.resetAllMocks();vi.stubEnv('INSPIRATION_SHARED_SETUP_OWNER_ID','company-owner');
   vi.stubEnv('INSPIRATION_SHARED_INITIAL_DAILY_TARGET','');vi.stubEnv('INSPIRATION_DAILY_RECEIPTS_ENABLED','true');vi.stubEnv('INSPIRATION_RECEIPT_OWNER_ID','company-owner');
   f.user.mockResolvedValue({id:'company-owner'});f.role.mockResolvedValue({workspace:{ownerId:'company-owner'},role:'OWNER'});
+  f.active.mockReturnValue('configured-library');f.receiver.mockReturnValue('https://test.invalid');f.connected.mockReturnValue(true);
   f.setup.mockReturnValue('configured-library');f.brands.mockResolvedValue([{ownerId:'company-owner'}]);f.identity.mockResolvedValue(null);f.library.mockResolvedValue(null);f.owner.mockResolvedValue({isActive:true});
   f.createLibrary.mockImplementation(async({data})=>data);
   f.dailyFind.mockResolvedValue(null);f.dailyCreate.mockImplementation(async({data})=>data);
   f.transaction.mockImplementation(async(run:(tx:unknown)=>unknown)=>run({$executeRaw:f.execute,$queryRaw:f.brands,inspirationLibraryIdentity:{findUnique:f.identity,create:f.createIdentity},inspirationLibrary:{findUnique:f.library,create:f.createLibrary},user:{findUnique:f.owner},inspirationDailyPolicy:{findUnique:f.dailyFind,create:f.dailyCreate}}));
 });
 afterEach(()=>vi.unstubAllEnvs());
+
+describe('first-time setup availability',()=>{
+  it('only returns readiness for the selected owner and active library, without writes or a provider call',async()=>{
+    f.identity.mockResolvedValue({ownerId:'company-owner'});
+    vi.stubEnv('INSPIRATION_SHARED_INITIAL_DAILY_TARGET','300');
+    expect(await ownerCanInitializeSharedLibrary('company-owner','configured-library')).toBe(true);
+    expect(await ownerCanInitializeSharedLibrary('company-owner')).toBe(true);
+    expect(f.connected).toHaveBeenCalledWith('SHARED','configured-library');
+    expect(f.createIdentity).not.toHaveBeenCalled();
+    expect(f.createLibrary).not.toHaveBeenCalled();
+    expect(f.dailyCreate).not.toHaveBeenCalled();
+    expect(f.execute).not.toHaveBeenCalled();
+  });
+  it('rejects other selections and accepts no alternatives from a different setup target',async()=>{
+    expect(await ownerCanInitializeSharedLibrary('other-owner')).toBe(false);
+    expect(await ownerCanInitializeSharedLibrary('company-owner','other-library')).toBe(false);
+    f.setup.mockReturnValue('future-library');
+    expect(await ownerCanInitializeSharedLibrary('company-owner')).toBe(false);
+    expect(f.transaction).not.toHaveBeenCalled();
+  });
+  it('leaves an existing library in the ordinary status flow',async()=>{
+    f.library.mockResolvedValue({id:'configured-library'});
+    expect(await ownerCanInitializeSharedLibrary('company-owner')).toBe(false);
+    expect(f.identity).not.toHaveBeenCalled();
+    expect(f.connected).not.toHaveBeenCalled();
+  });
+  it('rejects a foreign permanent identity and an unconfigured connection',async()=>{
+    f.identity.mockResolvedValueOnce({ownerId:'former-owner'});
+    await expect(ownerCanInitializeSharedLibrary('company-owner')).rejects.toMatchObject({status:409});
+    f.connected.mockReturnValueOnce(false);
+    await expect(ownerCanInitializeSharedLibrary('company-owner')).rejects.toMatchObject({status:503});
+    f.receiver.mockReturnValueOnce(null);
+    await expect(ownerCanInitializeSharedLibrary('company-owner')).rejects.toMatchObject({status:503});
+    expect(f.createIdentity).not.toHaveBeenCalled();
+  });
+  it('does not advertise setup when configured first-time accounting is disabled or conflicts',async()=>{
+    vi.stubEnv('INSPIRATION_SHARED_INITIAL_DAILY_TARGET','300');
+    vi.stubEnv('INSPIRATION_DAILY_RECEIPTS_ENABLED','false');
+    await expect(ownerCanInitializeSharedLibrary('company-owner')).rejects.toMatchObject({status:503});
+    vi.stubEnv('INSPIRATION_DAILY_RECEIPTS_ENABLED','true');
+    f.dailyFind.mockResolvedValueOnce({target:200});
+    await expect(ownerCanInitializeSharedLibrary('company-owner')).rejects.toMatchObject({status:409});
+    expect(f.dailyCreate).not.toHaveBeenCalled();
+  });
+  it('requires a policy or an initial target only for an owner with active receipt accounting',async()=>{
+    await expect(ownerCanInitializeSharedLibrary('company-owner')).rejects.toMatchObject({
+      status:503,message:'请先配置指定公司的首次接收目标。',
+    });
+    f.dailyFind.mockResolvedValueOnce({target:200});
+    expect(await ownerCanInitializeSharedLibrary('company-owner')).toBe(true);
+    f.dailyFind.mockClear();
+    vi.stubEnv('INSPIRATION_DAILY_RECEIPTS_ENABLED','false');
+    expect(await ownerCanInitializeSharedLibrary('company-owner')).toBe(true);
+    expect(f.dailyFind).not.toHaveBeenCalled();
+    expect(f.dailyCreate).not.toHaveBeenCalled();
+  });
+});
 
 describe('deployment-selected owner shared library setup',()=>{
   it('keeps library-only behavior when no initial target is configured',async()=>{

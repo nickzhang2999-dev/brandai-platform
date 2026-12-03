@@ -11,14 +11,19 @@ def receipt():
 
 def test_receive_state_preserves_nullable_task_and_legacy_expiry():
     assert InspirationReceiveStatus(**receipt()).task.status == 'RUNNING'
+    assert InspirationReceiveStatus(**receipt()).canInitializeSharedLibrary is False
     value = receipt()
     value['task']['expiresAt'] = None
     assert InspirationReceiveStatus(**value).task.expiresAt is None
     value['task'] = None
     assert InspirationReceiveStatus(**value).task is None
+    assert InspirationReceiveStatus(**value, canInitializeSharedLibrary=True).canInitializeSharedLibrary is True
 
 
-@pytest.mark.parametrize('field,value', [('mode', 'bad'), ('task', {}), ('task', {'status': 'UNKNOWN'})])
+@pytest.mark.parametrize('field,value', [
+    ('mode', 'bad'), ('task', {}), ('task', {'status': 'UNKNOWN'}),
+    ('canInitializeSharedLibrary', None), ('canInitializeSharedLibrary', 'true'),
+])
 def test_invalid_receive_contract(field, value):
     with pytest.raises(ValidationError):
         InspirationReceiveStatus(**{**receipt(), field: value})

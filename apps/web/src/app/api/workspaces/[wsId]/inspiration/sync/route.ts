@@ -8,6 +8,8 @@ import { InspirationReceiveStatus } from '@brandai/contracts';
 import { canReceiveLibrary, ensureLibrary, resolveLibrary, sourceLibrary } from '@/lib/inspiration/library';
 import {dailyImageLimitMessage,isDailyImageLimitMessage} from '@/lib/inspiration/sync-status';
 import { requestedLibraryId } from '@/lib/inspiration/library-query';
+import { ownerCanInitializeSharedLibrary } from '@/lib/inspiration/library-setup';
+import { InspirationLibraryNotReady, type LibraryScope } from '@/lib/inspiration/library-scope';
 
 const timeoutMessage = '接收任务已超时，可重新接收；已接收的内容保留。';
 const failureMessage = '接收未完成，请重试或联系管理员检查发布连接。已接收的内容保留。';
@@ -16,9 +18,25 @@ const active = ['PENDING', 'RUNNING'];
 export async function GET(request: Request, { params }: { params: Promise<{ wsId: string }> }) {
   try {
     const user = await requireUser(), { wsId } = await params;
-    const { role } = await requireWorkspaceRole(wsId, user.id, 'VIEWER');
-    const requestedId=requestedLibraryId(request);
-    const enabled=inspirationEnabled(),library=enabled?await resolveLibrary(wsId,requestedId):null,configured=library?syncConfigured(library.kind,library.id):false,mode=contentSyncMode(),now=new Date();
+    const { role, workspace } = await requireWorkspaceRole(wsId, user.id, 'VIEWER');
+    const requestedId = requestedLibraryId(request);
+    const enabled = inspirationEnabled(), mode = contentSyncMode();
+    let library: LibraryScope | null = null;
+    if (enabled) {
+      try {
+        library = await resolveLibrary(wsId, requestedId);
+      } catch (error) {
+        const missing = error instanceof InspirationLibraryNotReady ||
+          (requestedId !== undefined && error instanceof ApiException && error.status === 404);
+        if (!missing || role !== 'OWNER' || workspace.ownerId !== user.id ||
+            !await ownerCanInitializeSharedLibrary(user.id, requestedId)) throw error;
+        return ok(InspirationReceiveStatus.parse({
+          enabled, configured: true, mode, canReceive: false, canInitializeSharedLibrary: true,
+          canReceiveReason: '公司灵感库尚未初始化。', sourceLibrary: null, task: null,
+        }), { headers: { 'Cache-Control': 'no-store' } });
+      }
+    }
+    const configured = library ? syncConfigured(library.kind, library.id) : false, now = new Date();
     const canReceive=!!(enabled&&configured&&library&&await canReceiveLibrary(library,user,role));
     // In manual mode an old unconfirmed automatic queue item is not running
     // reception. Keep the button available so POST can confirm that same task.

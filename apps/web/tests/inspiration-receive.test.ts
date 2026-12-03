@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {DAILY_IMAGE_LIMIT_AUTOMATIC,DAILY_IMAGE_LIMIT_MANUAL} from '../src/lib/inspiration/sync-status';
 import { InspirationReceiveStatus } from '@brandai/contracts';
-const mocks=vi.hoisted(()=>({ user:vi.fn(), role:vi.fn(), find:vi.fn(), create:vi.fn(), update:vi.fn(), upsert:vi.fn(), lock:vi.fn(), transaction:vi.fn(), enabled:vi.fn(), configured:vi.fn(), resolve:vi.fn() }));
+const mocks=vi.hoisted(()=>({ user:vi.fn(), role:vi.fn(), find:vi.fn(), create:vi.fn(), update:vi.fn(), upsert:vi.fn(), lock:vi.fn(), transaction:vi.fn(), enabled:vi.fn(), configured:vi.fn(), resolve:vi.fn(), ownerSetupReady:vi.fn() }));
 vi.mock('@brandai/db',()=>({prisma:{$transaction:mocks.transaction,inspirationLibraryTask:{findFirst:mocks.find}}}));
 vi.mock('@/lib/api',()=>({ApiException:class extends Error{constructor(public status:number,message:string){super(message);}},requireUser:mocks.user,ok:(data:unknown,init?:ResponseInit)=>Response.json(data,init),handleError:(error:{status?:number;message:string})=>Response.json({error:error.message},{status:error.status??500})}));
 vi.mock('@/lib/workspace',()=>({requireWorkspaceRole:mocks.role}));
@@ -9,6 +9,8 @@ vi.mock('@/lib/inspiration/service',()=>({requireEnabled:()=>{if(!mocks.enabled(
 vi.mock('@/lib/inspiration/config',()=>({contentSyncMode:()=> 'manual',inspirationEnabled:mocks.enabled,syncConfigured:mocks.configured}));
 vi.mock('@/lib/inspiration/replica',()=>({lockWorkspace:mocks.lock}));
 vi.mock('@/lib/inspiration/library',()=>({resolveLibrary:mocks.resolve,ensureLibrary:vi.fn(),sourceLibrary:(x:{id:string;kind:string})=>({id:x.id,kind:x.kind}),canReceiveLibrary:async(_library:unknown,_user:unknown,role:string)=>role==='OWNER'}));
+vi.mock('@/lib/inspiration/library-setup',()=>({ownerCanInitializeSharedLibrary:mocks.ownerSetupReady}));
+import { InspirationLibraryNotReady } from '../src/lib/inspiration/library-scope';
 import { GET, POST } from '../src/app/api/workspaces/[wsId]/inspiration/sync/route';
 
 type Task={id:string;workspaceId:string;inspirationLibraryId:string;status:'PENDING'|'RUNNING'|'SUCCEEDED'|'FAILED';createdAt:Date;updatedAt:Date;expiresAt:Date|null;inputJson:unknown;error?:string};
@@ -18,7 +20,7 @@ const req=()=>new Request('https://example.invalid/api/workspaces/workspace-a/in
 const now=()=>new Date('2026-11-02T06:00:00Z');
 beforeEach(()=>{
   vi.resetAllMocks();vi.useFakeTimers();vi.setSystemTime(now());task=null;nextId=0;tail=Promise.resolve();
-  mocks.enabled.mockReturnValue(true);mocks.configured.mockReturnValue(true);mocks.user.mockResolvedValue({id:'user'});mocks.role.mockResolvedValue({role:'OWNER'});
+  mocks.enabled.mockReturnValue(true);mocks.configured.mockReturnValue(true);mocks.user.mockResolvedValue({id:'user'});mocks.role.mockResolvedValue({role:'OWNER',workspace:{ownerId:'user'}});
   mocks.resolve.mockImplementation(async(id:string)=>({id,kind:'WORKSPACE',ownerId:'user',legacyWorkspaceId:id}));
   mocks.find.mockImplementation(async({where})=>task && task.inspirationLibraryId===where.inspirationLibraryId
     && (!where.OR || task.status!=='PENDING' || (task.inputJson as {trigger?:string})?.trigger==='manual')
@@ -30,6 +32,32 @@ beforeEach(()=>{
 afterEach(()=>vi.useRealTimers());
 
 describe('one-click workspace-scoped inspiration reception',()=>{
+  it('only advertises first-time setup before reception and never reads tasks for a missing library',async()=>{
+    mocks.resolve.mockRejectedValueOnce(new InspirationLibraryNotReady());
+    mocks.ownerSetupReady.mockResolvedValue(true);
+    const response=await GET(req(),context());
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toEqual({enabled:true,configured:true,mode:'manual',canReceive:false,
+      canInitializeSharedLibrary:true,canReceiveReason:'公司灵感库尚未初始化。',sourceLibrary:null,task:null});
+    expect(mocks.ownerSetupReady).toHaveBeenCalledWith('user',undefined);
+    expect(mocks.find).not.toHaveBeenCalled();
+    expect(mocks.transaction).not.toHaveBeenCalled();
+    mocks.resolve.mockResolvedValue({id:'shared-company',kind:'SHARED',ownerId:'user'});
+    const initialized=await (await GET(req(),context())).json();
+    expect(initialized).toMatchObject({canReceive:true,sourceLibrary:{id:'shared-company',kind:'SHARED'},task:null});
+    expect(initialized).not.toHaveProperty('canInitializeSharedLibrary');
+  });
+  it.each(['VIEWER','OWNER'])('never advertises setup to a %s membership of another actual owner',async role=>{
+    mocks.resolve.mockRejectedValue(new InspirationLibraryNotReady());
+    mocks.ownerSetupReady.mockResolvedValue(true);
+    mocks.role.mockResolvedValue({role,workspace:{ownerId:'actual-owner'}});
+    const unavailable=await GET(req(),context());
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).not.toHaveProperty('canInitializeSharedLibrary');
+    expect(mocks.ownerSetupReady).not.toHaveBeenCalled();
+    expect(mocks.find).not.toHaveBeenCalled();
+  });
   it('preserves default selection without a library parameter',async()=>{
     await POST(req(),context());await GET(req(),context());expect(mocks.resolve.mock.calls).toEqual([['workspace-a',undefined],['workspace-a',undefined]]);
   });
