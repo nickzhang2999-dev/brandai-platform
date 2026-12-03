@@ -14,9 +14,12 @@ import { readRetainedVectors } from "./sol-retained-vectors";
 type Vectors={query:CachedEmbedding;items:Map<string,CachedEmbedding>};
 export type SolImageQuery={key:SolReferenceKey;imageId:string;measurements:SolImageMeasurements};
 type DesignCaseHit=InspirationCaseCard & {matchedImageId?:string};
-function sourceBackedImages(card:InspirationCaseCard) {
+export function sourceBackedImages(card:InspirationCaseCard) {
   const sources=new Set(card.sources.map(source=>source.sourceId));
   return card.images.filter(image=>image.sourceId && sources.has(image.sourceId));
+}
+export function visualCandidateImages(card:InspirationCaseCard) {
+  return sourceBackedImages(card).slice(0,3);
 }
 export function rankDesignCases(cases:InspirationCaseCard[],query:string,limit:number,vectors?:Vectors) {
   const candidates=cases.filter(c=>c.analysisAllowed).map(c=>({caseId:c.caseId,card:c,allowed:true,
@@ -51,7 +54,7 @@ async function matchPixels(ws:string,libraryId:string,pool:InspirationCaseCard[]
   const allowed=pool.filter(c=>c.analysisAllowed && c.libraryId===libraryId && c.caseId!==seed.key.id);
   const candidateKeys=new Map(allowed.map(c=>{
     const version=hashStudioPayload([libraryId,c.caseId,c.revision]);
-    return [c.caseId,sourceBackedImages(c).slice(0,3).map(i=>({imageId:i.imageId,key:measurementKey(libraryId,c.caseId,version,i.imageId)}))];
+    return [c.caseId,visualCandidateImages(c).map(i=>({imageId:i.imageId,key:measurementKey(libraryId,c.caseId,version,i.imageId)}))];
   }));
   const keys=[...candidateKeys.values()].flatMap(entries=>entries.map(entry=>entry.key));
   const cache=await prisma.inspirationEmbedding.findMany({where:{workspaceId:ws,key:{in:keys}},select:{key:true,payloadJson:true}});
@@ -64,7 +67,7 @@ async function matchPixels(ws:string,libraryId:string,pool:InspirationCaseCard[]
   const preferred=rankDesignCases(allowed,query,6);
   const cold=[...new Map([...preferred,...allowed].map(c=>[c.caseId,c])).values()].filter(c=>!measured.get(c.caseId)?.size).slice(0,6);
   for(const c of cold){
-    const image=sourceBackedImages(c)[0];
+    const image=visualCandidateImages(c)[0];
     if(!image)continue;
     const key={kind:"inspiration" as const,id:c.caseId,libraryId,version:hashStudioPayload([libraryId,c.caseId,c.revision])};
     const item:SolResearchCase={key,title:c.title,url:"",summary:"",industries:[],statements:[],sources:[],imageCount:c.images.length,nextOffset:null,

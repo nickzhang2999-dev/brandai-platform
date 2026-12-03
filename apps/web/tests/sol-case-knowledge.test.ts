@@ -1,4 +1,5 @@
 import { describe,expect,it,vi } from "vitest";
+import { createHash } from "node:crypto";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SolResearchCase, type InspirationCaseCard, type SolReferenceCard, type SolReferenceKey } from "@brandai/contracts";
@@ -7,7 +8,8 @@ import { designEvidenceScore,paletteAndLightSimilarity,readCampaignKnowledge,rea
 import { SolResearchEvidence } from "../src/components/owned-canvas/SolResearchEvidence";
 import { measureDesignImage } from "../src/lib/inspiration/sol-image-measurements";
 import sharp from "sharp";
-import { compareLabeledQueries,evaluateResearchLibrary,researchCorpusFingerprint,withRetainedResearchVectors,type PrivateRerankShortlist,type RetrievalExperiment } from "../src/lib/inspiration/sol-retrieval-evaluation";
+import { caseEmbeddingText } from "../src/lib/inspiration/catalog";
+import { compareLabeledQueries,evaluateResearchLibrary,researchCorpusFingerprint,researchQueryHandle,RetrievalExperiment,withRetainedResearchVectors,type PrivateRerankShortlist } from "../src/lib/inspiration/sol-retrieval-evaluation";
 import { rankVisualMatches } from "../src/lib/inspiration/sol-retrieval";
 import { readRetainedVectors } from "../src/lib/inspiration/sol-retained-vectors";
 import { embeddingCacheKey,embeddingCacheProfile,embeddingSpace,type CachedEmbedding } from "../src/lib/inspiration/semantic";
@@ -248,6 +250,53 @@ describe("frozen-corpus comparison",()=>{
     expect(result.onIdenticalQueries.every(m=>m.total===1&&m.mrrAt5===1)).toBe(true);
     inputs.reranker.queries.direction.input=["two"];
     expect(compareLabeledQueries(inputs,cases,new Map()).comparableQueries).toBe(0);
+  });
+  it("binds imported vectors to the issued corpus, every case revision, and the actual embedding input",()=>{
+    const previous=Array.from({length:200},(_,i)=>({...raw,caseId:"fixture-input-"+i}));
+    const changed=previous.map((c,i)=>i===0?{...c,revision:2,summary:"更新后的设计案例"}:c);
+    const scope={workspaceId:study.workspaceId,libraryId:"studio"};
+    const query={...study.queries[0]!,relevant:[changed[0]!.caseId]};
+    const corpusSha256=researchCorpusFingerprint(scope,changed);
+    const caseInput=(card:InspirationCaseCard)=>({revision:card.revision,
+      inputSha256:createHash("sha256").update(caseEmbeddingText(card)).digest("hex")});
+    const oldInputs=Object.fromEntries(previous.map(card=>[card.caseId,caseInput(card)]));
+    const issued={providerRunId:"fixture",space:"fixture",dimensions:2,
+      corpusSha256:researchCorpusFingerprint(scope,previous),caseInputs:oldInputs,
+      queryHandles:{[query.id]:researchQueryHandle(study,corpusSha256,query)},queries:{[query.id]:[1,0]},
+      cases:Object.fromEntries(previous.map(card=>[card.caseId,[1,0]])),usage:{latencyMs:50,totalCost:1,currency:"CNY"}};
+    const evaluate=(embeddings:typeof issued)=>{
+      const commandInput=RetrievalExperiment.parse({...study,corpusSha256,queries:[query],embeddings});
+      return evaluateResearchLibrary(commandInput,"studio",changed,new Map());
+    };
+    const matchChangedCase={...oldInputs,[changed[0]!.caseId]:caseInput(changed[0]!)};
+    for(const input of [
+      {...issued,caseInputs:matchChangedCase},
+      {...issued,corpusSha256},
+      {...issued,corpusSha256,caseInputs:{...oldInputs,[changed[0]!.caseId]:{...oldInputs[changed[0]!.caseId]!,revision:2}}},
+    ]){
+      const result=evaluate(input);
+      expect(result).toMatchObject({providerReceipts:{embeddings:null},runs:[{measures:expect.arrayContaining([
+        expect.objectContaining({method:"vector",unavailable:"missing_approved_vectors"}),
+      ])}]});
+    }
+    expect(evaluate({...issued,corpusSha256,caseInputs:matchChangedCase})).toMatchObject({
+      providerReceipts:{embeddings:issued.usage},perMethod:expect.arrayContaining([expect.objectContaining({method:"vector",judged:1})]),
+    });
+  });
+  it("uses a fourth image only as an explicit query anchor while the third image can rank its case for another query",()=>{
+    const extra={...cases[1]!,images:[...raw.images,img("d")],sources:[...raw.sources,{sourceId:"d",url:"https://example.invalid/d"}]};
+    const pool=[raw,extra];
+    const queries=[
+      {id:"first-seed",query:"相近的光线",image:{caseId:raw.caseId,imageId:"a"},relevant:[extra.caseId]},
+      {id:"fourth-seed",query:"相近的光线",image:{caseId:extra.caseId,imageId:"d"},relevant:[raw.caseId]},
+    ];
+    const pixels={width:36,height:36,palette:["#667788"],lightness:Array<number>(9).fill(45)};
+    const otherImages=new Map([["d",pixels]]);
+    const measurements=new Map([[raw.caseId,new Map([["a",pixels]])],[extra.caseId,otherImages]]);
+    const result=()=>compareLabeledQueries({...study,queries},pool,measurements).runs.map(run=>run.measures.find(row=>row.method==="imageText"));
+    expect(result()).toMatchObject([{unavailable:"missing_measured_images"},{hitAt5:1}]);
+    otherImages.set("c",pixels);
+    expect(result()).toMatchObject([{hitAt5:1},{hitAt5:1}]);
   });
   it("counts measured empty retrievals as misses and leaves missing provider receipts unscored",()=>{
     const empty={...study.queries[0]!,id:"empty",query:"no-overlap"};

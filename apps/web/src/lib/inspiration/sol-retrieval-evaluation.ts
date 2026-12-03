@@ -5,19 +5,22 @@ import { z } from "zod";
 import { caseEmbeddingText,catalogKeywordScore } from "./catalog";
 import { embeddingCacheProfile,embeddingSpace,rankEmbeddings,validVector,type CachedEmbedding } from "./semantic";
 import { readRetainedVectors } from "./sol-retained-vectors";
-import { rankDesignCases,rankVisualMatches } from "./sol-retrieval";
+import { rankDesignCases,rankVisualMatches,sourceBackedImages,visualCandidateImages } from "./sol-retrieval";
 
 const id=z.string().min(1).max(128);
 const score=z.number().finite();
+const sha256=z.string().regex(/^[a-f0-9]{64}$/);
+const caseInput=z.object({revision:z.number().int().positive(),inputSha256:sha256}).strict();
 const methodNames=["keyword","vector","imageText","rerank"] as const;
 type Method=typeof methodNames[number];
 const query=z.object({id,query:z.string().max(256),image:z.object({caseId:id,imageId:id}).optional(),relevant:z.array(id).min(1).max(500)});
 const usage=z.object({latencyMs:z.number().finite().nonnegative(),totalCost:z.number().finite().nonnegative(),currency:z.string().regex(/^[A-Z]{3}$/)}).optional();
 export const RetrievalExperiment=z.object({
-  workspaceId:id,projectId:id,userId:id,libraryId:id.optional(),corpusSha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  workspaceId:id,projectId:id,userId:id,libraryId:id.optional(),corpusSha256:sha256.optional(),
   queries:z.array(query).max(100).default([]),
   // These are optional receipts from a separately approved run on this exact corpus. This evaluator never calls a model.
-  embeddings:z.object({providerRunId:id,usage,space:id,dimensions:z.number().int().min(1).max(4096),queryHandles:z.record(id).optional(),
+  embeddings:z.object({providerRunId:id,usage,space:id,dimensions:z.number().int().min(1).max(4096),
+    corpusSha256:sha256.optional(),caseInputs:z.record(caseInput).optional(),queryHandles:z.record(id).optional(),
     queries:z.record(z.array(score)),cases:z.record(z.array(score))}).optional(),
   reranker:z.object({providerRunId:id,usage,format:z.literal("scoped-handles-v1").optional(),
     queries:z.record(z.object({queryHandle:id.optional(),input:z.array(id).max(20),scores:z.record(score)}))}).optional(),
@@ -33,6 +36,9 @@ export function researchCorpusFingerprint(scope:{workspaceId:string;libraryId:st
   const versions=cases.map(c=>[c.caseId,c.revision] as const).sort((a,b)=>a[0].localeCompare(b[0]));
   return createHash("sha256").update(JSON.stringify([scope.workspaceId,scope.libraryId,versions])).digest("hex");
 }
+export function researchEmbeddingCaseInput(card:InspirationCaseCard) {
+  return {revision:card.revision,inputSha256:createHash("sha256").update(caseEmbeddingText(card)).digest("hex")};
+}
 export async function withRetainedResearchVectors(args:RetrievalExperiment,libraryId:string,cases:InspirationCaseCard[],
   profile=embeddingCacheProfile(),read=readRetainedVectors){
   if(cases.some(c=>c.libraryId!==libraryId||!c.analysisAllowed)||!unique(cases.map(c=>c.caseId)))throw new Error("INVALID_CORPUS_SCOPE");
@@ -45,7 +51,8 @@ export async function withRetainedResearchVectors(args:RetrievalExperiment,libra
   const queries=await read(args.workspaceId,libraryId,profile,new Map(args.queries.map(q=>[q.id,q.query])));
   const items=await read(args.workspaceId,libraryId,profile,new Map(cases.map(c=>[c.caseId,caseEmbeddingText(c)])));
   const vectors=(items:Map<string,CachedEmbedding>)=>Object.fromEntries([...items].map(([id,value])=>[id,value.vector]));
-  const embeddings={providerRunId:"retained-cache",space:embeddingSpace(profile),dimensions:profile.dimensions,
+  const caseInputs=Object.fromEntries(cases.filter(c=>items.has(c.caseId)).map(c=>[c.caseId,researchEmbeddingCaseInput(c)]));
+  const embeddings={providerRunId:"retained-cache",space:embeddingSpace(profile),dimensions:profile.dimensions,corpusSha256:corpus,caseInputs,
     queries:vectors(queries),cases:vectors(items),queryHandles:Object.fromEntries(args.queries.map(q=>[q.id,researchQueryHandle(args,corpus,q)]))};
   return {experiment:{...args,embeddings},source:"retained_cache" as const};
 }
@@ -71,17 +78,28 @@ export function evaluateResearchLibrary(args:RetrievalExperiment,libraryId:strin
 // Same scoring function for the large gated run and small offline regressions.
 export function compareLabeledQueries(args:RetrievalExperiment,cases:InspirationCaseCard[],measurements:Measurements,
   prepare?:(row:PrivateRerankShortlist)=>void){
-  const corpusIds=new Set(cases.map(c=>c.caseId)), vectorData=args.embeddings;
+  const corpusIds=new Set(cases.map(c=>c.caseId));
   const corpusBinding=args.corpusSha256??researchCorpusFingerprint({workspaceId:args.workspaceId,libraryId:cases[0]?.libraryId??""},cases);
+  const receipt=args.embeddings;
+  const vectorData=args.corpusSha256 && receipt?.corpusSha256!==corpusBinding ? undefined : receipt;
   const vectors=new Map<string,CachedEmbedding>();
   if(vectorData)for(const c of cases){
     const vector=vectorData.cases[c.caseId];
-    if(validVector(vector,vectorData.dimensions))vectors.set(c.caseId,{space:vectorData.space,dimensions:vectorData.dimensions,vector});
+    if(!validVector(vector,vectorData.dimensions))continue;
+    if(args.corpusSha256){
+      const input=vectorData.caseInputs?.[c.caseId];
+      if(input?.revision!==c.revision || input.inputSha256!==researchEmbeddingCaseInput(c).inputSha256)continue;
+    }
+    vectors.set(c.caseId,{space:vectorData.space,dimensions:vectorData.dimensions,vector});
   }
+  const pixels=new Map(cases.map(card=>[card.caseId,new Map(visualCandidateImages(card).flatMap(({imageId})=>{
+    const measurement=measurements.get(card.caseId)?.get(imageId);
+    return measurement?[[imageId,measurement] as const]:[];
+  }))]));
   const rerankCoverage={recordedScores:0,emptyShortlist:0,missingReceipt:0,missingShortlist:0};
   const runs=args.queries.map(q=>{
     const relevant=new Set(q.relevant);
-    if([...relevant].some(id=>!corpusIds.has(id)||id===q.image?.caseId) || (q.image&&!cases.some(c=>c.caseId===q.image!.caseId&&c.images.some(i=>i.imageId===q.image!.imageId))))
+    if([...relevant].some(id=>!corpusIds.has(id)||id===q.image?.caseId) || (q.image&&!cases.some(c=>c.caseId===q.image!.caseId&&sourceBackedImages(c).some(i=>i.imageId===q.image!.imageId))))
       throw new Error("JUDGMENT_OUTSIDE_CORPUS");
     const candidates=cases.filter(c=>c.caseId!==q.image?.caseId);
     const queryHandle=researchQueryHandle(args,corpusBinding,q);
@@ -89,9 +107,8 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
     const qVector=vectorData?.queries[q.id], queryEmbedding=boundVector&&vectorData&&validVector(qVector,vectorData.dimensions)?
       {space:vectorData.space,dimensions:vectorData.dimensions,vector:qVector}:null;
     const pixelQuery=q.image?measurements.get(q.image.caseId)?.get(q.image.imageId):undefined;
-    const pixels=new Map(candidates.map(c=>[c.caseId,measurements.get(c.caseId)??new Map<string,SolImageMeasurements>()]));
     const vectorReady=!!queryEmbedding && candidates.every(c=>vectors.has(c.caseId));
-    const pixelsReady=!q.image || (!!pixelQuery && candidates.every(c=>c.images.some(image=>pixels.get(c.caseId)!.has(image.imageId))));
+    const pixelsReady=!q.image || (!!pixelQuery && candidates.every(c=>pixels.get(c.caseId)!.size>0));
     let shortlist:string[]=[];
     function timed(method:Method,run:()=>string[],unavailable?:string){
       if(unavailable)return {method,unavailable};
@@ -141,7 +158,11 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
   }
   const status=!runs.length?"awaiting_relevance_judgments":common.length!==runs.length?"partial_method_coverage":
     rerankCoverage.emptyShortlist?"four_methods_scored":"four_methods_replayed";
+  const perMethod=methodNames.map(m=>summary(runs,m));
   return {status,judgedQueries:runs.length,rerankCoverage,
-    comparableQueries:common.length,perMethod:methodNames.map(m=>summary(runs,m)),onIdenticalQueries:methodNames.map(m=>summary(common,m)),
-    providerReceipts:{embeddings:args.embeddings?.usage??null,reranker:args.reranker?.usage??null},runs};
+    comparableQueries:common.length,perMethod,onIdenticalQueries:methodNames.map(m=>summary(common,m)),
+    providerReceipts:{
+      embeddings:perMethod.some(m=>m.method==="vector" && m.judged>0)?vectorData?.usage??null:null,
+      reranker:rerankCoverage.recordedScores?args.reranker?.usage??null:null,
+    },runs};
 }

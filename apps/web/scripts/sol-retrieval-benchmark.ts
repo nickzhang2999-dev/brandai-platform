@@ -14,6 +14,7 @@ import { currentCases,getCase,requireEnabled } from "../src/lib/inspiration/serv
 import { hashStudioPayload } from "../src/lib/studio-generation-policy";
 import { measureDesignImage,measurementKey } from "../src/lib/inspiration/sol-image-measurements";
 import { evaluateResearchLibrary,researchCorpusFingerprint,RetrievalExperiment,withRetainedResearchVectors,type PrivateRerankShortlist } from "../src/lib/inspiration/sol-retrieval-evaluation";
+import { sourceBackedImages,visualCandidateImages } from "../src/lib/inspiration/sol-retrieval";
 
 async function measureFrozenCase(workspaceId:string,libraryId:string,releaseId:string,
   card:InspirationCaseCard,imageIds:string[],legacyImageHashes:(releaseId:string)=>Promise<ReadonlyMap<string,string>>) {
@@ -23,12 +24,13 @@ async function measureFrozenCase(workspaceId:string,libraryId:string,releaseId:s
   });
   if(!current.case.analysisAllowed || current.activeRelease!==releaseId)throw new Error("CORPUS_CHANGED");
   const bound=new Map(PublishedCase.parse(current.row.body).images.map(image=>[image.image_id,image.path]));
+  const sourced=new Set(sourceBackedImages(current.case).map(image=>image.imageId));
   const snapshot=current.snapshotVersion===3;
   const legacy=snapshot?null:await legacyImageHashes(current.row.releaseId);
   const measured=new Map<string,SolImageMeasurements>();
   for(const imageId of imageIds){
     const path=bound.get(imageId);
-    if(!path)throw new Error("CORPUS_CHANGED");
+    if(!path || !sourced.has(imageId))throw new Error("CORPUS_CHANGED");
     // Snapshot paths are content-addressed in the signed case. Legacy paths use the signed file list.
     const expected=legacy?.get(path)??(snapshot?path.match(/^images\/([a-f0-9]{64})\.(?:png|jpe?g|webp)$/)?.[1]:undefined);
     if(!expected)continue;
@@ -86,14 +88,16 @@ async function run(){
   if(preparePixels){
     const byCase=new Map(cases.map(card=>[card.caseId,card]));
     for(const {image,relevant} of args.queries){
+      const anchorCase=image&&byCase.get(image.caseId);
       if(relevant.some(id=>!byCase.has(id)||id===image?.caseId) ||
-        (image&&!byCase.get(image.caseId)?.images.some(candidate=>candidate.imageId===image.imageId)))
+        (image&&(!anchorCase||!sourceBackedImages(anchorCase).some(candidate=>candidate.imageId===image.imageId))))
         throw new Error("JUDGMENT_OUTSIDE_CORPUS");
     }
   }
   const imageIdsByCase=new Map(cases.map(card=>{
     const anchors=args.queries.flatMap(q=>q.image?.caseId===card.caseId?[q.image.imageId]:[]);
-    return [card.caseId,[...new Set([...card.images.slice(0,2).map(image=>image.imageId),...anchors])]] as const;
+    const candidates=visualCandidateImages(card).map(image=>image.imageId);
+    return [card.caseId,{candidates,anchors}] as const;
   }));
   const measured=new Map<string,Map<string,SolImageMeasurements>>();
   // Reuse retained measurements. Explicit cold-image preparation also stays in memory.
@@ -101,7 +105,8 @@ async function run(){
     const keys=new Map<string,{caseId:string;imageId:string}>();
     for(const c of cases.slice(i,i+50)){
       const version=hashStudioPayload([library.id,c.caseId,c.revision]);
-      for(const imageId of imageIdsByCase.get(c.caseId)!)
+      const {candidates,anchors}=imageIdsByCase.get(c.caseId)!;
+      for(const imageId of new Set([...candidates,...anchors]))
         keys.set(measurementKey(library.id,c.caseId,version,imageId),{caseId:c.caseId,imageId});
     }
     const cache=await prisma.inspirationEmbedding.findMany({where:{workspaceId,key:{in:[...keys.keys()]}},select:{key:true,payloadJson:true}});
@@ -122,8 +127,13 @@ async function run(){
       legacyManifests.set(releaseId,files);
       return files;
     }
-    const missing=cases.map(card=>({card,images:imageIdsByCase.get(card.caseId)!.filter(id=>!measured.get(card.caseId)?.has(id))}))
-      .filter(entry=>entry.images.length);
+    const missing=cases.map(card=>{
+      const {candidates,anchors}=imageIdsByCase.get(card.caseId)!, known=measured.get(card.caseId);
+      // A retained candidate is sufficient. Decode the first otherwise, plus explicitly requested query images.
+      const fallback=candidates.some(id=>known?.has(id))?[]:candidates.slice(0,1);
+      const images=[...new Set([...anchors,...fallback])].filter(id=>!known?.has(id));
+      return {card,images};
+    }).filter(entry=>entry.images.length);
     for(let i=0;i<missing.length;i+=2){
       await checkProject();
       const batch=missing.slice(i,i+2);
