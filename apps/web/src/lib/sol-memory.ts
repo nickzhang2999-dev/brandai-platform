@@ -59,18 +59,46 @@ function memorySetVersion(rows: Array<{ id: string; version: number }>, rules: B
   return createHash("sha256").update(JSON.stringify(references)).digest("hex");
 }
 
+type MemoryVersionRow = {id:string;version:number;createdAt:Date};
+
+function historicalVersions(rows:MemoryVersionRow[],rules:BrandRule[]) {
+  // The saved digest was taken when the Worker read memory, after the brief was created.
+  // Build candidates using only notes still visible, without guessing an exact read time.
+  const versions=new Set<string>(), earlier:MemoryVersionRow[]=[];
+  for(let end=rows.length;end>0;){
+    let start=end-1;
+    const time=rows[start]!.createdAt.getTime();
+    while(start>0 && rows[start-1]!.createdAt.getTime()===time) start--;
+    const group=rows.slice(start,end);
+    // A single later confirmation can tie an older note at the database's timestamp precision.
+    if(group.length>1){
+      for(const added of group){
+        versions.add(memorySetVersion([...earlier,...group.filter(row=>row.id!==added.id)],rules));
+      }
+    }
+    earlier.push(...group);
+    versions.add(memorySetVersion(earlier,rules));
+    end=start;
+  }
+  return versions;
+}
+
 export async function readDesignMemoryScope(db: Prisma.TransactionClient, workspaceId: string, projectId: string, userId: string) {
   const rules = await getConfirmedRules(workspaceId, { respectKitAvailability: true, client: db });
   const rows = await db.solDesignMemory.findMany({
-    where: visible(workspaceId, projectId, userId), select: { id: true, revision: true, projectId: true, createdAt: true },
+    where: visible(workspaceId, projectId, userId), select: { id: true, revision: true, createdAt: true },
     orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: 64,
   });
   const entries = rows.map(row => ({ ...row, version: row.revision }));
+  let priorVersions:Set<string>|undefined;
   return {
-    version: memorySetVersion(entries, rules),
-    // This comparison is for reading old advice. Every original entry and current hard rule must still match.
-    beforeLaterPersonalNotes(openedAt: Date) {
-      return memorySetVersion(entries.filter(row => row.projectId !== null || row.createdAt <= openedAt), rules);
+    version: memorySetVersion(entries,rules),
+    rules,
+    matchesEarlierVersion(version:string,sameBrandRules:boolean) {
+      // Legacy empty sets did not include rule versions. Require the task's frozen rule digest instead.
+      if(version===memorySetVersion([],[])) return sameBrandRules;
+      priorVersions??=historicalVersions(entries,rules);
+      return priorVersions.has(version);
     },
   };
 }

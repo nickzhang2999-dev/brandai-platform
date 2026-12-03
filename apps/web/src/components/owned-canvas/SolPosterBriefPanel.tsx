@@ -639,7 +639,7 @@ export function SolPosterBriefPanel(props: Props) {
       {visibleRows.map(row=>stale(row)?<article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
         <h4 className="font-semibold">{row.product} · {row.brand}</h4>
         {row.memoryHistory
-          ? <><p>这份方案形成后，你新增了个人偏好。可以回看当时的建议，继续设计时请重新确认。</p>
+          ? <><p>设计经验已更新。可以回看当时的建议，继续设计时请重新确认。</p>
             <ul className="list-disc pl-4">{row.memoryHistory.map((line,index)=><li key={index}>{line}</li>)}</ul></>
           : <p>{row.memoryStale?"本轮可用的设计经验或对应品牌规范已更新。":"本轮参考资料已更新或撤回。"}请重新查找后继续。</p>}
         {workIds(row).map(id=><button type="button" key={id} onClick={()=>props.onOpenTask(id)}>查看已有作品任务</button>)}

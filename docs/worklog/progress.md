@@ -888,3 +888,7 @@ Prepared the project-owned one-time production model migration and real provider
 续聊请求断线后，下一条明确指令可沿用最后一份成功回执，未知回执保留原登记。完整画布识别明确的停止命令，Omni 图搜保留命中图号。审核普通 Worker 和专用生成 Worker 的试点改图配置。[复现与验证](../deepflare-2.0/logs/2026-12-02-sol-design-agent-review.md#断线后的续聊停止指令和图搜命中)
 
 补齐整图改图能力的画布入口提示和发送前校验。正式检索评测按单案输入验证外部向量，选图沿用线上规则。[改图与评测联测](../deepflare-2.0/logs/2026-12-02-sol-design-agent-review.md#改图可用性与评测取证)
+
+## 2026-12-04 · 设计经验历史回看
+
+新增项目经验后，仍可查看当时交付的文字建议。原执行需按当前资料重新确认。原生 DSH、本机文字替身、隔离 PostgreSQL 和 Chromium 实测覆盖任务排队后新增经验、重开历史建议、撤回和权限收回。[核对结果](../deepflare-2.0/logs/2026-12-02-sol-confirmed-design-memory.md#12-月-4-日--旧建议的只读回看)

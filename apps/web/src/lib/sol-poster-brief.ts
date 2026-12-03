@@ -215,8 +215,8 @@ async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:st
   const memoryStale=!!memoryScopeVersion && memoryScopeVersion!==scope?.version;
   const sourceStale=references?.stale || !await referencesCurrent(prisma,workspaceId,projectId,seenReferences);
   if(!memoryStale && !sourceStale)return {...r,references};
-  const advice=memoryStale && !sourceStale && !r.withdrawnAt && row.status==="SUCCEEDED" &&
-    scope?.beforeLaterPersonalNotes(row.createdAt)===memoryScopeVersion ? historicalAdvice(r) : [];
+  const advice=memoryStale && !sourceStale && !r.withdrawnAt && row.status==="SUCCEEDED" && scope &&
+    scope.matchesEarlierVersion(memoryScopeVersion,stored.brandRulesHash===hashBrandRules(scope.rules)) ? historicalAdvice(r) : [];
   return {...r,references:references && {...references,stale:sourceStale,selected:null,research:undefined},memoryStale,
     ...(advice.length ? {memoryHistory:advice} : {}),
     goalStatus:"waiting_user" as const,review:undefined,result:null,design:undefined,deliveryCount:undefined,memoryEvidence:undefined,productCopyEvidence:undefined,

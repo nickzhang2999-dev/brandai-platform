@@ -497,16 +497,14 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     const layoutNotes = ["活动海报 Logo 放在左侧。", "活动海报标题放在右侧。"];
     const layoutAdvice = "沿用两条项目经验，Logo 左置，标题右置。";
     const savedMemories: Awaited<ReturnType<typeof designMemories>> = [];
-    if (skill === "design-research") {
-      for (const note of layoutNotes) {
-        const confirmed = await designMemories(ws, p.id, owner, {
-          action: "confirm", scope: "project", category: "构图", mutationId: randomUUID(), note,
-        });
-        const entry = confirmed.find(item => item.note === note);
-        if (!entry) throw new Error("Missing confirmed project experience");
-        savedMemories.push(entry);
-      }
-    }
+    const confirmLayoutMemory=async(note:string)=>{
+      const confirmed=await designMemories(ws,p.id,owner,{action:"confirm",scope:"project",category:"构图",mutationId:randomUUID(),note});
+      const entry=confirmed.find(item=>item.note===note);
+      if(!entry) throw new Error("Missing confirmed project experience");
+      savedMemories.push(entry);
+      return entry;
+    };
+    if(skill==="design-research")await confirmLayoutMemory(layoutNotes[0]!);
     if(skill==="design-research" || skill==="brand-campaign")await prisma.project.create({data:{workspaceId:ws,name:term,tags:["留白"],startDate:new Date(2025,1)}});
     if(skill==="design-research")await prisma.project.create({data:{workspaceId:ws,name:nextTerm,tags:["留白"],startDate:new Date(2025,2)}});
     const home=await mkdtemp(join(tmpdir(),"sol-library-check-"));
@@ -572,6 +570,10 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       const access=skill==="targeted-revision"?"prepare-edit":produced?"suggest":"review";
       const start=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{
         message:"审阅本项目设计需求 "+term+(skill==="brand-guidance"?"，"+instruction:""),audience:"办公人群",access}});
+      if(skill==="design-research"){
+        const whileQueued=await confirmLayoutMemory(layoutNotes[1]!);
+        expect(Date.parse(whileQueued.confirmedAt)).toBeGreaterThan(Date.parse(start.createdAt));
+      }
       await runPosterBrief(start.id);
       const row=(await listPosterBriefs(ws,p.id,owner))[0]!;
       expect(row.status,row.error??skill).toBe("SUCCEEDED");
@@ -627,26 +629,71 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         const historical=(await listPosterBriefs(ws,p.id,owner)).find(item=>item.id===row.id)!;
         expect(historical).toMatchObject({memoryStale:true,memoryHistory:[row.review!.recommendation],result:null});
         expect(historical.review).toBeUndefined();
+        const {GET}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+        const endpoint="/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief";
+        const handler=(request:Request)=>GET(request,{params:Promise.resolve({wsId:ws,projectId:p.id})});
+        const historyResponse=()=>handler(new Request("http://127.0.0.1:26490"+endpoint,{headers:{"X-Novart-User":owner}}));
+        const historicalCard=async()=>{
+          const response=await historyResponse();
+          expect(response.status).toBe(200);
+          const rows:Awaited<ReturnType<typeof listPosterBriefs>>=await response.json();
+          return rows.find(item=>item.id===row.id);
+        };
+        const addedNote="出口画面的注释建议用短句。";
+        const memories=await designMemories(ws,p.id,owner,{action:"confirm",scope:"project",category:"审稿经验",
+          mutationId:randomUUID(),note:addedNote});
+        const added=memories.find(entry=>entry.note===addedNote)!;
+        const historicalView={memoryStale:true,goalStatus:"waiting_user",memoryHistory:[row.review!.recommendation],result:null};
+        expect(await historicalCard()).toMatchObject(historicalView);
+        // One original record and one later confirmation can share a PostgreSQL millisecond.
+        await prisma.solDesignMemory.update({where:{id:added.id},data:{createdAt:new Date(savedMemories[1]!.confirmedAt)}});
+        expect(await historicalCard()).toMatchObject(historicalView);
+        const stored=await prisma.asyncTask.findUniqueOrThrow({where:{id:row.id},select:{inputJson:true}});
+        const {requireBriefMemoryScope}=await import("../src/lib/sol-memory");
+        await expect(requireBriefMemoryScope(prisma,ws,p.id,owner,stored.inputJson)).rejects.toMatchObject({status:409});
+        await prisma.brandWorkspace.update({where:{id:ws},data:{ownerId:other}});
+        try {
+          const denied=await historyResponse();
+          expect([403,404]).toContain(denied.status);
+          expect(await denied.text()).not.toContain(row.review!.recommendation);
+        } finally {
+          await prisma.brandWorkspace.update({where:{id:ws},data:{ownerId:owner}});
+        }
+        const newRule=await prisma.brandRule.create({data:{workspaceId:ws,type:"color",strength:"FORBIDDEN",
+          status:"CONFIRMED",summary:"禁止红色背景",value:{}}});
+        expect(await historicalCard()).not.toHaveProperty("memoryHistory");
+        await prisma.brandRule.delete({where:{id:newRule.id}});
+        await prisma.solDesignMemory.update({where:{id:savedMemories[0]!.id},data:{revision:2}});
+        expect(await historicalCard()).not.toHaveProperty("memoryHistory");
+        await prisma.solDesignMemory.update({where:{id:savedMemories[0]!.id},data:{revision:1}});
+        expect(await historicalCard()).toMatchObject(historicalView);
+        const withdrawOriginal=()=>designMemories(ws,p.id,owner,{action:"withdraw",id:savedMemories[0]!.id});
         if(process.env.TEST_CHROME){
-          const {GET}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
-          const endpoint="/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief";
-          await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope,endpoint,
-            handler:(request:Request)=>GET(request,{params:Promise.resolve({wsId:ws,projectId:p.id})}),
+          await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope,endpoint,handler,
             exercise:async(page:import("playwright").Page,requests:unknown[])=>{
               const card=page.locator('[data-brief-id="'+row.id+'"]');
-              await card.getByText(row.review!.recommendation,{exact:true}).waitFor();
+              const advice=card.getByText(row.review!.recommendation,{exact:true});
+              const historyNotice=card.getByText("设计经验已更新。可以回看当时的建议，继续设计时请重新确认。",{exact:true});
+              const reopen=async()=>{
+                await page.reload();
+                await page.locator("summary").first().click();
+              };
+              await advice.waitFor();
+              await historyNotice.waitFor();
+              await reopen();
+              await advice.waitFor();
               // Stale advice stays read-only; the latest turn still offers the session stop.
               expect(await card.getByRole("button").allTextContents()).toEqual([]);
               const latestCard=page.locator('[data-brief-id="'+named.id+'"]');
               await latestCard.getByRole("button",{name:"终止这项设计任务",exact:true}).waitFor();
+              await withdrawOriginal();
+              await reopen();
+              await card.getByText("本轮可用的设计经验或对应品牌规范已更新。请重新查找后继续。",{exact:true}).waitFor();
+              expect(await advice.count()).toBe(0);
+              expect(await historyNotice.count()).toBe(0);
               expect(requests).toHaveLength(0);
             }});
-        }
-        const newRule=await prisma.brandRule.create({data:{workspaceId:ws,type:"color",strength:"FORBIDDEN",
-          status:"CONFIRMED",summary:"禁止红色背景",value:{}}});
-        expect((await listPosterBriefs(ws,p.id,owner)).find(item=>item.id===row.id)).not.toHaveProperty("memoryHistory");
-        await prisma.brandRule.delete({where:{id:newRule.id}});
-        await designMemories(ws,p.id,owner,{action:"withdraw",id:savedMemories[0]!.id});
+        } else await withdrawOriginal();
         const remaining = await searchConfirmedDesignMemories(ws, p.id, owner, {query:"活动海报",category:"构图"});
         expect(remaining.matches.map(entry => entry.id)).toEqual([savedMemories[1]!.id]);
         const stale=(await listPosterBriefs(ws,p.id,owner)).find(item=>item.id===row.id)!;
