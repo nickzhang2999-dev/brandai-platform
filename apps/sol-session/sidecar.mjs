@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readFileSync, readdirSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 // Record the files shipped with this runtime. DSH still discovers and loads skills itself.
 const skillDir=fileURLToPath(new URL("./skills/",import.meta.url));
@@ -52,16 +52,25 @@ if(!Number.isInteger(limit) || limit<1 || limit>8)throw new Error("Invalid infer
 let remaining = limit;
 const model = process.env.SOL_DSH_MODEL;
 const lunaEndpoint = lunaToolEndpoint(url, model, boundHttps, process.env.SOL_LUNA_TOOLS_BASE_URL);
+// Gateways may omit their ID. Never pass free-form response headers to the journal.
+const providerRequestIdPattern = /^(?:req_[a-z0-9]{16,64}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i;
 globalThis.fetch = async (input, init) => {
   const target = new URL(input instanceof Request ? input.url : input);
   if (target.origin !== url.origin || --remaining < 0) throw new Error("Sol inference scope or turn budget exceeded");
   const request = new Request(input, {...init, redirect:"error"});
   const outbound = lunaEndpoint === target.href ? await lunaToolRequest(request) : request;
   const call = limit - remaining;
-  const journal = process.env.SOL_STREAM_EVIDENCE === "1";
-  if (journal) await peer.request("sol/evidence", {kind:"model_dispatch",call});
+  const clientRequestId = process.env.SOL_STREAM_EVIDENCE === "1" ? randomUUID() : undefined;
+  if (clientRequestId) {
+    await peer.request("sol/evidence", {kind:"model_dispatch",call,clientRequestId});
+    outbound.headers.set("X-Client-Request-Id", clientRequestId);
+  }
   const response = await transportFetch(outbound);
-  if (journal) await peer.request("sol/evidence", {kind:"model_response",call,status:response.status});
+  if (clientRequestId) {
+    const providerRequestId = response.headers.get("x-request-id");
+    await peer.request("sol/evidence", {kind:"model_response",call,clientRequestId,status:response.status,
+      ...(providerRequestId && providerRequestIdPattern.test(providerRequestId) && {providerRequestId})});
+  }
   return response;
 };
 await mount("cordis-plugin-timer");

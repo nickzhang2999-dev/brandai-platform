@@ -42,20 +42,37 @@ async function run(){
   process.env.SOL_DSH_HOME=home;
   process.env.SOL_DSH_MODEL="offline-fixture";
   let posts=0, mode="repair";
+  let taskId="";
+  const clientRequestIds:string[]=[];
+  const gatewayReceipt="req_"+"a".repeat(24);
   let onDispatch=()=>{};
   const server=createServer(async(req,res)=>{
     let body="";
     for await(const part of req)body+=part;
     assert.equal(req.url,"/v1/chat/completions");
     posts++;
+    const clientRequestId=req.headers["x-client-request-id"];
+    assert.ok(typeof clientRequestId==="string");
+    assert.match(clientRequestId,/^[a-f0-9-]{36}$/);
+    assert.ok(!clientRequestIds.includes(clientRequestId));
+    clientRequestIds.push(clientRequestId);
+    const recorded=(await evidence(taskId)).map(row=>row.event);
+    assert.ok(recorded.some(event=>event.kind==="model_dispatch" && event.clientRequestId===clientRequestId));
+    assert.ok(!recorded.some(event=>event.kind==="model_response" && event.clientRequestId===clientRequestId));
     if(mode==="crash" && posts===2){onDispatch();return;}
+    if(mode==="http-error"){
+      res.writeHead(503,{"Content-Type":"application/json","X-Request-Id":gatewayReceipt});
+      res.end(JSON.stringify({error:{message:"loopback unavailable"}}));
+      return;
+    }
     const repair=posts===3;
     if(repair)assert.match(body,/recommendation/);
     const tool=posts===1?"skill":repair && mode==="tool"?"prepare_generation":null;
     const args=tool==="skill"?{name:"design-research"}:{};
     const delta=tool?{role:"assistant",tool_calls:[{index:0,id:"fixture"+posts,type:"function",function:{name:tool,arguments:JSON.stringify(args)}}]}:
       {role:"assistant",content:JSON.stringify({recommendation:repair && mode==="repair"?"尝试对角构图":3})};
-    res.writeHead(200,{"Content-Type":"text/event-stream"});
+    res.writeHead(200,{"Content-Type":"text/event-stream",...(posts===1 ? {"X-Request-Id":gatewayReceipt} :
+      posts===2 ? {"X-Request-Id":"not a recognized receipt / loopback"} : {})});
     for(const choice of [{delta,finish_reason:null},{delta:{},finish_reason:tool?"tool_calls":"stop"}])
       res.write("data: "+JSON.stringify({id:"fixture",object:"chat.completion.chunk",created:1,model:"offline-fixture",choices:[{index:0,...choice}]})+"\n\n");
     res.end("data: [DONE]\n\n");
@@ -64,9 +81,11 @@ async function run(){
   const addr=server.address();assert(addr && typeof addr==="object");
   process.env.SOL_DSH_MODEL_URL="http://127.0.0.1:"+addr.port+"/v1";
   try{
-    for(mode of ["stopped","repair","invalid","tool","no-budget","crash"]){
+    for(mode of ["stopped","repair","invalid","tool","no-budget","http-error","crash"]){
       posts=0;
+      clientRequestIds.length=0;
       const id="journal-test-"+randomUUID();
+      taskId=id;
       await prisma.asyncTask.create({data:{id,workspaceId:"test",kind:"SOL_TEST",status:"RUNNING",expiresAt:new Date(Date.now()+60000),inputJson:{modelSteps:4}}});
       if(mode==="stopped"){
         await prisma.asyncTask.update({where:{id},data:{status:"FAILED"}});
@@ -82,11 +101,16 @@ async function run(){
           child.kill();
           await exited;
           const rows=await evidence(id);
-          assert.equal(rows.at(-1)?.event.kind,"model_dispatch");
+          assert.deepEqual(rows.at(-1)?.event,{kind:"model_dispatch",call:2,clientRequestId:clientRequestIds[1]});
           assert.equal(rows.filter(x=>x.event.kind==="model_response").length,1);
           assert.equal(rows.filter(x=>x.event.kind==="tool_result").length,1);
           assert.equal(posts,2);
         }finally{clearTimeout(timer);}
+      }else if(mode==="http-error"){
+        await assert.rejects(plan(id,4));
+        const responses=(await evidence(id)).flatMap(({event})=>event.kind==="model_response"?[event]:[]);
+        assert.equal(posts,1);
+        assert.deepEqual(responses,[{kind:"model_response",call:1,status:503,clientRequestId:clientRequestIds[0],providerRequestId:gatewayReceipt}]);
       }else{
         if(mode==="repair"){
           const out=await plan(id,4);assert.equal(out.kind,"review");
@@ -94,7 +118,11 @@ async function run(){
         }else await assert.rejects(plan(id,mode==="no-budget"?2:4));
         const rows=await evidence(id);
         assert.equal(posts,mode==="no-budget"?2:3);
-        assert.equal(rows.filter(x=>x.event.kind==="model_response").length,posts);
+        const responses=rows.flatMap(({event})=>event.kind==="model_response"?[event]:[]);
+        assert.deepEqual(responses.map(event=>event.clientRequestId),clientRequestIds);
+        assert.ok(responses.every(event=>event.status===200));
+        assert.equal(responses[0]?.providerRequestId,gatewayReceipt);
+        assert.ok(responses.slice(1).every(event=>event.providerRequestId===undefined));
         assert(rows.some(x=>x.event.kind==="tool_result" && x.event.skill==="design-research" && x.event.tool==="skill"));
         assert(rows.some(x=>x.event.kind==="answer_received" && !x.repair));
         assert(rows.some(x=>x.event.kind==="invalid_output" && x.event.detail.includes("recommendation")));

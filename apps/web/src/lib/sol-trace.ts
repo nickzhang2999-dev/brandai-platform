@@ -50,8 +50,8 @@ function textRequestEvidence(evidence:z.infer<typeof savedExecutionEvent>[]){
   const prepared=new Set<string>(), responded=new Set<string>();
   for(const {pass,repair,event} of evidence){
     if(event.kind!=="model_dispatch" && event.kind!=="model_response")continue;
-    // A correction or a second planning pass can start its own call numbering at 1.
-    const key=JSON.stringify([pass,repair,event.call]);
+    // Older receipts identify requests by pass because call numbering can restart during correction.
+    const key=event.clientRequestId ?? JSON.stringify([pass,repair,event.call]);
     if(event.kind==="model_dispatch")prepared.add(key);
     else responded.add(key);
   }

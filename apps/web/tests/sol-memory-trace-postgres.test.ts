@@ -55,14 +55,16 @@ it.skipIf(!db)("scopes confirmed memory and replays a full Sol trace only for ad
     await prisma.asyncTask.create({data:{...data,id:brief,status:"SUCCEEDED",inputJson:{userId:owner,session:{id:session},modelSteps:6,
       tracePasses:[{calls:2,skills:["design-research"],tools:["get_project_context"],model:"fixture"},{calls:4,skills:["brand-campaign"],tools:["prepare_generation"],model:"fixture"}]}}});
     const at=new Date().toISOString();
+    const clientRequestId=randomUUID(), missingClientRequestId=randomUUID(), providerRequestId="req_"+"b".repeat(24);
+    const malformedReceipt="fixture header / not a request ID";
     await prisma.asyncTask.create({data:{...data,status:"FAILED",error:"会话回执缺少必要字段或超过约定上限",inputJson:{
       userId:owner,session:{id:session},modelSteps:8,
       executionEvidence:[
         {at,pass:"fixture",repair:false,event:{kind:"model_dispatch",call:1}},
-        {at,pass:"fixture",repair:false,event:{kind:"model_response",call:1,status:200}},
-        {at,pass:"fixture",repair:true,event:{kind:"model_dispatch",call:1}},
-        {at,pass:"fixture",repair:true,event:{kind:"model_response",call:1,status:503}},
-        {at,pass:"fixture-2",repair:false,event:{kind:"model_dispatch",call:1}},
+        {at,pass:"fixture",repair:false,event:{kind:"model_response",call:1,status:200,providerRequestId:malformedReceipt}},
+        {at,pass:"fixture",repair:true,event:{kind:"model_dispatch",call:1,clientRequestId}},
+        {at,pass:"fixture",repair:true,event:{kind:"model_response",call:1,status:503,clientRequestId,providerRequestId}},
+        {at,pass:"fixture-2",repair:false,event:{kind:"model_dispatch",call:1,clientRequestId:missingClientRequestId}},
       ]}}});
     await prisma.asyncTask.create({data:{...data,status:"SUCCEEDED",inputJson:{userId:editor,session:{id:session}}}});
     await expect(solTrace(brief)).rejects.toMatchObject({status:403});
@@ -77,6 +79,11 @@ it.skipIf(!db)("scopes confirmed memory and replays a full Sol trace only for ad
     expect(page).toContain("收到 HTTP 回应 2 次");
     expect(page).toContain("待核对发送记录 1 条");
     expect(page).toContain("文字预算占用 8");
+    expect(page).toContain("客户端请求号 "+clientRequestId);
+    expect(page).toContain("客户端请求号 "+missingClientRequestId);
+    expect(page).toContain("网关回执号 "+providerRequestId);
+    expect(page).toContain("HTTP 503");
+    expect(page).not.toContain(malformedReceipt);
     const outputHash="a".repeat(64),sourceHash="b".repeat(64),origin="spb_"+"c".repeat(64);
     const check={planHash:"d".repeat(64),evidence:["本地测试敏感视觉描述"],comparison:{
       sourceVersionId:"v1",sourceSha256:sourceHash,outputVersionId:"v2",outputSha256:outputHash,outcome:"pass"}};
