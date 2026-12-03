@@ -5,7 +5,7 @@ import { z } from "zod";
 import { caseEmbeddingText,catalogKeywordScore } from "./catalog";
 import { embeddingCacheProfile,embeddingSpace,rankEmbeddings,validVector,type CachedEmbedding } from "./semantic";
 import { readRetainedVectors } from "./sol-retained-vectors";
-import { rankDesignCases,rankVisualMatches,sourceBackedImages,visualCandidateImages } from "./sol-retrieval";
+import { rankDesignCases,rankVisualMatches,referenceSearchTerms,sourceBackedImages,visualCandidateImages } from "./sol-retrieval";
 
 const id=z.string().min(1).max(128);
 const score=z.number().finite();
@@ -130,7 +130,9 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
         .sort((a,b)=>b.s-a.s||a.id.localeCompare(b.id)).map(row=>row.id)),
       timed("vector",()=>rankEmbeddings(queryEmbedding!,candidates.map(c=>({caseId:c.caseId,allowed:true,embedding:vectors.get(c.caseId)}))).filter(x=>x.score>0).map(x=>x.caseId),
         vectorReady?undefined:"missing_approved_vectors"),
-      timed("imageText",()=> (pixelQuery?rankVisualMatches(candidates,q.query,pixelQuery,pixels,20):rankDesignCases(candidates,q.query,20)).map(c=>c.caseId),
+      timed("imageText",()=> (pixelQuery
+        ? rankVisualMatches(candidates,referenceSearchTerms(q.query).join(" "),pixelQuery,pixels,20)
+        : rankDesignCases(candidates,q.query,20)).map(c=>c.caseId),
         pixelsReady?undefined:"missing_measured_images"),
     ];
     const rerankCandidates=shortlist.map(id=>({handle:digest([queryHandle,id]),inputSha256:caseInputs.get(id)!.inputSha256}));

@@ -922,8 +922,8 @@ export async function runPosterBrief(id: string) {
       if(view.stale || view.candidates.length!==found.candidates.length)throw new ApiException(409,"参考已变更");
       await knowledge.rememberReferences(found.candidates);
       return {sources:found,cards:view.candidates,imageMatches};
-    },input.conversation?.message,{previous:inheritedSources,read:(keys,query,imageId,offset)=>
-      readReferenceEvidence(prisma,row.workspaceId,projectId,keys,query,imageId,offset)});
+    },input.conversation?.message,{previous:inheritedSources,read:(keys,query,imageId,offset,options)=>
+      readReferenceEvidence(prisma,row.workspaceId,projectId,keys,query,imageId,offset,undefined,options)});
     if(referenceTool.hasTarget){
       if(input.conversation?.reference)throw new ApiException(422,referenceConflict);
       sources=undefined;

@@ -1,7 +1,7 @@
 import {expect,it,vi} from "vitest";
 import {createReferenceTool,referenceHandle} from "../src/lib/sol-reference-tool";
 import {ApiException} from "../src/lib/api-exception";
-import {InspirationLibraryNotReady} from "../src/lib/inspiration/library-scope";
+import {InspirationLibraryNotReady,SolReferenceImageUnavailable} from "../src/lib/inspiration/library-scope";
 import type {SolReferenceKey,SolReferenceSearch,SolResearchCase} from "@brandai/contracts";
 import type {SolImageQuery} from "../src/lib/inspiration/sol-retrieval";
 
@@ -237,4 +237,80 @@ it("does not record a seed when its requested image could not be read or measure
   expect(lookup).toHaveBeenCalledOnce();
   expect(tool.sources?.selected).toEqual(card);
   expect(tool.sources?.consulted).toBeUndefined();
+});
+
+const imageSeed:SolReferenceKey={...card,kind:"inspiration",libraryId:"library"};
+const sourceImage={imageId:"seed-image",title:"参考图",url:"/image",sourceId:"seed-source",evidence:[]};
+const sourceEvidence={sourceId:"seed-source",url:"/licensed-source"};
+const textImageQuery={...query,query:"蓝底黄色交叉纹样，保留均匀节奏",mode:"fuzzy" as const,imageRef:"selected",imageId:sourceImage.imageId};
+const referenceOnlyQuery={...textImageQuery,imageUse:"reference_only" as const};
+function seedResearch(overrides:Partial<SolResearchCase>={}):SolResearchCase {
+  return {...researchCase(imageSeed,"种子作品"),imageCount:1,images:[sourceImage],sources:[sourceEvidence],...overrides};
+}
+
+it("uses a verified, unmeasured seed for text retrieval and labels only the evidence actually used",async()=>{
+  const result={...imageSeed,id:"another-case"};
+  const previous=exactMatch(query,imageSeed,"种子作品").sources;
+  const read=vi.fn(async()=>[seedResearch()]);
+  const lookup=vi.fn(async(q:SolReferenceSearch,image?:SolImageQuery)=>({
+    ...exactMatch(q,result,"新案例"),imageMatches:image?[{key:result,imageId:"not-a-pixel-match"}]:[],
+  }));
+  const tool=createReferenceTool(async()=>{},lookup,"",{read,previous});
+  for(const bad of [{...query,imageUse:"reference_only"},{...referenceOnlyQuery,imageId:undefined},
+    {...referenceOnlyQuery,imageRef:undefined},{...referenceOnlyQuery,query:"  "},{...referenceOnlyQuery,query:"！。"},
+    {...referenceOnlyQuery,imageUse:"unknown"}]){
+    expect(await tool.search(bad)).toMatchObject({status:"invalid_query"});
+  }
+  expect(read).not.toHaveBeenCalled();
+  expect(lookup).not.toHaveBeenCalled();
+  const reply=await tool.search(referenceOnlyQuery);
+  expect(reply).toMatchObject({status:"selected",comparison:"text_with_reference_only",cards:[{ref:referenceHandle(result)}]});
+  expect(reply).not.toHaveProperty("cards.0.matchedImageId");
+  expect(lookup).toHaveBeenCalledWith({kind:"inspiration",query:textImageQuery.query,mode:"fuzzy",year:null},
+    {key:imageSeed,imageId:sourceImage.imageId,use:"reference_only"});
+  expect(read).toHaveBeenCalledWith([imageSeed],"",sourceImage.imageId,0,{measurements:false});
+  expect(tool.sources?.consulted).toEqual([{key:imageSeed,imageIds:[sourceImage.imageId],claimIds:[]}]);
+});
+
+it("deduplicates the old and explicit appearance modes without suppressing a different use of the same seed",async()=>{
+  const previous=exactMatch(query,imageSeed,"种子作品").sources;
+  const measurements={width:20,height:10,palette:["#657c31"],lightness:Array<number>(9).fill(48)};
+  const read=vi.fn(async()=>[seedResearch({images:[{...sourceImage,measurements}]})]);
+  const lookup=vi.fn(async(q:SolReferenceSearch)=>empty(q));
+  const tool=createReferenceTool(async()=>{},lookup,"",{read,previous});
+  expect(await tool.search(textImageQuery)).toMatchObject({status:"empty",comparison:"palette_and_lightness_with_text"});
+  expect(await tool.search({...textImageQuery,imageUse:"appearance"})).toMatchObject({status:"duplicate"});
+  expect(await tool.search(referenceOnlyQuery)).toMatchObject({status:"empty",comparison:"text_with_reference_only"});
+  expect(await tool.search(referenceOnlyQuery)).toMatchObject({status:"duplicate"});
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(lookup).toHaveBeenNthCalledWith(1,expect.anything(),{key:imageSeed,imageId:sourceImage.imageId,measurements});
+  expect(lookup).toHaveBeenNthCalledWith(2,expect.anything(),{key:imageSeed,imageId:sourceImage.imageId,use:"reference_only"});
+});
+
+it.each([
+  seedResearch({sources:[]}),
+  seedResearch({key:{...imageSeed,version:"b".repeat(64)}}),
+])("requires the exact seed revision and its linked source before looking up text matches",async(returned)=>{
+  const previous=exactMatch(query,imageSeed,"种子作品").sources;
+  const lookup=vi.fn(async(q:SolReferenceSearch)=>empty(q));
+  const tool=createReferenceTool(async()=>{},lookup,"",{read:async()=>[returned],previous});
+  expect(await tool.search(referenceOnlyQuery)).toMatchObject({status:"image_unavailable"});
+  expect(lookup).not.toHaveBeenCalled();
+  expect(tool.sources?.consulted).toBeUndefined();
+});
+
+it.each([
+  {error:new SolReferenceImageUnavailable(),status:"image_unavailable",keepsSelection:false},
+  {error:new ApiException(409,"candidate changed"),status:"unavailable",keepsSelection:true},
+  {error:new ApiException(503,"lookup temporarily unavailable"),status:"unavailable",keepsSelection:true},
+])("discards a freshly read seed when the candidate lookup returns $status",async({error,status,keepsSelection})=>{
+  const previous=exactMatch(query,imageSeed,"种子作品").sources;
+  const read=vi.fn(async()=>[seedResearch()]);
+  const lookup=vi.fn(async()=>{throw error;});
+  const tool=createReferenceTool(async()=>{},lookup,"",{read,previous});
+  expect(await tool.search(referenceOnlyQuery)).toMatchObject({status});
+  expect(read).toHaveBeenCalledOnce();
+  expect(lookup).toHaveBeenCalledOnce();
+  expect(tool.sources?.consulted).toBeUndefined();
+  expect(tool.sources?.selected).toEqual(keepsSelection?imageSeed:null);
 });

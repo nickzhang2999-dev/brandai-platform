@@ -2,15 +2,15 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { SolReferenceLookup, SolResearchSelection, type SolReferenceKey, type SolReferenceLookupIssue, type SolResearchCase } from "@brandai/contracts";
 import { ApiException } from "./api-exception";
-import { InspirationLibraryNotReady } from "./inspiration/library-scope";
-import type { PosterImageMatch, PosterSources } from "./sol-poster-references";
+import { InspirationLibraryNotReady, SolReferenceImageUnavailable } from "./inspiration/library-scope";
+import type { PosterImageMatch, PosterSources, ReferenceEvidenceReadOptions } from "./sol-poster-references";
 import { researchBasis,researchSelection,searchCardBasis } from "./inspiration/sol-case-knowledge";
 import type { SolImageQuery } from "./inspiration/sol-retrieval";
 
 type Card = {title:string; style:string[]; date:string|null};
 type Lookup = (query:SolReferenceLookup,image?:SolImageQuery)=>Promise<{sources:PosterSources;cards:Card[];imageMatches?:PosterImageMatch[]}>;
 type Research = {
-  read:(keys:SolReferenceKey[],query?:string,imageId?:string,offset?:number)=>Promise<SolResearchCase[]>;
+  read:(keys:SolReferenceKey[],query?:string,imageId?:string,offset?:number,options?:ReferenceEvidenceReadOptions)=>Promise<SolResearchCase[]>;
   previous?:PosterSources;
 };
 export function referenceHandle(key:SolReferenceKey) {
@@ -112,12 +112,15 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
     async search(args:unknown){
       await validate();
       const parsed=SolReferenceLookup.extend({query:SolReferenceLookup.shape.query.default(""),year:SolReferenceLookup.shape.year.default(null),
-        imageRef:handle.optional(),imageId:z.string().min(1).max(128).optional()}).safeParse(args);
+        imageRef:handle.optional(),imageId:z.string().min(1).max(128).optional(),
+        imageUse:z.enum(["appearance","reference_only"]).optional()}).safeParse(args);
       if(!parsed.success)return {status:"invalid_query"};
-      const {imageRef,imageId,...query}=parsed.data;
+      const {imageRef,imageId,imageUse,...query}=parsed.data;
+      if(!!imageRef!==!!imageId || (imageUse && !imageRef))return {status:"invalid_query"};
       if(imageRef && imageId && searchRequired && !latest)return searchRequired;
       const seed=imageRef?resolveReference(imageRef):null;
-      if(!!imageRef!==!!imageId || (imageRef&&(!seed||!research||query.kind!=="inspiration")))return {status:"invalid_query"};
+      if(imageRef&&(!seed||!research||query.kind!=="inspiration"))return {status:"invalid_query"};
+      const referenceOnly=imageUse==="reference_only";
       if(year)query.year=year;
       else if(target?.mode==="exact" && !/(?:去年|前年|今年|上年)/u.test(userMessage))query.year=null;
       // Start with the designer's literal target. Later tool calls may broaden the search.
@@ -131,8 +134,10 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
       if(seed && (query.mode!=="fuzzy" || query.kind!=="inspiration"))return {status:"invalid_query"};
       if(query.kind==="inspiration" && (query.product || query.campaignType || query.year))
         return {status:"unsupported_filter"};
+      if(referenceOnly && !/[\p{L}\p{N}]/u.test(query.query))return {status:"invalid_query"};
       if(!query.query && !seed && !(query.kind==="campaign" && query.mode==="structured"))return {status:"invalid_query"};
-      const key=JSON.stringify({...query,query:query.query.toLowerCase(),imageRef:seed?referenceHandle(seed):undefined,imageId});
+      const key=JSON.stringify({...query,query:query.query.toLowerCase(),imageRef:seed?referenceHandle(seed):undefined,imageId,
+        imageUse:seed?imageUse??"appearance":undefined});
       if(seen.has(key))return {status:"duplicate"};
       if(seen.size>=3)return {status:"limit"};
       seen.add(key);
@@ -142,10 +147,24 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         let image:SolImageQuery|undefined;
         let inspected:SolResearchCase[]=[];
         if(seed && imageId && research){
-          inspected=await research.read([seed],"",imageId);
-          const entry=inspected[0], m=entry?.images.find(i=>i.imageId===imageId)?.measurements;
-          if(inspected.length!==1||!entry||referenceHandle(entry.key)!==referenceHandle(seed)||!m)return {status:"image_unavailable"};
-          image={key:seed,imageId,measurements:m};
+          try{
+            inspected=referenceOnly?await research.read([seed],"",imageId,0,{measurements:false}):await research.read([seed],"",imageId);
+          }catch(error){
+            if(error instanceof ApiException && [404,409].includes(error.status))throw new SolReferenceImageUnavailable();
+            throw error;
+          }
+          const entry=inspected[0];
+          const original=entry?.images.find(i=>i.imageId===imageId);
+          if(inspected.length!==1||!entry||referenceHandle(entry.key)!==referenceHandle(seed)||!original)
+            return {status:"image_unavailable"};
+          if(referenceOnly){
+            if(!original.sourceId || !entry.sources.some(source=>source.sourceId===original.sourceId && source.url.trim()))
+              return {status:"image_unavailable"};
+            image={key:seed,imageId,use:"reference_only"};
+          }else{
+            if(!original.measurements)return {status:"image_unavailable"};
+            image={key:seed,imageId,measurements:original.measurements};
+          }
         }
         const found=image?await lookup(query,image):await lookup(query);
         await validate();
@@ -162,11 +181,11 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         const keepEarlier=(miss && (current.candidates.length || (current.lookupIssue && current.search.kind!==query.kind))) ||
           (current.selected && !direct);
         latest={...(keepEarlier?current:result),...(consulted.length&&{consulted})};
-        const imageMatches=image && new Map((found.imageMatches??[]).map(match=>[referenceHandle(match.key),match.imageId]));
+        const imageMatches=image && !referenceOnly ? new Map((found.imageMatches??[]).map(match=>[referenceHandle(match.key),match.imageId])) : undefined;
         return {status:result.selected?"selected":result.candidates.length?"choose":"empty",
           ...(alternative && {alternative:true}),
           ...(found.cards.length>0 && {basis:searchCardBasis}),
-          ...(image&&{comparison:"palette_and_lightness_with_text"}),
+          ...(image&&{comparison:referenceOnly?"text_with_reference_only":"palette_and_lightness_with_text"}),
           cards:found.cards.map((c,i)=>{
             const key=result.candidates[i], ref=key&&referenceHandle(key);
             const matchedImageId=ref&&imageMatches?.get(ref);
@@ -174,8 +193,11 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
           }),
           remaining:3-seen.size};
       } catch(error){
+        if(error instanceof SolReferenceImageUnavailable)
+          return {status:"image_unavailable",remaining:3-seen.size};
         issue=error instanceof InspirationLibraryNotReady ? "library_not_ready" :
           error instanceof ApiException && [401,403].includes(error.status)?"denied":"unavailable";
+        if(issue==="unavailable" && seed && latest===empty && !target && previous?.selected)latest=previous;
         const keepTargetIssue=latest.lookupIssue && matchesTarget(latest.search) && !matchesTarget(query);
         if(!latest.candidates.length && !keepTargetIssue)latest={...empty,lookupIssue:issue,...(latest.consulted?.length && {consulted:latest.consulted})};
         return {status:issue,remaining:3-seen.size};

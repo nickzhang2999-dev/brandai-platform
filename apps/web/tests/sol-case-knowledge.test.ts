@@ -27,6 +27,50 @@ const raw:InspirationCaseCard={libraryId:"studio",caseId:"one",revision:1,title:
     {claimId:"editor",kind:"media_statement",text:"设计师采访",sourceIds:["a"],imageIds:[]},
     {claimId:"interpret",kind:"analysis_inference",text:"可能在传达递进关系",sourceIds:["b"],imageIds:["b"]}]};
 describe("image-level design evidence",()=>{
+  it("does not raise a pixel match using a description tied to another image in the same case",()=>{
+    const query="斜放留白";
+    const seed={width:36,height:36,palette:["#eeeeee"],lightness:Array<number>(9).fill(90)};
+    const dark={...seed,palette:["#111111"],lightness:Array<number>(9).fill(7)};
+    const close={...seed,palette:["#dddddd"],lightness:Array<number>(9).fill(83)};
+    const otherImage={...raw,caseId:"a-color-match",claims:[
+      {claimId:"pose",kind:"visual_observation" as const,text:query,sourceIds:[],imageIds:["a"]},
+    ]};
+    const sameImage={...otherImage,caseId:"b-text-and-color",claims:[
+      {...otherImage.claims[0]!,imageIds:["c"]},
+    ]};
+    const cases=[otherImage,sameImage];
+    const measurements=new Map([
+      [otherImage.caseId,new Map([["a",dark],["c",seed]])],
+      [sameImage.caseId,new Map([["a",dark],["c",close]])],
+    ]);
+    expect(rankVisualMatches(cases,"",seed,measurements,6).map(c=>[c.caseId,c.matchedImageId]))
+      .toEqual([["a-color-match","c"],["b-text-and-color","c"]]);
+    expect(rankVisualMatches(cases,query,seed,measurements,6).map(c=>[c.caseId,c.matchedImageId]))
+      .toEqual([["b-text-and-color","c"],["a-color-match","c"]]);
+  });
+
+  it("runs image study queries with the same Chinese search terms used on the canvas",()=>{
+    const request="我想找一张在海报上使用留白的参考";
+    const seed={width:36,height:36,palette:["#eeeeee"],lightness:Array<number>(9).fill(90)};
+    const softer={...seed,palette:["#dddddd"],lightness:Array<number>(9).fill(83)};
+    const photo={...raw,caseId:"seed",title:"封面",summary:"",tags:{},images:[img("a")],claims:[]};
+    const closer={...photo,caseId:"a-color"};
+    const withEvidence={...photo,caseId:"b-space",claims:[
+      {claimId:"space",kind:"visual_observation" as const,text:"留白",sourceIds:[],imageIds:["a"]},
+    ]};
+    const experiment=RetrievalExperiment.parse({workspaceId:"brand",projectId:"project",userId:"pilot",queries:[
+      {id:"image-query",query:request,image:{caseId:photo.caseId,imageId:"a"},relevant:[withEvidence.caseId]},
+    ]});
+    const pixels=new Map([
+      [photo.caseId,new Map([["a",seed]])],
+      [closer.caseId,new Map([["a",seed]])],
+      [withEvidence.caseId,new Map([["a",softer]])],
+    ]);
+    const result=compareLabeledQueries(experiment,[photo,closer,withEvidence],pixels);
+    expect(result.runs[0]?.measures).toContainEqual(expect.objectContaining({method:"imageText",mrrAt5:1}));
+    expect(result.runs[0]?.measures).toContainEqual(expect.objectContaining({method:"keyword",hitAt5:0}));
+  });
+
   it("reads the actual pixel match and excludes cached images outside the authorized case and its sources",async()=>{
     const query="极简留白";
     const card={...raw,claims:["a","b"].map(id=>({claimId:id,kind:"visual_observation" as const,text:query,sourceIds:[],imageIds:[id]}))};

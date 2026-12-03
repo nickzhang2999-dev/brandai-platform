@@ -4,7 +4,7 @@ import { z } from "zod";
 import { hashStudioPayload } from "./studio-generation-policy";
 import { currentCases } from "./inspiration/service";
 import { readCampaignKnowledge, readCaseKnowledge } from "./inspiration/sol-case-knowledge";
-import { findDesignCases, type SolImageQuery } from "./inspiration/sol-retrieval";
+import { findDesignCases, referenceSearchTerms, type SolImageQuery } from "./inspiration/sol-retrieval";
 import { addKnownImageMeasurements } from "./inspiration/sol-image-measurements";
 export { renderResearchGrounding } from "./inspiration/sol-case-knowledge";
 import { ApiException } from "./api";
@@ -42,11 +42,6 @@ export function asSourceKey(c:SolReferenceCard){return SolReferenceKey.parse({ki
 export function sameSource(a:z.infer<typeof SolReferenceKey>,b:z.infer<typeof SolReferenceKey>){
   return a.kind===b.kind && a.id===b.id && a.libraryId===b.libraryId && a.version===b.version;
 }
-function referenceTerms(text:string) {
-  const words=Array.from(new Intl.Segmenter("zh",{granularity:"word"}).segment(text))
-    .filter(x=>x.isWordLike && x.segment.length>1).map(x=>x.segment);
-  return [...new Set([text,...words])].slice(0,9);
-}
 // The caller has checked active workspace membership. Only public-facing project metadata and active case tags are projected.
 export async function searchPosterSources(ws:string, projectId:string, search:SolReferenceLookup, now=new Date(),image?:SolImageQuery):Promise<PosterSources & {imageMatches?:PosterImageMatch[]}> {
   let cards:SolReferenceCard[];
@@ -72,7 +67,7 @@ export async function searchPosterSources(ws:string, projectId:string, search:So
     // A title match outranks even more recent projects sharing the same words.
     let matches=term ? await find({OR:[{name:equals(term)},{campaign:equals(term)}]},6) : [];
     if(!matches.length && search.mode!=="exact" && term){
-      const terms=search.mode==="fuzzy" ? referenceTerms(term) : [term];
+    const terms=search.mode==="fuzzy" ? referenceSearchTerms(term) : [term];
       matches=await find({OR:terms.flatMap(t=>[{name:contains(t)},{campaign:contains(t)},{tags:{has:t}},
         ...(search.mode==="fuzzy"?[{description:contains(t)},{product:contains(t)}]:[])])},48);
       if(search.mode==="fuzzy"){
@@ -92,7 +87,7 @@ export async function searchPosterSources(ws:string, projectId:string, search:So
     cards=matches.slice(0,6).map(p=>campaignCard(ws,p));
   } else {
     const term=search.query.trim();
-    const terms=search.mode==="fuzzy"?referenceTerms(term):[term];
+    const terms=search.mode==="fuzzy"?referenceSearchTerms(term):[term];
     cards=(await findDesignCases(ws,term,terms.join(" "),search.brand,search.mode==="exact",image)).map(c=>{
       const card=inspirationCard(ws,c);
       if(c.matchedImageId)imageMatches.push({key:asSourceKey(card),imageId:c.matchedImageId});
@@ -131,9 +126,10 @@ export async function sourceView(db:Db,ws:string,projectId:string,s:PosterSource
     ...(s.consulted?.length&&{research})};
 }
 const staleRecord=()=>new ApiException(409,"引用的案例、图像或依据已变更，请重新查阅。");
+export type ReferenceEvidenceReadOptions = { measurements?: boolean };
 
 /** Both sides of a comparison are current, within this active project's scope, or the complete read fails. */
-export async function readReferenceEvidence(db:Db,ws:string,projectId:string,keys:SolReferenceKey[],query="",imageId?:string,offset=0,selections?:SolResearchSelection[]):Promise<SolResearchCase[]> {
+export async function readReferenceEvidence(db:Db,ws:string,projectId:string,keys:SolReferenceKey[],query="",imageId?:string,offset=0,selections?:SolResearchSelection[],options:ReferenceEvidenceReadOptions={}):Promise<SolResearchCase[]> {
   if(!keys.length)return [];
   if(keys.length>4 || (imageId && keys.length!==1) || !Number.isSafeInteger(offset) || offset<0)throw staleRecord();
   if(!await db.project.findFirst({where:{id:projectId,workspaceId:ws,archivedAt:null},select:{id:true}}))throw staleRecord();
@@ -161,7 +157,9 @@ export async function readReferenceEvidence(db:Db,ws:string,projectId:string,key
     }
   }
   const ordered=keys.map(k=>{const found=results.find(c=>sameSource(c.key,k)); if(!found)throw staleRecord(); return found;});
-  for(const c of ordered)await addKnownImageMeasurements(ws,c,!selections);
+  if(options.measurements!==false){
+    for(const c of ordered)await addKnownImageMeasurements(ws,c,!selections);
+  }
   // Image lookup/decoding can overlap a withdrawal. Revalidate all references as a set before returning.
   if((await liveSourceCards(db,ws,projectId,keys)).length!==keys.length)throw staleRecord();
   return ordered;

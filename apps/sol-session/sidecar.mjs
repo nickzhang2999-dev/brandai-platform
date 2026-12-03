@@ -106,9 +106,9 @@ await mount("dsh-skill");
 await mount("dsh-skill-filesystem", {includeDefaultRoots:false, customSkillDirs:[skillDir], watch:false});
 await mount("dsh-tool-skill");
 const tools = {
-  read_reference: "Read the authorized images, individual observations, source and design methods of a search result by its ref. For an image-guided hit, use the same card's matchedImageId as imageId to check the exact matching image and its source. Compare two references with compareWith. Use offset for the next page. Distinguish image observations from your suggestions.",
+  read_reference: "Read the authorized images, individual observations, source and design methods of a search result by its ref. For an appearance match, use the same card's matchedImageId as imageId to check the exact matching image and its source. Compare two references with compareWith. Use offset for the next page. Distinguish image observations from your suggestions.",
   search_design_memory: "Recall confirmed preferences or project experience relevant to this brief. Read only the current project and designer scope. Cite source and version when used. Preferences defer to current instructions and brand rules.",
-  search_references: "Search authorized design references. Load design-research first. Use exact with the original title. Keep keywords supplied by the designer in query. Use fuzzy to explore style, composition or use. Use structured to browse authorized brand history if there is no search term, or to use literal keywords and filters. An alternative result is only a candidate for the designer to choose.",
+  search_references: "Search authorized design references. Load design-research first. Use exact with the original title. Keep keywords supplied by the designer in query. Use fuzzy to explore style, composition or use. Use structured to browse authorized brand history if there is no search term, or to use literal keywords and filters. For a known reference image, pass imageRef and imageId together with kind inspiration and mode fuzzy. Use imageUse appearance (the default) when the designer wants similar colors and coarse lightness across the frame. It ranks with those pixel measurements and the query text. Use imageUse reference_only with a descriptive query when borrowing composition, rhythm or storytelling, or when replacing colors. These results are ranked by text. An alternative result is only a candidate for the designer to choose.",
   prepare_edit: "Inspect whether the designer authorizes preparing an edit of the selected work; execution requires a separate confirmation.",
   prepare_generation: "Inspect whether a design generation proposal is allowed. Final approval and billing occur only in Studio.",
   observe_canvas: "Read the saved canvas selection and revision.",
@@ -120,7 +120,7 @@ const tools = {
   get_project_context: "Read the current project's audience and visual requirements."
 };
 for (const [name, description] of Object.entries(tools)) {
-  const parameters = name==="search_references" ? {kind:{type:"string",required:true},mode:{type:"string"},query:{type:"string"},year:{type:"number"},brand:{type:"string"},product:{type:"string"},campaignType:{type:"string"},imageRef:{type:"string"},imageId:{type:"string"}} :
+  const parameters = name==="search_references" ? {kind:{type:"string",required:true},mode:{type:"string"},query:{type:"string"},year:{type:"number"},brand:{type:"string"},product:{type:"string"},campaignType:{type:"string"},imageRef:{type:"string"},imageId:{type:"string"},imageUse:{type:"string",enum:["appearance","reference_only"]}} :
     name==="read_reference" ? {ref:{type:"string",required:true},compareWith:{type:"string"},query:{type:"string"},imageId:{type:"string"},offset:{type:"number"}} :
     name==="search_design_memory" ? {query:{type:"string",required:true},category:{type:"string"}} : name==="read_skill_reference" ? {
     skill:{type:"string",required:true},scene:{type:"string",required:true}} : {};

@@ -1,7 +1,7 @@
 import { SolImageMeasurements, type InspirationCaseCard, type SolReferenceKey, type SolResearchCase } from "@brandai/contracts";
 import { prisma } from "@brandai/db";
 import { resolveLibrary } from "./library";
-import { InspirationLibraryNotReady } from "./library-scope";
+import { InspirationLibraryNotReady, SolReferenceImageUnavailable } from "./library-scope";
 import { currentCases } from "./service";
 import { inspirationEnabled } from "./config";
 import { caseEmbeddingText } from "./catalog";
@@ -13,8 +13,16 @@ import { embeddingCacheProfile,rankEmbeddings,rankHybrid,type CachedEmbedding } 
 import { readRetainedVectors } from "./sol-retained-vectors";
 
 type Vectors={query:CachedEmbedding;items:Map<string,CachedEmbedding>};
-export type SolImageQuery={key:SolReferenceKey;imageId:string;measurements:SolImageMeasurements};
+export type SolImageQuery={key:SolReferenceKey;imageId:string} & (
+  | {use?:"appearance";measurements:SolImageMeasurements}
+  | {use:"reference_only"}
+);
 type DesignCaseHit=InspirationCaseCard & {matchedImageId?:string};
+export function referenceSearchTerms(text:string) {
+  const words=Array.from(new Intl.Segmenter("zh",{granularity:"word"}).segment(text))
+    .filter(x=>x.isWordLike && x.segment.length>1).map(x=>x.segment);
+  return [...new Set([text,...words])].slice(0,9);
+}
 export function sourceBackedImages(card:InspirationCaseCard) {
   const sources=new Set(card.sources.map(source=>source.sourceId));
   return card.images.filter(image=>image.sourceId && sources.has(image.sourceId));
@@ -47,11 +55,15 @@ export function rankVisualMatches(cards:InspirationCaseCard[],query:string,seed:
   }).sort((a,b)=>b.score-a.score||a.card.caseId.localeCompare(b.card.caseId));
   const rows=visuals.map(v=>v.card);
   const scores=new Map(rows.map((card,i)=>[card.caseId,1/(61+i)]));
-  const lexical=rankDesignCases(rows,query,rows.length);
+  // Keep general case context and only the image-specific evidence attached to this hit.
+  const matchedEvidence=rows.map(card=>({
+    ...card,claims:card.claims.filter(claim=>!claim.imageIds.length || claim.imageIds.includes(card.matchedImageId)),
+  }));
+  const lexical=rankDesignCases(matchedEvidence,query,rows.length);
   for(const [i,c] of lexical.entries())scores.set(c.caseId,scores.get(c.caseId)!+1/(61+i));
   return rows.sort((a,b)=>scores.get(b.caseId)!-scores.get(a.caseId)!||a.caseId.localeCompare(b.caseId)).slice(0,limit);
 }
-async function matchPixels(ws:string,libraryId:string,pool:InspirationCaseCard[],query:string,seed:SolImageQuery){
+async function matchPixels(ws:string,libraryId:string,pool:InspirationCaseCard[],query:string,seed:Extract<SolImageQuery,{measurements:SolImageMeasurements}>){
   const allowed=pool.filter(c=>c.analysisAllowed && c.libraryId===libraryId && c.caseId!==seed.key.id);
   const candidateKeys=new Map(allowed.map(c=>{
     const version=hashStudioPayload([libraryId,c.caseId,c.revision]);
@@ -98,18 +110,23 @@ export async function findDesignCases(ws:string,query:string,expanded:string,bra
   const lexical=image&&!query?[]:(await searchableCases(ws,undefined,undefined,{query:expanded,exactTitle:exact?query:undefined,brand})).filter(eligible);
   if(exact)return lexical.filter(c=>c.title.toLowerCase()===query.toLowerCase()).sort((a,b)=>a.caseId.localeCompare(b.caseId)).slice(0,6);
   if(image){
-    if(image.key.kind!=="inspiration"||image.key.libraryId!==library.id)return [];
+    if(image.key.kind!=="inspiration"||image.key.libraryId!==library.id)throw new SolReferenceImageUnavailable();
     const isCurrentSeed=(c:InspirationCaseCard)=>c.caseId===image.key.id && c.analysisAllowed &&
       hashStudioPayload([library.id,c.caseId,c.revision])===image.key.version &&
       sourceBackedImages(c).some(i=>i.imageId===image.imageId);
-    const current=await searchableCases(ws,library.id);
-    if(!current.some(isCurrentSeed))return [];
-    const pool=current.filter(eligible).slice(0,500);
-    const ranked=await matchPixels(ws,library.id,[...new Map([...lexical,...pool].map(c=>[c.caseId,c])).values()],expanded,image);
+    const seed=await searchableCases(ws,library.id,[image.key.id]);
+    if(!seed.some(isCurrentSeed))throw new SolReferenceImageUnavailable();
+    let ranked:DesignCaseHit[];
+    if(image.use==="reference_only"){
+      ranked=rankDesignCases(lexical.filter(c=>c.caseId!==image.key.id),expanded,6);
+    }else{
+      const pool=(await searchableCases(ws,library.id)).filter(eligible).slice(0,500);
+      ranked=await matchPixels(ws,library.id,[...new Map([...lexical,...pool].map(c=>[c.caseId,c])).values()],expanded,image);
+    }
     const fresh=await searchableCases(ws,library.id,[image.key.id,...ranked.map(c=>c.caseId)]);
-    if(!fresh.some(isCurrentSeed))return [];
+    if(!fresh.some(isCurrentSeed))throw new SolReferenceImageUnavailable();
     return ranked.filter(c=>fresh.some(f=>eligible(f)&&f.caseId===c.caseId&&f.revision===c.revision&&
-      sourceBackedImages(f).some(i=>i.imageId===c.matchedImageId)));
+      (image.use==="reference_only" || sourceBackedImages(f).some(i=>i.imageId===c.matchedImageId))));
   }
   const profile=embeddingCacheProfile();
   if(!profile)return rankDesignCases(lexical,expanded,6);
