@@ -168,8 +168,8 @@ async function run(){
     select:{activeRelease:true,releaseSequence:true,withdrawalSequence:true,withdrawalHash:true}});
   if(state?.activeRelease!==currentState?.activeRelease||state?.releaseSequence!==currentState?.releaseSequence||
     state?.withdrawalSequence!==currentState?.withdrawalSequence||state?.withdrawalHash!==currentState?.withdrawalHash)throw new Error("CORPUS_CHANGED");
-  if(outputName&&shortlists.length)await writeFile(join(dirname(studyPath),outputName),
-    JSON.stringify({format:"scoped-handles-v1",rows:shortlists}),{flag:"wx",mode:0o600});
+  if(outputName&&shortlists.length&&"judgmentsSha256" in result)await writeFile(join(dirname(studyPath),outputName),
+    JSON.stringify({format:"scoped-handles-v1",judgmentsSha256:result.judgmentsSha256,rows:shortlists}),{flag:"wx",mode:0o600});
   const runs="runs" in result?result.runs.map((r,i)=>({queryNumber:i+1,measures:r.measures})):undefined;
   console.log(JSON.stringify({...result,runs,preparedQueries:shortlists.filter(row=>row.input.length>0).length,
     ...(values["measure-pixels"]?{pixelPreparation}:{}),

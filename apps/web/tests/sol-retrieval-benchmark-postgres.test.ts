@@ -103,9 +103,16 @@ it.skipIf(!database)("measures a cold, authorized image study through the real C
       pixelPreparation:{attempted:200,measuredInMemory:200,unavailable:0},rerankCoverage:{missingShortlist:0,missingReceipt:1}});
     expect(measured.perMethod.find((method:{method:string})=>method.method==="imageText")).toMatchObject({judged:1});
     const shortlist=JSON.parse(await readFile(shortlistPath,"utf8"));
-    expect(shortlist).toMatchObject({format:"scoped-handles-v1",rows:[{queryHandle:expect.stringMatching(/^[a-f0-9]{64}$/)}]});
+    expect(shortlist).toMatchObject({format:"scoped-handles-v1",judgmentsSha256:expect.stringMatching(/^[a-f0-9]{64}$/),
+      rows:[{queryHandle:expect.stringMatching(/^[a-f0-9]{64}$/),inputSha256:expect.stringMatching(/^[a-f0-9]{64}$/)}]});
+    expect(measured.judgmentsSha256).toBe(shortlist.judgmentsSha256);
     expect(shortlist.rows[0].input).toHaveLength(20);
     expect(await saved()).toEqual(before);
+
+    await writeFile(inputPath,JSON.stringify({...base,judgmentsSha256:shortlist.judgmentsSha256,
+      queries:[{...base.queries[0],relevant:[retained]}]}));
+    await expect(benchmark()).rejects.toMatchObject({stderr:"JUDGMENTS_CHANGED\n"});
+    await writeFile(inputPath,JSON.stringify({...base,judgmentsSha256:shortlist.judgmentsSha256}));
 
     // Substitute another valid object for an immutable path in the test receiver.
     await prisma.inspirationSnapshotPartObject.updateMany({where:{libraryId:library.id,path:otherObject.path},data:{sha256:sample.object.sha256}});

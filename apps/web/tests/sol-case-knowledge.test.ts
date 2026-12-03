@@ -366,11 +366,39 @@ describe("frozen-corpus comparison",()=>{
     const initial=evaluateResearchLibrary(experiment,"studio",cards,pixels,row=>batches.push(row));
     expect(initial).toMatchObject({comparableQueries:0,inventory:{cases:240,casesWithPixelMeasurements:240}});
     expect(batches.map(row=>row.input.length)).toEqual([20,20]);
-    for(const row of batches)for(const token of [row.queryHandle,...row.input])expect(token).toMatch(/^[a-f0-9]{64}$/);
+    for(const row of batches)for(const token of [row.queryHandle,row.inputSha256,...row.input])expect(token).toMatch(/^[a-f0-9]{64}$/);
     const reranker={format:"scoped-handles-v1" as const,providerRunId:"synthetic-only",queries:Object.fromEntries(batches.map(row=>
-      [row.queryHandle,{input:row.input,scores:Object.fromEntries(row.input.map((handle,i)=>[handle,20-i]))}]))};
+      [row.queryHandle,{input:row.input,inputSha256:row.inputSha256,scores:Object.fromEntries(row.input.map((handle,i)=>[handle,20-i]))}]))};
     const replay={...experiment,reranker};
-    expect(evaluateResearchLibrary(replay,"studio",cards,pixels)).toMatchObject({status:"four_methods_replayed",judgedQueries:2,comparableQueries:2});
+    const scored=evaluateResearchLibrary(replay,"studio",cards,pixels);
+    expect(scored).toMatchObject({status:"four_methods_replayed",judgedQueries:2,comparableQueries:2});
+    if(!("judgmentsSha256" in scored))throw new Error("Expected a scored study");
+    expect(scored.judgmentsSha256).toMatch(/^[a-f0-9]{64}$/);
+    const relabeled={...replay,queries:replay.queries.map((q,i)=>i===0?{...q,relevant:[cards[12]!.caseId]}:q)};
+    const relabeledRows:PrivateRerankShortlist[]=[];
+    const relabeledScores=evaluateResearchLibrary(relabeled,"studio",cards,pixels,row=>relabeledRows.push(row));
+    expect(relabeledScores).toMatchObject({status:"four_methods_replayed",comparableQueries:2});
+    expect(relabeledScores).not.toMatchObject({judgmentsSha256:scored.judgmentsSha256});
+    expect(relabeledRows).toEqual(batches);
+    expect(()=>evaluateResearchLibrary({...relabeled,judgmentsSha256:scored.judgmentsSha256},"studio",cards,pixels))
+      .toThrow("JUDGMENTS_CHANGED");
+    expect(evaluateResearchLibrary({...replay,judgmentsSha256:scored.judgmentsSha256},"studio",cards,pixels))
+      .toMatchObject({status:"four_methods_replayed",comparableQueries:2});
+
+    const changedTextCards=cards.map((card,i)=>i===1?{...card,summary:card.summary+"。校样也记录了左侧装订。"}:card);
+    const changedTextRows:PrivateRerankShortlist[]=[];
+    const changedText=evaluateResearchLibrary(replay,"studio",changedTextCards,pixels,row=>changedTextRows.push(row));
+    expect(changedText.inventory.corpusSha256).toBe(args.corpusSha256);
+    expect(changedTextRows.map(({queryHandle,input})=>({queryHandle,input})))
+      .toEqual(batches.map(({queryHandle,input})=>({queryHandle,input})));
+    expect(changedTextRows.map(row=>row.inputSha256)).not.toEqual(batches.map(row=>row.inputSha256));
+    expect(changedText).toMatchObject({status:"partial_method_coverage",comparableQueries:0,
+      rerankCoverage:{recordedScores:0,missingReceipt:2}});
+
+    const legacy=RetrievalExperiment.parse({...replay,reranker:{...reranker,queries:Object.fromEntries(
+      Object.entries(reranker.queries).map(([query,{input,scores}])=>[query,{input,scores}]))}});
+    expect(evaluateResearchLibrary(legacy,"studio",cards,pixels)).toMatchObject({
+      status:"partial_method_coverage",comparableQueries:0,rerankCoverage:{recordedScores:0,missingReceipt:2}});
     const changed={...replay,queries:replay.queries.map(q=>({...q,query:q.query+" "}))};
     expect(evaluateResearchLibrary(changed,"studio",cards,pixels)).toMatchObject({comparableQueries:0});
     const withoutCandidates={...experiment,queries:[{...args.queries[0]!,query:"not-in-any-synthetic-card"}]};
@@ -379,7 +407,7 @@ describe("frozen-corpus comparison",()=>{
     expect(empty).toMatchObject({comparableQueries:0,runs:[{measures:expect.arrayContaining([
       expect.objectContaining({method:"rerank",basis:"empty_shortlist",hitAt5:0}),
     ])}]});
-    expect(emptyShortlist).toEqual([{queryHandle:expect.stringMatching(/^[a-f0-9]{64}$/),input:[]}]);
+    expect(emptyShortlist).toEqual([{queryHandle:expect.stringMatching(/^[a-f0-9]{64}$/),input:[],inputSha256:expect.stringMatching(/^[a-f0-9]{64}$/)}]);
     reranker.queries[batches[0]!.queryHandle]!.input=[...batches[0]!.input].reverse();
     expect(evaluateResearchLibrary(replay,"studio",cards,pixels)).toMatchObject({comparableQueries:1});
     const withdrawn=cards.map((c,i)=>i===1?{...c,analysisAllowed:false}:c);
