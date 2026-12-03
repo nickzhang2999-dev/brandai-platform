@@ -892,3 +892,5 @@ Prepared the project-owned one-time production model migration and real provider
 ## 2026-12-04 · 设计经验历史回看
 
 新增项目经验后，仍可查看当时交付的文字建议。原执行需按当前资料重新确认。原生 DSH、本机文字替身、隔离 PostgreSQL 和 Chromium 实测覆盖任务排队后新增经验、重开历史建议、撤回和权限收回。[核对结果](../deepflare-2.0/logs/2026-12-02-sol-confirmed-design-memory.md#12-月-4-日--旧建议的只读回看)
+
+独立预览的完整图像验收需要三类服务使用同一试点账号。补齐有时限的角色签注和上游发送前检查。本地实际路由验收覆盖参考图片准备阶段超过截止、已派发结果继续返回、保留历史与额度。[完整媒体验收范围](../deepflare-2.0/logs/2026-11-30-sol-agent-concentrated-acceptance.md#12-月-4-日--完整图像验收的账号和时间边界)

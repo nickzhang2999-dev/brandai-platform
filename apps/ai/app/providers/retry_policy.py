@@ -3,16 +3,26 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from typing import Any, Literal, TypeVar
 
+from fastapi import HTTPException
+
 
 ProviderRetryPolicy = Literal["never"]
 _single_attempt: ContextVar[bool] = ContextVar("provider_single_attempt", default=False)
 T = TypeVar("T")
 
 
+class PilotProviderPostNotSent(HTTPException):
+    def __init__(self):
+        super().__init__(
+            status_code=409, detail="Pilot window unavailable before model dispatch",
+            headers={"X-DF-Sol-Post": "skipped"},
+        )
+
+
 def should_retry_provider(error: BaseException) -> bool:
     # Preserve Tenacity's legacy Exception-only default. In a product request,
     # even a timeout or bad response after a paid POST must not issue it again.
-    return isinstance(error, Exception) and not _single_attempt.get()
+    return isinstance(error, Exception) and not isinstance(error, PilotProviderPostNotSent) and not _single_attempt.get()
 
 
 async def call_with_retry_policy(

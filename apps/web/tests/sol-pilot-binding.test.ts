@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { pilotScope, pilotHeaders, pilotModel, pilotTextLimit } from "../src/lib/sol-pilot-binding";
-import { bindTestPilot, bindTestFlashReuse as installGrant, flashTestSource as original } from "./sol-pilot-fixture";
+import { pilotScope, pilotHeaders, pilotModel, pilotTextLimit, PilotMediaPostNotSent } from "../src/lib/sol-pilot-binding";
+import { bindTestPilot, bindTestFlashReuse as installGrant, bindTestMediaWindow, flashTestSource as original } from "./sol-pilot-fixture";
 
 beforeEach(() => {
   vi.stubEnv("DEEPFLARE_V2_ENABLED","1");
   vi.stubEnv("DEEPFLARE_V2_WORKSPACE_IDS","workspace");
   bindTestPilot("pilot");
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 it.each([["workspace","other"],["other","pilot"]])("denies an unauthorized actor or workspace", (workspace,user) => {
   expect(() => pilotScope(workspace,user)).toThrow();
@@ -72,3 +72,55 @@ it("rejects changed source material and never reuses a text grant for image or v
   vi.stubEnv("SOL_PILOT_TEXT_BINDING_SECRET",original.replace("only","rotated"));
   expect(()=>pilotModel(scope,"text")).toThrow();
 });
+
+it("authorizes the four operations only through the same timed media window",()=>{
+  const {scope,expiresAt}=bindTestMediaWindow();
+  const clock=vi.spyOn(Date,"now").mockReturnValue(expiresAt*1000-1);
+  expect(pilotScope(scope.workspaceId,scope.userId)).toEqual(scope);
+  expect(pilotTextLimit(scope)).toBe(32);
+  for(const [path,hasImage,group,model] of [
+    ["/v1/compliance/check",false,"Vlm","deepseek-v4.1-flash"],
+    ["/v1/compliance/check",true,"Vlm","gpt-6-luna"],
+    ["/v1/generate",false,"Image","gpt-image-2.6-sunburst"],
+    ["/v1/studio/edit",true,"Image","gpt-image-2.6-sunburst"],
+  ] as const){
+    expect(pilotHeaders(scope,path,hasImage)).toMatchObject({"X-DF-Sol-Binding":group+".window",
+      "X-DF-Sol-Window-Expires":String(expiresAt),["X-OV-"+group+"-Model"]:model});
+  }
+  const lease=pilotModel(scope,"text").dispatchWindow!;
+  clock.mockReturnValue(expiresAt*1000);
+  expect(()=>lease.verifyBeforeDispatch()).toThrow(PilotMediaPostNotSent);
+  expect(()=>pilotScope(scope.workspaceId,scope.userId)).toThrow();
+  for(const op of ["text","generate","edit","vision"] as const)expect(()=>pilotModel(scope,op)).toThrow();
+});
+
+it("limits the dedicated generation pool to its verified operations",()=>{
+  const {scope}=bindTestMediaWindow({pool:"generate"});
+  for(const op of ["text","generate","edit"] as const)expect(pilotModel(scope,op).dispatchWindow).toBeDefined();
+  expect(()=>pilotModel(scope,"vision")).toThrow();
+  vi.stubEnv("DF_WORKER_ROLE","all");
+  expect(()=>pilotScope(scope.workspaceId,scope.userId)).toThrow();
+});
+
+it.each([
+  ["SOL_PILOT_USER_ID","another-user"],
+  ["DEEPFLARE_V2_WORKSPACE_IDS","workspace,other-workspace"],
+  ["SOL_DSH_ENABLED","0"],
+  ["SOL_PILOT_GENERATE_BINDING",""],
+  ["SOL_PILOT_VISION_BINDING",JSON.stringify({bindingId:"different-round",model:"gpt-6-luna",baseUrl:"https://approved.invalid/v1",apiKey:"replacement"})],
+  ["SOL_PILOT_TEXT_REUSE_GRANT",""],
+])("invalidates the full window when %s changes", (key,value)=>{
+  const {scope}=bindTestMediaWindow();
+  const lease=pilotModel(scope,"edit").dispatchWindow!;
+  vi.stubEnv(key!,value);
+  expect(()=>lease.verifyBeforeDispatch()).toThrow(PilotMediaPostNotSent);
+  expect(()=>pilotModel(scope,"text")).toThrow();
+  expect(()=>pilotModel(scope,"generate")).toThrow();
+});
+
+it.each([{bindingId:"another-round"},{model:"incompatible"},{apiKey:"redacted"}])(
+  "refuses an unsuitable managed media binding even if its exact bytes were signed: %j",generate=>{
+    const {scope}=bindTestMediaWindow({generate});
+    expect(()=>pilotScope(scope.workspaceId,scope.userId)).toThrow();
+  },
+);

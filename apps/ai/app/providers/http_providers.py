@@ -32,7 +32,7 @@ from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponen
 from ..config import settings
 from ..ai_failure import ImageResponseError
 from ..ssrf import SSRFError, safe_get
-from .retry_policy import should_retry_provider
+from .retry_policy import PilotProviderPostNotSent, should_retry_provider
 from .base import (
     ImageProvider,
     LayerProvider,
@@ -46,6 +46,20 @@ logger = logging.getLogger("brandai.ai.provider")
 # Self-check uses a tighter timeout than generation: an operator wants a fast
 # answer, not a 60s hang on a wrong endpoint.
 _CHECK_TIMEOUT = 15.0
+
+
+def _provider_client(transport, pilot_expires_at: int | None) -> httpx.AsyncClient:
+    kwargs: dict[str, Any] = {"timeout": settings.http_timeout}
+    if transport is not None:
+        kwargs["transport"] = transport
+    if pilot_expires_at is not None:
+        async def require_live_pilot(_request: httpx.Request):
+            if time.time() >= pilot_expires_at:
+                raise PilotProviderPostNotSent()
+
+        # References and the multipart/JSON body are prepared before this hook.
+        kwargs["event_hooks"] = {"request": [require_live_pilot]}
+    return httpx.AsyncClient(**kwargs)
 
 
 async def _check_models_endpoint(
@@ -389,6 +403,8 @@ class HttpImageProvider(ImageProvider):
         api_key: str,
         model: str = "",
         transport: httpx.BaseTransport | None = None,
+        *,
+        pilot_expires_at: int | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
@@ -396,6 +412,7 @@ class HttpImageProvider(ImageProvider):
         self.kind = _provider_kind(self.base_url)
         # Tests inject a MockTransport; prod leaves this None.
         self._transport = transport
+        self._pilot_expires_at = pilot_expires_at
 
     def _build_body(
         self,
@@ -460,10 +477,7 @@ class HttpImageProvider(ImageProvider):
         return body
 
     def _client(self) -> httpx.AsyncClient:
-        kwargs: dict[str, Any] = {"timeout": settings.http_timeout}
-        if self._transport is not None:
-            kwargs["transport"] = self._transport
-        return httpx.AsyncClient(**kwargs)
+        return _provider_client(self._transport, self._pilot_expires_at)
 
     @_retry
     async def generate(
@@ -887,17 +901,17 @@ class HttpVLMProvider(VLMProvider):
         api_key: str,
         model: str = "",
         transport: httpx.BaseTransport | None = None,
+        *,
+        pilot_expires_at: int | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model or "gpt-4o"
         self._transport = transport
+        self._pilot_expires_at = pilot_expires_at
 
     def _client(self) -> httpx.AsyncClient:
-        kwargs: dict[str, Any] = {"timeout": settings.http_timeout}
-        if self._transport is not None:
-            kwargs["transport"] = self._transport
-        return httpx.AsyncClient(**kwargs)
+        return _provider_client(self._transport, self._pilot_expires_at)
 
     async def _inline_image(
         self, url: str, *, source: str | None = None

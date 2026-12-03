@@ -274,6 +274,7 @@ fn run() -> Result<Value> {
         "SOL_DSH_MODULE_ROOT",
         "SOL_DSH_MODEL_URL",
         "SOL_DSH_MODEL",
+        "SOL_PILOT_MEDIA_EXPIRES_AT",
     ] {
         if let Ok(value) = env::var(key) {
             cmd.env(key, value);

@@ -4,23 +4,86 @@ import { isDeepFlareV2Enabled } from "./deepflare-v2/feature";
 
 export type PilotOperation = "text" | "vision" | "generate" | "edit";
 export type PilotScope = { workspaceId: string; userId: string; bindingId: string };
-export type PilotModel = { baseUrl: string; model: string; apiKey: string };
+export type PilotModel = {
+  baseUrl: string; model: string; apiKey: string;
+  dispatchWindow?: { expiresAt: number; verifyBeforeDispatch: () => void };
+};
 
 const maxTextCalls = 32;
+const fullMediaRound = "sol-product-20261202-media-next";
+export const SOL_PILOT_MEDIA_WINDOW_PROTOCOL = "df-sol-pilot-media-window-v1";
+type PilotMediaWindow = { expiresAt: number; proof: string };
 
 export function pilotAccount(workspaceId: string, userId: string) {
   return !!userId && isDeepFlareV2Enabled(workspaceId) && userId === process.env.SOL_PILOT_USER_ID;
 }
 
-export function pilotScope(workspaceId: string, userId: string): PilotScope {
+function activePilotScope(workspaceId: string, userId: string): PilotScope {
   if (!pilotAccount(workspaceId, userId)) throw new ApiException(403, "此账号未获 Sol 试点调用权限。");
   const bindingId = process.env.SOL_PILOT_BINDING_ID;
   if (!bindingId || !/^[a-zA-Z0-9_-]{1,80}$/.test(bindingId)) throw new PilotBindingUnavailable();
   return { workspaceId, userId, bindingId };
 }
 
+export function pilotScope(workspaceId: string, userId: string): PilotScope {
+  const scope = activePilotScope(workspaceId, userId);
+  if (scope.bindingId === fullMediaRound) resolveMediaWindow(scope);
+  return scope;
+}
+
 export class PilotBindingUnavailable extends ApiException {
-  constructor() { super(503, "试点专用模型绑定不可用，本次调用已停止。"); }
+  constructor(message = "试点专用模型绑定不可用，本次调用已停止。") { super(503, message); }
+}
+
+export class PilotMediaPostNotSent extends PilotBindingUnavailable {
+  constructor() { super("试点授权已过期或变更，下一次模型请求未发送。"); }
+}
+
+function parsePilotBinding(binding: string): { bindingId: string; provider: PilotModel } {
+  const raw = JSON.parse(binding);
+  if (typeof raw.bindingId !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(raw.bindingId) || ![raw.model, raw.apiKey, raw.baseUrl].every(
+    v => typeof v === "string" && v.length > 0 && v.trim() === v && !/[\r\n]/.test(v))) throw new PilotBindingUnavailable();
+  const url = new URL(raw.baseUrl);
+  if ((url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1")) ||
+      url.username || url.password || url.search || url.hash) throw new PilotBindingUnavailable();
+  return { bindingId: raw.bindingId, provider: { model: raw.model, apiKey: raw.apiKey, baseUrl: raw.baseUrl } };
+}
+
+function resolveMediaWindow(scope: PilotScope) {
+  try {
+    const { SOL_PILOT_TEXT_BINDING: text, SOL_PILOT_GENERATE_BINDING: generate, SOL_PILOT_EDIT_BINDING: edit } = process.env;
+    const vision = process.env.SOL_PILOT_VISION_BINDING || null;
+    const pool = process.env.DF_WORKER_ROLE || "all";
+    const workspaceIds = (process.env.DEEPFLARE_V2_WORKSPACE_IDS ?? "").split(",").map(value => value.trim()).filter(Boolean);
+    if (process.env.SOL_DSH_ENABLED !== "1" || process.env.DEEPFLARE_V2_NATIVE_DISPATCH !== "1" ||
+        workspaceIds.length !== 1 || workspaceIds[0] !== scope.workspaceId ||
+        (pool !== "all" && pool !== "generate") || (pool === "all") !== (vision !== null) ||
+        !text || text !== process.env.SOL_PILOT_TEXT_BINDING_SECRET || !generate || !edit) throw new PilotBindingUnavailable();
+
+    const grant = JSON.parse(process.env.SOL_PILOT_TEXT_REUSE_GRANT ?? "");
+    const { expiresAt, proof, textLimit } = grant;
+    const now = Math.floor(Date.now() / 1000);
+    if (Object.keys(grant).length !== 3 || textLimit !== maxTextCalls || typeof proof !== "string" ||
+        !Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt - now > 2 * 60 * 60) throw new PilotBindingUnavailable();
+    const fields = [SOL_PILOT_MEDIA_WINDOW_PROTOCOL, text, scope.userId, scope.workspaceId, scope.bindingId,
+      expiresAt, textLimit, pool, generate, edit, vision];
+    if (proof !== createHash("sha256").update(JSON.stringify(fields)).digest("hex")) throw new PilotBindingUnavailable();
+
+    const checkedProvider = (raw: string, model: string, sameRound: boolean) => {
+      const { bindingId, provider } = parsePilotBinding(raw);
+      if ((bindingId === scope.bindingId) !== sameRound || provider.model !== model ||
+          !provider.baseUrl.startsWith("https://") || /^(?:[*.•]+|redacted|disabled|unset|placeholder|none|revoked)$/i.test(provider.apiKey))
+        throw new PilotBindingUnavailable();
+      return provider;
+    };
+    const providers = {
+      text: checkedProvider(text, "deepseek-v4.1-flash", false),
+      generate: checkedProvider(generate, "gpt-image-2.6-sunburst", true),
+      edit: checkedProvider(edit, "gpt-image-2.6-sunburst", true),
+      vision: vision ? checkedProvider(vision, "gpt-6-luna", true) : undefined,
+    };
+    return { providers, textLimit: maxTextCalls, window: { expiresAt, proof } satisfies PilotMediaWindow };
+  } catch { throw new PilotBindingUnavailable(); }
 }
 
 // Ops creates this short-lived receipt inside the original preview service. The
@@ -44,32 +107,41 @@ function approvedFlashTextLimit(scope: PilotScope, binding: string, grant: strin
   return textLimit ?? maxTextCalls;
 }
 
-function resolvePilotBinding(scope: PilotScope, operation: PilotOperation): { provider: PilotModel; textLimit: number } {
-  if (pilotScope(scope.workspaceId, scope.userId).bindingId !== scope.bindingId) throw new PilotBindingUnavailable();
+function resolvePilotBinding(scope: PilotScope, operation: PilotOperation): { provider: PilotModel; textLimit: number; window?: PilotMediaWindow } {
+  if (activePilotScope(scope.workspaceId, scope.userId).bindingId !== scope.bindingId) throw new PilotBindingUnavailable();
+  if (scope.bindingId === fullMediaRound) {
+    const { providers, textLimit, window } = resolveMediaWindow(scope);
+    const provider = providers[operation];
+    if (!provider) throw new PilotBindingUnavailable();
+    return { provider, textLimit, window };
+  }
   try {
     const binding = process.env["SOL_PILOT_" + operation.toUpperCase() + "_BINDING"] ?? "";
-    const raw = JSON.parse(binding);
-    if (typeof raw.bindingId !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(raw.bindingId) || ![raw.model, raw.apiKey, raw.baseUrl].every(
-      v => typeof v === "string" && v.length > 0 && v.trim() === v && !/[\r\n]/.test(v))) throw new PilotBindingUnavailable();
-    const url = new URL(raw.baseUrl);
-    if ((url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1")) ||
-        url.username || url.password || url.search || url.hash) throw new PilotBindingUnavailable();
+    const { bindingId, provider } = parsePilotBinding(binding);
     const grant = operation === "text" && process.env.SOL_PILOT_TEXT_REUSE_GRANT;
-    if (grant ? raw.bindingId === scope.bindingId : raw.bindingId !== scope.bindingId) {
+    if (grant ? bindingId === scope.bindingId : bindingId !== scope.bindingId) {
       throw new PilotBindingUnavailable();
     }
-    const provider = { model: raw.model, apiKey: raw.apiKey, baseUrl: raw.baseUrl };
     const textLimit = grant ? approvedFlashTextLimit(scope, binding, grant, provider) : maxTextCalls;
     return { provider, textLimit };
   } catch { throw new PilotBindingUnavailable(); }
 }
 
 export function pilotModel(scope: PilotScope, operation: PilotOperation): PilotModel {
-  return resolvePilotBinding(scope, operation).provider;
+  const { provider, window } = resolvePilotBinding(scope, operation);
+  if (!window) return provider;
+  return { ...provider, dispatchWindow: { expiresAt: window.expiresAt, verifyBeforeDispatch: () => {
+    try {
+      const current = resolvePilotBinding(scope, operation).window;
+      if (current?.proof === window.proof) return;
+    } catch { /* A missing, expired or changed window never authorizes this POST. */ }
+    throw new PilotMediaPostNotSent();
+  } } };
 }
 
 export function pilotTextLimit(scope: PilotScope): number {
-  return process.env.SOL_PILOT_TEXT_REUSE_GRANT ? resolvePilotBinding(scope, "text").textLimit : maxTextCalls;
+  return scope.bindingId === fullMediaRound || process.env.SOL_PILOT_TEXT_REUSE_GRANT
+    ? resolvePilotBinding(scope, "text").textLimit : maxTextCalls;
 }
 
 export function pilotOperation(path: string, hasImage: boolean): PilotOperation {
@@ -82,11 +154,18 @@ export function pilotOperation(path: string, hasImage: boolean): PilotOperation 
   return operation;
 }
 
-export function pilotHeaders(scope: PilotScope, path: string, hasImage: boolean) {
+export function preparePilotPost(scope: PilotScope, path: string, hasImage: boolean) {
   const operation = pilotOperation(path,hasImage);
   const binding = pilotModel(scope, operation);
   const group = operation === "generate" || operation === "edit" ? "Image" : "Vlm";
-  return { "X-DF-Sol-Binding": group, ["X-OV-"+group+"-Provider"]: "openai",
+  const headers = { "X-DF-Sol-Binding": binding.dispatchWindow ? group+".window" : group,
+    ...(binding.dispatchWindow && { "X-DF-Sol-Window-Expires": String(binding.dispatchWindow.expiresAt) }),
+    ["X-OV-"+group+"-Provider"]: "openai",
     ["X-OV-"+group+"-Key"]: binding.apiKey, ["X-OV-"+group+"-Model"]: binding.model,
     ["X-OV-"+group+"-Base-Url"]: binding.baseUrl };
+  return { operation, headers, verifyBeforeDispatch: binding.dispatchWindow?.verifyBeforeDispatch };
+}
+
+export function pilotHeaders(scope: PilotScope, path: string, hasImage: boolean) {
+  return preparePilotPost(scope,path,hasImage).headers;
 }

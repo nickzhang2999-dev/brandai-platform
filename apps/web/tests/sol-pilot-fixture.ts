@@ -33,3 +33,27 @@ export function bindTestFlashReuse(overrides: {
   vi.stubEnv("SOL_PILOT_TEXT_REUSE_GRANT",JSON.stringify({expiresAt,proof,textLimit}));
   return { expiresAt, proof, textLimit };
 }
+
+export function bindTestMediaWindow(options: {
+  expiresAt?:number; pool?:"all"|"generate"; userId?:string; workspaceId?:string;
+  generate?:{model?:string;bindingId?:string;apiKey?:string};
+} = {}) {
+  const {expiresAt=Math.floor(Date.now()/1000)+1800,pool="all",userId="pilot",workspaceId="workspace"}=options;
+  const bindingId="sol-product-20261202-media-next", textLimit=32;
+  const provider=(model:string, operation:string, override={})=>JSON.stringify({
+    bindingId,model,baseUrl:"https://approved.invalid/v1",apiKey:"fixture-"+operation,...override,
+  });
+  const generate=provider("gpt-image-2.6-sunburst","generate",options.generate);
+  const edit=provider("gpt-image-2.6-sunburst","edit");
+  const vision=pool==="generate"?null:provider("gpt-6-luna","vision");
+  const fields=["df-sol-pilot-media-window-v1",flashTestSource,userId,workspaceId,bindingId,expiresAt,textLimit,pool,generate,edit,vision];
+  const proof=createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+  for(const [name,value] of Object.entries({
+    DEEPFLARE_V2_ENABLED:"1",DEEPFLARE_V2_WORKSPACE_IDS:workspaceId,DEEPFLARE_V2_NATIVE_DISPATCH:"1",
+    SOL_DSH_ENABLED:"1",DF_WORKER_ROLE:pool,SOL_PILOT_BINDING_ID:bindingId,SOL_PILOT_USER_ID:userId,
+    SOL_PILOT_TEXT_BINDING:flashTestSource,SOL_PILOT_TEXT_BINDING_SECRET:flashTestSource,
+    SOL_PILOT_GENERATE_BINDING:generate,SOL_PILOT_EDIT_BINDING:edit,SOL_PILOT_VISION_BINDING:vision??"",
+    SOL_PILOT_TEXT_REUSE_GRANT:JSON.stringify({expiresAt,proof,textLimit}),
+  }))vi.stubEnv(name,value);
+  return {scope:{userId,workspaceId,bindingId},expiresAt};
+}

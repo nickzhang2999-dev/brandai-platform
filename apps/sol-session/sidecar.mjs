@@ -52,6 +52,16 @@ if(!Number.isInteger(limit) || limit<1 || limit>8)throw new Error("Invalid infer
 let remaining = limit;
 const model = process.env.SOL_DSH_MODEL;
 const lunaEndpoint = lunaToolEndpoint(url, model, boundHttps, process.env.SOL_LUNA_TOOLS_BASE_URL);
+const windowSetting = process.env.SOL_PILOT_MEDIA_EXPIRES_AT;
+const windowExpiry = windowSetting === undefined ? undefined : Number(windowSetting);
+if (windowExpiry !== undefined && (!Number.isSafeInteger(windowExpiry) || windowExpiry <= 0))
+  throw new Error("Invalid Sol inference deadline");
+function requireLiveMediaWindow() {
+  if (windowExpiry !== undefined && Date.now() >= windowExpiry * 1000) {
+    process.stderr.write("SOL_PILOT_MEDIA_POST_NOT_SENT\n");
+    throw new Error("Sol trial expired before the model POST");
+  }
+}
 // Gateways may omit their ID. Never pass free-form response headers to the journal.
 const providerRequestIdPattern = /^(?:req_[a-z0-9]{16,64}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i;
 globalThis.fetch = async (input, init) => {
@@ -59,12 +69,14 @@ globalThis.fetch = async (input, init) => {
   if (target.origin !== url.origin || --remaining < 0) throw new Error("Sol inference scope or turn budget exceeded");
   const request = new Request(input, {...init, redirect:"error"});
   const outbound = lunaEndpoint === target.href ? await lunaToolRequest(request) : request;
+  requireLiveMediaWindow();
   const call = limit - remaining;
   const clientRequestId = process.env.SOL_STREAM_EVIDENCE === "1" ? randomUUID() : undefined;
   if (clientRequestId) {
     await peer.request("sol/evidence", {kind:"model_dispatch",call,clientRequestId});
     outbound.headers.set("X-Client-Request-Id", clientRequestId);
   }
+  requireLiveMediaWindow();
   const response = await transportFetch(outbound);
   if (clientRequestId) {
     const providerRequestId = response.headers.get("x-request-id");

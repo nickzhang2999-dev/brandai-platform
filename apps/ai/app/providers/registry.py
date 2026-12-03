@@ -1,11 +1,13 @@
 """Provider selection by env. Defaults to mock so P0 runs with zero keys."""
 from functools import lru_cache
+from time import time
 
 from fastapi import HTTPException, Request
 
 from ..config import settings
 from .base import ImageProvider, LayerProvider, VLMProvider
 from .mock import MockImageProvider, MockLayerProvider, MockVLMProvider
+from .retry_policy import PilotProviderPostNotSent
 
 # HttpImageProvider / HttpVLMProvider 只会 OpenAI 形状的 /images/generations 与
 # /chat/completions,所以这里的默认端点必须是 OpenAI 兼容网关地址。Gemini 走
@@ -48,21 +50,34 @@ def get_vlm_provider() -> VLMProvider:
     )
 
 
-def _require_bound_override(request: Request, group: str) -> None:
+def _require_bound_override(request: Request, group: str) -> int | None:
     marker = request.headers.get("X-DF-Sol-Binding")
+    deadline = request.headers.get("X-DF-Sol-Window-Expires")
+    bounded = marker == group + ".window"
+    expires_at = None
+    if bounded:
+        if not deadline or len(deadline) > 12 or not deadline.isascii() or not deadline.isdigit():
+            raise PilotProviderPostNotSent()
+        expires_at = int(deadline)
+        now = time()
+        if expires_at <= now or expires_at - now > 2 * 60 * 60:
+            raise PilotProviderPostNotSent()
+    elif deadline is not None:
+        raise PilotProviderPostNotSent()
     if marker is None:
-        return
+        return None
     prefix = f"X-OV-{group}-"
-    if marker != group or request.headers.get(prefix + "Provider") != "openai" or not all(
+    if (marker != group and not bounded) or request.headers.get(prefix + "Provider") != "openai" or not all(
         request.headers.get(prefix + field, "").strip() for field in ("Key", "Model", "Base-Url")
     ):
         raise HTTPException(status_code=503, detail="Pilot model binding unavailable")
+    return expires_at
 
 
 def resolve_image_provider(request: Request) -> ImageProvider:
     """Per-request image provider from X-OV-Image-* headers; else env fallback."""
     h = request.headers
-    _require_bound_override(request, "Image")
+    expires_at = _require_bound_override(request, "Image")
     provider = (h.get("X-OV-Image-Provider") or "").strip()
     key = (h.get("X-OV-Image-Key") or "").strip()
     if not key or not provider or provider.lower() == "mock":
@@ -72,13 +87,13 @@ def resolve_image_provider(request: Request) -> ImageProvider:
     base_url = (h.get("X-OV-Image-Base-Url") or "").strip() or _IMAGE_ENDPOINTS.get(
         provider.lower(), _IMAGE_ENDPOINTS["openai"]
     )
-    return HttpImageProvider(base_url, key, model=h.get("X-OV-Image-Model") or "")
+    return HttpImageProvider(base_url, key, model=h.get("X-OV-Image-Model") or "", pilot_expires_at=expires_at)
 
 
 def resolve_vlm_provider(request: Request) -> VLMProvider:
     """Per-request VLM provider from X-OV-Vlm-* headers; else env fallback."""
     h = request.headers
-    _require_bound_override(request, "Vlm")
+    expires_at = _require_bound_override(request, "Vlm")
     provider = (h.get("X-OV-Vlm-Provider") or "").strip()
     key = (h.get("X-OV-Vlm-Key") or "").strip()
     if not key or not provider or provider.lower() == "mock":
@@ -88,7 +103,7 @@ def resolve_vlm_provider(request: Request) -> VLMProvider:
     base_url = (h.get("X-OV-Vlm-Base-Url") or "").strip() or _IMAGE_ENDPOINTS.get(
         provider.lower(), _IMAGE_ENDPOINTS["openai"]
     )
-    return HttpVLMProvider(base_url, key, model=h.get("X-OV-Vlm-Model") or "")
+    return HttpVLMProvider(base_url, key, model=h.get("X-OV-Vlm-Model") or "", pilot_expires_at=expires_at)
 
 
 # 图层分解上游预设。目前只有 fal 一家；新增一家只需在这里加一行 + 一个适配器，

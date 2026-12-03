@@ -1,4 +1,4 @@
-import { bindTestPilot } from "./sol-pilot-fixture";
+import { bindTestMediaWindow, bindTestPilot } from "./sol-pilot-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const f = vi.hoisted(() => ({ service: vi.fn(), settings: vi.fn(), fetch: vi.fn() }));
@@ -6,8 +6,10 @@ vi.mock("../src/lib/sol-pilot-budget",()=>({reservePilotPost:vi.fn()}));
 vi.mock("@/lib/ai-service", () => ({ resolveAiService: f.service }));
 vi.mock("@/lib/settings", () => ({ getEffectiveAiSettings: f.settings }));
 vi.mock("@/lib/ai-response", async () => import("../src/lib/ai-response"));
-import { ai } from "../src/lib/ai";
+import { ai, readSubmittedStudioImage } from "../src/lib/ai";
 import { AiServiceFailure } from "../src/lib/ai-failure";
+import { reservePilotPost } from "../src/lib/sol-pilot-budget";
+import { PilotMediaPostNotSent } from "../src/lib/sol-pilot-binding";
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -16,7 +18,7 @@ beforeEach(() => {
   f.settings.mockResolvedValue({ image: {}, layer: {}, vlm: {} });
   f.fetch.mockImplementation(async () => Response.json({ versions: [] }));
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 it("a bound provider refusal never triggers a request with platform credentials",async()=>{
   vi.stubEnv("DEEPFLARE_V2_ENABLED","1");
   vi.stubEnv("DEEPFLARE_V2_WORKSPACE_IDS","workspace");
@@ -35,6 +37,69 @@ it("a bound provider refusal never triggers a request with platform credentials"
 });
 // This isolated fixture checks transport only. No provider or DB is contacted.
 const body = {} as Parameters<typeof ai.generate>[0];
+
+it("does not reserve budget or POST after expiry during AI service discovery",async()=>{
+  const {scope,expiresAt}=bindTestMediaWindow();
+  const clock=vi.spyOn(Date,"now").mockReturnValue(expiresAt*1000-1);
+  f.service.mockImplementation(async()=>{
+    clock.mockReturnValue(expiresAt*1000);
+    return {base:"http://internal-ai.invalid"};
+  });
+  await expect(ai.generate(body,{solPilot:scope})).rejects.toBeInstanceOf(PilotMediaPostNotSent);
+  expect(reservePilotPost).not.toHaveBeenCalled();
+  expect(f.fetch).not.toHaveBeenCalled();
+});
+
+it("does not POST when the window ends while saving its receipt checkpoint",async()=>{
+  const {scope,expiresAt}=bindTestMediaWindow();
+  const clock=vi.spyOn(Date,"now").mockReturnValue(expiresAt*1000-1);
+  f.service.mockResolvedValue({base:"http://internal-ai.invalid",imageReceiptsAvailable:true});
+  const checkpoint=vi.fn(async()=>{ clock.mockReturnValue(expiresAt*1000); });
+  await expect(ai.generate(body,{
+    solPilot:scope,requestId:"sgr_"+"a".repeat(32),beforeStudioImagePost:checkpoint,
+  })).rejects.toBeInstanceOf(PilotMediaPostNotSent);
+  expect(checkpoint).toHaveBeenCalledOnce();
+  expect(reservePilotPost).toHaveBeenCalledOnce();
+  expect(reservePilotPost).toHaveBeenCalledWith(scope,"generate");
+  expect(f.fetch).not.toHaveBeenCalled();
+});
+
+it("does not use a replaced signed window after reserving the original POST",async()=>{
+  const {scope,expiresAt}=bindTestMediaWindow();
+  vi.mocked(reservePilotPost).mockImplementationOnce(async()=>{ bindTestMediaWindow({expiresAt:expiresAt+1}); });
+  await expect(ai.generate(body,{solPilot:scope})).rejects.toBeInstanceOf(PilotMediaPostNotSent);
+  expect(f.fetch).not.toHaveBeenCalled();
+});
+
+it("uses only the active window's explicit skipped acknowledgement as proof of no send",async()=>{
+  const {scope}=bindTestMediaWindow();
+  f.service.mockResolvedValue({base:"http://internal-ai.invalid",imageReceiptsAvailable:true});
+  f.fetch.mockResolvedValueOnce(new Response(null,{status:409,headers:{"X-DF-Sol-Post":"skipped"}}));
+  await expect(ai.generate(body,{solPilot:scope,requestId:"sgr_"+"a".repeat(32)}))
+    .rejects.toBeInstanceOf(PilotMediaPostNotSent);
+  expect(f.fetch).toHaveBeenCalledOnce();
+  f.fetch.mockResolvedValueOnce(new Response(null,{status:409}));
+  await expect(ai.generate(body,{solPilot:scope})).rejects.not.toBeInstanceOf(PilotMediaPostNotSent);
+  bindTestPilot("pilot");
+  f.fetch.mockResolvedValueOnce(new Response(null,{status:409,headers:{"X-DF-Sol-Post":"skipped"}}));
+  await expect(ai.generate(body,{solPilot:{...scope,bindingId:"test-binding"}})).rejects.not.toBeInstanceOf(PilotMediaPostNotSent);
+});
+
+it("still receives an already submitted response and reads its archived receipt after expiry",async()=>{
+  const {scope,expiresAt}=bindTestMediaWindow();
+  const clock=vi.spyOn(Date,"now").mockReturnValue(expiresAt*1000-1);
+  f.fetch.mockImplementationOnce(async()=>{
+    clock.mockReturnValue(expiresAt*1000);
+    return Response.json({versions:[]});
+  });
+  expect(await ai.generate(body,{solPilot:scope})).toEqual({versions:[]});
+  expect(f.fetch.mock.calls[0]?.[1].headers).toMatchObject({"X-DF-Sol-Binding":"Image.window",
+    "X-DF-Sol-Window-Expires":String(expiresAt)});
+  const signal=new AbortController().signal;
+  expect(await readSubmittedStudioImage("http://internal-ai.invalid","sgr_"+"a".repeat(32),"b".repeat(64),signal)).toEqual({versions:[]});
+  expect(f.fetch.mock.calls[1]?.[1]).toMatchObject({method:"GET"});
+  expect(f.fetch.mock.calls[1]?.[1].headers).not.toHaveProperty("X-DF-Sol-Binding");
+});
 
 it("keeps a model 429 distinct from its internal 502 and never retries or forwards task IDs into the model payload", async () => {
   const requestId = "sgr_" + "c".repeat(32);

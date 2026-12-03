@@ -4,6 +4,7 @@ import { constants } from "node:fs";
 import { access, lstat, readdir } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { executionEvent, type ExecutionJournal } from "./sol-execution-evidence";
+import { PilotMediaPostNotSent, type PilotModel } from "./sol-pilot-binding";
 import { z } from "zod";
 import { SolLayerChange,SolSkillName, SolSkillVersion, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolPosterModelInput, type SolPosterInput } from "@brandai/contracts";
 
@@ -101,7 +102,7 @@ function formatError(skill:z.infer<typeof SolSkillName>, label:string, issues:z.
 }
 
 export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullable<SolPosterInput["conversation"]>,
-  binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:import("./sol-pilot-binding").PilotModel, searchReferences?:(args:unknown)=>Promise<unknown>, journal?:ExecutionJournal, reviewingReturnedWork=false,
+  binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:PilotModel, searchReferences?:(args:unknown)=>Promise<unknown>, journal?:ExecutionJournal, reviewingReturnedWork=false,
   liveTools?:{readReference?:(args:unknown)=>Promise<unknown>;searchMemory?:(args:unknown)=>Promise<unknown>;previousTextSkill?:SolTextSkill}) {
   const exe=process.env.SOL_DSH_EXECUTABLE;
   if (!exe) throw new Error("Sol session runtime unavailable");
@@ -130,16 +131,25 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     env.SOL_PILOT_TEXT_KEY=pilot.apiKey;
     if (process.env.SOL_LUNA_TOOLS_BASE_URL) env.SOL_LUNA_TOOLS_BASE_URL=process.env.SOL_LUNA_TOOLS_BASE_URL;
   }
+  const dispatchWindow=pilot?.dispatchWindow;
+  if(dispatchWindow){
+    if(!journal)throw new PilotMediaPostNotSent();
+    env.SOL_PILOT_MEDIA_EXPIRES_AT=String(dispatchWindow.expiresAt);
+  }
   const deadline=Date.now()+timeout;
   const invoke=async (repairPrompt?:string)=>{
     const repair=repairPrompt!==undefined;
     const framePayload={...payload,streamEvidence:!!journal,...(repair && {repairOnly:true,resume:true,callBudget:1,prompt:repairPrompt})};
     signal.throwIfAborted();
     if(Date.now()>=deadline)throw new SolSessionReplyError("会话等待已中止");
+    dispatchWindow?.verifyBeforeDispatch();
     let attempts=0, responses=0, hasAnswer=false;
     const raw=await new Promise<string>((resolve,reject)=>{
       const child=execFile(exe,[],{env,timeout:Math.max(1,deadline-Date.now()),signal,windowsHide:true,maxBuffer:256*1024,encoding:"utf8"},
         (error,stdout,stderr)=>{
+          if(dispatchWindow && stderr?.split(/\r?\n/u).includes("SOL_PILOT_MEDIA_POST_NOT_SENT")){
+            return reject(new PilotMediaPostNotSent());
+          }
           if (!error) return resolve(stdout.trimEnd().split("\n").at(-1) ?? "");
           // Only known runtime diagnoses are safe to show. Provider stderr may contain project data.
           const line = stderr?.trim().split("\n").at(-1);
@@ -167,8 +177,12 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         const respond=async()=>{
           if(frame.op==="evidence" && journal){
             const event=executionEvent.parse(frame.item);
+            if(event.kind==="model_dispatch")dispatchWindow?.verifyBeforeDispatch();
             await journal.record(event,repair);
-            if(event.kind==="model_dispatch")attempts++;
+            if(event.kind==="model_dispatch"){
+              attempts++;
+              dispatchWindow?.verifyBeforeDispatch();
+            }
             if(event.kind==="model_response")responses++;
             if(event.kind==="answer_received")hasAnswer=true;
             return true;

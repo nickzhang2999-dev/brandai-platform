@@ -30,7 +30,7 @@ import type {
   SolPosterModelInput,
 } from "@brandai/contracts";
 import { reservePilotPost } from "./sol-pilot-budget";
-import { pilotOperation, pilotHeaders, type PilotScope } from "./sol-pilot-binding";
+import { PilotMediaPostNotSent, preparePilotPost, type PilotScope } from "./sol-pilot-binding";
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolveAiService } from "@/lib/ai-service";
@@ -131,7 +131,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
   const requireSingleAttempt = path !== "/v1/diag";
   const requestId = options?.requestId;
   const studioImage = requestId && /^sgr_[a-f0-9]{32}$/.test(requestId) && (path === "/v1/generate" || requireStudioEdit);
-  const boundHeaders = options?.solPilot ? pilotHeaders(options.solPilot, path, !!(body as {imageUrl?: string}).imageUrl) : undefined;
+  const pilotPost = options?.solPilot ? preparePilotPost(options.solPilot, path, !!(body as {imageUrl?: string}).imageUrl) : undefined;
   const setup = Promise.all([resolveAiService(requireVisualCheck || requireSingleAttempt ? {
     ...(studioImage ? { preferImageReceipts: true } : {}),
     ...(requireVisualCheck ? { requireVisualCheck: true } : {}), ...(requireSingleAttempt ? { requireSingleAttempt: true } : {}),
@@ -143,7 +143,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
     ...(requireStudioLayerPlan ? { requireStudioLayerPlan: true } : {}),
     ...(requireConversationIntent ? { requireStudioConversationIntent: true } : {}),
     ...(path === "/v1/studio/sol-poster-brief" ? { requireSolPosterBrief: true } : {}),
-  } : undefined), boundHeaders ?? providerHeaders(
+  } : undefined), pilotPost?.headers ?? providerHeaders(
     requireStudioEdit || (path === "/v1/generate" && options?.requireRealImageProvider === true),
     requireVisualCheck || requireStudioLayerPlan || requireConversationIntent || path === "/v1/studio/sol-poster-brief",
     requireStudioDecomposition || requireStudioDecompositionQueue,
@@ -171,14 +171,18 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
     ...(recovery || options?.solPilot ? { redirect: "error" } : {}),
     signal,
   };
-  if (options?.solPilot) {
-    await reservePilotPost(options.solPilot,pilotOperation(path,!!(body as {imageUrl?:string}).imageUrl));
+  if (options?.solPilot && pilotPost) {
+    pilotPost.verifyBeforeDispatch?.();
+    await reservePilotPost(options.solPilot,pilotPost.operation);
     signal.throwIfAborted();
   }
   if (recovery && options?.beforeStudioImagePost) {
     await withinAiDeadline(options.beforeStudioImagePost(service.base, recovery["X-Novart-Recovery-Key"]), signal);
     signal.throwIfAborted();
   }
+  // The authorization belongs to this POST. Awaited setup, accounting and
+  // receipt checkpointing must finish while the exact window still applies.
+  pilotPost?.verifyBeforeDispatch?.();
   let res: Response;
   try {
     res = await withinAiDeadline(fetch(`${service.base}${path}`, init), signal);
@@ -186,6 +190,10 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
   } catch (error) {
     if (!recovery || signal.aborted || !(error instanceof TypeError || error instanceof UnreadableAiResponse)) throw error;
     return recoverStudioImage<TRes>(service.base, recovery, signal, limit);
+  }
+  if (pilotPost?.verifyBeforeDispatch && res.status === 409 && res.headers.get("X-DF-Sol-Post") === "skipped") {
+    void res.body?.cancel().catch(() => undefined);
+    throw new PilotMediaPostNotSent();
   }
   const error = await readAiFailure(res, signal);
   if (recovery && !signal.aborted && [502, 503, 504].includes(res.status) && !(error instanceof AiServiceFailure)) {
