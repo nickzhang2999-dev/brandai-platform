@@ -13,6 +13,7 @@ import { assertSnapshotReadScope,isSnapshotRelease,snapshotCatalogPage } from ".
 import { currentCases,getCase,requireEnabled } from "../src/lib/inspiration/service";
 import { hashStudioPayload } from "../src/lib/studio-generation-policy";
 import { measureDesignImage,measurementKey } from "../src/lib/inspiration/sol-image-measurements";
+import { readSnapshotImageMeasurements } from "../src/lib/inspiration/snapshot-image-measurements";
 import { evaluateResearchLibrary,researchCorpusFingerprint,RetrievalExperiment,withRetainedResearchVectors,type PrivateRerankShortlist } from "../src/lib/inspiration/sol-retrieval-evaluation";
 import { sourceBackedImages,visualCandidateImages } from "../src/lib/inspiration/sol-retrieval";
 
@@ -99,16 +100,22 @@ async function run(){
     const candidates=visualCandidateImages(card).map(image=>image.imageId);
     return [card.caseId,{candidates,anchors}] as const;
   }));
-  const measured=new Map<string,Map<string,SolImageMeasurements>>();
-  // Reuse retained measurements. Explicit cold-image preparation also stays in memory.
+  const measured=await readSnapshotImageMeasurements(library.id,cases.flatMap(card=>{
+    const {candidates,anchors}=imageIdsByCase.get(card.caseId)!;
+    return [...new Set([...candidates,...anchors])].map(imageId=>({caseId:card.caseId,revision:card.revision,imageId}));
+  }));
+  // Reuse library measurements first, followed by retained workspace measurements.
   for(let i=0;i<cases.length;i+=50){
     const keys=new Map<string,{caseId:string;imageId:string}>();
     for(const c of cases.slice(i,i+50)){
       const version=hashStudioPayload([library.id,c.caseId,c.revision]);
       const {candidates,anchors}=imageIdsByCase.get(c.caseId)!;
-      for(const imageId of new Set([...candidates,...anchors]))
-        keys.set(measurementKey(library.id,c.caseId,version,imageId),{caseId:c.caseId,imageId});
+      for(const imageId of new Set([...candidates,...anchors])){
+        if(!measured.get(c.caseId)?.has(imageId))
+          keys.set(measurementKey(library.id,c.caseId,version,imageId),{caseId:c.caseId,imageId});
+      }
     }
+    if(!keys.size)continue;
     const cache=await prisma.inspirationEmbedding.findMany({where:{workspaceId,key:{in:[...keys.keys()]}},select:{key:true,payloadJson:true}});
     for(const row of cache){
       const id=keys.get(row.key), value=SolImageMeasurements.safeParse(row.payloadJson);

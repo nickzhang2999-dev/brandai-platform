@@ -1384,6 +1384,8 @@ model InspirationSnapshotObject {
   width Int
   height Int
   bytes Bytes
+  pixelMeasurements Json?
+  pixelMeasurementLeaseUntil DateTime? @db.Timestamptz(3)
   createdAt DateTime @default(now())
   @@id([libraryId, sha256])
 }

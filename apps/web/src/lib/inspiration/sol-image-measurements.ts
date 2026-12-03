@@ -5,16 +5,19 @@ import { prisma } from "@brandai/db";
 import { getCase } from "./service";
 import { PublishedCase, sha256 } from "./protocol";
 import { readInspirationImage } from "./image-store";
+import { readSnapshotImageMeasurements } from "./snapshot-image-measurements";
 import { hashStudioPayload } from "../studio-generation-policy";
 
 export const measurementKey=(libraryId:string,caseId:string,version:string,imageId:string)=>
   "sol-pixels:v1:"+createHash("sha256").update(JSON.stringify([libraryId,caseId,version,imageId])).digest("hex");
 
 /** Measurements of actual image pixels. They do not identify objects, text, materials or design intent. */
-export async function measureDesignImage(bytes:Buffer):Promise<SolImageMeasurements|null> {
+export async function measureDesignImage(bytes:Buffer, timeoutSeconds?:number):Promise<SolImageMeasurements|null> {
   if(bytes.length===0 || bytes.length>24*1024*1024)return null;
   try{
-    const src=sharp(bytes,{limitInputPixels:40_000_000,failOn:"error"}), meta=await src.metadata();
+    const src=sharp(bytes,{limitInputPixels:40_000_000,failOn:"error"});
+    if(timeoutSeconds)src.timeout({seconds:timeoutSeconds});
+    const meta=await src.metadata();
     if(!meta.width||!meta.height)return null;
     const raster=await src.rotate().resize(36,36,{fit:"fill"}).toColourspace("srgb").ensureAlpha().raw().toBuffer();
     const buckets=new Map<number,{count:number;r:number;g:number;b:number}>(), bins=Array<number>(9).fill(0);
@@ -42,29 +45,38 @@ export async function measureDesignImage(bytes:Buffer):Promise<SolImageMeasureme
 export async function addKnownImageMeasurements(ws:string,item:SolResearchCase,compute:boolean) {
   const c=item.key;
   if(c.kind!=="inspiration" || !c.libraryId || !item.images.length)return;
-  const key=(imageId:string)=>measurementKey(c.libraryId!,c.id,c.version,imageId);
-  const entries=await prisma.inspirationEmbedding.findMany({where:{workspaceId:ws,key:{in:item.images.map(i=>key(i.imageId))}},select:{key:true,payloadJson:true}});
-  for(const image of item.images){
-    const payload=entries.find(e=>e.key===key(image.imageId))?.payloadJson, cached=SolImageMeasurements.safeParse(payload);
-    if(cached.success){image.measurements=cached.data;continue;}
-    if(!compute || image!==item.images[0])continue;
-    const step=await getCase(ws,c.id,undefined,c.libraryId);
-    if(!step.case.analysisAllowed)continue;
-    // Both retrieval and version fingerprints must address the same signed revision.
-    const version=hashStudioPayload([c.libraryId,c.id,step.case.revision]);
-    if(version!==c.version)continue;
-    const bound=PublishedCase.parse(step.row.body).images.find(i=>i.image_id===image.imageId);
-    if(!bound)continue;
-    const file=await readInspirationImage(step.row,bound.path,step.activeRelease,step.snapshotVersion===3);
-    if(!file)continue;
-    const data=Buffer.from(file.bytes);
-    if(sha256(data)!==file.sha256)continue;
-    const measurement=await measureDesignImage(data);
-    if(measurement){
-      image.measurements=measurement;
-      const cacheKey=key(image.imageId);
-      await prisma.inspirationEmbedding.upsert({where:{workspaceId_key:{workspaceId:ws,key:cacheKey}},
-        create:{workspaceId:ws,key:cacheKey,payloadJson:measurement},update:{payloadJson:measurement}});
+  const {libraryId}=c, step=await getCase(ws,c.id,undefined,libraryId);
+  const current=step.case, snapshot=step.snapshotVersion===3;
+  if(!current.analysisAllowed || hashStudioPayload([libraryId,c.id,current.revision])!==c.version)return;
+  const currentImages=new Set(current.images.map(i=>i.imageId));
+  const images=item.images.filter(i=>currentImages.has(i.imageId));
+  if(snapshot){
+    const measured=await readSnapshotImageMeasurements(libraryId,images.map(i=>({caseId:c.id,revision:current.revision,imageId:i.imageId})));
+    for(const image of images){
+      const pixels=measured.get(c.id)?.get(image.imageId);
+      if(pixels)image.measurements=pixels;
     }
   }
+  const key=(imageId:string)=>measurementKey(libraryId,c.id,c.version,imageId);
+  const pending=images.filter(i=>!i.measurements);
+  if(!pending.length)return;
+  const entries=await prisma.inspirationEmbedding.findMany({where:{workspaceId:ws,key:{in:pending.map(i=>key(i.imageId))}},select:{key:true,payloadJson:true}});
+  for(const image of pending){
+    const cached=SolImageMeasurements.safeParse(entries.find(e=>e.key===key(image.imageId))?.payloadJson);
+    if(cached.success)image.measurements=cached.data;
+  }
+  const first=item.images[0];
+  if(!compute || !first || first.measurements || !currentImages.has(first.imageId))return;
+  const bound=PublishedCase.parse(step.row.body).images.find(i=>i.image_id===first.imageId);
+  if(!bound)return;
+  const file=await readInspirationImage(step.row,bound.path,step.activeRelease,snapshot);
+  if(!file)return;
+  const bytes=Buffer.from(file.bytes);
+  if(sha256(bytes)!==file.sha256)return;
+  const measurement=await measureDesignImage(bytes);
+  if(!measurement)return;
+  first.measurements=measurement;
+  const cacheKey=key(first.imageId);
+  await prisma.inspirationEmbedding.upsert({where:{workspaceId_key:{workspaceId:ws,key:cacheKey}},
+    create:{workspaceId:ws,key:cacheKey,payloadJson:measurement},update:{payloadJson:measurement}});
 }

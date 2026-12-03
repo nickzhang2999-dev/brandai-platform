@@ -24,6 +24,14 @@ export function snapshotScoreSql(query:string):Prisma.Sql {
   });
   return scores.length?Prisma.sql`(${Prisma.join(scores,' + ')})`:Prisma.sql`0`;
 }
+
+// Reuse the exact case, source and image permission predicate for snapshot readers.
+export function snapshotAnalysisAllowedSql() {
+  return Prisma.sql`r.body->'permissions'->>'analysis'='allowed'
+    AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements((r.body->'sources')||(r.body->'images')) entity
+      WHERE entity->'permissions'->>'analysis' IS DISTINCT FROM 'allowed')`;
+}
+
 /** Only the selected page's record bodies enter JS; all history stays in SQL. */
 export async function snapshotCatalogPage(libraryId:string,releaseId:string,filters:CatalogFilters={},page:CatalogPage={},options:{analysisOnly?:boolean;exactTitle?:string;brand?:string}={}) {
   const rawSize=page.limit??CATALOG_PAGE_SIZE;
@@ -38,9 +46,7 @@ export async function snapshotCatalogPage(libraryId:string,releaseId:string,filt
     WHERE p."libraryId"=${libraryId} AND p."releaseId"=${releaseId}
       AND r.deleted=false AND r.body->>'display_permission'='allowed'
       AND NOT (s.withdrawn ? e."caseId")
-      ${options.analysisOnly?Prisma.sql`AND r.body->'permissions'->>'analysis'='allowed'
-        AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements((r.body->'sources')||(r.body->'images')) entity
-          WHERE entity->'permissions'->>'analysis' IS DISTINCT FROM 'allowed')`:Prisma.empty}`;
+      ${options.analysisOnly?Prisma.sql`AND (${snapshotAnalysisAllowedSql()})`:Prisma.empty}`;
   const filtersSql=Prisma.sql`${options.exactTitle?Prisma.sql`AND lower(r.body->>'title')=lower(${options.exactTitle})`:Prisma.empty}
     ${options.brand?Prisma.sql`AND lower(r.body->>'brand_or_team')=lower(${options.brand})`:Prisma.empty}
     ${filters.kind?Prisma.sql`AND e."contentType"=${filters.kind}`:Prisma.empty}

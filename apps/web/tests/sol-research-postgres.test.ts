@@ -10,7 +10,8 @@ import { researchSelection } from "../src/lib/inspiration/sol-case-knowledge";
 import { embeddingCacheKey, embeddingConfig, embeddingSpace } from "../src/lib/inspiration/semantic";
 import { caseEmbeddingText } from "../src/lib/inspiration/catalog";
 import { currentCases } from "../src/lib/inspiration/service";
-import { measurementKey } from "../src/lib/inspiration/sol-image-measurements";
+import { measureDesignImage, measurementKey } from "../src/lib/inspiration/sol-image-measurements";
+import { claimSnapshotImageMeasurement, finishSnapshotImageMeasurement, readClaimedSnapshotImage, readSnapshotImageMeasurements } from "../src/lib/inspiration/snapshot-image-measurements";
 import { hashStudioPayload } from "../src/lib/studio-generation-policy";
 import { bytes, fixture, keys, recipient, replaceParts } from "./helpers/inspiration-snapshot-fixture";
 
@@ -88,7 +89,28 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
       }));
       expect(complete).toBe(true);
     }
+    expect(await claimSnapshotImageMeasurement(library.id,receiver.origin)).toBeNull();
     await receive(manifest,input.parts);
+    const targets=input.parts.flatMap(part=>part.records.map(record=>({
+      caseId:record.case_id,revision:1,imageId:record.case.images[0]!.image_id,
+    })));
+    expect((await readSnapshotImageMeasurements(library.id,targets)).size).toBe(0);
+    expect(await claimSnapshotImageMeasurement(library.id,"https://different.example.invalid")).toBeNull();
+    const competing=await Promise.all([claimSnapshotImageMeasurement(library.id,receiver.origin),claimSnapshotImageMeasurement(library.id,receiver.origin)]);
+    expect(competing.filter(Boolean)).toHaveLength(1);
+    const expired=competing.find(lease=>lease)!;
+    await prisma.$executeRaw`UPDATE "InspirationSnapshotObject"
+      SET "pixelMeasurementLeaseUntil"=clock_timestamp() - interval '1 second'
+      WHERE "libraryId"=${library.id} AND sha256=${expired.sha256}`;
+    const recovered=await claimSnapshotImageMeasurement(library.id,receiver.origin);
+    expect(recovered?.sha256).toBe(expired.sha256);
+    const pixels=await measureDesignImage(input.image);
+    expect(pixels?.palette).toEqual(["#345678"]);
+    await finishSnapshotImageMeasurement(library.id,receiver.origin,expired,pixels);
+    expect((await readSnapshotImageMeasurements(library.id,targets)).size).toBe(0);
+    await finishSnapshotImageMeasurement(library.id,receiver.origin,recovered!,pixels);
+    expect([...((await readSnapshotImageMeasurements(library.id,targets)).keys())].sort()).toEqual(["synthetic-000000","synthetic-000004"]);
+    expect(await claimSnapshotImageMeasurement(library.id,receiver.origin)).toBeNull();
     expect(await lookup().search(missingTitle)).toMatchObject({status:"empty",cards:[]});
     const privateWorkspace = await prisma.brandWorkspace.create({data:{name:"受限参考",ownerId:outsider}});
     try {
@@ -107,6 +129,7 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     expect(second.selected?.id).toBe("synthetic-000004");
     const pair=[results.selected!,second.selected!];
     const studies=await readReferenceEvidence(prisma,workspace,project,pair);
+    expect(await prisma.inspirationEmbedding.count({where:{workspaceId:workspace}})).toBe(0);
     expect(studies[1]).toMatchObject({industries:["食品饮料"],images:[{imageId:"matched-image",sourceId:"source",
       measurements:{width:3,height:2,palette:["#345678"],lightness:Array(9).fill(32)},
       evidence:[{kind:"visual_observation",text:"侧光勾出瓶身轮廓。",sourceIds:["source"]}]}]});
@@ -190,6 +213,7 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     login.mockResolvedValue({user:{id:owner}});
 
     await prisma.inspirationState.update({ where: { libraryId: library.id }, data: { withdrawn: ["synthetic-000004"], withdrawalSequence: 1 } });
+    expect([...((await readSnapshotImageMeasurements(library.id,targets)).keys())]).toEqual(["synthetic-000000"]);
     expect(await compare.read({...request,query:"撤回后复查"})).toMatchObject({status:"stale"});
     expect(await sourceView(prisma,workspace,project,compare.sources!)).toMatchObject({stale:true,research:[]});
     expect(await sourceView(prisma,workspace,project,withEvidence)).toMatchObject({stale:true,research:[],selected:{id:"synthetic-000000"}});
@@ -204,6 +228,8 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     record.case.summary_zh="第二版的不同分析。";
     record.content_hash=sha256(canonical(record.case));
     await receive(replaceParts({...manifest,release_id:"new-analysis",sequence:2},updated),updated);
+    expect((await readSnapshotImageMeasurements(library.id,targets)).size).toBe(0);
+    expect((await readSnapshotImageMeasurements(library.id,[{caseId,revision:2,imageId:"image"}])).get(caseId)?.get("image")).toEqual(pixels);
     expect(await sourceView(prisma,workspace,project,savedSources)).toMatchObject({stale:true,selected:null,research:[]});
     const oldDetail=await open();
     expect.soft(oldDetail.status,"old canvas citation after the update").toBe(404);
@@ -215,7 +241,16 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
       const invalid=new URLSearchParams(unpinned.toString()+"&revision="+revision);
       expect.soft((await open(invalid)).status,"invalid pin "+revision).toBe(400);
     }
+    await prisma.$executeRaw`UPDATE "InspirationSnapshotObject" SET "pixelMeasurements"=NULL WHERE "libraryId"=${library.id}`;
+    const beingMeasured=await claimSnapshotImageMeasurement(library.id,receiver.origin);
+    expect(beingMeasured).toBeTruthy();
     await prisma.inspirationState.update({ where: { libraryId: library.id }, data: { withdrawn: ["synthetic-000000","synthetic-000004"], withdrawalSequence: 2 } });
+    expect(await readClaimedSnapshotImage(library.id,receiver.origin,beingMeasured!)).toBeUndefined();
+    await finishSnapshotImageMeasurement(library.id,receiver.origin,beingMeasured!,pixels);
+    const [stored]=await prisma.$queryRaw<Array<{ measurement: unknown }>>`
+      SELECT "pixelMeasurements" AS measurement FROM "InspirationSnapshotObject" WHERE "libraryId"=${library.id}
+    `;
+    expect(stored?.measurement).toBeNull();
     expect(await sourceView(prisma, workspace, project, results)).toMatchObject({ stale: true, selected: null, candidates: [] });
     await expect(requireSelectedSource(prisma, workspace, project, results)).rejects.toMatchObject({ status: 409 });
     expect((await open()).status).toBe(404);

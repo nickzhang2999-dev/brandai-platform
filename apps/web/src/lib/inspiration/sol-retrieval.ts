@@ -7,6 +7,7 @@ import { inspirationEnabled } from "./config";
 import { caseEmbeddingText } from "./catalog";
 import { designEvidenceScore,paletteAndLightSimilarity } from "./sol-case-knowledge";
 import { addKnownImageMeasurements,measurementKey } from "./sol-image-measurements";
+import { readSnapshotImageMeasurements } from "./snapshot-image-measurements";
 import { hashStudioPayload } from "../studio-generation-policy";
 import { embeddingCacheProfile,rankEmbeddings,rankHybrid,type CachedEmbedding } from "./semantic";
 import { readRetainedVectors } from "./sol-retained-vectors";
@@ -54,15 +55,22 @@ async function matchPixels(ws:string,libraryId:string,pool:InspirationCaseCard[]
   const allowed=pool.filter(c=>c.analysisAllowed && c.libraryId===libraryId && c.caseId!==seed.key.id);
   const candidateKeys=new Map(allowed.map(c=>{
     const version=hashStudioPayload([libraryId,c.caseId,c.revision]);
-    return [c.caseId,visualCandidateImages(c).map(i=>({imageId:i.imageId,key:measurementKey(libraryId,c.caseId,version,i.imageId)}))];
+    return [c.caseId,visualCandidateImages(c).map(i=>({caseId:c.caseId,revision:c.revision,
+      imageId:i.imageId,key:measurementKey(libraryId,c.caseId,version,i.imageId)}))];
   }));
-  const keys=[...candidateKeys.values()].flatMap(entries=>entries.map(entry=>entry.key));
-  const cache=await prisma.inspirationEmbedding.findMany({where:{workspaceId:ws,key:{in:keys}},select:{key:true,payloadJson:true}});
+  const targets=[...candidateKeys.values()].flat();
+  const measured=await readSnapshotImageMeasurements(libraryId,targets);
+  const keys=targets.filter(t=>!measured.get(t.caseId)?.has(t.imageId)).map(t=>t.key);
+  const cache=keys.length?await prisma.inspirationEmbedding.findMany({where:{workspaceId:ws,key:{in:keys}},select:{key:true,payloadJson:true}}):[];
   const indexed=new Map(cache.flatMap(entry=>{const p=SolImageMeasurements.safeParse(entry.payloadJson);return p.success?[[entry.key,p.data] as const]:[];}));
-  const measured=new Map([...candidateKeys].map(([caseId,entries])=>[caseId,new Map(entries.flatMap(({imageId,key})=>{
-    const measurement=indexed.get(key);
-    return measurement?[[imageId,measurement] as const]:[];
-  }))]));
+  for(const [caseId,entries] of candidateKeys){
+    const images=measured.get(caseId)??new Map<string,SolImageMeasurements>();
+    for(const {imageId,key} of entries){
+      const measurement=indexed.get(key);
+      if(measurement&&!images.has(imageId))images.set(imageId,measurement);
+    }
+    measured.set(caseId,images);
+  }
   // A cold query can inspect six archived originals locally. Scaling the catalog must not scale per-turn decoding.
   const preferred=rankDesignCases(allowed,query,6);
   const cold=[...new Map([...preferred,...allowed].map(c=>[c.caseId,c])).values()].filter(c=>!measured.get(c.caseId)?.size).slice(0,6);

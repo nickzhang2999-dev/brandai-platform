@@ -15,6 +15,7 @@
 import "./runtime-env";
 import { dispatchSolPrimary } from "../deepflare-v2/native-dispatch";
 import { createInspirationWorker } from "../inspiration/worker";
+import { startSnapshotImageMeasurementWorker } from "../inspiration/snapshot-image-measurement-worker";
 import { createOmniAnalysisWorker } from "../omni-analysis/worker";
 import { createStudioCopywritingWorker } from "./studio-copywriting.worker";
 import { createStudioWritingWorker } from "./studio-writing.worker";
@@ -121,6 +122,8 @@ async function startWorkers() {
     createStudioConversationWorker(),
     createComplianceTaskWorker(),
   );
+  const imageMeasurements = startSnapshotImageMeasurementWorker();
+  if (imageMeasurements) workers.push(imageMeasurements);
   workersReady = true;
   console.log(`[workers] started: ${workers.length} worker(s)`);
   void resolveAiService()
