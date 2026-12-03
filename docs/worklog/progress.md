@@ -856,3 +856,7 @@ Prepared the project-owned one-time production model migration and real provider
 独立预览复验四次真实 Flash，模糊需求和自主探索品牌历史交付了文字方向。定向续聊和点名活动的两种回执问题在本机修复并通过回归。管理员页面按已存记录分别展现 HTTP 回应、未获回应的记录与预算占用。真实图像闭环、独立试点的真实 Omni 语料对照及修复后的付费文字复验仍待。[研发和验收记录](../deepflare-2.0/logs/2026-12-02-sol-design-agent-review.md)
 
 以完整画布的本机四场景联测发现并修复组稿数量误判。需要改图但缺少建议的任务保留原稿并进入待核对。Omni 四路对照支持复用获准的留存向量与同一候选列表。合成语料的验收覆盖这两条新路径。[Omni 对照说明](../deepflare-2.0/logs/2026-12-02-sol-omni-design-research.md)
+
+## 2026-12-03 · 续聊检索与画布收口
+
+本机验证了按本轮名称查找、输入和参考栏选择冲突时的提示、相似图无结果时的原图依据，以及关闭模型后照常应用已确认的透明度或水平翻转。Rust、DSH、PostgreSQL 联测 24 项和完整编辑器 26 项交互通过。[范围与回执](../deepflare-2.0/logs/2026-12-02-sol-design-agent-review.md#12-月-3-日--续聊引用与已确认图层操作)

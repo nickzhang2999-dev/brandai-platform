@@ -40,7 +40,7 @@ function toolCase(c:SolResearchCase) {
     statements:c.statements.map(claim)};
 }
 
-function userReferenceIntent(message:string){
+export function userReferenceIntent(message:string){
   const quoted=message.match(/(?:参考|借鉴|查找|查阅|寻找|沿用|检索|搜索)[^。！？，《“「『"\n]{0,24}[《“「『"]([^》”」』"\n]{1,256})[》”」』"]/u);
   const subject=message.match(/(?:参考|借鉴|查找|查阅|寻找|沿用|检索|搜索)(?:一下)?\s*(?:(?:当前品牌|本品牌|品牌)的?)?((?:历史|往期|过去)的?(?:设计)?(?:案例|活动|项目|作品)|活动|项目|作品|案例)([^，。；！？、,\n]*)/u);
   const subjectName=subject?.[1];
@@ -62,14 +62,23 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
   const {target,year}=userReferenceIntent(userMessage);
   const matchesTarget=(query:SolReferenceLookup)=>!!target && (!target.kind || target.kind===query.kind) &&
     query.query.toLowerCase()===target.text.toLowerCase();
+  const searchRequired=target && {
+    status:"search_required",nextTool:"search_references",query:target.text,...(target.kind && {kind:target.kind}),
+  };
   const seen=new Set<string>();
   const reads=new Set<string>();
   const available=new Map<string,SolReferenceKey>();
+  const inherited=new Map<string,SolReferenceKey>();
   const previous=research?.previous?.currentOnly ? undefined : research?.previous;
   for(const k of [...(previous?.candidates??[]),...(previous?.consulted??[]).map(c=>c.key),...(previous?.selected?[previous.selected]:[])])
-    available.set(referenceHandle(k),k);
+    inherited.set(referenceHandle(k),k);
   let latest:PosterSources|undefined;
   let issue:SolReferenceLookupIssue|undefined;
+  function resolveReference(ref:string){
+    const state=latest??(target?undefined:previous);
+    if(ref==="selected")return state?.selected;
+    return available.get(ref)??(!target || state?.selected ? inherited.get(ref) : undefined);
+  }
   return {
     hasTarget:!!target,
     get sources(){return latest;},
@@ -80,7 +89,8 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         imageRef:handle.optional(),imageId:z.string().min(1).max(128).optional()}).safeParse(args);
       if(!parsed.success)return {status:"invalid_query"};
       const {imageRef,imageId,...query}=parsed.data;
-      const seed=imageRef==="selected"?(latest??previous)?.selected:imageRef?available.get(imageRef):null;
+      if(imageRef && imageId && searchRequired && !latest)return searchRequired;
+      const seed=imageRef?resolveReference(imageRef):null;
       if(!!imageRef!==!!imageId || (imageRef&&(!seed||!research||query.kind!=="inspiration")))return {status:"invalid_query"};
       if(year)query.year=year;
       else if(target?.mode==="exact" && !/(?:去年|前年|今年|上年)/u.test(userMessage))query.year=null;
@@ -108,7 +118,7 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         if(seed && imageId && research){
           inspected=await research.read([seed],"",imageId);
           const entry=inspected[0], m=entry?.images.find(i=>i.imageId===imageId)?.measurements;
-          if(!entry||referenceHandle(entry.key)!==referenceHandle(seed)||!m)return {status:"image_unavailable"};
+          if(inspected.length!==1||!entry||referenceHandle(entry.key)!==referenceHandle(seed)||!m)return {status:"image_unavailable"};
           image={key:seed,imageId,measurements:m};
         }
         const found=image?await lookup(query,image):await lookup(query);
@@ -118,15 +128,14 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         const alternative=!!(target && found.cards.length && !direct);
         const result:PosterSources=alternative?{...found.sources,selected:null,alternative:true}:found.sources;
         result.candidates.forEach(k=>available.set(referenceHandle(k),k));
-        if(result.candidates.length || !latest.candidates.length){
-          const anchor=latest.selected;
-          const consulted=mergeSelections(latest.consulted??previous?.consulted??[],inspected);
-          if(!consulted)return {status:"limit"};
-          // A miss in a second source says nothing about the earlier source's availability.
-          const keepFailedSource=!result.candidates.length && latest.lookupIssue && latest.search.kind!==query.kind;
-          if((!anchor || direct) && !keepFailedSource)latest={...result,...(consulted.length&&{consulted})};
-          else if(consulted.length)latest={...latest,consulted};
-        }
+        const miss=!result.candidates.length;
+        const current=miss && image && latest===empty && !target && previous?.selected ? previous : latest;
+        const consulted=mergeSelections(current.consulted??(target?[]:previous?.consulted??[]),inspected);
+        if(!consulted)return {status:"limit"};
+        // Keep the earlier selection or lookup issue when another search yields no new case.
+        const keepEarlier=(miss && (current.candidates.length || (current.lookupIssue && current.search.kind!==query.kind))) ||
+          (current.selected && !direct);
+        latest={...(keepEarlier?current:result),...(consulted.length&&{consulted})};
         return {status:result.selected?"selected":result.candidates.length?"choose":"empty",
           ...(alternative && {alternative:true}),
           ...(found.cards.length>0 && {basis:searchCardBasis}),
@@ -148,10 +157,10 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
       if(!research || !parsed.success)return {status:"invalid_request"};
       const {ref,compareWith,imageId,query,offset}=parsed.data;
       if(compareWith && imageId)return {status:"invalid_request"};
+      if(searchRequired && !latest)return searchRequired;
       const state=latest??previous;
       if(!state)return {status:"unknown_reference"};
-      const resolve=(id:string)=>id==="selected"?state.selected:available.get(id);
-      const first=resolve(ref), second=compareWith?resolve(compareWith):null;
+      const first=resolveReference(ref), second=compareWith?resolveReference(compareWith):null;
       if(!first || (compareWith && !second))return {status:"unknown_reference"};
       if(second && referenceHandle(first)===referenceHandle(second))return {status:"invalid_request"};
       const keys=second?[first,second]:[first], token=JSON.stringify([keys.map(referenceHandle),imageId,query,offset??0]);

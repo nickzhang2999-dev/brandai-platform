@@ -1,8 +1,9 @@
 import {expect,it,vi} from "vitest";
-import {createReferenceTool} from "../src/lib/sol-reference-tool";
+import {createReferenceTool,referenceHandle} from "../src/lib/sol-reference-tool";
 import {ApiException} from "../src/lib/api-exception";
 import {InspirationLibraryNotReady} from "../src/lib/inspiration/library-scope";
-import type {SolReferenceSearch} from "@brandai/contracts";
+import type {SolReferenceKey,SolReferenceSearch,SolResearchCase} from "@brandai/contracts";
+import type {SolImageQuery} from "../src/lib/inspiration/sol-retrieval";
 
 const query:SolReferenceSearch={kind:"inspiration",query:"夏季",year:null};
 const history={...query,kind:"campaign" as const};
@@ -115,4 +116,95 @@ it("keeps a broader result as a candidate even when it is the only result",async
   expect(tool.sources).toMatchObject({selected:null,alternative:true,candidates:[card]});
   expect(await tool.search({...history,query:"台灯",mode:"fuzzy"})).toMatchObject({status:"empty"});
   expect(tool.sources?.candidates).toEqual([card]);
+});
+
+function exactMatch(search:SolReferenceSearch,key:SolReferenceKey,title:string){
+  return {sources:{...empty(search).sources,candidates:[key],selected:key},cards:[{title,style:[],date:null}]};
+}
+
+function researchCase(key:SolReferenceKey,title:string):SolResearchCase {
+  return {key,title,url:"/source",summary:"",industries:[],images:[],sources:[],statements:[],imageCount:0,nextOffset:null};
+}
+
+it("finds a newly named case before using earlier references for comparison",async()=>{
+  const earlier={...card,id:"earlier"};
+  const requested={...card,id:"requested"};
+  const previous=exactMatch({...history,query:"案例 A"},earlier,"案例 A").sources;
+  const lookup=vi.fn(async(q:SolReferenceSearch)=>exactMatch(q,requested,"案例 B"));
+  const read=vi.fn(async(keys:SolReferenceKey[])=>keys.map(key=>researchCase(key,key.id===earlier.id?"案例 A":"案例 B")));
+  const tool=createReferenceTool(async()=>{},lookup,"请参考历史项目《案例 B》，给三个设计方向。",{previous,read});
+  const earlierRef=referenceHandle(earlier);
+  const next={status:"search_required",nextTool:"search_references",query:"案例 B"};
+  expect(await tool.read({ref:"selected"})).toMatchObject(next);
+  expect(await tool.read({ref:earlierRef})).toMatchObject(next);
+  expect(await tool.search({...query,imageRef:earlierRef,imageId:"earlier-image"})).toMatchObject(next);
+  expect(tool.sources).toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
+  expect(lookup).not.toHaveBeenCalled();
+
+  expect(await tool.search(query)).toMatchObject({status:"selected"});
+  expect(lookup).toHaveBeenCalledWith({...history,mode:"exact",query:"案例 B"});
+  expect(await tool.read({ref:"selected",compareWith:earlierRef})).toMatchObject({
+    status:"compared",cases:[{title:"案例 B"},{title:"案例 A"}],
+  });
+  expect(tool.sources).toMatchObject({selected:requested,consulted:[{key:requested},{key:earlier}]});
+});
+
+it.each(["empty","denied"] as const)("keeps earlier cases out of a new target lookup with status %s",async(status)=>{
+  const earlier={...card,id:"earlier"};
+  const previous={...exactMatch(history,earlier,"案例 A").sources,consulted:[{key:earlier,imageIds:[],claimIds:[]}]};
+  const lookup=vi.fn(async(q:SolReferenceSearch)=>{
+    if(status==="denied")throw new ApiException(403,"unavailable");
+    return empty(q);
+  });
+  const read=vi.fn(async()=>[researchCase(earlier,"案例 A")]);
+  const tool=createReferenceTool(async()=>{},lookup,"参考历史项目《案例 B》",{previous,read});
+  expect(await tool.search(query)).toMatchObject({status});
+  expect(await tool.read({ref:"selected"})).toMatchObject({status:"unknown_reference"});
+  expect(await tool.read({ref:referenceHandle(earlier)})).toMatchObject({status:"unknown_reference"});
+  expect(read).not.toHaveBeenCalled();
+  expect(tool.sources).toMatchObject({search:{query:"案例 B"},selected:null,candidates:[]});
+  expect(tool.sources?.consulted).toBeUndefined();
+});
+
+it("reuses the selected reference when an ordinary follow-up does not request a new one",async()=>{
+  const previous=exactMatch(history,card,"案例 A").sources;
+  const lookup=vi.fn(async(q:SolReferenceSearch)=>empty(q));
+  const tool=createReferenceTool(async()=>{},lookup,"只修改第二个方向，让构图更简洁。",{
+    previous,read:async()=>[researchCase(card,"案例 A")],
+  });
+  expect(await tool.read({ref:"selected"})).toMatchObject({status:"read",cases:[{title:"案例 A"}]});
+  expect(tool.sources?.selected).toEqual(card);
+  expect(lookup).not.toHaveBeenCalled();
+});
+
+it.each(["current","inherited"] as const)("keeps the %s selection and the verified seed when image search returns no match",async(selection)=>{
+  const seed:SolReferenceKey={...card,kind:"inspiration",libraryId:"library"};
+  const measurements={width:20,height:10,palette:["#657c31"],lightness:Array<number>(9).fill(48)};
+  const seedCase={...researchCase(seed,"种子作品"),imageCount:1,images:[{
+    imageId:"seed-image",title:"参考图",url:"/image",evidence:[],measurements,
+  }]};
+  const match=exactMatch(query,seed,seedCase.title);
+  const lookup=vi.fn(async(q:SolReferenceSearch,image?:SolImageQuery)=>image?empty(q):match);
+  const read=vi.fn(async()=>[seedCase]);
+  const tool=createReferenceTool(async()=>{},lookup,"找找类似构图。",{read,
+    ...(selection==="inherited" && {previous:match.sources}),
+  });
+  if(selection==="current")expect(await tool.search(query)).toMatchObject({status:"selected"});
+  expect(await tool.search({...query,query:"圆形构图",imageRef:"selected",imageId:"seed-image"})).toMatchObject({
+    status:"empty",comparison:"palette_and_lightness_with_text",
+  });
+  expect(lookup).toHaveBeenLastCalledWith(expect.objectContaining({query:"圆形构图"}),{key:seed,imageId:"seed-image",measurements});
+  expect(read).toHaveBeenCalledOnce();
+  expect(tool.sources).toMatchObject({selected:seed,consulted:[{key:seed,imageIds:["seed-image"],claimIds:[]}]});
+});
+
+it("does not record a seed when its requested image could not be read or measured",async()=>{
+  const lookup=vi.fn(async(q:SolReferenceSearch)=>exactMatch(q,card,"案例 A"));
+  const tool=createReferenceTool(async()=>{},lookup,"",{read:async()=>[researchCase(card,"案例 A")]});
+  await tool.search(history);
+  expect(await tool.search({...query,imageRef:"selected",imageId:"missing-image"})).toMatchObject({status:"image_unavailable"});
+  expect(lookup).toHaveBeenCalledOnce();
+  expect(tool.sources?.selected).toEqual(card);
+  expect(tool.sources?.consulted).toBeUndefined();
 });

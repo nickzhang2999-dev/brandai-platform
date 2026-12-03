@@ -56,6 +56,37 @@ async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any
 }
 const withBrowser=it.skipIf(!process.env.TEST_CHROME);
 
+withBrowser("clears a new reference choice without clearing the named follow-up or its session",async()=>{
+  const candidate={kind:"campaign" as const,id:"case-a",version:"1".repeat(64),
+    title:"旧活动 A",date:"2025-01-01",url:"/case-a",thumbnail:null,style:[]};
+  const initial=receipt({references:{search:{kind:"campaign",query:"活动案例",year:null},
+    candidates:[candidate],selected:null,stale:false,currentOnly:false}});
+  await panel([initial],async(page,requests)=>{
+    const need=page.getByRole("textbox",{name:"设计需求",exact:true});
+    const draft="请参考历史项目《新品活动 B》，给我构图建议。";
+    const reference=page.getByRole("group",{name:"参考来源",exact:true});
+    const clear=reference.getByRole("button",{name:"清除本次参考选择",exact:true});
+    await reference.waitFor();
+    expect(await clear.count()).toBe(0);
+    await need.fill(draft);
+    for(const choice of [reference.getByRole("radio",{name:/旧活动 A/}),reference.getByRole("radio",{name:"仅用当前项目资料",exact:true})]){
+      await choice.check();
+      await clear.click();
+      await clear.waitFor({state:"detached"});
+      expect(await choice.isChecked()).toBe(false);
+      expect(await need.inputValue()).toBe(draft);
+    }
+    await page.getByRole("status").filter({hasText:"可在设计需求里点名案例，继续当前会话。"}).waitFor();
+    expect(requests).toHaveLength(0);
+    expect(await page.getByLabel("从新需求开始").isChecked()).toBe(false);
+    await page.getByRole("button",{name:"发送给 Sol",exact:true}).click();
+    await page.getByText(draft,{exact:true}).waitFor();
+    expect(requests).toHaveLength(1);
+    expect(requests[0].conversation).toMatchObject({parentId:initial.id,message:draft});
+    expect(requests[0].conversation).not.toHaveProperty("reference");
+  });
+},30_000);
+
 withBrowser("keeps the latest owned session stoppable after the model binding closes or the project reopens",async()=>{
   const running=receipt({status:"RUNNING",goalStatus:undefined,result:null});
   const earlier=receipt({id:old,conversation:{...running.conversation!,message:"前一个会话"}});

@@ -246,6 +246,9 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   await page.evaluate(()=>{localStorage.clear();sessionStorage.clear();});
   resetComposer();
   await checkClosedDetailPlacement({page,surface,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp,target,input});
+  setStage('sol-closed-layer-change');
+  resetComposer();
+  await checkClosedLayerChange({page,fixture,check,fixtureSettled,state,seed,ready,opener,image,target});
   void origin;
 };
 
@@ -440,6 +443,58 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     await plan().waitFor({state:'hidden'});
     assert.equal(posts.length,2);
     check('sol-closed-detail-layout-saves-editable-archives-without-changing-selection');
+  } finally {
+    await page.unroute(endpoint);
+  }
+}
+
+async function checkClosedLayerChange({page,fixture,check,fixtureSettled,state,seed,ready,opener,image,target}){
+  await seed(true);await page.reload();await image('a').waitFor();await ready();
+  await page.getByTestId('owned-editor').and(page.locator('[data-save-state="saved"]')).waitFor();
+  const shape=id=>state().shapes.find(value=>value.id==='shape:target-'+id);
+  const source={shapeId:shape('a').id,assetSha256:shape('a').meta.novartAssetSha256};
+  const {revision,writes}=state(), untouched=structuredClone(shape('b'));
+  const id='spb_'+'f'.repeat(64);
+  const change={kind:'opacity',value:0.6};
+  const receipt={id,mutationId:crypto.randomUUID(),product:'设为半透明的参考图',brand:'品牌',
+    createdAt:new Date().toISOString(),target:source,contextRevision:0,documentRevision:revision,
+    status:'SUCCEEDED',error:null,result:null,goalStatus:'delivered',
+    conversation:{message:'仅降低当前图层的不透明度',audience:'',question:null,resumed:false,reusedDirection:false},
+    planningRecord:{skill:'targeted-revision/v1',planner:'dsh',parentId:null,lastSequence:null,toolReads:[]},
+    review:{recommendation:'让参考图略透明',evidence:[],editInstruction:null,versionId:null,checkedHash:null,layerChange:change}};
+  const endpoint=`**/api/workspaces/${fixture.workspaceId}/projects/${fixture.projectId}/sol-poster-brief`;
+  const posts=[];
+  let stopped=false;
+  await page.route(endpoint,route=>{
+    const req=route.request();
+    if(req.method()==='GET')return route.fulfill({headers:{'X-Sol-Pilot':'0','X-Sol-Agent':'0','X-Sol-Appearance':'0',
+      'X-Sol-Conversation':'1','X-Sol-Layer-Edit':'0'},json:[{...receipt,sessionStopped:stopped}]});
+    const body=req.postDataJSON();
+    posts.push(body);
+    if(body.documentRevision!==receipt.documentRevision || stopped)return route.fulfill({status:409,json:{error:'画布或作品已变化。'}});
+    return route.fulfill({json:{kind:'layer',change}});
+  });
+  const confirm=page.getByRole('button',{name:'确认设置不透明度 60%',exact:true});
+  try {
+    await image('a').click();await target('a');await opener.click();
+    await page.getByText('文字规划尚未启用，可以查看已有方案。',{exact:true}).waitFor();
+    await confirm.click();
+    await page.getByText('图层修改已保存。',{exact:true}).waitFor();
+    assert.deepEqual(posts,[{action:'prepare-canvas',briefId:id,target:source,documentRevision:revision,contextRevision:0}]);
+    await fixtureSettled(()=>shape('a').opacity===0.6);
+    assert.equal(state().writes,writes+1);
+    assert.deepEqual(shape('b'),untouched);
+    assert.equal(state().conversationPosts.length,0);
+
+    await page.reload();await image('a').waitFor();await ready();
+    assert.equal(await image('a').evaluate(element=>getComputedStyle(element).opacity),'0.6');
+    await opener.click();await confirm.waitFor();
+    stopped=true;
+    await page.getByRole('button',{name:'刷新记录',exact:true}).click();
+    await confirm.and(page.locator(':disabled')).waitFor();
+    assert.equal(posts.length,1);
+    assert.equal(state().writes,writes+1);
+    check('sol-closed-layer-change-saves-and-reopens-the-same-shape');
   } finally {
     await page.unroute(endpoint);
   }

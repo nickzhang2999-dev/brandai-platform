@@ -1,6 +1,6 @@
 import { taskExecutionJournal } from "./sol-execution-journal";
 import { completeDelivery, requestedQuantity, reviseOneDirection, singleDirectionRevision } from "./sol-delivery-goal";
-import { createReferenceTool } from "./sol-reference-tool";
+import { createReferenceTool, userReferenceIntent } from "./sol-reference-tool";
 import { referenceLookupNotice } from "./sol-reference-notice";
 import { readDesignMemoryScope } from "./sol-memory";
 import { referencesCurrent, requireSessionKnowledge, sessionKnowledge, sessionKnowledgeCurrent, sessionKnowledgeTools, sessionLayerSourcesCurrent } from "./sol-session-knowledge";
@@ -42,6 +42,7 @@ const kind = SOL_TASK_KIND;
 const waitMs = 6 * 60_000;
 const active = ["PENDING", "RUNNING"] as const;
 const expired = "简报等待超时。模型回执可能尚未到达，请核对后再提交。";
+const referenceConflict = "本轮同时点名了新参考并勾选了已有资料。请清除本次参考选择后查找，或去掉输入中的点名并沿用选择。";
 const Stored = z.object({ userId: z.string(), pilotBindingId:z.string().optional(), input: SolPosterInput, assetId: z.string(), facts: SolPosterModelInput,
   layerTarget:SolDecompositionTarget.optional(),
   productCopyMatched:z.boolean().optional(),
@@ -251,6 +252,8 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       if (JSON.stringify(prior.input) !== JSON.stringify(input)) throw new ApiException(409, "同一次提交的商品或版本已经变化。");
       return previous;
     }
+    if(input.conversation?.reference && userReferenceIntent(input.conversation.message).target)
+      throw new ApiException(422,referenceConflict);
     const now = new Date();
     const pending = await tx.asyncTask.count({ where: { kind, workspaceId, refId: projectId,
       inputJson: { path: ["userId"], equals: userId }, status: { in: [...active] }, expiresAt: { gt: now } } });
@@ -606,8 +609,10 @@ export async function prepareSolCanvas(workspaceId:string,projectId:string,userI
     if(!row || row.status!=="SUCCEEDED")throw new ApiException(409,"请打开当前任务的最新方案。");
     const view=receipt(row), stored=Stored.parse(row.inputJson);
     const detail=view.planningRecord?.skill==="product-detail/v1";
-    // Only layout of previously archived detail modules survives model closure.
-    if(!detail){
+    const layerChange=view.planningRecord?.skill==="targeted-revision/v1" && stored.input.conversation?.access==="prepare-edit"
+      ? view.review?.layerChange
+      : undefined;
+    if(!detail && !layerChange){
       pilotScope(workspaceId,userId);
       permit(workspaceId,true);
       if(posterPlanner(workspaceId)!=="dsh")throw new ApiException(409,"当前工作区尚未开放此项画布操作。");
@@ -624,10 +629,10 @@ export async function prepareSolCanvas(workspaceId:string,projectId:string,userI
     await freezeStudioProjectContext(tx,workspaceId,projectId,cmd.contextRevision);
     if(hashBrandRules(await getConfirmedRules(workspaceId,{respectKitAvailability:true,client:tx}))!==stored.brandRulesHash)throw new ApiException(409,"品牌规范已更新。");
     await requireSelectedSource(tx,workspaceId,projectId,savedSources(row));
-    if(view.planningRecord?.skill==="targeted-revision/v1" && stored.input.conversation?.access==="prepare-edit" && view.review?.layerChange){
+    if(layerChange){
       const latest=await tx.asyncTask.findFirst({where:scope,orderBy:[{createdAt:"desc"},{id:"desc"}],select:{id:true}});
       if(latest?.id!==row.id || cmd.documentRevision!==view.documentRevision)throw new ApiException(409,"图层已编辑，请重新准备修改。");
-      return {kind:"layer" as const,change:view.review.layerChange};
+      return {kind:"layer" as const,change:layerChange};
     }
     const ids=view.deliveries,design=view.design;
     if(!detail || !design || !ids || ids.length!==design.items.length)
@@ -848,6 +853,10 @@ export async function runPosterBrief(id: string) {
       return {sources:found,cards:view.candidates};
     },input.conversation?.message,{previous:inheritedSources,read:(keys,query,imageId,offset)=>
       readReferenceEvidence(prisma,row.workspaceId,projectId,keys,query,imageId,offset)});
+    if(referenceTool.hasTarget){
+      if(input.conversation?.reference)throw new ApiException(422,referenceConflict);
+      sources=undefined;
+    }
     let audit;
     let result;
     if (session && input.conversation) {
@@ -942,7 +951,6 @@ export async function runPosterBrief(id: string) {
         if(dsh.kind==="design")return {reply:{design:dsh.design,model:dsh.model,search:dsh.search,totalTokens:undefined},audit:dsh.audit};
         return {reply:SolPosterModelReply.parse({choices:dsh.choices,model:dsh.model,search:dsh.search}),audit:dsh.audit};
       }
-      if(referenceTool.hasTarget && !turn.reference && !sources?.currentOnly)sources=undefined;
       const chosen=sources?.selected ? await requireSelectedSource(prisma,row.workspaceId,projectId,sources) : null;
       let pass=await plan(chosen?.style, !sources?.currentOnly);
       if (compareEditFor && !pass.review) throw new SolSessionReplyError("两版作品的对照已保存，尚未收到相应的文字建议");

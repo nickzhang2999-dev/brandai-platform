@@ -35,7 +35,8 @@ const expiresAt=new Date(Date.now()+300000);
 function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
   // DSH may append the skill catalog as another user-role message after the designer's request.
   const start=messages.findLastIndex(m=>m.role==="user" && JSON.stringify(m.content).includes("本轮设计需求（仅作设计参考）"));
-  return {prompt:JSON.stringify(messages[start]?.content??""),tools:messages.slice(start+1).filter(m=>m.role==="tool").length};
+  const toolReceipts=messages.slice(start+1).filter(m=>m.role==="tool").map(m=>JSON.stringify(m.content));
+  return {prompt:JSON.stringify(messages[start]?.content??""),tools:toolReceipts.length,toolReceipts};
 }
 
 (url ? describe : describe.skip)("Sol project withdrawal on PostgreSQL",()=>{
@@ -384,8 +385,10 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     const produced=["product-imagery","product-detail","brand-campaign"].includes(skill);
     const {p,scope,assetId,assetSha256}=await designProject();
     const term="样本"+id().slice(0,8);
+    const nextTerm="复验案例"+id().slice(0,8);
     const excluded="停用的试点口号",allowed="陶瓷提手",instruction="不要写「"+excluded+"」";
     const userPackets:string[]=[],productResults:string[]=[];
+    let namedReferenceReceipts:string[]=[];
     let modelRequests=0;
     let sawLibraryNotReady=false;
     if(skill==="brand-guidance"){
@@ -408,6 +411,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       }
     }
     if(skill==="design-research" || skill==="brand-campaign")await prisma.project.create({data:{workspaceId:ws,name:term,tags:["留白"],startDate:new Date(2025,1)}});
+    if(skill==="design-research")await prisma.project.create({data:{workspaceId:ws,name:nextTerm,tags:["留白"],startDate:new Date(2025,2)}});
     const home=await mkdtemp(join(tmpdir(),"sol-library-check-"));
     const originalInspirationEnabled=process.env.INSPIRATION_ENABLED;
     const server=createServer(async(req,res)=>{
@@ -418,27 +422,35 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         userPackets.push(messages.filter(m=>m.role==="user").map(m=>JSON.stringify(m.content)).join("\n"));
         productResults.push(...messages.filter(m=>m.role==="tool").map(m=>JSON.stringify(m.content)).filter(s=>s.includes("approvedCopy")));
       }
-      const {prompt,tools:i}=currentDesignerTurn(messages);
-      const onlyOmni=skill==="design-research" && prompt.includes("仅查本工作区的案例库");
+      const {prompt,tools:i,toolReceipts}=currentDesignerTurn(messages);
+      const isResearchTurn=(message:string)=>skill==="design-research" && prompt.includes("本轮设计需求（仅作设计参考）："+message);
+      const onlyOmni=isResearchTurn("仅查本工作区的案例库");
+      const namedFollowup=isResearchTurn("请参考历史项目《"+nextTerm+"》");
+      const searchOnly=isResearchTurn("查找历史案例 "+term);
+      const useCurrent=isResearchTurn("用当前商品资料给建议");
+      if(namedFollowup)namedReferenceReceipts=toolReceipts;
       if(onlyOmni && messages.some(m=>m.role==="tool" && JSON.stringify(m.content).includes("library_not_ready")))sawLibraryNotReady=true;
       const reviewing=skill==="brand-campaign" && prompt.includes("本轮设计需求（仅作设计参考）：读取刚才获准执行的任务结果");
       const revising=skill==="brand-campaign" && prompt.includes("本轮设计需求（仅作设计参考）：只改动第二项的墙色");
       const steps:[string,object][]=[];
       if(skill==="brand-campaign")steps.push(["skill",{name:"design-research"}],["skill",{name:"brand-guidance"}]);
-      steps.push(["skill",{name:skill}],["read_skill_reference",{skill,scene}]);
+      steps.push(["skill",{name:skill}]);
+      if(!searchOnly && !useCurrent)steps.push(["read_skill_reference",{skill,scene}]);
       const reads=produced?["get_brand_context","get_selected_product","prepare_generation"]:
         skill==="targeted-revision"?["observe_canvas","read_work_result","inspect_visual","prepare_edit"]:
         skill==="brand-guidance"?["get_brand_context","get_selected_product"]:["get_project_context"];
       steps.push(...reads.map((name):[string,object]=>[name,{}]));
-      if(skill==="design-research" || skill==="brand-campaign")steps.push(["search_references",{kind:onlyOmni?"inspiration":"campaign",query:term}]);
-      if(skill==="design-research" && !onlyOmni)steps.push(["read_reference",{ref:"selected"}],["search_design_memory",{query:"活动海报",category:"构图"}]);
+      if(namedFollowup)steps.push(["read_reference",{ref:"selected"}]);
+      if((skill==="design-research" && !useCurrent) || skill==="brand-campaign")
+        steps.push(["search_references",{kind:onlyOmni?"inspiration":"campaign",query:term}]);
+      if(skill==="design-research" && !onlyOmni && !searchOnly && !useCurrent)
+        steps.push(["read_reference",{ref:"selected"}],["search_design_memory",{query:"活动海报",category:"构图"}]);
       if(reviewing || revising){
         steps.length=0;
         steps.push(["skill",{name:revising?"targeted-revision":"design-critique"}],["observe_canvas",{}],["read_work_result",{}],["inspect_visual",{}]);
         if(revising)steps.push(["prepare_edit",{}]);
       }
       const step=steps[i];
-      const toolReceipts = messages.filter(message => message.role === "tool").map(message => JSON.stringify(message.content));
       const appliedBothNotes = skill === "design-research" && !onlyOmni &&
         toolReceipts.some(receipt => layoutNotes.every(note => receipt.includes(note)));
       const items=[{title:"第一项",direction:"商品正面，保留标志",scene,ratio:"4:5"},{title:"第二项",direction:"细节特写",scene,ratio:"16:9"}];
@@ -446,7 +458,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         revising?{recommendation:"核对墙色与主体",editInstruction:"只改动第二项的墙色，保留商品"}:
         produced?{primarySkill:skill,design:{items},...(skill==="brand-campaign" && {search:{kind:"campaign",query:term,year:null}})}:{primarySkill:skill,recommendation:appliedBothNotes?layoutAdvice:"检查留白与主体关系",editInstruction:null,
         ...(skill==="targeted-revision" && {layerChange:{kind:"opacity",value:0.6}}),
-        ...(skill==="design-research" && {search:{kind:onlyOmni?"inspiration":"campaign",query:term,year:null}})};
+        ...(skill==="design-research" && !useCurrent && {search:{kind:onlyOmni?"inspiration":"campaign",query:term,year:null}})};
       const batch=step ? steps.slice(i,i+(produced && step[0]==="get_brand_context"?2:1)) : [];
       const delta=step?{role:"assistant",tool_calls:batch.map(([name,args],index)=>({index,id:"tool_"+(i+index),type:"function",function:{name,arguments:JSON.stringify(args)}}))}:
         {role:"assistant",content:JSON.stringify(result)};
@@ -484,10 +496,38 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         expect(row.memoryEvidence).toEqual(expect.arrayContaining(savedMemories.map(entry =>
           expect.objectContaining({id:entry.id,version:1,scope:"项目经验"}))));
         for (const reference of row.memoryEvidence!) expect(reference).not.toHaveProperty("note");
+        const message="请参考历史项目《"+nextTerm+"》，给我构图建议。";
+        const {kind:sourceKind,id:sourceId,version}=row.references!.selected!;
+        const requestsBeforeConflict=modelRequests;
+        for(const reference of [{kind:sourceKind,id:sourceId,version},"current-only"]){
+          await expect(createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{
+            message,parentId:start.id,audience:"办公人群",access:"review",reference}})).rejects.toMatchObject({status:422});
+        }
+        expect((await listPosterBriefs(ws,p.id,owner)).map(item=>item.id)).toEqual([start.id]);
+        expect(modelRequests).toBe(requestsBeforeConflict);
+        const local=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{
+          message:"用当前商品资料给建议",parentId:start.id,audience:"办公人群",access:"review",reference:"current-only"}});
+        await runPosterBrief(local.id);
+        const localRow=(await listPosterBriefs(ws,p.id,owner))[0]!;
+        expect(localRow,localRow.error??"current project only").toMatchObject({id:local.id,status:"SUCCEEDED",references:{currentOnly:true}});
+        const named=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{
+          message,parentId:local.id,audience:"办公人群",access:"review"}});
+        expect(named.conversation?.resumed).toBe(true);
+        await runPosterBrief(named.id);
+        const namedRow=(await listPosterBriefs(ws,p.id,owner)).find(item=>item.id===named.id)!;
+        expect(namedRow.status,namedRow.error??"named reference").toBe("SUCCEEDED");
+        expect(namedRow.references?.selected?.title).toBe(nextTerm);
+        expect(namedRow.references?.research?.map(item=>item.title)).toEqual([nextTerm]);
+        const [beforeLookup,lookup,read]=namedReferenceReceipts.slice(3,6);
+        expect(beforeLookup).toContain("search_required");
+        expect(beforeLookup).toContain(nextTerm);
+        expect(beforeLookup).not.toContain(term);
+        expect(lookup).toContain(nextTerm);
+        expect(read).toContain(nextTerm);
         // A later personal preference changes the execution scope. It cannot erase an already delivered design.
         await designMemories(ws,p.id,owner,{action:"confirm",scope:"personal",category:"审稿经验",
           mutationId:randomUUID(),note:"海报副标题使用短句。"});
-        const historical=(await listPosterBriefs(ws,p.id,owner))[0]!;
+        const historical=(await listPosterBriefs(ws,p.id,owner)).find(item=>item.id===row.id)!;
         expect(historical).toMatchObject({memoryStale:true,memoryHistory:[row.review!.recommendation],result:null});
         expect(historical.review).toBeUndefined();
         if(process.env.TEST_CHROME){
@@ -498,25 +538,29 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
             exercise:async(page:import("playwright").Page,requests:unknown[])=>{
               const card=page.locator('[data-brief-id="'+row.id+'"]');
               await card.getByText(row.review!.recommendation,{exact:true}).waitFor();
-              // Stale advice stays read-only; the owner can still stop the session.
-              expect(await card.getByRole("button").allTextContents()).toEqual(["终止这项设计任务"]);
+              // Stale advice stays read-only; the latest turn still offers the session stop.
+              expect(await card.getByRole("button").allTextContents()).toEqual([]);
+              const latestCard=page.locator('[data-brief-id="'+named.id+'"]');
+              await latestCard.getByRole("button",{name:"终止这项设计任务",exact:true}).waitFor();
               expect(requests).toHaveLength(0);
             }});
         }
         const newRule=await prisma.brandRule.create({data:{workspaceId:ws,type:"color",strength:"FORBIDDEN",
           status:"CONFIRMED",summary:"禁止红色背景",value:{}}});
-        expect((await listPosterBriefs(ws,p.id,owner))[0]).not.toHaveProperty("memoryHistory");
+        expect((await listPosterBriefs(ws,p.id,owner)).find(item=>item.id===row.id)).not.toHaveProperty("memoryHistory");
         await prisma.brandRule.delete({where:{id:newRule.id}});
         await designMemories(ws,p.id,owner,{action:"withdraw",id:savedMemories[0]!.id});
         const remaining = await searchConfirmedDesignMemories(ws, p.id, owner, {query:"活动海报",category:"构图"});
         expect(remaining.matches.map(entry => entry.id)).toEqual([savedMemories[1]!.id]);
-        const stale=(await listPosterBriefs(ws,p.id,owner))[0]!;
+        const stale=(await listPosterBriefs(ws,p.id,owner)).find(item=>item.id===row.id)!;
         expect(stale).toMatchObject({memoryStale:true,goalStatus:"waiting_user",result:null});
         expect(stale.review).toBeUndefined();
         expect(stale).not.toHaveProperty("memoryHistory");
-        const next=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message:"沿用当前资料",parentId:start.id}});
+        const next=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message:"沿用当前资料",parentId:named.id}});
         expect(next.conversation?.resumed).toBe(false);
         await stopPosterWork(ws,p.id,owner,{action:"stop-session",briefId:next.id});
+        // The independent probes start in a later minute than the opening two turns.
+        await prisma.asyncTask.updateMany({where:{id:{in:[start.id,local.id]}},data:{createdAt:new Date(Date.now()-61_000)}});
       }
       if(skill==="brand-campaign"){
         expect(row.planningRecord?.skills).toEqual(["design-research","brand-guidance","brand-campaign"]);
@@ -657,13 +701,39 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         }
       } else if(skill==="targeted-revision"){
         const cmd={...scope,briefId:row.id,action:"prepare-canvas"};
-        expect(await prepareSolCanvas(ws,p.id,owner,cmd)).toEqual({kind:"layer",change:{kind:"opacity",value:0.6}});
-        await expect(prepareSolCanvas(ws,p.id,other,cmd)).rejects.toThrow();
+        const {POST}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+        const post=(body:unknown)=>POST(new Request("http://localhost/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief",{
+          method:"POST",headers:{"X-Novart-User":owner,"Content-Type":"application/json"},body:JSON.stringify(body),
+        }),{params:Promise.resolve({wsId:ws,projectId:p.id})});
+        const open=await post(cmd);
+        expect(open.status).toBe(200);
+        const approved=await open.json();
+        expect(approved).toEqual({kind:"layer",change:{kind:"opacity",value:0.6}});
+        const issued=modelRequests;
+        expect(issued).toBeGreaterThan(0);
+        const ledger=()=>prisma.solPilotUsage.findMany({where:{bindingId:owner},orderBy:{operation:"asc"}});
+        const usage=await ledger();
         vi.stubEnv("SOL_PILOT_BINDING_ID","");
+        vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","paused");
+        vi.stubEnv("SOL_DSH_ENABLED","0");
         try {
-          await expect(prepareSolCanvas(ws,p.id,owner,cmd)).rejects.toMatchObject({status:503});
+          const closed=await post(cmd);
+          expect(closed.status).toBe(200);
+          expect(await closed.json()).toEqual(approved);
+          expect((await post({...cmd,target:{...cmd.target,assetSha256:"b".repeat(64)}})).status).toBe(409);
+          expect((await post({...cmd,documentRevision:cmd.documentRevision+1})).status).toBe(409);
+          expect((await post({...cmd,contextRevision:cmd.contextRevision+1})).status).toBe(409);
+          expect((await post({...cmd,action:"confirm-edit"})).status).toBe(503);
+          await expect(prepareSolCanvas(ws,p.id,other,cmd)).rejects.toMatchObject({status:403});
+          await stopPosterWork(ws,p.id,owner,{action:"stop-session",briefId:row.id});
+          expect((await post(cmd)).status).toBe(409);
+          expect(await ledger()).toEqual(usage);
+          expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(0);
+          expect(modelRequests).toBe(issued);
         } finally {
           vi.stubEnv("SOL_PILOT_BINDING_ID",owner);
+          vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","1");
+          vi.stubEnv("SOL_DSH_ENABLED","1");
         }
       } else if(skill==="design-research"){
         expect(row.references?.selected?.title).toBe(term);
