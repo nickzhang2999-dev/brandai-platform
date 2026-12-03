@@ -477,6 +477,18 @@ jobs:
           docker build -f deploy/novart/storage/Dockerfile --build-arg COMMIT_SHA="$COMMIT_SHA" \
             --label "org.opencontainers.image.source=https://github.com/$REPOSITORY" \
             --label "org.opencontainers.image.revision=$COMMIT_SHA" -t "$STORAGE_IMAGE" deploy/novart/storage
+      - name: Resume a Sol conversation from private PostgreSQL after replacing its local home
+        if: github.ref == 'refs/heads/df-2-sol'
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_SERVICE" createdb -U integration sol_agent_test
+          export DATABASE_URL="${DATABASE_URL%/*}/sol_agent_test"
+          export SOL_AGENT_TEST_DB="$DATABASE_URL"
+          pnpm -F @brandai/db exec prisma migrate deploy
+          docker run --rm --network host --entrypoint pnpm \
+            -e DATABASE_URL -e SOL_AGENT_TEST_DB -e AUTH_SECRET "$WEB_IMAGE" \
+            -F web exec vitest run tests/sol-agent-stop-postgres.test.ts -t 'keeps a clarification and selective text revision'
       - name: Validate Garage storage image and durable permissions
         id: garage_storage_gate
         timeout-minutes: 8

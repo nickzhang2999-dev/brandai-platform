@@ -32,7 +32,8 @@ export async function sessionWork(db:Prisma.TransactionClient,workspaceId:string
     {inputJson:{path:["userId"],equals:userId}},{inputJson:{path:["session","id"],equals:id}}]},select:{id:true,resultJson:true,inputJson:true}});
   const ids=[...new Set(rows.flatMap(row=>resultIds(row.resultJson)))];
   const stopped=rows.some(row=>z.object({sessionStopped:z.literal(true)}).safeParse(row.inputJson).success);
-  return {rows,ids,stopped};
+  const withdrawn=rows.some(row=>z.object({withdrawnAt:z.string()}).safeParse(row.inputJson).success);
+  return {rows,ids,stopped,withdrawn};
 }
 export async function observeSolWork(workspaceId:string,projectId:string,userId:string,sessionId:string,assetId:string,
   canvas:SolObservation["canvas"],returnedRequests?:string[]):Promise<SolObservation>{

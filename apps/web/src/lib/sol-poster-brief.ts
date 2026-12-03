@@ -30,6 +30,7 @@ import { z } from "zod";
 import { posterCopyPolicy, proposesExcludedPosterCopy } from "./sol-poster-copy";
 import { PosterSources, asSourceKey, searchPosterSources, sourceView, readReferenceEvidence, requireResearchEvidence, renderResearchGrounding, requireSelectedSource, sameSource } from "./sol-poster-references";
 import { planSessionBrief, requireSolSessionLog, SessionBinding, SolSessionReplyError } from "./sol-brief-session";
+import { captureSolCheckpoint, requireSolCheckpointKey, restoreSolCheckpoint, type SolCheckpointScope } from "./sol-session-checkpoint";
 import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, sessionWork, resultIds } from "./sol-agent-work";
 import { requireSolEditComparison, assertSolEditComparisonCurrent } from "./sol-edit-comparison";
 import { comparisonParents, comparisonReview, confirmedComparison, requireComparisonHistory, type ConfirmedComparison } from "./sol-comparison-receipt";
@@ -43,6 +44,7 @@ const waitMs = 6 * 60_000;
 const active = ["PENDING", "RUNNING"] as const;
 const expired = "简报等待超时。模型回执可能尚未到达，请核对后再提交。";
 const referenceConflict = "本轮同时点名了新参考并勾选了已有资料。请清除本次参考选择后查找，或去掉输入中的点名并沿用选择。";
+const unavailableSession = "原对话记录暂不可用。已保存的方案和作品仍可查看，也可以开始新需求";
 const Stored = z.object({ userId: z.string(), pilotBindingId:z.string().optional(), input: SolPosterInput, assetId: z.string(), facts: SolPosterModelInput,
   layerTarget:SolDecompositionTarget.optional(),
   productCopyMatched:z.boolean().optional(),
@@ -112,6 +114,7 @@ function receipt(row: Row) {
     design:SolDesignPlan.optional(),deliveries:SolPosterReceipt.shape.deliveries,
     returnState:SolPosterReceipt.shape.returnState,returnNote:SolPosterReceipt.shape.returnNote,iteration:SolPosterReceipt.shape.iteration,returnStarted:z.string().datetime().optional(),
     imageRequestId: SolPosterReceipt.shape.imageRequestId, imageSet: SolPosterReceipt.shape.imageSet, sources:PosterSources.optional(),
+    nativeCheckpoint:z.literal(true).optional(),
     audit:z.object({nextStep:z.enum(["ask_audience","ready"]).optional()}).passthrough().optional(),
   }).parse(row.resultJson) : null;
   const choices=saved?.choices;
@@ -326,7 +329,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       const validMemory=!previous || await sessionKnowledgeCurrent(tx,workspaceId,projectId,userId,previous);
       const priorView=priorSources && !priorSources.currentOnly ? await sourceView(tx,workspaceId,projectId,priorSources) : undefined;
       const validSources=!priorView || (!priorView.stale && priorView.candidates.length===priorSources!.candidates.length);
-      const resume = !!previousSession && !previous?.withdrawnAt && validMemory && validSources && !changingToLocal &&
+      const resume = !!previousSession && !chain?.withdrawn && validMemory && validSources && !changingToLocal &&
         (previousSession.affinity===affinity || previousSession.rootAffinity===affinity || !!descendant);
       if (resume && previous && last && (previous.confirmedComparison || previous.comparisonParents?.length)) {
         inheritedComparisons=comparisonParents.parse([...new Set([...(previous.comparisonParents ?? []), ...(previous.confirmedComparison ? [last.id] : [])])]);
@@ -661,8 +664,9 @@ export async function stopPosterWork(workspaceId: string, projectId: string, use
       inputJson: { path: ["userId"], equals: userId } } });
     if (!row) throw new ApiException(404, "找不到这份简报。");
     const view = receipt(row);
+    const session=Stored.parse(row.inputJson).session;
+    const discardCheckpoint=()=>session && tx.solSessionCheckpoint.deleteMany({where:{sessionId:session.id,workspaceId,projectId,userId}});
     if(command.action==="stop-session"){
-      const session=Stored.parse(row.inputJson).session;
       if(!session)throw new ApiException(409,"该记录没有关联会话。");
       const chain=await sessionWork(tx,workspaceId,projectId,userId,session.id);
       const stoppedAt=new Date().toISOString();
@@ -680,6 +684,7 @@ export async function stopPosterWork(workspaceId: string, projectId: string, use
         const stopped=await tx.studioGenerationRequest.updateMany({where:{id:job.id,status:"PENDING",providerStartedAt:null},data:{status:"FAILED",error:SOL_QUEUED_IMAGE_CANCELLED}});
         if(stopped.count)await tx.generation.update({where:{id:job.generationId},data:{status:"FAILED",finishedAt:new Date(),error:SOL_QUEUED_IMAGE_CANCELLED}});
       }
+      await discardCheckpoint();
       return tx.asyncTask.findUniqueOrThrow({where:{id:row.id}});
     }
     const children = view.deliveries ? {appearance:view.deliveries[0],scene:view.deliveries[1],detail:view.deliveries[2]} : view.imageSet ?? { appearance: view.imageRequestId, scene: undefined, detail: undefined };
@@ -698,6 +703,8 @@ export async function stopPosterWork(workspaceId: string, projectId: string, use
       }
     }
     if (command.action === "cancel-queued-image" || view.withdrawnAt) return row;
+    // Each snapshot contains the whole conversation, including earlier turns.
+    await discardCheckpoint();
     const inputJson = { ...(row.inputJson as Prisma.JsonObject), withdrawnAt: new Date().toISOString() };
     const activeBrief = row.status === "PENDING" || row.status === "RUNNING";
     return tx.asyncTask.update({ where: { id: row.id }, data: { inputJson,
@@ -794,6 +801,27 @@ export async function dispatchPosterBriefs() {
   await Promise.all(pending.map(row => enqueueStudioCopywriting(row.id, "sol-poster-brief")));
 }
 
+async function restorePosterSession(scope:SolCheckpointScope,parentId:string|undefined) {
+  if(!parentId)throw new SolSessionReplyError(unavailableSession);
+  const {workspaceId,projectId,userId,sessionId,bindingId}=scope;
+  const parent=await prisma.asyncTask.findFirst({where:{id:parentId,kind,workspaceId,refId:projectId,status:"SUCCEEDED",
+    inputJson:{path:["userId"],equals:userId}},select:{inputJson:true,resultJson:true}});
+  if(!parent)throw new SolSessionReplyError(unavailableSession);
+  const stored=Stored.parse(parent.inputJson);
+  if(stored.session?.id!==sessionId || stored.pilotBindingId!==bindingId || stored.sessionStopped || stored.withdrawnAt)
+    throw new SolSessionReplyError(unavailableSession);
+  await requireSessionKnowledge(prisma,workspaceId,projectId,userId,parent.inputJson);
+  const checkpoint=await prisma.solSessionCheckpoint.findUnique({
+    where:{sessionId,taskId:parentId,workspaceId,projectId,userId,bindingId},select:{ciphertext:true}});
+  if(checkpoint){
+    await restoreSolCheckpoint({...scope,taskId:parentId},checkpoint.ciphertext);
+    return;
+  }
+  // Older deliveries can still have a native log in the current Worker.
+  if(z.object({nativeCheckpoint:z.literal(true)}).safeParse(parent.resultJson).success)
+    throw new SolSessionReplyError(unavailableSession);
+}
+
 export async function runPosterBrief(id: string) {
   const row = await prisma.asyncTask.findUnique({ where: { id } });
   if (!row?.refId || row.kind !== kind || !row.expiresAt || row.status !== "PENDING") return;
@@ -806,6 +834,9 @@ export async function runPosterBrief(id: string) {
     const { userId, pilotBindingId, input, facts, assetId, session, layerTarget, planner = "dsh", styleHash, inheritedSources, comparisonParents:parentPairs, returnedRequests, iterationOrigin:origin } = Stored.parse(row.inputJson);
     const pilot=pilotScope(row.workspaceId,userId);
     if(pilot.bindingId!==pilotBindingId) throw new ApiException(503,"原简报的试点模型绑定不可用。");
+    const checkpointScope:SolCheckpointScope|undefined=session && planner==="dsh"
+      ? {sessionId:session.id,taskId:id,workspaceId:row.workspaceId,projectId,userId,bindingId:pilot.bindingId}
+      : undefined;
     const compareEditFor = input.conversation?.compareEditFor;
     let observedPair: ConfirmedComparison | undefined;
     const verifyPair = (tx: Prisma.TransactionClient, pair: ConfirmedComparison) => {
@@ -829,6 +860,10 @@ export async function runPosterBrief(id: string) {
       });
       if(origin)await requireIteration(prisma,{workspaceId:row.workspaceId,projectId,userId},pilot.bindingId,origin,id,assetId,input.target);
       if(session && planner==="dsh"){
+        if(session.resume){
+          const chain=await sessionWork(prisma,row.workspaceId,projectId,userId,session.id);
+          if(chain.stopped || chain.withdrawn)throw new ApiException(409,"原对话含已撤回的方案，请开始新需求。");
+        }
         const doc=await prisma.editorDocument.findUnique({where:{projectId},select:{workspaceId:true,revision:true,canvas:true}});
         if(!doc || doc.workspaceId!==row.workspaceId || (!origin && !compareEditFor && doc.revision!==input.documentRevision) ||
           ((layerTarget && await selectedSolLayer(prisma,{workspaceId:row.workspaceId,projectId,userId},input,doc.canvas,layerTarget))
@@ -857,19 +892,64 @@ export async function runPosterBrief(id: string) {
       if(input.conversation?.reference)throw new ApiException(422,referenceConflict);
       sources=undefined;
     }
+    const saveResult=async (resultJson:Prisma.InputJsonObject)=>{
+      let ciphertext:Buffer|undefined;
+      if(checkpointScope){
+        try{ciphertext=await captureSolCheckpoint(checkpointScope);}
+        catch{
+          // Storage errors should not discard an already delivered model response.
+          console.warn("[sol] Completed reply without a session checkpoint");
+        }
+      }
+      const markSucceeded=(db:Prisma.TransactionClient)=>db.asyncTask.updateMany({
+        where:{id,kind,status:"RUNNING",expiresAt:{gt:new Date()}},
+        data:{status:"SUCCEEDED",progress:100,resultJson:{...resultJson,...(ciphertext && {nativeCheckpoint:true})}}
+      });
+      if(!checkpointScope && !observedPair){await markSucceeded(prisma);return;}
+      await prisma.$transaction(async tx=>{
+        if(checkpointScope){
+          await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${checkpointScope.workspaceId}))::text`;
+          const chain=await sessionWork(tx,checkpointScope.workspaceId,projectId,userId,checkpointScope.sessionId);
+          if(chain.stopped || chain.withdrawn)throw new ApiException(409,"原对话含已撤回的方案，请开始新需求。");
+          await requireArtifactWrite(tx,checkpointScope.workspaceId,projectId,userId);
+          const completing=chain.rows.find(item=>item.id===id);
+          if(completing)await requireSessionKnowledge(tx,checkpointScope.workspaceId,projectId,userId,completing.inputJson);
+          if(sources?.selected)await requireSelectedSource(tx,checkpointScope.workspaceId,projectId,sources);
+        }
+        if(observedPair){
+          await verifyPair(tx,observedPair);
+          await requireComparisonHistory(tx,row.workspaceId,projectId,userId,parentPairs);
+        }
+        const saved=await markSucceeded(tx);
+        if(!saved.count || !checkpointScope)return;
+        const {taskId,...scope}=checkpointScope;
+        if(!ciphertext){
+          await tx.solSessionCheckpoint.deleteMany({where:scope});
+          return;
+        }
+        const data={...checkpointScope,ciphertext:Uint8Array.from(ciphertext)};
+        await tx.solSessionCheckpoint.upsert({where:scope,create:data,update:{taskId,ciphertext:data.ciphertext}});
+      });
+    };
     let audit;
     let result;
     if (session && input.conversation) {
       if (posterPlanner(row.workspaceId) !== planner) throw new ApiException(503,"简报模型配置已变更，请重新核对。");
       const textModel=pilotModel(pilot,"text");
-      if(planner==="dsh")await requireSolSessionLog(session);
       const turn=input.conversation;
+      if(checkpointScope){
+        requireSolCheckpointKey();
+        if(session.resume){
+          await restorePosterSession(checkpointScope,turn.parentId);
+          await requireSolSessionLog(session);
+        }
+      }
       async function reserveModelSteps(){
         return prisma.$transaction(async tx=>{
           await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${row!.workspaceId}))::text`;
           const chain=await sessionWork(tx,row!.workspaceId,projectId,userId,session!.id);
           const current=await tx.asyncTask.findFirst({where:{id,status:"RUNNING",expiresAt:{gt:new Date()}}});
-          if(!current || chain.stopped)throw new ApiException(409,"设计任务已终止。");
+          if(!current || chain.stopped || chain.withdrawn)throw new ApiException(409,"设计任务已终止或有方案已撤回。");
           const spent=(value:unknown)=>z.object({modelSteps:z.number().int().nonnegative().default(0)}).parse(value).modelSteps;
           const remaining=32-chain.rows.reduce((sum,item)=>sum+spent(item.inputJson),0);
           const reserved=await reservePilotCalls(tx,pilot,"text",Math.min(remaining,8));
@@ -976,16 +1056,7 @@ export async function runPosterBrief(id: string) {
           }
         }
         if(sources?.selected)await requireSelectedSource(prisma,row!.workspaceId,projectId,sources);
-        const save=(db:Prisma.TransactionClient) => db.asyncTask.updateMany({where:{id,kind,status:"RUNNING",expiresAt:{gt:new Date()}},
-          data:{status:"SUCCEEDED",progress:100,resultJson:{review,model:pass.model,audit:pass.audit,...(sources && {sources})} as Prisma.InputJsonValue}});
-        if (observedPair) {
-          const pair=observedPair;
-          await prisma.$transaction(async tx => {
-            await verifyPair(tx,pair);
-            await requireComparisonHistory(tx,row!.workspaceId,projectId,userId,parentPairs);
-            await save(tx);
-          });
-        } else await save(prisma);
+         await saveResult({review,model:pass.model,audit:pass.audit,...(sources && {sources})} as Prisma.InputJsonObject);
       }
       if(referenceTool.sources)sources=referenceTool.sources;
       const modelSearch=!referenceTool.sources && !chosen && !sources?.currentOnly ? (pass.review?pass.search:pass.reply.search) : null;
@@ -1012,8 +1083,7 @@ export async function runPosterBrief(id: string) {
     await recordUsage({ workspaceId: row.workspaceId, userId, kind, status: "SUCCEEDED", model: result.model, totalTokens: result.totalTokens });
     await validate();
     if(sources?.selected)await requireSelectedSource(prisma,row.workspaceId,projectId,sources);
-    await prisma.asyncTask.updateMany({ where: { id, kind, status: "RUNNING", expiresAt: { gt: new Date() } },
-      data: { status: "SUCCEEDED", progress: 100, resultJson: {...result,...(audit && {audit}),...(sources && {sources})} as Prisma.InputJsonValue } });
+    await saveResult({...result,...(audit && {audit}),...(sources && {sources})} as Prisma.InputJsonObject);
   } catch (err) {
     await prisma.asyncTask.updateMany({ where: { id, kind, status: "RUNNING" }, data: { status: "FAILED",
       error: err instanceof ApiException ? err.message : err instanceof SolSessionReplyError

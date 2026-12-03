@@ -3,7 +3,7 @@ import { createHash,randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import sharp from "sharp";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { gzipSync,gunzipSync } from "node:zlib";
@@ -44,6 +44,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     if (url!==process.env.DATABASE_URL || new URL(url!).hostname!=="127.0.0.1" || new URL(url!).pathname!=="/sol_agent_test")
       throw new Error("Requires dedicated loopback database");
     bindTestPilot(owner,undefined,owner);
+    vi.stubEnv("SETTINGS_ENC_KEY","sol-session-postgres-fixture-only");
     vi.stubEnv("DEEPFLARE_V2_ENABLED","1"); vi.stubEnv("DEEPFLARE_V2_WORKSPACE_IDS",ws);
     await prisma.user.createMany({data:[owner,other].map(id=>({id,email:id+"@example.invalid"}))});
     await prisma.brandWorkspace.create({data:{id:ws,ownerId:owner,name:"试点"}});
@@ -54,6 +55,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     if (url===process.env.DATABASE_URL && new URL(url!).hostname==="127.0.0.1" && new URL(url!).pathname==="/sol_agent_test") {
       await prisma.$executeRaw`DELETE FROM "SolPilotUsage" WHERE "bindingId"=${owner}`;
       await prisma.generation.deleteMany({where:{workspaceId:ws}});
+      await prisma.solSessionCheckpoint.deleteMany({where:{workspaceId:ws}});
       await prisma.asyncTask.deleteMany({where:{workspaceId:ws,kind:"SOL_POSTER_BRIEF_V1"}});
     }
   });
@@ -264,25 +266,35 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
   it.skipIf(!process.env.SOL_DSH_EXECUTABLE)("keeps a clarification and selective text revision in the same authorized session without image jobs",async()=>{
     const {p,scope}=await designProject();
     const ruleId=id();
-    const home=await mkdtemp(join(tmpdir(),"sol-text-directions-"));
+    const testRoot=await mkdtemp(join(tmpdir(),"sol-text-directions-"));
+    const home=join(testRoot,"worker-home");
+    await mkdir(home);
+    async function replaceWorkerHome(previous:string){
+      await rename(home,join(testRoot,previous));
+      await mkdir(home);
+      expect(await readdir(home)).toEqual([]);
+    }
     const original=[
       {title:"背光轮廓",idea:"以窗框分割侧面光线，完整保留商品的轮廓"},
       {title:"气流路径",idea:"让一条弧形纸带表现空气的流动"},
       {title:"时间切片",idea:"用不同时间的窗影串联同一商品"},
     ];
     const updated={title:"红绸间奏",idea:"用三段悬空红绸和留白表现缓急"};
+    const historicalAnswer="旧助手答复里的独立标记 "+id().slice(0,8);
     const incoming:string[]=[];
+    const restoredHistory:boolean[]=[];
     const server=createServer(async(req,res)=>{
       const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
       const messages=JSON.parse(Buffer.concat(chunks).toString()).messages as {role:string;content:unknown}[];
       const {prompt,tools}=currentDesignerTurn(messages);
       incoming.push(prompt);
       const revising=prompt.includes("本轮设计需求（仅作设计参考）：只改第二个方向");
+      if(revising)restoredHistory.push(messages.some(m=>m.role==="assistant" && JSON.stringify(m.content).includes(historicalAnswer)));
       const needsSkill=tools===0 && !revising;
       const question="橱窗和商品列表哪一个是主场景？";
       const result=prompt.includes("本轮设计需求（仅作设计参考）：先判断")
         ? {primarySkill:"product-imagery",question}
-        : {primarySkill:"product-imagery",recommendation:"按场景给出方向。",directions:{
+        : {primarySkill:"product-imagery",recommendation:revising?"按场景给出方向。":historicalAnswer,directions:{
           items:revising
             ? [{title:"意外重写一",idea:"不应代替第一稿"},updated,{title:"意外重写三",idea:"不应代替第三稿"}] : original}};
       const delta=needsSkill?{role:"assistant",tool_calls:[{index:0,id:"tool_skill",type:"function",function:{name:"skill",arguments:JSON.stringify({name:"product-imagery"})}}]}:
@@ -293,6 +305,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       res.end("data: [DONE]\n\n");
     });
     await new Promise<void>(done=>server.listen(0,"127.0.0.1",done));
+    const solWork=await import("../src/lib/sol-agent-work");
+    const inspect=vi.spyOn(solWork,"inspectSelectedImage").mockRejectedValue(new Error("本用例不得提交视觉检查"));
     try {
       const address=server.address();
       if(!address || typeof address==="string")throw new Error("missing test port");
@@ -305,6 +319,9 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         await runPosterBrief(brief.id);
         return (await listPosterBriefs(ws,p.id,owner)).find(r=>r.id===brief.id)!;
       };
+      const ledger=()=>prisma.solPilotUsage.findMany({where:{bindingId:owner},
+        orderBy:{operation:"asc"},select:{operation:true,used:true}});
+      const activeCheckpoint={workspaceId:ws,projectId:p.id,userId:owner,bindingId:owner};
       const first=await submit("先判断设计时需要我补充哪项资料。");
       expect(incoming.at(-1)).toContain("先判断设计时需要我补充哪项资料");
       expect(incoming.at(-1)).toContain("背景偏好暖灰");
@@ -312,41 +329,69 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(first.error).toBeNull();
       expect(first).toMatchObject({goalStatus:"waiting_user",conversation:{questionKind:"brief",audience:""}});
       const second=await submit("主场景是橱窗，请给三个主图创意方向。",first.id);
-      expect(second).toMatchObject({goalStatus:"delivered",review:{directions:{items:original}},conversation:{resumed:true,audience:"",question:null}});
+      expect(second).toMatchObject({goalStatus:"delivered",review:{recommendation:historicalAnswer,directions:{items:original}},
+        conversation:{resumed:true,audience:"",question:null}});
+      const previous=await prisma.solSessionCheckpoint.findFirstOrThrow({where:{...activeCheckpoint,taskId:second.id}});
+      expect(previous.ciphertext.length).toBeGreaterThan(0);
+      expect(Buffer.from(previous.ciphertext).includes(Buffer.from(historicalAnswer))).toBe(false);
+      const priorPosts=incoming.length;
+      expect(await ledger()).toEqual([{operation:"text",used:priorPosts}]);
+      const otherBinding=owner+"-other";
+      bindTestPilot(owner,gateway,otherBinding);
+      try {
+        await expect(createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{
+          message:"继续刚才的工作",parentId:second.id}})).rejects.toMatchObject({status:409});
+        expect(await prisma.solPilotUsage.count({where:{bindingId:otherBinding}})).toBe(0);
+      } finally {
+        bindTestPilot(owner,gateway,owner);
+      }
+      expect(incoming).toHaveLength(priorPosts);
+      expect(await prisma.asyncTask.count({where:{workspaceId:ws,refId:p.id,kind:"SOL_POSTER_BRIEF_V1"}})).toBe(2);
+      await replaceWorkerHome("before-resume");
+
       const third=await submit("只改第二个方向，把风换成断续的红绸。其他两个方向不要改。",second.id);
       expect(third).toMatchObject({goalStatus:"delivered",review:{directions:{items:[original[0],updated,original[2]]}},conversation:{resumed:true}});
-      expect(incoming.filter(prompt=>prompt.includes("本轮设计需求（仅作设计参考）：只改第二个方向"))).toHaveLength(1);
+      expect(restoredHistory).toEqual([true]);
+      expect(incoming).toHaveLength(priorPosts+1);
+      expect(third.planningRecord!.lastSequence!).toBeGreaterThan(second.planningRecord!.lastSequence!);
+      expect(await ledger()).toEqual([{operation:"text",used:priorPosts+1}]);
       const saved=await prisma.asyncTask.findUniqueOrThrow({where:{id:third.id}});
       expect(saved.resultJson).toMatchObject({audit:{skill:"product-imagery/v1",inheritedSkill:"product-imagery"}});
+      expect(saved.inputJson).toMatchObject({session:{id:previous.sessionId,resume:true},modelSteps:1});
+      const restored=await prisma.solSessionCheckpoint.findUniqueOrThrow({where:{sessionId:previous.sessionId}});
+      expect(restored).toMatchObject({...activeCheckpoint,taskId:third.id});
       const reopen=await listPosterBriefs(ws,p.id,owner);
       expect(reopen.find(r=>r.id===second.id)?.review?.directions?.items).toEqual(original);
       expect(reopen.find(r=>r.id===third.id)?.review?.directions?.items).toEqual([original[0],updated,original[2]]);
       expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(0);
-      const ledger=()=>prisma.solPilotUsage.findMany({where:{bindingId:owner},
-        orderBy:{operation:"asc"},select:{operation:true,used:true}});
       const beforeMissing=await ledger(), requestsBeforeMissing=incoming.length;
-      vi.stubEnv("SOL_DSH_HOME",join(home,"replacement-worker"));
-      try {
-        const missing=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{
-          message:"继续审核刚才的方向和画布图片。",parentId:third.id,access:"review",inspectImage:true}});
-        expect(missing.conversation?.resumed).toBe(true);
-        await runPosterBrief(missing.id);
-        const afterMissing=await listPosterBriefs(ws,p.id,owner);
-        const blocked=afterMissing.find(r=>r.id===missing.id)!;
-        expect(blocked.status).toBe("FAILED");
-        expect(blocked.error).toContain("开始新需求");
-        expect(afterMissing.find(r=>r.id===third.id)?.review?.directions?.items).toEqual([original[0],updated,original[2]]);
-        const persisted=await prisma.asyncTask.findUniqueOrThrow({where:{id:missing.id}});
-        expect(persisted.inputJson).not.toHaveProperty("modelSteps");
-        expect(persisted.inputJson).not.toHaveProperty("visualAttempt");
-        expect(await ledger()).toEqual(beforeMissing);
-        expect(incoming).toHaveLength(requestsBeforeMissing);
-        const fresh=await submit("请为当前商品另起一组主图方向。");
-        expect(fresh).toMatchObject({status:"SUCCEEDED",conversation:{resumed:false},review:{directions:{items:original}}});
-      } finally {
-        vi.stubEnv("SOL_DSH_HOME",home);
-      }
+      await replaceWorkerHome("before-invalid-checkpoint");
+      const ciphertext=Uint8Array.from(restored.ciphertext);
+      ciphertext[ciphertext.length-1]=ciphertext[ciphertext.length-1]!^1;
+      await prisma.solSessionCheckpoint.update({where:{sessionId:previous.sessionId},data:{ciphertext}});
+      const missing=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{
+        message:"继续审核刚才的方向和画布图片。",parentId:third.id,access:"review",inspectImage:true}});
+      expect(missing.conversation?.resumed).toBe(true);
+      await runPosterBrief(missing.id);
+      const afterMissing=await listPosterBriefs(ws,p.id,owner);
+      const blocked=afterMissing.find(r=>r.id===missing.id)!;
+      expect(blocked.status).toBe("FAILED");
+      expect(blocked.error).toContain("开始新需求");
+      expect(afterMissing.find(r=>r.id===third.id)?.review?.directions?.items).toEqual([original[0],updated,original[2]]);
+      const persisted=await prisma.asyncTask.findUniqueOrThrow({where:{id:missing.id}});
+      expect(persisted.inputJson).not.toHaveProperty("modelSteps");
+      expect(persisted.inputJson).not.toHaveProperty("visualAttempt");
+      expect(inspect).not.toHaveBeenCalled();
+      expect(await ledger()).toEqual(beforeMissing);
+      expect(incoming).toHaveLength(requestsBeforeMissing);
+      const fresh=await submit("请为当前商品另起一组主图方向。");
+      expect(fresh).toMatchObject({status:"SUCCEEDED",conversation:{resumed:false},review:{directions:{items:original}}});
+      const freshCheckpoint=await prisma.solSessionCheckpoint.findFirstOrThrow({where:{...activeCheckpoint,taskId:fresh.id}});
+      expect(freshCheckpoint.sessionId).not.toBe(previous.sessionId);
+      const postsBeforeStop=incoming.length;
+
       const withdrawn=await stopPosterWork(ws,p.id,owner,{action:"withdraw-brief",briefId:second.id});
+      expect(await prisma.solSessionCheckpoint.findUnique({where:{sessionId:previous.sessionId}})).toBeNull();
       const stop={action:"stop-session",briefId:third.id} as const;
       const stopped=await stopPosterWork(ws,p.id,owner,stop);
       const replay=await stopPosterWork(ws,p.id,owner,stop);
@@ -354,10 +399,15 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(stopped.sessionStopped).toBe(true);
       expect(replay.withdrawnAt).toBe(stopped.withdrawnAt);
       expect(history.find(r=>r.id===second.id)).toMatchObject({sessionStopped:true,withdrawnAt:withdrawn.withdrawnAt});
+      expect((await stopPosterWork(ws,p.id,owner,{action:"stop-session",briefId:fresh.id})).sessionStopped).toBe(true);
+      expect(await prisma.solSessionCheckpoint.findUnique({where:{sessionId:freshCheckpoint.sessionId}})).toBeNull();
+      expect(await ledger()).toEqual([{operation:"text",used:postsBeforeStop}]);
+      expect(incoming).toHaveLength(postsBeforeStop);
     } finally {
+      inspect.mockRestore();
       await new Promise<void>(done=>{server.close(()=>done());server.closeAllConnections();});
       await prisma.brandRule.deleteMany({where:{id:ruleId,workspaceId:ws}});
-      await rm(home,{recursive:true,force:true});
+      if(dirname(resolve(testRoot))===resolve(tmpdir()))await rm(testRoot,{recursive:true,force:true});
     }
   },60_000);
   it("locates old plans past the first page without crossing project or author boundaries",async()=>{

@@ -112,6 +112,7 @@ enum ReviewStatus {
 
 model User {
   solDesignMemories SolDesignMemory[]
+  solSessionCheckpoints SolSessionCheckpoint[]
   id            String           @id @default(cuid())
   email         String           @unique
   name          String?
@@ -198,6 +199,7 @@ model Membership {
 
 model BrandWorkspace {
   solDesignMemories SolDesignMemory[]
+  solSessionCheckpoints SolSessionCheckpoint[]
   legacyInspirationState LegacyInspirationState?
   legacyInspirationRelease LegacyInspirationRelease[]
   legacyInspirationRecord LegacyInspirationRecord[]
@@ -468,6 +470,7 @@ model ComplianceTerm {
 // 路由/worker/lib）。下列 BrandAI 业务字段 frozen-additive。
 model Project {
   solDesignMemories SolDesignMemory[]
+  solSessionCheckpoints SolSessionCheckpoint[]
   deepflareWorkOrders DeepFlareWorkOrder[]
   studioWritingDocuments StudioWritingDocument[]
   id          String         @id @default(cuid())
@@ -863,6 +866,7 @@ model AsyncTask {
   inspirationLibrary InspirationLibrary? @relation(fields: [inspirationLibraryId], references: [id], onDelete: SetNull)
   studioUpload StudioMaterialUpload?
   studioBrandMaterialReceipt StudioBrandMaterialReceipt?
+  solSessionCheckpoint SolSessionCheckpoint?
   id          String    @id @default(cuid())
   workspaceId String
   // Intentionally soft: upload task deletion would cascade away the durable
@@ -887,6 +891,26 @@ model AsyncTask {
   @@index([workspaceId, kind, createdAt])
   @@index([inspirationLibraryId, kind, createdAt])
   @@index([refId])
+}
+
+// Internal encrypted DSH journal for the latest accepted turn of a session.
+model SolSessionCheckpoint {
+  sessionId   String         @id
+  taskId      String         @unique
+  task        AsyncTask      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  workspaceId String
+  workspace   BrandWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  projectId   String
+  project     Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bindingId   String
+  ciphertext  Bytes
+  updatedAt   DateTime       @updatedAt
+
+  @@index([workspaceId])
+  @@index([projectId])
+  @@index([userId])
 }
 
 // Upload bytes are a bounded durable outbox, never the final asset storage.
