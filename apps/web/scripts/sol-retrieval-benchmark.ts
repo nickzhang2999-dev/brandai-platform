@@ -1,20 +1,54 @@
 import { readFile,realpath,writeFile } from "node:fs/promises";
 import { dirname,join } from "node:path";
+import { parseArgs } from "node:util";
 import { prisma } from "@brandai/db";
-import { SolImageMeasurements } from "@brandai/contracts";
+import { SolImageMeasurements,type InspirationCaseCard } from "@brandai/contracts";
+import { ApiException } from "../src/lib/api-exception";
 import { requireActiveEditor } from "../src/lib/inspiration/access";
+import { readInspirationImage } from "../src/lib/inspiration/image-store";
 import { resolveLibrary } from "../src/lib/inspiration/library";
+import { Manifest,PublishedCase,sha256 } from "../src/lib/inspiration/protocol";
 import { activeRecords } from "../src/lib/inspiration/replica";
 import { assertSnapshotReadScope,isSnapshotRelease,snapshotCatalogPage } from "../src/lib/inspiration/snapshot-catalog";
-import { currentCases,requireEnabled } from "../src/lib/inspiration/service";
+import { currentCases,getCase,requireEnabled } from "../src/lib/inspiration/service";
 import { hashStudioPayload } from "../src/lib/studio-generation-policy";
-import { measurementKey } from "../src/lib/inspiration/sol-image-measurements";
+import { measureDesignImage,measurementKey } from "../src/lib/inspiration/sol-image-measurements";
 import { evaluateResearchLibrary,researchCorpusFingerprint,RetrievalExperiment,withRetainedResearchVectors,type PrivateRerankShortlist } from "../src/lib/inspiration/sol-retrieval-evaluation";
 
+async function measureFrozenCase(workspaceId:string,libraryId:string,releaseId:string,
+  card:InspirationCaseCard,imageIds:string[],legacyImageHashes:(releaseId:string)=>Promise<ReadonlyMap<string,string>>) {
+  const current=await getCase(workspaceId,card.caseId,card.revision,libraryId).catch((error:unknown)=>{
+    if(error instanceof ApiException && error.status===404)throw new Error("CORPUS_CHANGED");
+    throw error;
+  });
+  if(!current.case.analysisAllowed || current.activeRelease!==releaseId)throw new Error("CORPUS_CHANGED");
+  const bound=new Map(PublishedCase.parse(current.row.body).images.map(image=>[image.image_id,image.path]));
+  const snapshot=current.snapshotVersion===3;
+  const legacy=snapshot?null:await legacyImageHashes(current.row.releaseId);
+  const measured=new Map<string,SolImageMeasurements>();
+  for(const imageId of imageIds){
+    const path=bound.get(imageId);
+    if(!path)throw new Error("CORPUS_CHANGED");
+    // Snapshot paths are content-addressed in the signed case. Legacy paths use the signed file list.
+    const expected=legacy?.get(path)??(snapshot?path.match(/^images\/([a-f0-9]{64})\.(?:png|jpe?g|webp)$/)?.[1]:undefined);
+    if(!expected)continue;
+    const stored=await readInspirationImage(current.row,path,releaseId,snapshot);
+    if(stored?.sha256!==expected)continue;
+    const bytes=Buffer.from(stored.bytes.buffer,stored.bytes.byteOffset,stored.bytes.byteLength);
+    if(sha256(bytes)!==expected)continue;
+    const pixels=await measureDesignImage(bytes);
+    if(pixels)measured.set(imageId,pixels);
+  }
+  return measured;
+}
+
 async function run(){
-  const [path,option,outputName,...extra]=process.argv.slice(2);
+  const {values,positionals}=parseArgs({allowPositionals:true,options:{
+    "measure-pixels":{type:"boolean"},"prepare-rerank":{type:"string"},
+  }});
+  const [path]=positionals, outputName=values["prepare-rerank"];
   if(!path)throw new Error("MISSING_LOCAL_EXPERIMENT_FILE");
-  if(option!==undefined&&(option!=="--prepare-rerank"||!outputName||!/^[a-z0-9_-]+\.private\.json$/i.test(outputName)||extra.length))
+  if(positionals.length!==1 || (outputName!==undefined&&!/^[a-z0-9_-]+\.private\.json$/i.test(outputName)))
     throw new Error("INVALID_PRIVATE_PREPARATION_FILE");
   const remotePath=/^(?:[/\\]{2}|[a-z]+:\/\/)/i;
   if(remotePath.test(path))throw new Error("LOCAL_STUDY_DIRECTORY_REQUIRED");
@@ -46,14 +80,28 @@ async function run(){
   if(args.queries.length && cases.length>=200 &&
     (!args.corpusSha256 || new Set(args.queries.map(query=>query.id)).size!==args.queries.length))
     throw new Error("JUDGMENTS_MUST_IDENTIFY_ONE_FROZEN_CORPUS");
+
+  const hasImageQuery=args.queries.some(query=>query.image);
+  const preparePixels=!!(values["measure-pixels"] && hasImageQuery && release && args.corpusSha256 && cases.length>=200);
+  if(preparePixels){
+    const byCase=new Map(cases.map(card=>[card.caseId,card]));
+    for(const {image,relevant} of args.queries){
+      if(relevant.some(id=>!byCase.has(id)||id===image?.caseId) ||
+        (image&&!byCase.get(image.caseId)?.images.some(candidate=>candidate.imageId===image.imageId)))
+        throw new Error("JUDGMENT_OUTSIDE_CORPUS");
+    }
+  }
+  const imageIdsByCase=new Map(cases.map(card=>{
+    const anchors=args.queries.flatMap(q=>q.image?.caseId===card.caseId?[q.image.imageId]:[]);
+    return [card.caseId,[...new Set([...card.images.slice(0,2).map(image=>image.imageId),...anchors])]] as const;
+  }));
   const measured=new Map<string,Map<string,SolImageMeasurements>>();
-  // Read retained features only; running an evaluation must not fill a cache or trigger a model request.
+  // Reuse retained measurements. Explicit cold-image preparation also stays in memory.
   for(let i=0;i<cases.length;i+=50){
     const keys=new Map<string,{caseId:string;imageId:string}>();
     for(const c of cases.slice(i,i+50)){
       const version=hashStudioPayload([library.id,c.caseId,c.revision]);
-      const anchors=args.queries.flatMap(q=>q.image?.caseId===c.caseId?[q.image.imageId]:[]);
-      for(const imageId of new Set([...c.images.slice(0,2).map(img=>img.imageId),...anchors]))
+      for(const imageId of imageIdsByCase.get(c.caseId)!)
         keys.set(measurementKey(library.id,c.caseId,version,imageId),{caseId:c.caseId,imageId});
     }
     const cache=await prisma.inspirationEmbedding.findMany({where:{workspaceId,key:{in:[...keys.keys()]}},select:{key:true,payloadJson:true}});
@@ -63,9 +111,37 @@ async function run(){
       const group=measured.get(id.caseId)??new Map<string,SolImageMeasurements>();group.set(id.imageId,value.data);measured.set(id.caseId,group);
     }
   }
+  const pixelPreparation={attempted:0,measuredInMemory:0,unavailable:0};
+  if(preparePixels && release){
+    const legacyManifests=new Map<string,Promise<ReadonlyMap<string,string>>>();
+    function legacyImageHashes(releaseId:string){
+      const existing=legacyManifests.get(releaseId);
+      if(existing)return existing;
+      const files=prisma.inspirationRelease.findUnique({where:{libraryId_releaseId:{libraryId:library.id,releaseId}},
+        select:{manifest:true}}).then(row=>new Map(Manifest.parse(row?.manifest).files.map(file=>[file.path,file.sha256])));
+      legacyManifests.set(releaseId,files);
+      return files;
+    }
+    const missing=cases.map(card=>({card,images:imageIdsByCase.get(card.caseId)!.filter(id=>!measured.get(card.caseId)?.has(id))}))
+      .filter(entry=>entry.images.length);
+    for(let i=0;i<missing.length;i+=2){
+      await checkProject();
+      const batch=missing.slice(i,i+2);
+      const results=await Promise.all(batch.map(({card,images})=>measureFrozenCase(workspaceId,library.id,release.releaseId,card,images,legacyImageHashes)));
+      for(const [index,measurements] of results.entries()){
+        const {card,images}=batch[index]!;
+        pixelPreparation.attempted+=images.length;
+        pixelPreparation.measuredInMemory+=measurements.size;
+        pixelPreparation.unavailable+=images.length-measurements.size;
+        const known=measured.get(card.caseId)??new Map<string,SolImageMeasurements>();
+        for(const [id,value] of measurements)known.set(id,value);
+        if(known.size)measured.set(card.caseId,known);
+      }
+    }
+  }
   const {experiment,source}=await withRetainedResearchVectors(args,library.id,cases);
   const shortlists:PrivateRerankShortlist[]=[];
-  const result=evaluateResearchLibrary(experiment,library.id,cases,measured,option?row=>shortlists.push(row):undefined);
+  const result=evaluateResearchLibrary(experiment,library.id,cases,measured,outputName?row=>shortlists.push(row):undefined);
   await checkProject();
   const currentLibrary=await resolveLibrary(workspaceId,args.libraryId);
   if(currentLibrary.id!==library.id||currentLibrary.ownerId!==library.ownerId)throw new Error("LIBRARY_CHANGED");
@@ -79,6 +155,7 @@ async function run(){
     JSON.stringify({format:"scoped-handles-v1",rows:shortlists}),{flag:"wx",mode:0o600});
   const runs="runs" in result?result.runs.map((r,i)=>({queryNumber:i+1,measures:r.measures})):undefined;
   console.log(JSON.stringify({...result,runs,preparedQueries:shortlists.filter(row=>row.input.length>0).length,
+    ...(values["measure-pixels"]?{pixelPreparation}:{}),
     retainedVectors:{source,caseHits:source==="retained_cache"?Object.keys(experiment.embeddings!.cases).length:null,
       queryHits:source==="retained_cache"?Object.keys(experiment.embeddings!.queries).length:null}},null,2));
 }

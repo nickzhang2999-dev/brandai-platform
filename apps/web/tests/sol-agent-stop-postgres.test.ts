@@ -9,6 +9,7 @@ import { join, dirname, resolve } from "node:path";
 import { gzipSync,gunzipSync } from "node:zlib";
 import { prisma } from "@brandai/db";
 import { studioComplianceTaskId } from "../src/lib/studio-generation-compliance";
+import { designMemories, searchConfirmedDesignMemories } from "../src/lib/sol-memory";
 import { SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { listPosterBriefs, stopPosterWork, createPosterBrief, runPosterBrief, returnSolResults, confirmSolEdit, confirmPosterSet, prepareSolCanvas } from "../src/lib/sol-poster-brief";
@@ -393,8 +394,19 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         facts:{goal:"",audience:"办公人群",visualRequirements:"",approvedCopy:allowed+"\n"+excluded},materials:[{role:"PRODUCT",assetId,assetSha256}]});
       scope.contextRevision++;
     }
-    const memory=skill==="design-research" ? await prisma.solDesignMemory.create({data:{
-      id:id()+id(),workspaceId:ws,projectId:p.id,authorId:owner,category:"构图",note:"用倾斜的窗框组织留白。"}}) : null;
+    const layoutNotes = ["活动海报 Logo 放在左侧。", "活动海报标题放在右侧。"];
+    const layoutAdvice = "沿用两条项目经验，Logo 左置，标题右置。";
+    const savedMemories: Awaited<ReturnType<typeof designMemories>> = [];
+    if (skill === "design-research") {
+      for (const note of layoutNotes) {
+        const confirmed = await designMemories(ws, p.id, owner, {
+          action: "confirm", scope: "project", category: "构图", mutationId: randomUUID(), note,
+        });
+        const entry = confirmed.find(item => item.note === note);
+        if (!entry) throw new Error("Missing confirmed project experience");
+        savedMemories.push(entry);
+      }
+    }
     if(skill==="design-research" || skill==="brand-campaign")await prisma.project.create({data:{workspaceId:ws,name:term,tags:["留白"],startDate:new Date(2025,1)}});
     const home=await mkdtemp(join(tmpdir(),"sol-library-check-"));
     const originalInspirationEnabled=process.env.INSPIRATION_ENABLED;
@@ -419,17 +431,20 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         skill==="brand-guidance"?["get_brand_context","get_selected_product"]:["get_project_context"];
       steps.push(...reads.map((name):[string,object]=>[name,{}]));
       if(skill==="design-research" || skill==="brand-campaign")steps.push(["search_references",{kind:onlyOmni?"inspiration":"campaign",query:term}]);
-      if(skill==="design-research" && !onlyOmni)steps.push(["read_reference",{ref:"selected"}],["search_design_memory",{query:"留白"}]);
+      if(skill==="design-research" && !onlyOmni)steps.push(["read_reference",{ref:"selected"}],["search_design_memory",{query:"活动海报",category:"构图"}]);
       if(reviewing || revising){
         steps.length=0;
         steps.push(["skill",{name:revising?"targeted-revision":"design-critique"}],["observe_canvas",{}],["read_work_result",{}],["inspect_visual",{}]);
         if(revising)steps.push(["prepare_edit",{}]);
       }
       const step=steps[i];
+      const toolReceipts = messages.filter(message => message.role === "tool").map(message => JSON.stringify(message.content));
+      const appliedBothNotes = skill === "design-research" && !onlyOmni &&
+        toolReceipts.some(receipt => layoutNotes.every(note => receipt.includes(note)));
       const items=[{title:"第一项",direction:"商品正面，保留标志",scene,ratio:"4:5"},{title:"第二项",direction:"细节特写",scene,ratio:"16:9"}];
       const result=reviewing?{recommendation:"两份已归档，尚未视觉核验",editInstruction:null}:
         revising?{recommendation:"核对墙色与主体",editInstruction:"只改动第二项的墙色，保留商品"}:
-        produced?{primarySkill:skill,design:{items},...(skill==="brand-campaign" && {search:{kind:"campaign",query:term,year:null}})}:{primarySkill:skill,recommendation:"检查留白与主体关系",editInstruction:null,
+        produced?{primarySkill:skill,design:{items},...(skill==="brand-campaign" && {search:{kind:"campaign",query:term,year:null}})}:{primarySkill:skill,recommendation:appliedBothNotes?layoutAdvice:"检查留白与主体关系",editInstruction:null,
         ...(skill==="targeted-revision" && {layerChange:{kind:"opacity",value:0.6}}),
         ...(skill==="design-research" && {search:{kind:onlyOmni?"inspiration":"campaign",query:term,year:null}})};
       const batch=step ? steps.slice(i,i+(produced && step[0]==="get_brand_context"?2:1)) : [];
@@ -464,10 +479,12 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         expect(row.references?.selected?.title).toBe(term);
         expect(row.references?.research?.[0]?.title).toBe(term);
         expect(row.planningRecord?.toolReads).toEqual(expect.arrayContaining(["search_references","read_reference","search_design_memory"]));
-        expect(row.memoryEvidence).toEqual([expect.objectContaining({id:memory!.id,version:1,scope:"项目经验"})]);
-        expect(row.memoryEvidence![0]).not.toHaveProperty("note");
+        expect(row.review?.recommendation).toBe(layoutAdvice);
+        expect(row.memoryEvidence).toHaveLength(2);
+        expect(row.memoryEvidence).toEqual(expect.arrayContaining(savedMemories.map(entry =>
+          expect.objectContaining({id:entry.id,version:1,scope:"项目经验"}))));
+        for (const reference of row.memoryEvidence!) expect(reference).not.toHaveProperty("note");
         // A later personal preference changes the execution scope. It cannot erase an already delivered design.
-        const {designMemories}=await import("../src/lib/sol-memory");
         await designMemories(ws,p.id,owner,{action:"confirm",scope:"personal",category:"审稿经验",
           mutationId:randomUUID(),note:"海报副标题使用短句。"});
         const historical=(await listPosterBriefs(ws,p.id,owner))[0]!;
@@ -490,7 +507,9 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           status:"CONFIRMED",summary:"禁止红色背景",value:{}}});
         expect((await listPosterBriefs(ws,p.id,owner))[0]).not.toHaveProperty("memoryHistory");
         await prisma.brandRule.delete({where:{id:newRule.id}});
-        await designMemories(ws,p.id,owner,{action:"withdraw",id:memory!.id});
+        await designMemories(ws,p.id,owner,{action:"withdraw",id:savedMemories[0]!.id});
+        const remaining = await searchConfirmedDesignMemories(ws, p.id, owner, {query:"活动海报",category:"构图"});
+        expect(remaining.matches.map(entry => entry.id)).toEqual([savedMemories[1]!.id]);
         const stale=(await listPosterBriefs(ws,p.id,owner))[0]!;
         expect(stale).toMatchObject({memoryStale:true,goalStatus:"waiting_user",result:null});
         expect(stale.review).toBeUndefined();

@@ -58,4 +58,25 @@ describe("confirmed design memory recall", () => {
     const positions = [memory(2, "标题放在左侧"), memory(3, "角标放在右侧")];
     expect(rankDesignMemories(positions, "", "构图").matches.map(m => m.id)).toEqual(positions.map(m => m.id));
   });
+
+  it("keeps placement decisions for different objects on the same poster", () => {
+    const logo = memory(1, "活动海报 Logo 放在左侧");
+    const title = memory(2, "活动海报标题放在右侧");
+    const result = rankDesignMemories([logo, title], "海报 Logo", undefined, [{ summary: title.note }], title.note);
+    expect(result.matches[0]).toMatchObject({ id: logo.id, version: logo.version, source: logo.source });
+    expect(result.conflicts).toEqual([]);
+    const assigned = [memory(3, "构图：活动海报 Logo 放在左侧"), memory(4, "构图：活动海报标题放在右侧")];
+    expect(rankDesignMemories(assigned, "海报", undefined).matches.map(m => m.id)).toEqual(assigned.map(m => m.id));
+  });
+
+  it("requires the same object and placement attribute while applying explicit instructions and rules", () => {
+    const logo = memory(1, "海报 Logo 放在左侧");
+    const opposite = "海报 logo 放在右侧";
+    expect(rankDesignMemories([logo], "海报", undefined, [{ summary: opposite }]).conflicts[0]?.reason).toBe("品牌规范");
+    expect(rankDesignMemories([logo], "海报", undefined, [], opposite).conflicts[0]?.reason).toBe("本轮明确要求");
+    const compatible = [memory(2, "标题在 Logo 左侧"), memory(3, "Logo 在标题右侧"), memory(4, "标题居右")];
+    expect(rankDesignMemories(compatible, "", "构图").conflicts).toEqual([]);
+    const prefix = [memory(5, "左侧放标题"), memory(6, "右侧放标题")];
+    expect(rankDesignMemories(prefix, "", "构图").status).toBe("conflict");
+  });
 });

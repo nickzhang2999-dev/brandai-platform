@@ -9,7 +9,8 @@ const stopWords = new Set([
 ]);
 const negation = /不要|不得|不应|不使用|不用|不允许|不可|禁止|禁用|避免|切勿|请勿|不能|\b(?:avoid|never|no|not|without)\b/iu;
 const formattedValue = /^([^：:=]{1,32})\s*[：:=]\s*(.+)$/u;
-const positions = [["左侧", "右侧"], ["居左", "居右"], ["左对齐", "右对齐"], ["上方", "下方"], ["横排", "竖排"], ["left", "right"]];
+const positions = [["左侧", "右侧"], ["居左", "居右"], ["左对齐", "右对齐"], ["上方", "下方"], ["横排", "竖排"], ["left", "right"]] as const;
+const prefixPlacement = /^\s*(?:放置|放入|放|摆放|摆|排列|排|(?:put|place|align)\s+)\s*(.+)$/u;
 
 export type SolMemoryConstraints = {
   userRequest?: string;
@@ -31,6 +32,26 @@ function assertions(text: string) {
   return normalize(text).split(/[，,。；;！？!?\n]/u).filter(Boolean);
 }
 
+function readPlacement(text: string) {
+  const statement = text.trim();
+  for (const pair of positions) {
+    for (const position of pair) {
+      let target = "";
+      if (statement.endsWith(position)) {
+        const before = statement.slice(0, -position.length);
+        if ((position !== "left" && position !== "right") || !/\w$/u.test(before)) target = before;
+      } else if (statement.startsWith(position)) {
+        const after = statement.slice(position.length);
+        if ((position !== "left" && position !== "right") || !/^\w/u.test(after)) target = after.match(prefixPlacement)?.[1] ?? "";
+      }
+      if (!target) continue;
+      const key = terms(target).join(" ");
+      if (key) return { pair, position, key };
+    }
+  }
+  return null;
+}
+
 /** Only settle explicit textual conflicts here. The normal brand checks still run at execution. */
 function incompatible(a: string, b: string, forbidden = false) {
   const left = terms(a);
@@ -44,11 +65,15 @@ function incompatible(a: string, b: string, forbidden = false) {
     return common.length === Math.min(left.length, right.length);
   }
   if (negativeLeft || !common.length) return false;
+  const placementA = readPlacement(a);
+  const placementB = readPlacement(b);
+  if (placementA && placementB) {
+    // Keep the whole target in order, including any reference object.
+    return placementA.key === placementB.key && placementA.pair === placementB.pair && placementA.position !== placementB.position;
+  }
   const l = a.match(formattedValue);
   const r = b.match(formattedValue);
-  if (l && r && l[1]!.trim() === r[1]!.trim()) return l[2]!.trim() !== r[2]!.trim();
-  return positions.some(([one, other]) => one && other &&
-    ((a.includes(one) && b.includes(other)) || (a.includes(other) && b.includes(one))));
+  return !!(l && r && l[1]!.trim() === r[1]!.trim() && l[2]!.trim() !== r[2]!.trim());
 }
 
 type BrandConstraint = { summary: string; forbidden?: boolean };
