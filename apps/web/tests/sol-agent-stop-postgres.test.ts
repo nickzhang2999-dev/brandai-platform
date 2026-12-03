@@ -288,6 +288,10 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       const messages=JSON.parse(Buffer.concat(chunks).toString()).messages as {role:string;content:unknown}[];
       const {prompt,tools}=currentDesignerTurn(messages);
       incoming.push(prompt);
+      if(prompt.includes("本轮设计需求（仅作设计参考）：补充一个橱窗光线方向。")){
+        res.destroy();
+        return;
+      }
       const revising=prompt.includes("本轮设计需求（仅作设计参考）：只改第二个方向");
       if(revising)restoredHistory.push(messages.some(m=>m.role==="assistant" && JSON.stringify(m.content).includes(historicalAnswer)));
       const needsSkill=tools===0 && !revising;
@@ -347,17 +351,33 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       }
       expect(incoming).toHaveLength(priorPosts);
       expect(await prisma.asyncTask.count({where:{workspaceId:ws,refId:p.id,kind:"SOL_POSTER_BRIEF_V1"}})).toBe(2);
+      const interrupted={...scope,mutationId:randomUUID(),conversation:{message:"补充一个橱窗光线方向。",parentId:second.id}};
+      const failure=await createPosterBrief(ws,p.id,owner,interrupted);
+      await runPosterBrief(failure.id);
+      expect((await listPosterBriefs(ws,p.id,owner))[0]).toMatchObject({id:failure.id,status:"FAILED",conversation:{resumed:true}});
+      expect(incoming).toHaveLength(priorPosts+1);
+      const held=await ledger();
+      expect(held).toEqual([{operation:"text",used:priorPosts+8}]);
+      expect(await prisma.solSessionCheckpoint.findUnique({where:{sessionId:previous.sessionId}}))
+        .toMatchObject({taskId:second.id,ciphertext:previous.ciphertext});
+      await expect(createPosterBrief(ws,p.id,owner,interrupted)).resolves.toMatchObject({id:failure.id,status:"FAILED"});
+      await runPosterBrief(failure.id);
+      await expect(createPosterBrief(ws,p.id,owner,{...interrupted,mutationId:randomUUID()})).rejects.toMatchObject({status:409});
+      expect(incoming).toHaveLength(priorPosts+1);
+      expect(await ledger()).toEqual(held);
       await replaceWorkerHome("before-resume");
 
-      const third=await submit("只改第二个方向，把风换成断续的红绸。其他两个方向不要改。",second.id);
+      const third=await submit("只改第二个方向，把风换成断续的红绸。其他两个方向不要改。",failure.id);
       expect(third).toMatchObject({goalStatus:"delivered",review:{directions:{items:[original[0],updated,original[2]]}},conversation:{resumed:true}});
+      expect(third.planningRecord?.parentId).toBe(second.id);
       expect(restoredHistory).toEqual([true]);
-      expect(incoming).toHaveLength(priorPosts+1);
+      expect(incoming).toHaveLength(priorPosts+2);
       expect(third.planningRecord!.lastSequence!).toBeGreaterThan(second.planningRecord!.lastSequence!);
-      expect(await ledger()).toEqual([{operation:"text",used:priorPosts+1}]);
+      expect(await ledger()).toEqual([{operation:"text",used:priorPosts+9}]);
       const saved=await prisma.asyncTask.findUniqueOrThrow({where:{id:third.id}});
       expect(saved.resultJson).toMatchObject({audit:{skill:"product-imagery/v1",inheritedSkill:"product-imagery"}});
-      expect(saved.inputJson).toMatchObject({session:{id:previous.sessionId,resume:true},modelSteps:1});
+      expect(saved.inputJson).toMatchObject({session:{id:previous.sessionId,resume:true},sessionParentId:second.id,
+        input:{conversation:{parentId:failure.id}},modelSteps:1});
       const restored=await prisma.solSessionCheckpoint.findUniqueOrThrow({where:{sessionId:previous.sessionId}});
       expect(restored).toMatchObject({...activeCheckpoint,taskId:third.id});
       const reopen=await listPosterBriefs(ws,p.id,owner);
@@ -384,11 +404,14 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(inspect).not.toHaveBeenCalled();
       expect(await ledger()).toEqual(beforeMissing);
       expect(incoming).toHaveLength(requestsBeforeMissing);
+      // Let one earlier submission leave the workspace's one-minute rate window.
+      await prisma.asyncTask.update({where:{id:first.id},data:{createdAt:new Date(Date.now()-61_000)}});
       const fresh=await submit("请为当前商品另起一组主图方向。");
       expect(fresh).toMatchObject({status:"SUCCEEDED",conversation:{resumed:false},review:{directions:{items:original}}});
       const freshCheckpoint=await prisma.solSessionCheckpoint.findFirstOrThrow({where:{...activeCheckpoint,taskId:fresh.id}});
       expect(freshCheckpoint.sessionId).not.toBe(previous.sessionId);
       const postsBeforeStop=incoming.length;
+      const ledgerBeforeStop=await ledger();
 
       const withdrawn=await stopPosterWork(ws,p.id,owner,{action:"withdraw-brief",briefId:second.id});
       expect(await prisma.solSessionCheckpoint.findUnique({where:{sessionId:previous.sessionId}})).toBeNull();
@@ -401,7 +424,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(history.find(r=>r.id===second.id)).toMatchObject({sessionStopped:true,withdrawnAt:withdrawn.withdrawnAt});
       expect((await stopPosterWork(ws,p.id,owner,{action:"stop-session",briefId:fresh.id})).sessionStopped).toBe(true);
       expect(await prisma.solSessionCheckpoint.findUnique({where:{sessionId:freshCheckpoint.sessionId}})).toBeNull();
-      expect(await ledger()).toEqual([{operation:"text",used:postsBeforeStop}]);
+      expect(await ledger()).toEqual(ledgerBeforeStop);
       expect(incoming).toHaveLength(postsBeforeStop);
     } finally {
       inspect.mockRestore();

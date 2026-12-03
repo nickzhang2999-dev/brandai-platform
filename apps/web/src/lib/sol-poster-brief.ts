@@ -56,7 +56,8 @@ const Stored = z.object({ userId: z.string(), pilotBindingId:z.string().optional
   ...sessionKnowledge.shape,
   planner: z.enum(["dsh", "company"]).optional(),
   styleHash: SolPosterInput.shape.target.shape.assetSha256.optional(),
-  brandRulesHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), session:SessionBinding.optional() });
+  brandRulesHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), session:SessionBinding.optional(),
+  sessionParentId: SolPosterConfirm.shape.briefId.optional() });
 type Row = { id: string; status: string; inputJson: unknown; resultJson: unknown; createdAt: Date; error: string | null };
 
 function hashBrandRules(rules: Awaited<ReturnType<typeof getConfirmedRules>>) {
@@ -91,7 +92,7 @@ async function previousDirections(workspaceId:string,projectId:string,userId:str
         : undefined;
       return {directions:old, textSkill};
     }
-    next=stored.session.resume ? stored.input.conversation?.parentId : undefined;
+    next=stored.session.resume ? stored.sessionParentId ?? stored.input.conversation?.parentId : undefined;
   }
 }
 
@@ -107,7 +108,7 @@ function productCopyEvidence(matched:boolean|undefined,revision:number,original:
 }
 
 function receipt(row: Row) {
-  const { input, facts, session, sessionStopped,withdrawnAt, skill, planner,memoryEvidence,productCopyMatched,confirmedComparison:pair,layerTarget } = Stored.parse(row.inputJson);
+  const { input, facts, session, sessionParentId, sessionStopped,withdrawnAt, skill, planner,memoryEvidence,productCopyMatched,confirmedComparison:pair,layerTarget } = Stored.parse(row.inputJson);
   const reviewed=row.status==="SUCCEEDED" ? ReviewResult.safeParse(row.resultJson) : null;
   const review=reviewed?.success ? reviewed.data : null;
   const saved = row.status==="SUCCEEDED" && !review ? SolPosterModelReply.partial({choices:true}).extend({
@@ -148,7 +149,7 @@ function receipt(row: Row) {
     returnState:oldUnmadeEdit?"attention":resultJson?.returnState,returnNote:oldUnmadeEdit?missingEditInstructionNote:resultJson?.returnNote,
     iteration:resultJson?.iteration,review:pair && !withdrawnAt ? comparisonReview(pair,review?.review,row.status) : review?.review,editRequestId:review?.editRequestId,sessionStopped,
     design:saved?.design,deliveries:saved?.deliveries,
-    planningRecord: loaded && planner ? { skill:loaded,libraryRevision:(review?.audit??saved?.audit)?.libraryRevision,skills:(review?.audit??saved?.audit)?.skills, planner, parentId: input.conversation?.parentId ?? null,
+    planningRecord: loaded && planner ? { skill:loaded,libraryRevision:(review?.audit??saved?.audit)?.libraryRevision,skills:(review?.audit??saved?.audit)?.skills, planner, parentId: sessionParentId ?? input.conversation?.parentId ?? null,
       lastSequence: trace.success ? trace.data.seq : null,
       toolReads: trace.success ? trace.data.reads.filter(r=>r.source==="agent").map(r=>r.name) : [] } : undefined,
     product: facts.product, brand: facts.brand, productCopyEvidence:evidence, createdAt: row.createdAt.toISOString(), status: row.status, imageRequestId: saved?.imageRequestId, imageSet:saved?.imageSet,
@@ -296,6 +297,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     const brandRulesHash = hashBrandRules(rules);
     let returnedRequests:string[]|undefined;
     let session: SessionBinding | undefined;
+    let sessionParentId: string | undefined;
     let inheritedSources: PosterSources | undefined;
     let inheritedComparisons: string[] | undefined;
     let memory:z.infer<typeof sessionKnowledge>={};
@@ -305,7 +307,8 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       if (!planner) throw new ApiException(503, "当前环境未启用 Sol 连续对话。");
       const last = await tx.asyncTask.findFirst({where:{kind,workspaceId,refId:projectId,
         inputJson:{path:["userId"],equals:userId}},orderBy:[{createdAt:"desc"},{id:"desc"}]});
-      if (input.conversation.parentId && last && Stored.parse(last.inputJson).pilotBindingId!==pilot.bindingId) throw new ApiException(409,"原会话的绑定已变更，请开始新需求。");
+      const latest=last && input.conversation.parentId ? Stored.parse(last.inputJson) : undefined;
+      if (latest && latest.pilotBindingId!==pilot.bindingId) throw new ApiException(409,"原会话的绑定已变更，请开始新需求。");
       if (input.conversation.parentId && input.conversation.parentId!==last?.id)
         throw new ApiException(409, "对话已有更新，请刷新记录后继续。");
       // brandRulesHash already binds each strength. Keep the identity of sessions saved before labels were exposed.
@@ -313,10 +316,25 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       const affinity = createHash("sha256").update(JSON.stringify([workspaceId,projectId,userId,assetId,
         input.target.assetSha256,input.target.shapeId,input.contextRevision,affinityFacts,brandRulesHash,
         ...(style ? [style.assetId, style.assetSha256] : []), ...(planner === "company" ? [planner] : [])])).digest("hex");
-      if(last && input.conversation.parentId && Stored.parse(last.inputJson).sessionStopped)
+      if(latest?.sessionStopped)
         throw new ApiException(409,"这项任务已终止，请从新需求开始。");
-      const previous = last?.status==="SUCCEEDED" && input.conversation.parentId
-        ? Stored.parse(last.inputJson) : undefined;
+      let previousRow = last?.status==="SUCCEEDED" && latest ? last : null;
+      let previous = previousRow ? latest : undefined;
+      const recovering = last?.status==="FAILED" && planner==="dsh" && !requiredSession &&
+        latest?.planner===planner && latest.session?.resume;
+      if (recovering) {
+        // The request still names the latest card for concurrency and idempotency.
+        // Resume from the saved parent of the failed turn, without replaying it.
+        const savedParentId=latest.sessionParentId ?? latest.input.conversation?.parentId;
+        if (!savedParentId || latest.withdrawnAt) throw new ApiException(409,unavailableSession+"。");
+        previousRow=await tx.asyncTask.findFirst({where:{id:savedParentId,kind,workspaceId,refId:projectId,status:"SUCCEEDED",
+          inputJson:{path:["userId"],equals:userId}}});
+        previous=previousRow ? Stored.parse(previousRow.inputJson) : undefined;
+        if (!previous?.session || previous.session.id!==latest.session?.id || previous.pilotBindingId!==pilot.bindingId ||
+          previous.planner!==planner || previous.withdrawnAt || previous.sessionStopped)
+          throw new ApiException(409,unavailableSession+"。");
+        sessionParentId=savedParentId;
+      }
       const previousSession = previous?.session;
       const chain=previousSession ? await sessionWork(tx,workspaceId,projectId,userId,previousSession.id) : null;
       if(chain?.stopped)throw new ApiException(409,"这项设计任务已终止。请从新需求开始。");
@@ -324,15 +342,17 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
         previous.input.contextRevision===input.contextRevision && previous.styleHash===style?.assetSha256 && !!chain?.ids.length &&
         await tx.studioGeneratedMaterial.findFirst({where:{workspaceId,projectId,userId,assetId,sha256:input.target.assetSha256,
           requestId:{in:chain.ids},status:"SUCCEEDED"},select:{versionId:true}});
-      const priorSources=previous && last ? savedSources(last) : undefined;
+      const priorSources=previousRow ? savedSources(previousRow) : undefined;
       const changingToLocal=input.conversation.reference==="current-only" && !priorSources?.currentOnly;
       const validMemory=!previous || await sessionKnowledgeCurrent(tx,workspaceId,projectId,userId,previous);
       const priorView=priorSources && !priorSources.currentOnly ? await sourceView(tx,workspaceId,projectId,priorSources) : undefined;
       const validSources=!priorView || (!priorView.stale && priorView.candidates.length===priorSources!.candidates.length);
       const resume = !!previousSession && !chain?.withdrawn && validMemory && validSources && !changingToLocal &&
         (previousSession.affinity===affinity || previousSession.rootAffinity===affinity || !!descendant);
-      if (resume && previous && last && (previous.confirmedComparison || previous.comparisonParents?.length)) {
-        inheritedComparisons=comparisonParents.parse([...new Set([...(previous.comparisonParents ?? []), ...(previous.confirmedComparison ? [last.id] : [])])]);
+      if (recovering && !resume)
+        throw new ApiException(409,"上次提交未完成，原会话的作品或资料已变化。请核对后继续，或从新需求开始。");
+      if (resume && previous && previousRow && (previous.confirmedComparison || previous.comparisonParents?.length)) {
+        inheritedComparisons=comparisonParents.parse([...new Set([...(previous.comparisonParents ?? []), ...(previous.confirmedComparison ? [previousRow.id] : [])])]);
         await requireComparisonHistory(tx, workspaceId, projectId, userId, inheritedComparisons);
       }
       if(resume && previous)memory=sessionKnowledge.parse(previous);
@@ -355,7 +375,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
             returnNote:"正在核对这一版初稿及已批准的修改范围。",iteration:{...grant,versionId:origin.versionId,reviewBriefId:id}}}});
         }
       }
-      if(resume && last)inheritedSources=savedSources(last);
+      if(resume)inheritedSources=priorSources;
       const pick=input.conversation.reference;
       if(pick){
         if(pick==="current-only" && priorSources)inheritedSources={search:priorSources.search,candidates:[],selected:null,currentOnly:true};
@@ -379,6 +399,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     }
     return tx.asyncTask.create({ data: { id, jobId: id, kind, workspaceId, refId: projectId,
       inputJson: { userId, pilotBindingId:pilot.bindingId, input:acceptedInput, assetId,...(layerTarget && {layerTarget}),productCopyMatched:matched,...memory,...(inheritedComparisons && {comparisonParents:inheritedComparisons}),...(origin && {iterationOrigin:origin}),...(returnedRequests && {returnedRequests}), facts: parsed.data, ...(planner!=="dsh" && {skill:"brand-poster/v1"}), ...(inheritedSources && {inheritedSources}), brandRulesHash,
+        ...(sessionParentId && {sessionParentId}),
         ...(style && {styleHash: style.assetSha256}), ...(session && planner && {session, planner}) }, expiresAt: new Date(+now + waitMs) } });
   });
   return liveReceipt(row,workspaceId,projectId,userId);
@@ -831,7 +852,7 @@ export async function runPosterBrief(id: string) {
   const claim = await prisma.asyncTask.updateMany({ where: { ...live, status: "PENDING" }, data: { status: "RUNNING" } });
   if (!claim.count) return;
   try {
-    const { userId, pilotBindingId, input, facts, assetId, session, layerTarget, planner = "dsh", styleHash, inheritedSources, comparisonParents:parentPairs, returnedRequests, iterationOrigin:origin } = Stored.parse(row.inputJson);
+    const { userId, pilotBindingId, input, facts, assetId, session, sessionParentId, layerTarget, planner = "dsh", styleHash, inheritedSources, comparisonParents:parentPairs, returnedRequests, iterationOrigin:origin } = Stored.parse(row.inputJson);
     const pilot=pilotScope(row.workspaceId,userId);
     if(pilot.bindingId!==pilotBindingId) throw new ApiException(503,"原简报的试点模型绑定不可用。");
     const checkpointScope:SolCheckpointScope|undefined=session && planner==="dsh"
@@ -936,7 +957,7 @@ export async function runPosterBrief(id: string) {
     if (session && input.conversation) {
       if (posterPlanner(row.workspaceId) !== planner) throw new ApiException(503,"简报模型配置已变更，请重新核对。");
       const textModel=pilotModel(pilot,"text");
-      const turn=input.conversation;
+      const turn=sessionParentId ? {...input.conversation,parentId:sessionParentId} : input.conversation;
       if(checkpointScope){
         requireSolCheckpointKey();
         if(session.resume){
