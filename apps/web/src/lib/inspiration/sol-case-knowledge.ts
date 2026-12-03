@@ -1,5 +1,5 @@
 import type { InspirationCaseCard, SolImageMeasurements, SolReferenceCard, SolReferenceKey, SolResearchCase, SolResearchSelection } from "@brandai/contracts";
-import { catalogKeywordScore, scoreSearchText, tagLabel } from "./catalog";
+import { catalogKeywordScore, scoreSearchText, sourcedImageObservations, tagLabel } from "./catalog";
 
 type PublishedClaim = InspirationCaseCard["claims"][number];
 type Claim = SolResearchCase["statements"][number];
@@ -21,9 +21,7 @@ function byRelevance(claims:PublishedClaim[],query:string) {
   return claims.map(c=>({c,score:query?scoreSearchText(c.text,query):0})).sort((a,b)=>b.score-a.score).map(x=>x.c);
 }
 export function designEvidenceScore(card:InspirationCaseCard,query:string) {
-  const images=new Set(card.images.map(i=>i.imageId));
-  const imageClaims=card.claims.filter(c=>c.kind==="visual_observation" && c.imageIds.some(id=>images.has(id)));
-  const visual=imageClaims.reduce((best,c)=>Math.max(best,scoreSearchText(c.text,query)),0);
+  const visual=sourcedImageObservations(card).reduce((best,c)=>Math.max(best,scoreSearchText(c.text,query)),0);
   // One recorded observation is sufficient. Repeated captions must not inflate a case's rank.
   return catalogKeywordScore(card,query) + visual;
 }

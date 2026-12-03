@@ -168,8 +168,24 @@ describe("image-level design evidence",()=>{
   it("ranks an actual visual method above a textual mention and ignores broken image associations",()=>{
     const description={...raw,claims:[],summary:raw.claims[0]!.text};
     const dangling={...raw,claims:[{...raw.claims[0]!,imageIds:["absent"]}]};
+    const wrongSource={...raw,claims:[{...raw.claims[0]!,sourceIds:["other-case"]}]};
     expect(designEvidenceScore(raw,"阶梯色块")).toBeGreaterThan(designEvidenceScore(description,"阶梯色块"));
     expect(designEvidenceScore(dangling,"阶梯色块")).toBe(designEvidenceScore(description,"阶梯色块"));
+    expect(designEvidenceScore(wrongSource,"阶梯色块")).toBe(designEvidenceScore(description,"阶梯色块"));
+  });
+  it("embeds bounded, deduplicated observations with an image and a valid source",()=>{
+    const [observation]=raw.claims;
+    const claims=[...raw.claims,{...observation!,claimId:"duplicate"},
+      {...observation!,claimId:"wrong-source",text:"来自别案的文字",sourceIds:["other-case"]},
+      {...observation!,claimId:"wrong-image",text:"图片已撤回",imageIds:["c","missing"]}];
+    const metadata=[raw.title,raw.summary,...Object.values(raw.tags).flat()].join("\n");
+    expect(caseEmbeddingText({...raw,claims})).toBe(metadata+"\n阶梯色块形成纵深");
+    expect(caseEmbeddingText({...raw,claims:raw.claims.slice(1)})).toBe(metadata);
+    expect(caseEmbeddingText({...raw,analysisAllowed:false})).toBe(metadata);
+    expect(caseEmbeddingText({...raw,sources:[]})).toBe(metadata);
+    const long=caseEmbeddingText({...raw,summary:"简报".repeat(2000)});
+    expect(long).toHaveLength(3500);
+    expect(long.endsWith("阶梯色块形成纵深")).toBe(true);
   });
   it("measures real pixel colours and spatial brightness; ignores fully transparent RGB",async()=>{
     const width=36,height=36;

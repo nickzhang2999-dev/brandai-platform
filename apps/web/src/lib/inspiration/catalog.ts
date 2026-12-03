@@ -13,9 +13,28 @@ export type CatalogPage = { limit?: number; cursor?: string | null };
 export const CATALOG_PAGE_SIZE = 50;
 export const CATALOG_MAX_PAGE_SIZE = 200;
 
-/** Stable text for the existing Inspiration embedding cache. */
+/** Use only observations that can be traced to a known picture and source. */
+export function sourcedImageObservations(card: InspirationCaseCard) {
+  if (!card.analysisAllowed) return [];
+  const images = new Map(card.images.map(image => [image.imageId, image]));
+  const sources = new Set(card.sources.map(source => source.sourceId));
+  return card.claims.filter(claim =>
+    claim.kind === 'visual_observation' && claim.text.trim() && claim.imageIds.length > 0
+    && claim.sourceIds.every(id => sources.has(id))
+    && claim.imageIds.every(id => {
+      const image = images.get(id);
+      return image && (claim.sourceIds.length > 0 || (image.sourceId && sources.has(image.sourceId)));
+    }),
+  );
+}
+
+/** Cache identity includes the exact text sent to the embedding provider. */
 export function caseEmbeddingText(card: InspirationCaseCard) {
-  return [card.title, card.summary, ...Object.values(card.tags).flat()].join("\n").slice(0, 3500);
+  const limit = 3500;
+  const metadata = [card.title, card.summary, ...Object.values(card.tags).flat()].join("\n");
+  const observations = [...new Set(sourcedImageObservations(card).map(claim => claim.text.trim().slice(0, 240)))];
+  const evidence = observations.slice(0, 5).join("\n");
+  return evidence ? metadata.slice(0, limit - evidence.length - 1) + "\n" + evidence : metadata.slice(0, limit);
 }
 
 export function tagLabel(group: string, value: string): string {
