@@ -1,3 +1,7 @@
+import { dataScope } from '../../../runtime-data-scope.mjs';
+import { z } from 'zod';
+import type { ObjectStorageReader } from '../s3';
+
 export const inspirationEnabled = () => process.env.INSPIRATION_ENABLED === 'true';
 // Defaults retain the trial profile. Operator overrides stay within A's signed
 // 512 MiB package contract; an invalid override fails closed before downloads.
@@ -27,17 +31,55 @@ export function receiverOrigin(): string | null {
     return url.protocol === 'https:' && url.origin === value ? value : null;
   } catch { return null; }
 }
-export function syncConfig(kind:'WORKSPACE'|'SHARED'='WORKSPACE') {
+type LibraryKind = 'WORKSPACE'|'SHARED';
+export type PublisherConnection =
+  | { transport:'http'; baseUrl:string; token:string; keys:Record<string,string> }
+  | { transport:'storage'; libraryId:string; storage:ObjectStorageReader; keys:Record<string,string> };
+
+const StoragePublisher = z.object({
+  endpoint:z.string().url().max(2048),
+  bucket:z.string().regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/),
+  region:z.string().regex(/^[A-Za-z0-9-]{1,64}$/).default('us-east-1'),
+  accessKey:z.string().min(1).max(512),
+  secretKey:z.string().min(1).max(1024),
+  forcePathStyle:z.boolean().default(true),
+}).strict();
+
+function readStoragePublisher(raw:string):ObjectStorageReader {
+  try {
+    const storage = StoragePublisher.parse(JSON.parse(raw));
+    const url = new URL(storage.endpoint);
+    const internal = ['minio','127.0.0.1','[::1]'].includes(url.hostname);
+    if ((url.protocol!=='https:'&&!(internal&&url.protocol==='http:'))||url.username||url.password||
+        url.search||url.hash||url.pathname!=='/') throw new Error();
+    return storage;
+  } catch {
+    throw new Error('Invalid publisher storage settings');
+  }
+}
+
+export function syncConfig(kind:LibraryKind='WORKSPACE', libraryId?:string):PublisherConnection|null {
   const value = (kind==='SHARED'?process.env.INSPIRATION_SHARED_PUBLISHER_URL:process.env.INSPIRATION_PUBLISHER_URL)?.trim();
   const token = process.env.INSPIRATION_READ_TOKEN?.trim();
   const keys = JSON.parse(process.env.INSPIRATION_TRUSTED_KEYS_JSON || '{}') as Record<string,string>;
+  const transport = kind==='SHARED' ? process.env.INSPIRATION_SHARED_PUBLISHER_TRANSPORT?.trim() : undefined;
+  if (transport === 'storage') {
+    const configuredId = process.env.INSPIRATION_SHARED_LIBRARY_ID?.trim();
+    if (value || !dataScope() || process.env.INSPIRATION_SNAPSHOT_V3_ENABLED !== 'true' ||
+        !configuredId || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(configuredId) || !receiverOrigin())
+      throw new Error('Invalid publisher storage configuration');
+    const settings = process.env.INSPIRATION_SHARED_PUBLISHER_STORAGE_CONFIG?.trim();
+    if (!settings || (libraryId && configuredId !== libraryId) || !Object.keys(keys).length) return null;
+    return { transport:'storage', libraryId:configuredId, storage:readStoragePublisher(settings), keys };
+  }
+  if (transport && transport !== 'http') throw new Error('Invalid publisher transport');
   if (!value || !token || !Object.keys(keys).length) return null;
   const url = new URL(value);
   // Only explicit operator configuration; HTTP is restricted to a local SSH forward.
   if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1','[::1]'].includes(url.hostname))) || url.username || url.password || url.search || url.hash) throw new Error('Invalid publisher configuration');
-  return { baseUrl:url.toString().replace(/\/+$/,''), token, keys };
+  return { transport:'http', baseUrl:url.toString().replace(/\/+$/,''), token, keys };
 }
-export function syncConfigured(kind:'WORKSPACE'|'SHARED'='WORKSPACE') { try { return !!syncConfig(kind); } catch { return false; } }
+export function syncConfigured(kind:LibraryKind='WORKSPACE', libraryId?:string) { try { return !!syncConfig(kind,libraryId); } catch { return false; } }
 export async function boundedBody(response: Response, max: number): Promise<Buffer> {
   if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error(`Upstream unavailable (${response.status})`); }
   const declared = Number(response.headers.get('content-length') || '0'); if (declared > max) { await response.body.cancel(); throw new Error('Upstream body too large'); }

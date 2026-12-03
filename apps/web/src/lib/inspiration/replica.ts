@@ -1,4 +1,4 @@
-import {readPublisher} from './publisher-fetch';
+import {readPublisherPath} from './publisher-fetch';
 import { Prisma, prisma } from '@brandai/db';
 import { Manifest, Withdrawal, canonical, checkedPackageSize, sha256, validatePackage, validatePackageMetadata, verifySigned, type PublishedCase } from './protocol';
 import { boundedBody, receiverOrigin, syncConfig, syncSizeLimits } from './config';
@@ -144,9 +144,8 @@ export async function syncReplica(input: LibraryInput, signal: AbortSignal,befor
 }
 async function syncReplicaContent(library: LibraryScope, signal: AbortSignal,beforeImport?:()=>Promise<void>,continuation:SnapshotContinuation={}) {
   const libraryId=library.id;
-  const c=syncConfig(library.kind); if(!c) throw new Error('Publisher is not configured');
+  const c=syncConfig(library.kind,library.id); if(!c) throw new Error('Publisher is not configured');
   const limits=syncSizeLimits();
-  const fetchPath=async(path:string,max:number)=>boundedBody(await fetch(`${c.baseUrl}${path}`,{headers:{Authorization:`Bearer ${c.token}`},redirect:'error',signal,cache:'no-store'}),max);
   // Withdrawal failure stops sync; content never advances while revocations are unknown.
   await syncWithdrawals(library, signal);
   if(library.kind==='SHARED'&&process.env.INSPIRATION_SNAPSHOT_V3_ENABLED==='true') {
@@ -157,6 +156,8 @@ async function syncReplicaContent(library: LibraryScope, signal: AbortSignal,bef
     const current=state?.activeRelease?await prisma.inspirationRelease.findUnique({where:{libraryId_releaseId:{libraryId,releaseId:state.activeRelease}}}):null;
     if(isSnapshotRelease(current))throw new Error('Snapshot discovery rollback');
   }else if(continuation.sessionId)throw new Error('snapshot_v3_disabled');
+  if(c.transport==='storage')return;
+  const fetchPath=async(path:string,max:number)=>boundedBody(await fetch(`${c.baseUrl}${path}`,{headers:{Authorization:`Bearer ${c.token}`},redirect:'error',signal,cache:'no-store'}),max);
   const latest=JSON.parse((await fetchPath('/latest',65536)).toString('utf8'));
   assertEnvelopeScope({...latest,schema_version:latest.schema_version??1},library,receiverOrigin());
   if(latest.status==='empty') {
@@ -209,8 +210,8 @@ export async function syncWithdrawals(input:LibraryInput,signal:AbortSignal) {
   const library=libraryScope(input),libraryId=library.id;
   const startedAt = await beginCheck(libraryId, 'withdrawals');
   try {
-    const c=syncConfig(library.kind);if(!c)throw new Error('Publisher is not configured');
-    const raw=await readPublisher(`${c.baseUrl}/withdrawals/latest`,c.token,8*1024*1024,signal,'withdrawals');
+    const c=syncConfig(library.kind,library.id);if(!c)throw new Error('Publisher is not configured');
+    const raw=await readPublisherPath(c,library.id,'/withdrawals/latest',8*1024*1024,signal,'withdrawals');
     const value=JSON.parse(raw.toString('utf8'));
     assertEnvelopeScope({...value,schema_version:value.schema_version??1},library,receiverOrigin());
     if(value.withdrawal)await applyWithdrawal(library,Buffer.from(JSON.stringify(value.withdrawal)),c.keys);

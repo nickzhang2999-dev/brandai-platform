@@ -112,7 +112,7 @@ export function createInspirationWorker() {
           let input:SnapshotTaskInput=claimedInput;
           const recheck=async()=>{
             await assertClaim();
-            if(!inspirationEnabled()||!syncConfigured(library.kind))throw new Error('Library receiver access changed');
+            if(!inspirationEnabled()||!syncConfigured(library.kind,library.id))throw new Error('Library receiver access changed');
             if(input?.trigger==='manual') {
               if(!input.userId)throw new Error('Library receiver access changed');
               await requireLibraryReceiver(library,input.workspaceId||task.workspaceId,input.userId);
@@ -147,7 +147,7 @@ export function createInspirationWorker() {
       if(contentSyncMode()==='automatic') {
         const due=await prisma.inspirationState.findMany({where:{OR:[{lastSyncAt:null},{lastSyncAt:{lt:new Date(Date.now()-5*60000)}}]},include:{library:true},take:20});
         for(const state of due) {
-          if(!syncConfigured(state.library.kind)||Date.now()-(attempted.get(state.libraryId)??0)<5*60000)continue;attempted.set(state.libraryId,Date.now());
+          if(!syncConfigured(state.library.kind,state.libraryId)||Date.now()-(attempted.get(state.libraryId)??0)<5*60000)continue;attempted.set(state.libraryId,Date.now());
           const workspaceId=state.library.legacyWorkspaceId||(await prisma.brandWorkspace.findFirst({where:{ownerId:state.library.ownerId},select:{id:true}}))?.id;
           if(!workspaceId)continue;
           await prisma.$transaction(async tx=>{await lockWorkspace(tx,state.libraryId);const pending=await tx.inspirationLibraryTask.count({where:{inspirationLibraryId:state.libraryId,kind:'INSPIRATION_SYNC',status:{in:['PENDING','RUNNING']}}});if(!pending)await tx.inspirationLibraryTask.create({data:{workspaceId,inspirationLibraryId:state.libraryId,kind:'INSPIRATION_SYNC',expiresAt:new Date(Date.now()+6*60000),inputJson:{trigger:'automatic'}}});});
@@ -157,7 +157,7 @@ export function createInspirationWorker() {
   }
   const timer=setInterval(()=>{void tick().catch(()=>console.error('[inspiration] background dispatcher failed'));},5000);timer.unref();
   async function withdrawals(){if(stopped||withdrawalBusy||!inspirationEnabled())return;withdrawalBusy=true;
-    try{const states=await prisma.inspirationState.findMany({take:200,include:{library:true}});for(const state of states){if(stopped)break;if(!syncConfigured(state.library.kind))continue;try{await syncWithdrawals(state.library,AbortSignal.any([abort.signal,AbortSignal.timeout(15000)]));}catch{console.warn('[inspiration] withdrawal check failed');}}}finally{withdrawalBusy=false;}}
+    try{const states=await prisma.inspirationState.findMany({take:200,include:{library:true}});for(const state of states){if(stopped)break;if(!syncConfigured(state.library.kind,state.libraryId))continue;try{await syncWithdrawals(state.library,AbortSignal.any([abort.signal,AbortSignal.timeout(15000)]));}catch{console.warn('[inspiration] withdrawal check failed');}}}finally{withdrawalBusy=false;}}
   const withdrawalTimer=setInterval(()=>{void withdrawals().catch(()=>console.error('[inspiration] withdrawal check failed'));},60000);withdrawalTimer.unref();void withdrawals().catch(()=>undefined);
   void tick().catch(()=>undefined);
   return {close:async()=>{stopped=true;abort.abort();clearInterval(timer);clearInterval(withdrawalTimer);}};

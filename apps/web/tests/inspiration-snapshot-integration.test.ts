@@ -3,7 +3,7 @@ const f = vi.hoisted(() => ({state: vi.fn(), session: vi.fn(), create: vi.fn(), 
 vi.mock('@brandai/db', () => ({prisma: {inspirationState: {findUnique: f.state}, inspirationSnapshotImport: {findUnique: f.session}, inspirationImage: {findUnique: f.legacy}}}));
 vi.mock('../src/lib/inspiration/snapshot-import', () => ({createSnapshotImport: f.create, syncSnapshotTick: f.tick, getSnapshotObject: f.object}));
 vi.mock('../src/lib/inspiration/config', async importOriginal => ({...await importOriginal<object>(),
-  syncConfig: () => ({baseUrl: 'https://synthetic.invalid/feed', token: 'synthetic-only', keys: f.keys}),
+  syncConfig: () => ({transport: 'http', baseUrl: 'https://synthetic.invalid/feed', token: 'synthetic-only', keys: f.keys}),
   receiverOrigin: () => 'https://snapshot.example.invalid',
 }));
 import { synchronizeSnapshot } from '../src/lib/inspiration/snapshot-sync';

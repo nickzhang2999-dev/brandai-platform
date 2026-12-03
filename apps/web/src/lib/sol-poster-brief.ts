@@ -45,6 +45,13 @@ const active = ["PENDING", "RUNNING"] as const;
 const expired = "简报等待超时。模型回执可能尚未到达，请核对后再提交。";
 const referenceConflict = "本轮同时点名了新参考并勾选了已有资料。请清除本次参考选择后查找，或去掉输入中的点名并沿用选择。";
 const unavailableSession = "原对话记录暂不可用。已保存的方案和作品仍可查看，也可以开始新需求";
+
+class SolBriefPending extends ApiException {
+  constructor() {
+    super(409,"上一次简报仍在处理，请查看记录。");
+  }
+}
+
 const Stored = z.object({ userId: z.string(), pilotBindingId:z.string().optional(), input: SolPosterInput, assetId: z.string(), facts: SolPosterModelInput,
   layerTarget:SolDecompositionTarget.optional(),
   productCopyMatched:z.boolean().optional(),
@@ -59,6 +66,11 @@ const Stored = z.object({ userId: z.string(), pilotBindingId:z.string().optional
   brandRulesHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), session:SessionBinding.optional(),
   sessionParentId: SolPosterConfirm.shape.briefId.optional() });
 type Row = { id: string; status: string; inputJson: unknown; resultJson: unknown; createdAt: Date; error: string | null };
+
+function ownedBriefFilter(userId:string,sessionId?:string):Prisma.AsyncTaskWhereInput {
+  const owner={inputJson:{path:["userId"],equals:userId}};
+  return sessionId ? {AND:[owner,{inputJson:{path:["session","id"],equals:sessionId}}]} : owner;
+}
 
 function hashBrandRules(rules: Awaited<ReturnType<typeof getConfirmedRules>>) {
   return hashStudioPayload([...rules].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -261,7 +273,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     const now = new Date();
     const pending = await tx.asyncTask.count({ where: { kind, workspaceId, refId: projectId,
       inputJson: { path: ["userId"], equals: userId }, status: { in: [...active] }, expiresAt: { gt: now } } });
-    if (pending) throw new ApiException(409, "上一次简报仍在处理，请查看记录。");
+    if (pending) throw new SolBriefPending();
     if (await tx.asyncTask.count({ where: { kind, workspaceId, createdAt: { gt: new Date(+now - 60000) } } }) >= 5)
       throw new ApiException(429, "本分钟简报已达上限，请稍后再试。");
     const doc = await tx.editorDocument.findUnique({ where: { projectId }, select: { canvas: true, workspaceId: true, revision: true } });
@@ -305,8 +317,9 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     if((input.conversation?.access || input.conversation?.inspectImage) && planner!=="dsh")throw new ApiException(409,"当前规划器未开放作品审阅。");
     if (input.conversation) {
       if (!planner) throw new ApiException(503, "当前环境未启用 Sol 连续对话。");
+      // Only the authorized server return can continue an older independent session.
       const last = await tx.asyncTask.findFirst({where:{kind,workspaceId,refId:projectId,
-        inputJson:{path:["userId"],equals:userId}},orderBy:[{createdAt:"desc"},{id:"desc"}]});
+        ...ownedBriefFilter(userId,requiredSession)},orderBy:[{createdAt:"desc"},{id:"desc"}]});
       const latest=last && input.conversation.parentId ? Stored.parse(last.inputJson) : undefined;
       if (latest && latest.pilotBindingId!==pilot.bindingId) throw new ApiException(409,"原会话的绑定已变更，请开始新需求。");
       if (input.conversation.parentId && input.conversation.parentId!==last?.id)
@@ -550,11 +563,12 @@ export async function confirmPosterSet(workspaceId:string,projectId:string,userI
   return {requests:await confirmPosterImages(workspaceId,projectId,userId,raw)};
 }
 
-export async function confirmSolEdit(workspaceId:string,projectId:string,userId:string,raw:unknown){
+export async function confirmSolEdit(workspaceId:string,projectId:string,userId:string,raw:unknown,requiredSession?:string){
   if(!pilotAccount(workspaceId,userId)) throw new ApiException(403,"此账号未获 Sol 试点调用权限。");
   const cmd=SolConfirmEdit.parse(raw);
   await requireStudioMaterialProject(workspaceId,userId,projectId,true);
-  const where={id:cmd.briefId,kind,workspaceId,refId:projectId,inputJson:{path:["userId"],equals:userId}};
+  const scope={kind,workspaceId,refId:projectId,...ownedBriefFilter(userId,requiredSession)};
+  const where={...scope,id:cmd.briefId};
   const read=(requestId:string)=>readStudioGeneration(workspaceId,userId,{projectId,requestId});
   const initial=await prisma.asyncTask.findFirst({where});
   if(!initial)throw new ApiException(404,"找不到这项修改建议。");
@@ -573,9 +587,10 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
     if(view.editRequestId)return {id:view.editRequestId,job:null};
     await requireSessionKnowledge(tx,workspaceId,projectId,userId,row.inputJson);
     const saved=Stored.parse(row.inputJson);
-    if(!saved.session || saved.planner!=="dsh" || saved.input.conversation?.access!=="prepare-edit" || !view.review?.editInstruction || view.withdrawnAt)
+    if(!saved.session || (requiredSession && !saved.iterationOrigin) || saved.planner!=="dsh" ||
+      saved.input.conversation?.access!=="prepare-edit" || !view.review?.editInstruction || view.withdrawnAt)
       throw new ApiException(409,"本轮没有可确认的修改建议。");
-    const latest=await tx.asyncTask.findFirst({where:{kind,workspaceId,refId:projectId,inputJson:where.inputJson},orderBy:[{createdAt:"desc"},{id:"desc"}],select:{id:true}});
+    const latest=await tx.asyncTask.findFirst({where:scope,orderBy:[{createdAt:"desc"},{id:"desc"}],select:{id:true}});
     if(latest?.id!==row.id)throw new ApiException(409,"请确认最新版本的建议。");
     const chain=await sessionWork(tx,workspaceId,projectId,userId,saved.session.id);
     if(chain.stopped || chain.ids.length>=SOL_IMAGE_LIMIT)throw new ApiException(409,"任务已终止或已用完四次出图额度。");
@@ -783,7 +798,7 @@ export async function returnSolResults(){
         const doc=await prisma.editorDocument.findUnique({where:{projectId},select:{revision:true}});
         if(!doc)throw new ApiException(409,"项目画布已变化。");
         await confirmSolEdit(workspaceId,projectId,userId,{action:"confirm-edit",briefId:child.id,target:childInput.input.target,
-          documentRevision:doc.revision,contextRevision:input.contextRevision});
+          documentRevision:doc.revision,contextRevision:input.contextRevision},session.id);
         continue;
       }
       if(view.returnState==="editing" || view.returnState==="reviewing")throw new ApiException(409,"缺少当时确认的任务记录。");
@@ -806,7 +821,7 @@ export async function returnSolResults(){
         styleAssetId:input.styleAssetId,conversation},session.id,origin);
       if(!grant)await finish("queued","已在原会话安排一次文字回读。");
     }catch(err){
-      if(err instanceof ApiException && ((err.status>=400 && err.status<500) || err.status===503) &&
+      if(err instanceof ApiException && !(err instanceof SolBriefPending) && ((err.status>=400 && err.status<500) || err.status===503) &&
         !(err.status===429 && err.message.includes("本分钟"))){await finish("attention",err.message.slice(0,240));}
       else await touch();
     }

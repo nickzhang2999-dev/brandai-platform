@@ -18,7 +18,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ wsId
     const user = await requireUser(), { wsId } = await params;
     const { role } = await requireWorkspaceRole(wsId, user.id, 'VIEWER');
     const requestedId=requestedLibraryId(request);
-    const enabled=inspirationEnabled(),library=enabled?await resolveLibrary(wsId,requestedId):null,configured=library?syncConfigured(library.kind):false,mode=contentSyncMode(),now=new Date();
+    const enabled=inspirationEnabled(),library=enabled?await resolveLibrary(wsId,requestedId):null,configured=library?syncConfigured(library.kind,library.id):false,mode=contentSyncMode(),now=new Date();
     const canReceive=!!(enabled&&configured&&library&&await canReceiveLibrary(library,user,role));
     // In manual mode an old unconfirmed automatic queue item is not running
     // reception. Keep the button available so POST can confirm that same task.
@@ -51,7 +51,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ wsI
     requireEnabled();
     const library=await resolveLibrary(wsId,requestedLibraryId(request));
     if(!await canReceiveLibrary(library,user,role))throw new ApiException(403,'只有公司灵感库管理员或所有者可以接收新内容。');
-    if (!syncConfigured(library.kind)) throw new ApiException(503, '知识发布连接尚未配置。');
+    if (!syncConfigured(library.kind,library.id)) throw new ApiException(503, '知识发布连接尚未配置。');
     const task = await prisma.$transaction(async tx => {
       await lockWorkspace(tx,library.id);
       await ensureLibrary(tx,library);

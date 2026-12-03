@@ -1,5 +1,5 @@
 import {setTimeout as delay} from 'node:timers/promises';
-import {boundedBody} from './config';
+import {boundedBody,type PublisherConnection} from './config';
 
 export type PublisherPhase='withdrawals'|'discovery'|'manifest'|'part'|'object';
 export class PublisherReadError extends Error {
@@ -32,4 +32,52 @@ export async function readPublisher(url:string,token:string,max:number,signal:Ab
     }
   }
   throw new PublisherReadError(phase,'network',3);
+}
+
+const storagePaths: Record<PublisherPhase,RegExp> = {
+  withdrawals: /^\/withdrawals\/latest$/,
+  discovery: /^\/snapshots\/latest$/,
+  manifest: /^\/snapshots\/releases\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\/manifest$/,
+  part: /^\/snapshots\/releases\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\/parts\/[a-f0-9]{64}$/,
+  object: /^\/snapshots\/releases\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\/objects\/[a-f0-9]{64}$/,
+};
+
+export async function readPublisherPath(
+  connection: PublisherConnection, libraryId:string, path:string, max:number, signal:AbortSignal, phase:PublisherPhase,
+):Promise<Buffer> {
+  if(connection.transport==='http') return readPublisher(connection.baseUrl+path,connection.token,max,signal,phase);
+  if(connection.libraryId!==libraryId||!storagePaths[phase].test(path))
+    throw new PublisherReadError(phase,'http',1,404);
+  signal.throwIfAborted();
+  const timeout=AbortSignal.timeout(15000),combined=AbortSignal.any([signal,timeout]);
+  try {
+    const {getObjectStream}=await import('../s3');
+    const {body,contentLength}=await getObjectStream('inspiration-publisher/'+libraryId+path,combined,connection.storage);
+    const abortStream=()=>body.destroy();
+    combined.addEventListener('abort',abortStream,{once:true});
+    try {
+      combined.throwIfAborted();
+      if(contentLength!==undefined&&contentLength>max)throw new PublisherReadError(phase,'body',1);
+      const chunks:Buffer[]=[];
+      let size=0;
+      for await(const chunk of body) {
+        const bytes=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+        size+=bytes.length;
+        if(size>max)throw new PublisherReadError(phase,'body',1);
+        chunks.push(bytes);
+      }
+      combined.throwIfAborted();
+      return Buffer.concat(chunks,size);
+    }finally{
+      combined.removeEventListener('abort',abortStream);
+      body.destroy();
+    }
+  } catch(error) {
+    signal.throwIfAborted();
+    if(timeout.aborted)throw new PublisherReadError(phase,'timeout',1);
+    if(error instanceof PublisherReadError)throw error;
+    const metadata=(error as {$metadata?:{httpStatusCode?:number;attempts?:number}})?.$metadata;
+    const status=metadata?.httpStatusCode;
+    throw new PublisherReadError(phase,status?'http':'network',metadata?.attempts??1,status);
+  }
 }

@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {readPublisher,type PublisherPhase} from './publisher-fetch';
+import {readPublisherPath,type PublisherPhase} from './publisher-fetch';
 import {prisma} from '@brandai/db';
 import type {LibraryScope} from './library-scope';
 import {receiverOrigin,syncConfig} from './config';
@@ -10,8 +10,8 @@ import {validateSnapshotManifest} from './snapshot-protocol';
 
 export type SnapshotContinuation={sessionId?:string;workerId?:string;onSession?:(sessionId:string)=>Promise<void>};
 export async function synchronizeSnapshot(library:LibraryScope,signal:AbortSignal,beforeImport:()=>Promise<void>,continuation:SnapshotContinuation={}) {
-  const config=syncConfig(library.kind);if(!config)throw new Error('Publisher is not configured');
-  const fetchPath=(path:string,max:number,phase:PublisherPhase)=>readPublisher(`${config.baseUrl}${path}`,config.token,max,signal,phase);
+  const config=syncConfig(library.kind,library.id);if(!config)throw new Error('Publisher is not configured');
+  const fetchPath=(path:string,max:number,phase:PublisherPhase)=>readPublisherPath(config,library.id,path,max,signal,phase);
   let session=continuation.sessionId?await prisma.inspirationSnapshotImport.findUnique({where:{id:continuation.sessionId}}):null;
   if(continuation.sessionId&&(!session||session.libraryId!==library.id))throw new Error('snapshot_import_scope_mismatch');
   if(!session) {
@@ -32,7 +32,7 @@ export async function synchronizeSnapshot(library:LibraryScope,signal:AbortSigna
   // may have changed between worker ticks, so never reuse a prior validation.
   const pinned=session;
   const assertCurrentTrust=()=>{
-    const current=syncConfig(library.kind);
+    const current=syncConfig(library.kind,library.id);
     if(!current)throw new Error('Publisher is not configured');
     const raw=Buffer.from(canonical(pinned.manifest)+'\n');
     if(sha256(raw)!==pinned.rootHash)throw new Error('Snapshot pinned root checksum mismatch');

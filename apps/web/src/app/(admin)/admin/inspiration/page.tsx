@@ -20,7 +20,7 @@ export default async function AdminInspirationPage() {
   return <div className="mx-auto max-w-2xl px-6 py-10">
     <h1 className="text-2xl font-semibold">公司共享灵感库</h1>
     <p className="mt-2 text-sm text-muted-foreground">同一公司内具有品牌访问权限的成员可引用共享案例；其他公司及未登录访客无法访问。</p>
-    <LibrarySetupForm libraryId={libraryId} activeLibraryId={activeLibraryId} enabled={inspirationEnabled()} configured={syncConfigured("SHARED")}
+    <LibrarySetupForm libraryId={libraryId} activeLibraryId={activeLibraryId} enabled={inspirationEnabled()} configured={syncConfigured("SHARED", libraryId ?? undefined)}
       initialized={Boolean(library && !conflict)} conflict={conflict} boundOwnerId={identity?.ownerId ?? library?.ownerId ?? null} workspaces={workspaces} />
   </div>;
 }

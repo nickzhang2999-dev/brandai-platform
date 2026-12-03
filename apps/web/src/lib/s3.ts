@@ -7,7 +7,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
-import { getEffectiveStorage } from "@/lib/settings";
+import { getEffectiveStorage, type StorageConfig } from "@/lib/settings";
 import { withinAiDeadline } from "./ai-response";
 
 // 2026-05-28 — module-level S3Client and S3_*-env-based helpers removed.
@@ -174,17 +174,22 @@ export async function uploadBuffer(
 }
 
 /**
- * Server-side object fetch for the public asset proxy. Builds its client from the
- * effective (admin-configured R2) storage so the `/raw` proxy streams from the
- * reachable origin rather than the internal MinIO that the web container can't
- * resolve.
+ * Open a private object stream with the effective asset storage or a dedicated
+ * publication reader. Deployment scoping applies to both.
  */
-export async function getObjectStream(key: string, signal?: AbortSignal): Promise<{
+export type ObjectStorageReader = Pick<StorageConfig,"endpoint"|"region"|"bucket"|"accessKey"|"secretKey"|"forcePathStyle">;
+
+export async function getObjectStream(
+  key: string,
+  signal?: AbortSignal,
+  storage?: ObjectStorageReader,
+): Promise<{
   body: Readable;
   contentType: string;
   contentLength?: number;
 }> {
-  const cfg = await getEffectiveStorage();
+  const cfg = storage ?? await getEffectiveStorage();
+  signal?.throwIfAborted();
   const client = new S3Client({
     region: cfg.region,
     endpoint: cfg.endpoint,
@@ -197,9 +202,18 @@ export async function getObjectStream(key: string, signal?: AbortSignal): Promis
   const res = await client.send(
     new GetObjectCommand({ Bucket: cfg.bucket, Key: scopedObjectKey(key) }),
     { abortSignal: signal },
-  );
+  ).catch((error:unknown) => {
+    client.destroy();
+    throw error;
+  });
+  const body = res.Body as Readable;
+  // Snapshot imports can open hundreds of short-lived, single-use clients.
+  if (storage) {
+    if (body && !body.destroyed) body.once("close",() => client.destroy());
+    else client.destroy();
+  }
   return {
-    body: res.Body as Readable,
+    body,
     contentType: res.ContentType ?? "application/octet-stream",
     contentLength: res.ContentLength,
   };

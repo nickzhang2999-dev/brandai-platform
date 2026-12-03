@@ -39,7 +39,7 @@ export async function listCases(workspaceId:string, filters:CatalogFilters={},li
   if(!enabled) return {sourceLibrary:null,enabled:false,syncConfigured:false,activeRelease:null,caseCount:0,
     withdrawalSequence:0,lastSyncAt:null,error:null,cases:[],searchMode:'keyword-tags',matchedCount:0,hasMore:false,nextCursor:null,
     syncStatus:inspirationSyncStatus(null,null,false,false,Date.now(),contentSyncMode())};
-  const library=await resolveLibrary(workspaceId,libraryId),configured=syncConfigured(library.kind);
+  const library=await resolveLibrary(workspaceId,libraryId),configured=syncConfigured(library.kind,library.id);
   const {state,release,records}=await activeRecords(library,{skipSnapshotRecords:true});
   if(isSnapshotRelease(release)) {
     assertSnapshotReadScope(release!,library);

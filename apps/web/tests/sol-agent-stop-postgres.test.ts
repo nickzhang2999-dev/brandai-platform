@@ -873,7 +873,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));await rm(home,{recursive:true,force:true});
     }
   },60000);
-  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["manual","unknown","finished","target-replaced","withdrawn","claimed-withdrawal","satisfied","uncertain-scope","missing-vision-receipt","missing-edit-instruction"] as const)("resumes three posters and edits the correct archive; bounded iteration %s",async(mode)=>{
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["manual","unknown","finished","independent-session","same-session-advanced","target-replaced","withdrawn","claimed-withdrawal","satisfied","uncertain-scope","missing-vision-receipt","missing-edit-instruction"] as const)("resumes three posters and edits the correct archive; bounded iteration %s",async(mode)=>{
     const auto=mode!=="manual";
     const bytes=await sharp({create:{width:100,height:100,channels:3,background:"#769682"}}).png().toBuffer();
     const outputBytes=await sharp({create:{width:100,height:100,channels:3,background:"#a34c40"}}).png().toBuffer();
@@ -1010,6 +1010,20 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect((await history())[0]).toMatchObject({id:next.id,returnState:"waiting_canvas"});
       expect(textTurns).toHaveLength(8);
       const selected=await mountArchive(p.id,ids[1]!,"shape:second-poster");
+      if(mode==="independent-session"){
+        const unrelated=await createPosterBrief(ws,p.id,owner,{...scope,documentRevision:selected.documentRevision,mutationId:randomUUID(),
+          conversation:{message:"给办公风扇另做一个展示方案"}});
+        expect(unrelated.conversation?.resumed).toBe(false);
+        await Promise.all([returnSolResults(),returnSolResults()]);
+        expect((await history()).find(item=>item.id===next.id)).toMatchObject({returnState:"waiting_canvas"});
+        expect((await history()).map(item=>item.id).sort()).toEqual([start.id,next.id,unrelated.id].sort());
+        expect(received).toEqual({vision:0,edits:0});
+        expect(textTurns).toHaveLength(8);
+        await runPosterBrief(unrelated.id);
+        expect((await history()).find(item=>item.id===unrelated.id)?.status).toBe("SUCCEEDED");
+        await expect(createPosterBrief(ws,p.id,owner,{...selected,mutationId:randomUUID(),
+          conversation:{parentId:next.id,message:"继续旧方案"}})).rejects.toMatchObject({status:409,message:"对话已有更新，请刷新记录后继续。"});
+      }
       await Promise.all([returnSolResults(),returnSolResults()]);
       const follow=(await history())[0]!;
       expect(follow.id,follow.returnState+" "+follow.returnNote).not.toBe(next.id);
@@ -1054,6 +1068,21 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(review.planningRecord?.skill).toBe("design-critique/v1");
       if(auto){
         expect(review.review).toMatchObject({checkedHash:sha,versionId});
+        if(mode==="independent-session" || mode==="same-session-advanced"){
+          const advanced=await createPosterBrief(ws,p.id,owner,{...selected,mutationId:randomUUID(),conversation:{
+            ...(mode==="same-session-advanced" && {parentId:review.id}),message:"新增一份仅含文字的建议",
+          }});
+          expect(advanced.conversation?.resumed).toBe(mode==="same-session-advanced");
+          await expect(confirmSolEdit(ws,p.id,owner,{...selected,action:"confirm-edit",briefId:review.id}))
+            .rejects.toMatchObject({status:409,message:"请确认最新版本的建议。"});
+          if(mode==="same-session-advanced"){
+            await returnSolResults();
+            expect((await history()).find(item=>item.id===next.id)).toMatchObject({returnState:"attention",returnNote:"请确认最新版本的建议。"});
+            expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(3);
+            expect(received).toEqual({vision:1,edits:0});
+            return;
+          }
+        }
         await Promise.all([returnSolResults(),returnSolResults()]);
         const parent=(await history()).find(item=>item.id===next.id)!;
         if(mode==="missing-edit-instruction"){
@@ -1103,7 +1132,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           expect(received).toEqual({edits:0,vision:1});
           return;
         }
-        if(mode==="finished"){
+        if(mode==="finished" || mode==="independent-session"){
           const {runGenerateJob}=await import("../src/lib/workers/generate.worker");
           const {runStudioGenerationArtifactJob}=await import("../src/lib/workers/studio-generation-artifacts.worker");
           const delivery=()=>({data:{generationId:job.generationId},updateProgress:async()=>{}} as Parameters<typeof runGenerateJob>[0]);
@@ -1132,7 +1161,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
             WHERE "bindingId"=${owner} AND operation IN ('vision','edit') ORDER BY operation`;
           expect(paid).toEqual([{operation:"edit",used:1},{operation:"vision",used:1}]);
           expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(4);
-          expect(originalVersions).toHaveLength(3);
+          expect(originalVersions).toHaveLength(mode==="finished"?3:1);
           expect(await initialVersions()).toEqual(originalVersions);
           return;
         }

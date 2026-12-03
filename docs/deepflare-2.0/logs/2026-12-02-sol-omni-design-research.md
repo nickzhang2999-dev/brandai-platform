@@ -110,6 +110,16 @@ Omni 原生发布路由与 DeepFlare 接收器在本机真实网络联通。首�
 
 冻结的 201 件馆藏已按独立预览的实际 origin 做一次本机重签演练。复查完整案例、逐图出处、许可和原图字节。系统拒绝不匹配的接收方和授权来源范围。实际独立预览仍需受管发布服务、试点专用签名信任和凭据。
 
+## 从私有对象存储接收 V3
+
+有独立数据范围的共享库可配置 `INSPIRATION_SHARED_PUBLISHER_TRANSPORT=storage`。常规应用素材继续使用各自的存储设置。发布读取使用分支独立的受管配置 `INSPIRATION_SHARED_PUBLISHER_STORAGE_CONFIG`，支持地址、桶、区域、强制路径形式和读者身份。沿用现有 AWS S3 SDK、V3 验签、暂停恢复、撤回与回执。官方 HTTPS 发布方式仍可单独选择。
+
+读取对象位于 `deployments/<数据范围>/inspiration-publisher/<库 ID>/`。发布方先写入不可变的签名清单、分片和原图，再发布当前指针。撤回指针走现有签名语义。收件侧按已配置的库、域、签名、哈希及额度校验。原始文件的上传身份和接收身份在私有存储侧限定到该发布路径。
+
+本机用真实 MinIO 与隔离 PostgreSQL 接收 201 件馆藏，读取到 30,963,818 原图字节。同一批次重放新增 0 张。专用读者可以读取获准范围，写入和跨库读取均被拒，匿名读取为 403。同名对象的不同内容拒绝覆盖。
+
+现役预览普通 Worker 能访问项目 MinIO 的私网端点，普通素材存储使用独立配置。预览入库还需完成限定发布前缀的写入身份和试点只读身份绑定，再验证活动版本及实际回执。 [AWS SDK for JavaScript v3](https://github.com/aws/aws-sdk-js-v3) · [MinIO](https://github.com/minio/minio)
+
 ## 复用与许可证
 
 资料权限、签名发布、案例版本、画布接口和计算空间沿用 DeepFlare。真实像素读取复用项目已安装的 Sharp 0.33.5，依赖包声明 Apache-2.0。数据库沿用 PostgreSQL。pgvector 可在同库增加向量索引，但当前对照没有证明迁移收益，本次未安装扩展。[Sharp 许可证](https://github.com/lovell/sharp/blob/v0.33.5/LICENSE) · [PostgreSQL 许可证](https://www.postgresql.org/about/licence/) · [pgvector 许可证](https://github.com/pgvector/pgvector/blob/master/LICENSE)
