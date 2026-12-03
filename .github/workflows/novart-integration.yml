@@ -118,15 +118,24 @@ jobs:
           import json
           from pathlib import Path
           root = Path('apps/web/.novart-ui-artifacts')
-          for filename, expected in [('inspiration-receive-fixture.json', 30), ('inspiration-admin-fixture.json', 7)]:
-              report = json.loads((root / filename).read_text())
-              assert report['passed'] is True and report['isolated'] is True
-              assert report['realBackend'] is False and report['realProvider'] is False and report['realAuthentication'] is False
-              assert report['providerCalls'] == 0 and len(report['checks']) == expected
-              assert not report['externalRequests'] and not report['unexpectedRequests'] and not report['errors']
-          assert {'authorization rejection never reports success',
+          inspiration_checks = {
+              'inspiration-receive-fixture.json': (32, {
+                  'first initialization confirms a lost reply from the authoritative status and leaves reception to the next click',
+                  'an ordinary user with an uninitialized-company error never sees the owner action',
+              }),
+              'inspiration-admin-fixture.json': (7, {
+                  'authorization rejection never reports success',
                   'uncertain response disables retries until authoritative refresh',
-                  'double click submits once through existing API with workspace ownership evidence'} <= set(report['checks'])
+                  'double click submits once through existing API with workspace ownership evidence',
+              }),
+          }
+          for filename, (expected, required) in inspiration_checks.items():
+              report = json.loads((root / filename).read_text())
+              assert report['passed'] is True and report['isolated'] is True, filename
+              assert report['realBackend'] is False and report['realProvider'] is False and report['realAuthentication'] is False, filename
+              assert report['providerCalls'] == 0 and len(report['checks']) == expected, filename
+              assert not report['externalRequests'] and not report['unexpectedRequests'] and not report['errors'], filename
+              assert required <= set(report['checks']), (filename, required - set(report['checks']))
           for filename, minimum in [('project-context-fixture.json', 14), ('layer-repair-fixture.json', 4)]:
               report = json.loads((root / filename).read_text())
               assert report['passed'] and report['isolated'] and len(report['checks']) >= minimum
