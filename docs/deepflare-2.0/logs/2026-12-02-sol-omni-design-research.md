@@ -39,7 +39,7 @@ pnpm -F web exec tsx scripts/sol-retrieval-benchmark.ts <本地实验配置.json
 
 1. 将首次返回的 `corpusSha256` 放进配置。正式对照要求 200～500 个可分析的案例。加上题目，例如 `{"id":"q1","query":"用光色引导视线","relevant":["实际相关案例ID"]}`。提供参考图片时加 `image:{caseId,imageId}`，相关结果排除题目本身。每道题同时评四组，用同一份事先登记的相关性判断。
 2. **关键词**沿用目录的标题、标签和正文计分。**向量**读取已获准的同空间向量回执。**图文**使用文字加逐图视觉观察，有参考图片时再比较像素特征。**重排**重放针对完全相同的图文前 20 名候选取得的已有服务回执。
-3. 向量默认按当前配置的服务地址、模型、维度和版本，查找工作区与库内针对原查询及案例描述留存的向量。无需模型密钥，仅记录命中数。若提供另行获准的向量回执，配置为 `embeddings:{providerRunId,space,dimensions,queryHandles,queries,cases}`。其中 `queryHandles` 把题号关联下方准备命令生成的 `queryHandle`，`queries` 按题号提供查询向量，`cases` 按案例 ID 提供向量。向量、题目和相关性清单留在受权环境。
+3. 向量默认按当前配置的服务地址、模型、维度和版本，查找工作区与库内针对原查询及案例描述留存的向量。无需模型密钥，仅记录命中数。另行获准的向量回执使用 `embeddings:{providerRunId,space,dimensions,corpusSha256,caseInputs,queryHandles,queries,cases}`。回执自带本次服务输入的语料指纹。`caseInputs` 以案例 ID 对应 `{revision,inputSha256}`，摘要是实际送进模型的 `caseEmbeddingText(card)` 的 UTF-8 SHA-256。`queryHandles` 把题号关联下方命令生成的句柄，`queries` 和 `cases` 按相应编号提供向量。旧版向量在正式比较中保持缺项。向量、题目和相关性清单留在受权环境。
 4. 对照结束后输出每组和共同有效题目的 Hit@5、Recall@5、MRR@5、实际样本分母和本地排序耗时。两种服务回执可附可查证的 `usage:{latencyMs,totalCost,currency}`；没有账单时金额保持未知。缺向量、缺图像测量、重排输入不一致或授权量不足，均报告缺口。
 
 图文检索正常运行却没有召回候选时，这道题在重排后的命中、召回和倒数排名均为 0，进入可评分分母。此时跳过重排，本地重排用时记为 0。图像测量缺失导致候选未知，或有候选但缺少匹配的服务回执，该题的重排效果保持未知。`rerankCoverage` 分列实际回放分数、已知空召回、缺回执、缺候选四种题数。全部题目可评分且含空召回时显示 `four_methods_scored`；每道题都有匹配的重排回执且四路均可评分时，才显示 `four_methods_replayed`。服务费用和延迟若有记录，取自提交的整笔历史回执；上述本地排序用时不能用来推算服务账单。
@@ -54,7 +54,7 @@ pnpm -F web exec tsx scripts/sol-retrieval-benchmark.ts <本地实验配置.json
 
 ### 图像特征缓存不足时
 
-有图片题、相关性判断和已固定的语料指纹时，可以加 `--measure-pixels`。命令在同一获准的案例库里读取缺少测量的已归档图片，核对签发版本和原文件哈希，在内存补算色板与明暗。已有测量继续复用。输出前再次复核项目编辑权限、活跃发布与撤回水位。
+有图片题、相关性判断和已固定的语料指纹时，可以加 `--measure-pixels`。案例候选沿用线上图搜的前三张有出处图片。命令在同一获准的案例库里给尚未测量的候选补算首张，并补算明确指定的题图，逐次核对签发版本和原文件哈希。其余测量按已有缓存读回。题图超出前三张时仅用于本题的起始图片。输出前再次复核项目编辑权限、活跃发布与撤回水位。
 
 ```sh
 pnpm -F web exec tsx scripts/sol-retrieval-benchmark.ts <本地实验配置.json> --measure-pixels --prepare-rerank rerank.private.json

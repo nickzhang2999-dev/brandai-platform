@@ -870,3 +870,5 @@ Prepared the project-owned one-time production model migration and real provider
 补齐数据库加密检查点。换空目录后，DSH 仍取回同会话的旧助手答复，并仅提交一次新推理。错账本、密文异常和撤回路径的保护通过。克隆旧库与含检查点的库均保持目标无私密会话，目标已有检查点时直接拒绝复制。[持久会话联测](../deepflare-2.0/logs/2026-12-02-sol-design-agent-review.md#从隔离数据库恢复同一会话)
 
 续聊请求断线后，下一条明确指令可沿用最后一份成功回执，未知回执保留原登记。完整画布识别明确的停止命令，Omni 图搜保留命中图号。审核普通 Worker 和专用生成 Worker 的试点改图配置。[复现与验证](../deepflare-2.0/logs/2026-12-02-sol-design-agent-review.md#断线后的续聊停止指令和图搜命中)
+
+补齐整图改图能力的画布入口提示和发送前校验。正式检索评测按单案输入验证外部向量，选图沿用线上规则。[改图与评测联测](../deepflare-2.0/logs/2026-12-02-sol-design-agent-review.md#改图可用性与评测取证)
