@@ -40,15 +40,41 @@ function toolCase(c:SolResearchCase) {
     statements:c.statements.map(claim)};
 }
 
+const referenceAction=/(?:参考|借鉴|查找|查阅|寻找|沿用|检索|搜索)(?:一下)?/u.source;
+const referenceScope=/\s*(?:(?:当前品牌|本品牌|品牌)的?)?/u.source;
+const referenceSubject=/(?:(?:历史|往期|过去)的?(?:设计)?(?:案例|活动|项目|作品)|活动|项目|作品|案例)/u.source;
+const referenceNaming=/\s*(?<named>名称为|名为|叫做|叫)?\s*[：:]?\s*$/u.source;
+const quotedReference=new RegExp(referenceAction+
+  /(?<prefix>[^。！？!?,；;，、《“「『"\n]{0,24})(?<mark>[《“「『"])(?<title>[^》”」』"\n]{1,256})[》”」』"]/u.source,"gu");
+const unquotedReference=new RegExp(referenceAction+referenceScope+"("+referenceSubject+")"+/([^，。；！？、,\n]*)/u.source,"u");
+const recordNamePrefix=new RegExp("(?<subject>"+referenceSubject+")"+/\s*(?<connector>的|[中里内上]的?)?/u.source+referenceNaming,"u");
+const standaloneNamePrefix=new RegExp("^"+referenceScope+referenceNaming,"u");
+const subjectAfterName=new RegExp(/^\s*的?\s*/u.source+"("+referenceSubject+")","u");
+
+function namedQuotedReference(message:string){
+  for(const match of message.matchAll(quotedReference)){
+    const {prefix="",mark,title=""}=match.groups!;
+    const typed=prefix.match(recordNamePrefix)?.groups;
+    if(typed?.connector && !typed.named)continue;
+    const standalone=prefix.match(standaloneNamePrefix);
+    const suffix=message.slice((match.index??0)+match[0].length);
+    const closesObject=/^\s*(?:$|[，。；！？、,.!?;\n]|(?:这|那)(?:个|件|张|份|次)?(?:案例|活动|项目|作品))/u.test(suffix);
+    // A record's visual motif or a quoted slogan can be part of the brief.
+    if(typed || mark==="《" || (standalone && (standalone.groups?.named || closesObject))){
+      return {title:title.trim(),subject:typed?.subject??suffix.match(subjectAfterName)?.[1]};
+    }
+  }
+}
+
 export function userReferenceIntent(message:string){
-  const quoted=message.match(/(?:参考|借鉴|查找|查阅|寻找|沿用|检索|搜索)[^。！？，《“「『"\n]{0,24}[《“「『"]([^》”」』"\n]{1,256})[》”」』"]/u);
-  const subject=message.match(/(?:参考|借鉴|查找|查阅|寻找|沿用|检索|搜索)(?:一下)?\s*(?:(?:当前品牌|本品牌|品牌)的?)?((?:历史|往期|过去)的?(?:设计)?(?:案例|活动|项目|作品)|活动|项目|作品|案例)([^，。；！？、,\n]*)/u);
-  const subjectName=subject?.[1];
+  const quoted=namedQuotedReference(message);
+  const subject=message.match(unquotedReference);
+  const subjectName=quoted ? quoted.subject : subject?.[1];
   const qualifier=subject?.[2]??"";
   const label=qualifier.match(/^\s*(?:名称为|名为|叫做|叫)\s*[：:]?\s*(\S.*)$/u)?.[1]?.trim();
   const keyword=qualifier.match(/^(?:\s*[：:]\s*|\s+)(\S.*)$/u)?.[1]?.trim();
-  const searchTerm=keyword && !/^20\d{2}\s*年$/u.test(keyword) ? keyword : undefined;
-  const title=quoted?.[1]?.trim() || label || (subjectName?.endsWith("案例") ? undefined : searchTerm);
+  const searchTerm=keyword && !/[《“「『"]/u.test(keyword) && !/^20\d{2}\s*年$/u.test(keyword) ? keyword : undefined;
+  const title=quoted?.title || label || (subjectName?.endsWith("案例") ? undefined : searchTerm);
   const searchText=SolReferenceLookup.shape.query.safeParse(title || searchTerm);
   const target=searchText.success ? {
     text:searchText.data, mode:title ? "exact" as const : "keyword" as const,

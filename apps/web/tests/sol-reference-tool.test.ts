@@ -105,6 +105,36 @@ it("uses separate searches for keyword exploration and browsing history",async()
   ]);
 });
 
+it.each([
+  "参考历史案例中常见的「留白」构图，给我三个海报方向",
+  "参考历史案例中的『留白』",
+  "参考历史案例的「包豪斯」风格，给我三个海报方向",
+  "参考历史案例 里的『纸张质感』，给我三个海报方向",
+  "借鉴“圆形窗口”构图，给我三个海报方向",
+  "沿用「向风出发」作为海报文案",
+] as const)("keeps an ordinary design instruction open to research in %s",async message=>{
+  const lookup=vi.fn(async(q:SolReferenceSearch)=>exactMatch(q,card,"获准的开放研究结果"));
+  const tool=createReferenceTool(async()=>{},lookup,message);
+  const exploratory={...history,mode:"fuzzy",query:"暖色 主体偏右"} as const;
+  expect(tool.hasTarget).toBe(false);
+  expect(await tool.search(exploratory)).toMatchObject({status:"selected"});
+  expect(lookup).toHaveBeenCalledWith(exploratory);
+  expect(tool.sources?.selected).toEqual(card);
+});
+
+it.each([
+  ["参考历史活动「北岸夏季上新」的构图，给我三个方向","北岸夏季上新"],
+  ["借鉴「留白」构图，再参考历史活动「北岸夏季上新」，给我三个方向","北岸夏季上新"],
+  ["参考我们去年做的项目『春日橱窗』，给我几个方向","春日橱窗"],
+  ["查找名为「春日橱窗」的历史项目","春日橱窗"],
+] as const)("keeps the named campaign binding in %s",async(message,title)=>{
+  const lookup=vi.fn(async(q:SolReferenceSearch)=>empty(q));
+  const tool=createReferenceTool(async()=>{},lookup,message);
+  expect(tool.hasTarget).toBe(true);
+  await tool.search(query);
+  expect(lookup).toHaveBeenCalledWith({...history,mode:"exact",query:title});
+});
+
 it("keeps a broader result as a candidate even when it is the only result",async()=>{
   const lookup=vi.fn(async(q:SolReferenceSearch)=>q.query==="夏季"?{
     sources:{...empty(q).sources,candidates:[card],selected:card},
