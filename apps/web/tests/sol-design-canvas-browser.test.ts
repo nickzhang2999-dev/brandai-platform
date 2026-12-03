@@ -232,6 +232,66 @@ withBrowser("shows the effective media permissions without blocking text or nati
   });
 },30_000);
 
+withBrowser("shows unavailable whole-image editing before all preparation paths and rechecks it after saving",async()=>{
+  const initial=receipt({imageSet:{appearance:"sgr_"+"a".repeat(32),scene:archived,detail:"sgr_"+"b".repeat(32)}});
+  type PrepareGate = Window & {beforeSolPrepare?:()=>Promise<void>; releaseSolPrepare?:()=>void; opened?:string};
+  await panel([initial],async(page,requests,view)=>{
+    const need=page.getByLabel("设计需求",{exact:true});
+    const mode=page.getByLabel("这次要 Sol 做什么");
+    const option=mode.locator('option[value="prepare-edit"]');
+    const refresh=page.getByRole("button",{name:"刷新记录",exact:true});
+    const card=page.locator('[data-brief-id="'+first+'"]');
+    const scene=card.locator("li").filter({hasText:"场景图 · 已归档"});
+    const edit=scene.getByRole("button",{name:"修改这张图",exact:true});
+    const send=page.getByRole("button",{name:"发送给 Sol",exact:true});
+    const brief="只改第二张，把背景调暖";
+    await edit.waitFor();
+    view.budget=JSON.stringify({...allowance,edit:{limit:0,used:0,state:"unconfigured"}});
+    await refresh.click();
+    await scene.getByText("改图暂不可用 · 未配置",{exact:true}).waitFor();
+    expect(await edit.count()).toBe(0);
+    expect(await option.evaluate(element=>(element as HTMLOptionElement).disabled)).toBe(true);
+    await scene.getByRole("button",{name:"查看任务",exact:true}).click();
+    expect(await page.evaluate(()=>(window as PrepareGate).opened)).toBe(archived);
+    await need.fill(brief);
+    expect(await page.getByRole("button",{name:"准备修改这张图",exact:true}).isDisabled()).toBe(true);
+    expect(requests).toHaveLength(0);
+
+    // Older servers may expose text access without declaring edit availability.
+    view.budget=null;
+    await refresh.click();
+    await edit.waitFor();
+    expect(await option.evaluate(element=>(element as HTMLOptionElement).disabled)).toBe(false);
+    view.budget=JSON.stringify(allowance);
+    await refresh.click();
+    await edit.click();
+    await page.getByText(/本次改稿对象 · 场景图 · 归档版本 version-second/).waitFor();
+    expect(await mode.inputValue()).toBe("prepare-edit");
+    await page.evaluate(()=>{
+      const controls=window as PrepareGate;
+      controls.beforeSolPrepare=()=>new Promise<void>(resolve=>{controls.releaseSolPrepare=resolve;});
+    });
+    await send.click();
+    await page.waitForFunction(()=>!!(window as PrepareGate).releaseSolPrepare);
+    view.budget=JSON.stringify({...allowance,edit:{limit:1,used:1,state:"exhausted"}});
+    await refresh.click();
+    await scene.getByText("改图暂不可用 · 已用完",{exact:true}).waitFor();
+    await page.evaluate(()=>{
+      const controls=window as PrepareGate;
+      controls.beforeSolPrepare=undefined;
+      controls.releaseSolPrepare?.();
+    });
+    await page.getByRole("alert").filter({hasText:"整图改图暂不可用 · 已用完"}).waitFor();
+    expect(requests).toHaveLength(0);
+    expect(await need.inputValue()).toBe(brief);
+    await mode.selectOption("review");
+    await send.click();
+    await page.getByText(brief,{exact:true}).waitFor();
+    expect(requests).toHaveLength(1);
+    expect(requests[0].conversation).toMatchObject({access:"review",message:brief});
+  },{generations:[{requestId:archived,status:"SUCCEEDED",results:[{assetId:"asset-second",assetSha256:"b".repeat(64),versionId:"version-second"}]}]});
+},30_000);
+
 withBrowser("retains only an explicit project-scoped composition pointer and removes recalled memory on reopen",async()=>{
   const memory={id:"9".repeat(64),version:2,source:"成员在本项目确认",scope:"项目经验" as const,category:"构图" as const,confirmedAt:now};
   const initial=receipt({memoryEvidence:[memory]});

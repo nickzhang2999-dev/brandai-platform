@@ -9,6 +9,8 @@ const quota=z.object({limit:z.number().int().nonnegative(),used:z.number().int()
   remaining:z.number().int().nonnegative().optional(),
   state:z.enum(["available","exhausted","disabled","unconfigured","requires_text","requires_storage"]).optional()});
 const budget=z.object({text:quota,generate:quota,edit:quota,vision:quota});
+const unavailableQuotaLabels={unconfigured:"未配置",disabled:"未启用",requires_text:"需可用文字额度",
+  requires_storage:"需配置图片存储",exhausted:"已用完"};
 export type SolCanvasBudget=z.infer<typeof budget>;
 export function readCanvasBudget(header:string | null):SolCanvasBudget | null {
   if(!header)return null;
@@ -23,8 +25,7 @@ export function SolBudgetSummary({value}:{value:SolCanvasBudget | null}) {
 }
 function quotaLabel({state,used,limit,remaining}:z.infer<typeof quota>) {
   if(state && state!=="available" && state!=="exhausted"){
-    const reason={unconfigured:"未配置",disabled:"未启用",requires_text:"需可用文字额度",requires_storage:"需配置图片存储"}[state];
-    return reason+(used?" · 已占用 "+used:"");
+    return unavailableQuotaLabels[state]+(used?" · 已占用 "+used:"");
   }
   if(!state)return "已占用 "+used+" / "+limit+" · 可用状态未知";
   return (used>=limit?"已用完":"剩余 "+(remaining??limit-used))+" · 已占用 "+used+" / "+limit;
@@ -33,6 +34,11 @@ export function pilotActionAvailable(budget:SolCanvasBudget|null,operation:keyof
   const allowance=budget?.[operation];
   if(allowance?.state)return allowance.state==="available" && (allowance.remaining??allowance.limit-allowance.used)>0;
   return legacyReady && (!allowance || allowance.used<allowance.limit);
+}
+export function pilotActionUnavailableReason(budget:SolCanvasBudget|null,operation:keyof SolCanvasBudget) {
+  const state=budget?.[operation].state;
+  if(!state || pilotActionAvailable(budget,operation))return null;
+  return unavailableQuotaLabels[state==="available"?"exhausted":state];
 }
 export type IterationDraft={briefId:string;index:number;change:string;preserve:string};
 export function SolIterationPermission({row,draft,onChange,disabled}:{row:SolPosterReceipt;draft:IterationDraft|null;onChange:(next:IterationDraft|null)=>void;disabled:boolean}){
