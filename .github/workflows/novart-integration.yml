@@ -165,6 +165,7 @@ jobs:
               'sol-explicit-two-image-review-submits-one-archived-edit-identity',
               'sol-edit-comparison-reopens-paired-evidence-after-text-failure-with-human-signoff-separate',
               'sol-edit-comparison-does-not-display-an-incomplete-or-withdrawn-pair-as-passed',
+              'sol-closed-detail-layout-saves-editable-archives-without-changing-selection',
           }
           sol_layer_edit_checks = {
               'real-layer-list-preserves-group-and-selects-one-png-without-model-access',

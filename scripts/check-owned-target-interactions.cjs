@@ -4,7 +4,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,setStage,state,delays,seed,fixture})=>{
+exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,setStage,state,delays,seed,fixture,resetComposer})=>{
   const input=()=>page.getByRole('textbox',{name:'对话设计需求',exact:true});
   const image=id=>page.locator('[data-owned-id="shape:target-'+id+'"]');
   const ready=async()=>{await page.waitForFunction(()=>document.querySelector('[data-testid="owned-conversation"]')?.dataset.conversationReady==='true');};
@@ -242,7 +242,11 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   check('unknown-submit-retains-original-target-and-request-when-another-image-is-clicked');
   await page.reload();await ready();await page.getByRole('button',{name:'检查上次提交',exact:true}).waitFor();assert.equal(state().conversationPosts.length,1);assert.equal(state().conversationDraft.quickEditTargetId,'shape:target-a');
   check('refresh-with-unknown-request-is-read-only-and-restores-frozen-target');
-  void surface;void origin;
+  setStage('sol-closed-detail-placement');
+  await page.evaluate(()=>{localStorage.clear();sessionStorage.clear();});
+  resetComposer();
+  await checkClosedDetailPlacement({page,surface,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp,target,input});
+  void origin;
 };
 
 async function checkEditComparison({page,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp}) {
@@ -353,5 +357,90 @@ async function checkEditComparison({page,fixture,check,fixtureSettled,state,seed
   } finally {
     release?.();await page.unroute(briefUrl);await page.unroute(editUrl);
     await seed();await page.reload();await image('b').waitFor();await ready();
+  }
+}
+
+async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp,target,input}){
+  await seed(true);await page.reload();await image('b').waitFor();await ready();
+  const shape=id=>state().shapes.find(value=>value.id===id);
+  const source={shapeId:'shape:target-a',assetSha256:shape('shape:target-a').meta.novartAssetSha256};
+  const now=new Date().toISOString(), id='spb_'+'e'.repeat(64);
+  const titles=['商品外观','商品使用场景'];
+  const repeats=['a','b'];
+  const receipt={id,mutationId:crypto.randomUUID(),product:'详情页夹具商品',brand:'品牌',createdAt:now,target:source,
+    contextRevision:0,documentRevision:1,status:'SUCCEEDED',error:null,result:null,goalStatus:'delivered',
+    conversation:{message:'用已归档模块做详情页',audience:'',question:null,resumed:false,reusedDirection:false},
+    planningRecord:{skill:'product-detail/v1',planner:'dsh',parentId:null,lastSequence:null,toolReads:[]},
+    design:{items:titles.map(title=>({title,direction:'说明这张图上的商品信息',ratio:'1:1'}))},
+    deliveries:repeats.map(n=>'sgr_'+n.repeat(32))};
+  const detail={kind:'detail',modules:repeats.map((suffix,index)=>{
+    const assetId='target-'+suffix;
+    return {title:titles[index],image:{assetId,assetSha256:shape('shape:'+assetId).meta.novartAssetSha256,
+      url:`/api/workspaces/${fixture.workspaceId}/assets/${assetId}/raw`,versionId:'archive-version-'+suffix,
+      width:192,height:128,mimeType:'image/png'}};
+  })};
+  const frameId='shape:sol_detail_'+id, titleId=frameId+'_title_0', imageId=frameId+'_image_1';
+  const plan=()=>page.getByRole('button',{name:'将已归档模块排成可编辑详情页',exact:true});
+  const notice=page.getByText('详情页已保存，可分别编辑标题、移动或替换模块图。',{exact:true});
+  const closed=page.getByText('文字规划尚未启用，可以查看已有方案。',{exact:true});
+  const posts=[];
+  let mayLayout=true, currentReceipt=receipt;
+  const endpoint=`**/api/workspaces/${fixture.workspaceId}/projects/${fixture.projectId}/sol-poster-brief`;
+  await page.route(endpoint,route=>{
+    const req=route.request();
+    if(req.method()==='GET')return route.fulfill({headers:{'X-Sol-Pilot':'0','X-Sol-Agent':'0','X-Sol-Appearance':'0',
+      'X-Sol-Conversation':'1','X-Sol-Detail-Layout':mayLayout?'1':'0'},json:[currentReceipt]});
+    posts.push(req.postDataJSON());
+    return route.fulfill({json:detail});
+  });
+  try {
+    await input().fill('已有草稿，排版时保留');await saved();
+    await image('b').click();await target('b');
+    await opener.click();await closed.waitFor();await plan().waitFor();
+    await followUp.fill('还在编辑的 Sol 草稿');
+    assert.equal(await page.getByRole('button',{name:'生成海报简报',exact:true}).isDisabled(),true);
+    assert.equal(await page.getByRole('button',{name:'修改这张图',exact:true}).count(),0);
+    assert.equal(await page.getByRole('button',{name:'确认生成这 2 张图',exact:true}).count(),0);
+    const {writes:startWrites,revision:startRevision}=state();
+    await plan().click();await notice.waitFor();
+    assert.deepEqual(posts,[{action:'prepare-canvas',briefId:id,target:source,documentRevision:startRevision,contextRevision:0}]);
+    assert.equal(state().writes,startWrites+1);
+    assert.equal(state().shapes.filter(value=>value.id.startsWith(frameId)).length,5);
+    assert.equal(shape(imageId).meta.novartVersionId,detail.modules[1].image.versionId);
+    assert.equal(await image('b').getAttribute('data-selected'),'true');
+    assert.equal(await followUp.inputValue(),'还在编辑的 Sol 草稿');
+    assert.equal(await input().inputValue(),'已有草稿，排版时保留');
+
+    await page.getByRole('button',{name:'适合画布',exact:true}).click();
+    const title=page.locator(`[data-owned-id="${titleId}"]`);
+    await title.dblclick();
+    const text=page.getByRole('textbox',{name:'编辑画布文字',exact:true});
+    await text.fill('设计师已修订标题');await text.press('Escape');
+    await fixtureSettled(()=>shape(titleId)?.props.text==='设计师已修订标题');
+    const x=shape(imageId).x, moduleImage=page.locator(`[data-owned-id="${imageId}"]`);
+    await moduleImage.click();await moduleImage.and(page.locator('[data-selected="true"]')).waitFor();
+    await surface.focus();await page.keyboard.press('ArrowRight');
+    await fixtureSettled(()=>shape(imageId)?.x===x+1);
+
+    await page.reload();await ready();await opener.click();await plan().waitFor();
+    await page.getByText('设计师已修订标题',{exact:true}).waitFor();
+    assert.equal(shape(imageId).x,x+1);
+    const {writes:beforeReplay,revision:replayRevision}=state();
+    await plan().click();await notice.waitFor();
+    assert.equal(state().writes,beforeReplay);
+    assert.equal(state().shapes.filter(value=>value.id.startsWith(frameId)).length,5);
+    assert.deepEqual(posts[1],{...posts[0],documentRevision:replayRevision});
+    assert.equal(posts.length,2);assert.equal(state().conversationPosts.length,0);
+
+    currentReceipt={...receipt,sessionStopped:true};
+    await page.getByRole('button',{name:'刷新记录',exact:true}).click();
+    await plan().and(page.locator(':disabled')).waitFor();
+    mayLayout=false;currentReceipt=receipt;
+    await page.getByRole('button',{name:'刷新记录',exact:true}).click();
+    await plan().waitFor({state:'hidden'});
+    assert.equal(posts.length,2);
+    check('sol-closed-detail-layout-saves-editable-archives-without-changing-selection');
+  } finally {
+    await page.unroute(endpoint);
   }
 }

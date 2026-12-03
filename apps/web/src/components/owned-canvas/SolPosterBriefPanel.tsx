@@ -16,7 +16,8 @@ type ArchivedTarget=SolPosterInput["target"] & {requestId:string;assetId:string;
 type CompareTarget=ArchivedTarget & {briefId:string};
 type Props = {
   workspaceId: string; projectId: string; userId: string; readOnly: boolean;
-  name?: string; selectionId?: string; selectionAssetId?: string; selectionHash?: string; prepare: () => Promise<Omit<SolPosterInput, "mutationId">>;
+  name?: string; selectionId?: string; selectionAssetId?: string; selectionHash?: string;
+  prepare: (archiveTarget?: SolPosterInput["target"]) => Promise<Omit<SolPosterInput, "mutationId">>;
   styleOptions: {assetId: string; name: string}[];
   onOpenProjectMaterials: () => void;
   onGeneration: (task: z.infer<typeof StudioGenerationView>) => void;
@@ -97,6 +98,7 @@ export function SolPosterBriefPanel(props: Props) {
   const [iteration,setIteration]=useState<IterationDraft|null>(null);
   const [budget,setBudget]=useState<SolCanvasBudget|null>(null);
   const [layerReady,setLayerReady]=useState(false);
+  const [detailLayoutReady,setDetailLayoutReady]=useState(false);
   const [submittedLayers,setSubmittedLayers]=useState<string[]>([]);
   const [pilotReady,setPilotReady]=useState(false);
   const [agentMode,setAgentMode]=useState(false);
@@ -182,6 +184,7 @@ export function SolPosterBriefPanel(props: Props) {
     setAgentMode(res.headers.get("X-Sol-Agent")==="1");
     setSessionMode(res.headers.get("X-Sol-Conversation")==="1");
     setLayerReady(res.headers.get("X-Sol-Layer-Edit")==="1");
+    setDetailLayoutReady(res.headers.get("X-Sol-Detail-Layout")==="1");
     const appearance=res.headers.get("X-Sol-Appearance")==="1";
     setAppearanceReady(appearance);
     const saved = localStorage.getItem(journal);
@@ -215,7 +218,7 @@ export function SolPosterBriefPanel(props: Props) {
       try { const more=await read(ctrl.signal); failures=0; if(more && !ctrl.signal.aborted)timer=setTimeout(wake,2500); }
       catch (e) {
         if (ctrl.signal.aborted) return;
-        setReady(false);setBudget(null);setLayerReady(false);
+        setReady(false);setBudget(null);setLayerReady(false);setDetailLayoutReady(false);
         setError(errorText(e));
         if (e instanceof HistoryError && [401,403,404,409].includes(e.status)) {
           setRows([]);
@@ -405,18 +408,25 @@ export function SolPosterBriefPanel(props: Props) {
       props.onGeneration(task);setRefresh(v=>v+1);
     }catch(e){setError(errorText(e));}finally{locked.current=false;setBusy(false);}
   }
-  async function applyCanvas(row:SolPosterReceipt) {
+  function canPlaceDetail(row:SolPosterReceipt){
+    return detailLayoutReady && !props.readOnly && ready && !busy && !row.withdrawnAt && !row.sessionStopped && !stale(row) && !row.conversation?.question &&
+      row.status==="SUCCEEDED" && row.planningRecord?.skill==="product-detail/v1" &&
+      !!row.design && row.deliveries?.length===row.design.items.length;
+  }
+  async function applyCanvas(row:SolPosterReceipt, kind:"detail"|"layer") {
     const scope=lifetime.current;
-    if(!scope || scope.signal.aborted || locked.current || !canConfirm(row))return;
-    locked.current=true;setBusy(true);setError("");
+    const allowed=kind==="detail" ? canPlaceDetail(row) : row.id===latest?.id && canConfirm(row);
+    if(!scope || scope.signal.aborted || locked.current || !allowed)return;
+    locked.current=true;setBusy(true);setError("");setNotice("");
     try {
-      const prepared=await props.prepare();
+      const prepared=await props.prepare(kind==="detail" ? row.target : undefined);
       const response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json","X-Novart-User":props.userId},
         body:JSON.stringify({...prepared,action:"prepare-canvas",briefId:row.id}),signal:AbortSignal.any([scope.signal,AbortSignal.timeout(15000)])});
       const value=await response.json();
       if(!response.ok)throw new Error(value.error || "无法读取画布操作。");
       if(scope.signal.aborted)return;
       const command=SolCanvasCommand.parse(value);
+      if(command.kind!==kind)throw new Error("画布操作已变化，请重新读取方案。");
       await props.onApplyCanvas(row,command,prepared.documentRevision);
       if(!scope.signal.aborted)setNotice(command.kind==="detail"?"详情页已保存，可分别编辑标题、移动或替换模块图。":"图层修改已保存。");
     } catch(e){if(!scope.signal.aborted)setError(errorText(e));}
@@ -467,7 +477,7 @@ export function SolPosterBriefPanel(props: Props) {
         signal:AbortSignal.any([scope.signal,AbortSignal.timeout(10000)])});
       const data=await response.json();
       if (!response.ok) {
-        if ([401,403,404].includes(response.status)) { setRows([]); setOlder([]); setReady(false); }
+        if ([401,403,404].includes(response.status)) { setRows([]); setOlder([]); setReady(false); setDetailLayoutReady(false); }
         throw new Error(data.error || "读取历史方案失败。");
       }
       const page=list.parse(data);
@@ -651,7 +661,7 @@ export function SolPosterBriefPanel(props: Props) {
               onClick={()=>void stop({action:"cancel-queued-image",briefId:row.id,role:posterRoles[i]!})}>取消排队</button>}</>}</li>;
           })}</ol>
           {row.deliveries ? <><button type="button" className="underline" onClick={()=>void props.onReadTasks(row.deliveries!).catch(e=>setError(errorText(e)))}>读取作品进度</button>
-            {row.planningRecord?.skill==="product-detail/v1" && !props.readOnly && <><button type="button" className="ml-2 underline" disabled={!canConfirm(row)} onClick={()=>void applyCanvas(row)}>将已归档模块排成可编辑详情页</button>
+            {detailLayoutReady && row.planningRecord?.skill==="product-detail/v1" && !props.readOnly && !row.withdrawnAt && <><button type="button" className="ml-2 underline" disabled={!canPlaceDetail(row)} onClick={()=>void applyCanvas(row,"detail")}>将已归档模块排成可编辑详情页</button>
               <p>模块标题可以直接编辑。每张模块图可移动或替换，图内文字随图片一起更换。</p></>}</>
             : canGenerate && row.id===rows[0]?.id && productionReady(row) && <button type="button" className="underline" disabled={!canProduce(row,true)} onClick={()=>void confirmAppearance(row,true)}>确认生成这 {row.design.items.length} 张图</button>}
            </div> : row.review && (!row.review.comparison || (!active(row) && !row.withdrawnAt)) ? <div><p>{row.planningRecord?.skill==="brand-guidance/v1"?"品牌规范":row.planningRecord?.skill==="design-research/v1"?"创意研究":"作品审阅"}{row.review.versionId ? " · 归档版本 "+row.review.versionId : " · "+row.product}</p>
@@ -662,7 +672,7 @@ export function SolPosterBriefPanel(props: Props) {
            <p>{row.review.comparison ? "机器建议" : "建议"} · {row.review.recommendation}</p>
           {row.planningRecord?.skill==="design-research/v1" && row.references && !row.references.research?.length && <div className="grid grid-cols-2 gap-2">{row.references.candidates.map(c=><a key={c.id} href={c.url} target="_blank" rel="noreferrer">
             {c.thumbnail && <img src={c.thumbnail} alt={c.title} loading="lazy"/>}{c.title}<p>{c.style.join("、")}</p></a>)}</div>}
-          {row.review.layerChange && <button type="button" disabled={!canConfirm(row) || row.id!==rows[0]?.id} onClick={()=>void applyCanvas(row)}>确认{row.review.layerChange.kind==="opacity"?"设置不透明度 "+Math.round(row.review.layerChange.value*100)+"%":(row.review.layerChange.value?"开启":"关闭")+"水平翻转"}</button>}
+          {row.review.layerChange && <button type="button" disabled={!canConfirm(row) || row.id!==rows[0]?.id} onClick={()=>void applyCanvas(row,"layer")}>确认{row.review.layerChange.kind==="opacity"?"设置不透明度 "+Math.round(row.review.layerChange.value*100)+"%":(row.review.layerChange.value?"开启":"关闭")+"水平翻转"}</button>}
           {row.review.editInstruction && <p>拟修改 · {row.review.editInstruction}</p>}
            {row.editRequestId ? (row.layerEdit ? layerArchiveControls(row) : <><button className="underline" onClick={()=>props.onOpenTask(row.editRequestId!)}>打开改稿任务</button>{editButtons(row,row.editRequestId)}{compareButtons(row,row.editRequestId)}</>) :
             row.review.editInstruction && row.id===rows[0]?.id && (row.layerEdit ? (

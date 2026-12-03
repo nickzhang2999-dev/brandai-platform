@@ -319,7 +319,12 @@ async function fixtureSettled(condition) {const deadline=Date.now()+10000;while(
   }
   if(targetOnly) {
     await require('./check-owned-target-interactions.cjs').runOwnedTargetChecks({page,surface,origin,fixture,check,fixtureSettled,
-      setStage:value=>{stage=value;},state:()=>({conversationDraft,conversationWrites,conversationPosts,workflowWrites,workflow,draft,materialReads,writes,shapes:shapes()}),
+      setStage:value=>{stage=value;},state:()=>({conversationDraft,conversationWrites,conversationPosts,workflowWrites,workflow,draft,materialReads,writes,revision,shapes:shapes()}),
+      resetComposer:()=>{
+        conversationDraft=null;conversationPosts=[];conversationMessages=[];
+        workflow={projectId:fixture.projectId,revision:0,mode:'generate',target:null,references:[],updatedAt:null,issues:[]};
+        draft={projectId:fixture.projectId,revision:0,inputForm:null,updatedAt:null,referenceIssues:[]};
+      },
       delays:values=>{materialDelays=[...values];},seed:async(distinct=false)=>{const doc=contracts.emptyOwnedDocument();for(let i=0;i<3;i++){
         const id='target-'+String.fromCharCode(97+i),bytes=fixturePng(192,128,()=>[distinct?124+i*20:124,92,255,255]);
         const image={id,assetId:id,assetSha256:crypto.createHash('sha256').update(bytes).digest('hex'),kind:'image',mimeType:'image/png',fileName:id+'.png',sizeBytes:bytes.length,width:192,height:128,url:`/api/workspaces/${fixture.workspaceId}/assets/${id}/raw`};experienceAssets.set(id,image);

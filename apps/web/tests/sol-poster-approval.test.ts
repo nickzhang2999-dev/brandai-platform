@@ -61,6 +61,25 @@ it("checks the authenticated user on direct HTTP requests even with a claimed pi
   expect(f.enqueue).not.toHaveBeenCalled();
 });
 
+it("checks the owner's historical canvas receipt after model closure while generation stays closed",async()=>{
+  const {requireUser}=await import("../src/lib/api");
+  const {POST}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+  vi.mocked(requireUser).mockResolvedValue({id:"author"} as Awaited<ReturnType<typeof requireUser>>);
+  vi.stubEnv("SOL_PILOT_BINDING_ID","");
+  vi.stubEnv("SOL_DSH_ENABLED","0");
+  vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","paused");
+  f.find.mockResolvedValue(null);
+  const post=(action:string)=>POST(new Request("http://localhost/api/workspaces/ws/projects/project/sol-poster-brief",{
+    method:"POST",headers:{"X-Novart-User":"author","Content-Type":"application/json"},
+    body:JSON.stringify({action,briefId:"spb_"+"b".repeat(64),target:input.target,contextRevision:1,documentRevision:1}),
+  }),{params:Promise.resolve({wsId:"ws",projectId:"project"})});
+  expect((await post("prepare-canvas")).status).toBe(409);
+  expect(f.find).toHaveBeenCalledWith({where:expect.objectContaining({workspaceId:"ws",refId:"project",inputJson:{path:["userId"],equals:"author"}})});
+  for(const action of ["plan","confirm-set","confirm-edit","confirm-appearance"])expect((await post(action)).status).toBe(503);
+  expect(f.create).not.toHaveBeenCalled();
+  expect(f.enqueue).not.toHaveBeenCalled();
+});
+
 async function completedBrief(styleAssetId?: string) {
   const brief = await createPosterBrief("ws", "project", "author", {...input, styleAssetId});
   const row = await f.create.mock.results[0]!.value;

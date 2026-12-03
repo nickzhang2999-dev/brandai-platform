@@ -17,7 +17,7 @@ import { ApiException } from "./api";
 import { ai } from "./ai";
 import { isDeepFlareV2Enabled, nativeDispatchEnabled, posterPlanner } from "./deepflare-v2/feature";
 import { requireStudioMaterialProject } from "./studio-materials";
-import { requireArtifactWrite } from "./studio-generation-artifacts";
+import { readStudioGenerationResults, requireArtifactWrite } from "./studio-generation-artifacts";
 import { resolveStudioSelectedMaterial } from "./studio-generation-edit";
 import { requireTrustedStudioBrandProjectMaterial } from "./studio-brand-materials";
 import { SolDecompositionTarget } from "./sol-decomposition-identity";
@@ -207,8 +207,12 @@ async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:st
 }
 
 export async function listPosterBriefs(workspaceId: string, projectId: string, userId: string, before?: string | null) {
+  return (await posterBriefPage(workspaceId,projectId,userId,before)).rows;
+}
+
+export async function posterBriefPage(workspaceId: string, projectId: string, userId: string, before?: string | null) {
   permit(workspaceId, false);
-  await requireStudioMaterialProject(workspaceId, userId, projectId);
+  const access=await requireStudioMaterialProject(workspaceId, userId, projectId);
   const where = { workspaceId, refId: projectId, kind, inputJson: { path: ["userId"], equals: userId } };
   await prisma.asyncTask.updateMany({ where: { ...where, status: { in: [...active] }, expiresAt: { lte: new Date() } },
     data: { status: "FAILED", error: expired } });
@@ -222,7 +226,8 @@ export async function listPosterBriefs(workspaceId: string, projectId: string, u
   const rows=await prisma.asyncTask.findMany({ where: {...where,...cutoff}, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 20 });
   const scope=rows.some(row=>Stored.parse(row.inputJson).memoryScopeVersion) ?
     await readDesignMemoryScope(prisma,workspaceId,projectId,userId) : undefined;
-  return Promise.all(rows.map(row=>liveReceipt(row,workspaceId,projectId,userId,scope)));
+  return {rows:await Promise.all(rows.map(row=>liveReceipt(row,workspaceId,projectId,userId,scope))),
+    canArrangeDetail:pilotAccount(workspaceId,userId) && access.canWrite};
 }
 
 export async function createPosterBrief(workspaceId: string, projectId: string, userId: string, raw: unknown, requiredSession?:string, origin?:IterationOrigin) {
@@ -591,18 +596,24 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
 /** Prepare an explicit local canvas command using fresh, scoped receipts. The editor
  * applies it through the same revision-checked save path as a manual edit. */
 export async function prepareSolCanvas(workspaceId:string,projectId:string,userId:string,raw:unknown){
-  pilotScope(workspaceId,userId);
-  permit(workspaceId,true);
+  if(!pilotAccount(workspaceId,userId))throw new ApiException(403,"此账号未获 Sol 试点调用权限。");
   const cmd=SolPosterConfirm.omit({action:true,returnResult:true,iteration:true}).extend({action:z.literal("prepare-canvas")}).strict().parse(raw);
   await requireStudioMaterialProject(workspaceId,userId,projectId,true);
-  const output=await prisma.$transaction(async tx=>{
+  return prisma.$transaction(async tx=>{
     await requireArtifactWrite(tx,workspaceId,projectId,userId);
     const scope={kind,workspaceId,refId:projectId,inputJson:{path:["userId"],equals:userId}};
     const row=await tx.asyncTask.findFirst({where:{...scope,id:cmd.briefId}});
     if(!row || row.status!=="SUCCEEDED")throw new ApiException(409,"请打开当前任务的最新方案。");
     const view=receipt(row), stored=Stored.parse(row.inputJson);
+    const detail=view.planningRecord?.skill==="product-detail/v1";
+    // Only layout of previously archived detail modules survives model closure.
+    if(!detail){
+      pilotScope(workspaceId,userId);
+      permit(workspaceId,true);
+      if(posterPlanner(workspaceId)!=="dsh")throw new ApiException(409,"当前工作区尚未开放此项画布操作。");
+    }
     await requireSessionKnowledge(tx,workspaceId,projectId,userId,stored);
-    if(view.withdrawnAt || view.sessionStopped || !stored.session || stored.planner!=="dsh" || posterPlanner(workspaceId)!=="dsh" ||
+    if(view.withdrawnAt || view.sessionStopped || !stored.session || stored.planner!=="dsh" ||
       (await sessionWork(tx,workspaceId,projectId,userId,stored.session.id)).stopped)throw new ApiException(409,"这项任务已经结束。");
     const doc=await tx.editorDocument.findUniqueOrThrow({where:{projectId}});
     if(doc.workspaceId!==workspaceId || doc.revision!==cmd.documentRevision || cmd.target.shapeId!==view.target.shapeId ||
@@ -616,16 +627,22 @@ export async function prepareSolCanvas(workspaceId:string,projectId:string,userI
     if(view.planningRecord?.skill==="targeted-revision/v1" && stored.input.conversation?.access==="prepare-edit" && view.review?.layerChange){
       const latest=await tx.asyncTask.findFirst({where:scope,orderBy:[{createdAt:"desc"},{id:"desc"}],select:{id:true}});
       if(latest?.id!==row.id || cmd.documentRevision!==view.documentRevision)throw new ApiException(409,"图层已编辑，请重新准备修改。");
-      return {layerChange:view.review.layerChange};
+      return {kind:"layer" as const,change:view.review.layerChange};
     }
-    if(view.planningRecord?.skill!=="product-detail/v1" || !view.design || view.deliveries?.length!==view.design.items.length)
+    const ids=view.deliveries,design=view.design;
+    if(!detail || !design || !ids || ids.length!==design.items.length)
       throw new ApiException(409,"请先生成详情页模块。");
-    return {design:view.design,ids:view.deliveries!};
+    const jobs=await tx.studioGenerationRequest.findMany({where:{workspaceId,projectId,userId,id:{in:ids},status:"SUCCEEDED"},
+      select:{id:true,workspaceId:true,projectId:true,userId:true,generationId:true,status:true}});
+    if(jobs.length!==ids.length)throw new ApiException(409,"请等待所有模块完成归档。");
+    const byId=new Map(jobs.map(job=>[job.id,job]));
+    const modules=await Promise.all(ids.map(async (id,i)=>{
+      const archive=await readStudioGenerationResults(byId.get(id)!,tx);
+      if(archive.resultState!=="READY" || archive.results.length!==1)throw new ApiException(409,"详情页模块尚未完整归档或已不可用。");
+      return {title:design.items[i]!.title,image:StudioGenerationView.innerType().shape.results.element.parse(archive.results[0])};
+    }));
+    return {kind:"detail" as const,modules};
   });
-  if(output.layerChange)return {kind:"layer",change:output.layerChange};
-  const images=await Promise.all(output.ids!.map(async requestId=>StudioGenerationView.parse(await readStudioGeneration(workspaceId,userId,{projectId,requestId}))));
-  if(images.some(task=>task.status!=="SUCCEEDED" || task.results.length!==1))throw new ApiException(409,"请等待所有模块完成归档。");
-  return {kind:"detail",modules:output.design!.items.map((item,i)=>({title:item.title,image:images[i]!.results[0]!}))};
 }
 
 export async function stopPosterWork(workspaceId: string, projectId: string, userId: string, raw: unknown) {

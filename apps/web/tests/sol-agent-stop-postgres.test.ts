@@ -385,6 +385,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     const term="样本"+id().slice(0,8);
     const excluded="停用的试点口号",allowed="陶瓷提手",instruction="不要写「"+excluded+"」";
     const userPackets:string[]=[],productResults:string[]=[];
+    let modelRequests=0;
     let sawLibraryNotReady=false;
     if(skill==="brand-guidance"){
       const {saveStudioProjectContext}=await import("../src/lib/studio-project-context");
@@ -398,6 +399,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     const home=await mkdtemp(join(tmpdir(),"sol-library-check-"));
     const originalInspirationEnabled=process.env.INSPIRATION_ENABLED;
     const server=createServer(async(req,res)=>{
+      modelRequests++;
       const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
       const messages=JSON.parse(Buffer.concat(chunks).toString()).messages as {role:string;content:unknown}[];
       if(skill==="brand-guidance"){
@@ -527,7 +529,66 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
             await prisma.studioGeneratedMaterial.create({data:{outputId,requestId:job.requestId,workspaceId:ws,projectId:p.id,userId:owner,status:"SUCCEEDED",objectKey:assetId,assetId,versionId,sha256:(index?"b":"c").repeat(64),width:100,height:100,mimeType:"image/png",expiresAt}});
           }
           if(skill==="product-detail"){
-            expect(await prepareSolCanvas(ws,p.id,owner,assemble)).toMatchObject({kind:"detail",modules:[{title:"第一项"},{title:"第二项"}]});
+            const {GET,POST}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+            const post=(body:unknown,projectId=p.id)=>POST(new Request("http://localhost/api/workspaces/"+ws+"/projects/"+projectId+"/sol-poster-brief",{
+              method:"POST",headers:{"X-Novart-User":owner,"Content-Type":"application/json"},body:JSON.stringify(body),
+            }),{params:Promise.resolve({wsId:ws,projectId})});
+            const before=await prepareSolCanvas(ws,p.id,owner,assemble);
+            expect(before).toMatchObject({kind:"detail",modules:[{title:"第一项"},{title:"第二项"}]});
+            const header=async()=>{const res=await GET(new Request("http://localhost/brief",{headers:{"X-Novart-User":owner}}),
+              {params:Promise.resolve({wsId:ws,projectId:p.id})});
+              expect(res.status).toBe(200);return res.headers;};
+            const issued=modelRequests;
+            expect(issued).toBeGreaterThan(0);
+            const ledger=()=>prisma.solPilotUsage.findMany({where:{bindingId:owner},orderBy:{operation:"asc"}});
+            const usage=await ledger();
+            vi.stubEnv("SOL_PILOT_BINDING_ID","");
+            vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","paused");
+            vi.stubEnv("SOL_DSH_ENABLED","0");
+            try {
+              const closed=await post(assemble);
+              expect(closed.status).toBe(200);
+              expect(await closed.json()).toEqual(before);
+              const caps=await header();
+              expect(caps.get("X-Sol-Pilot")).toBe("0");
+              expect(caps.get("X-Sol-Detail-Layout")).toBe("1");
+              expect((await post({...assemble,documentRevision:scope.documentRevision+1})).status).toBe(409);
+              expect((await post(assemble,project)).status).toBe(409);
+              await expect(prepareSolCanvas(ws,p.id,other,assemble)).rejects.toMatchObject({status:403});
+              const artifact=await prisma.studioGeneratedMaterial.findFirstOrThrow({where:{requestId:first.requests[1]!.requestId}});
+              // An older request can have one good image while its second output is still missing.
+              const partial=await prisma.studioGenerationOutput.create({data:{id:id(),requestId:artifact.requestId,workspaceId:ws,projectId:p.id,
+                index:1,widthHint:100,heightHint:100,params:{},expiresAt}});
+              expect((await post(assemble)).status).toBe(409);
+              await prisma.studioGenerationOutput.delete({where:{id:partial.id}});
+              await prisma.asset.update({where:{id:artifact.assetId!},data:{deprecatedAt:new Date()}});
+              expect((await post(assemble)).status).toBe(409);
+              await prisma.asset.update({where:{id:artifact.assetId!},data:{deprecatedAt:null}});
+              await prisma.project.update({where:{id:p.id},data:{archivedAt:new Date()}});
+              expect((await header()).get("X-Sol-Detail-Layout")).toBe("0");
+              expect((await post(assemble)).status).toBe(409);
+              await prisma.project.update({where:{id:p.id},data:{archivedAt:null}});
+              await prisma.brandWorkspace.update({where:{id:ws},data:{ownerId:other}});
+              const viewer=await prisma.membership.create({data:{userId:owner,workspaceId:ws,role:"VIEWER"}});
+              try {
+                expect((await header()).get("X-Sol-Detail-Layout")).toBe("0");
+                expect((await post(assemble)).status).toBe(403);
+              } finally {
+                await prisma.brandWorkspace.update({where:{id:ws},data:{ownerId:owner}});
+                await prisma.membership.delete({where:{id:viewer.id}});
+              }
+              vi.stubEnv("SOL_PILOT_USER_ID",other);
+              expect((await header()).get("X-Sol-Detail-Layout")).toBe("0");
+              expect((await post(assemble)).status).toBe(403);
+              expect(await ledger()).toEqual(usage);
+              expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(2);
+              expect(modelRequests).toBe(issued);
+            } finally {
+              vi.stubEnv("SOL_PILOT_USER_ID",owner);
+              vi.stubEnv("SOL_PILOT_BINDING_ID",owner);
+              vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","1");
+              vi.stubEnv("SOL_DSH_ENABLED","1");
+            }
             await returnSolResults();
             expect((await listPosterBriefs(ws,p.id,owner)).map(entry=>entry.id)).toEqual([row.id]);
             if(process.env.TEST_CHROME){
@@ -579,6 +640,12 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         const cmd={...scope,briefId:row.id,action:"prepare-canvas"};
         expect(await prepareSolCanvas(ws,p.id,owner,cmd)).toEqual({kind:"layer",change:{kind:"opacity",value:0.6}});
         await expect(prepareSolCanvas(ws,p.id,other,cmd)).rejects.toThrow();
+        vi.stubEnv("SOL_PILOT_BINDING_ID","");
+        try {
+          await expect(prepareSolCanvas(ws,p.id,owner,cmd)).rejects.toMatchObject({status:503});
+        } finally {
+          vi.stubEnv("SOL_PILOT_BINDING_ID",owner);
+        }
       } else if(skill==="design-research"){
         expect(row.references?.selected?.title).toBe(term);
         await prisma.project.update({where:{id:row.references!.selected!.id},data:{archivedAt:new Date()}});

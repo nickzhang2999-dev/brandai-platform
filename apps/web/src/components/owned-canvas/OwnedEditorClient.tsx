@@ -3,7 +3,7 @@
 import { useBoundedTaskPoll, TASK_POLL_PAUSED_MESSAGE } from "../../lib/use-bounded-task-poll";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { StudioMaterial, resolveGenerationSize, type EditorDocumentView, type SolPosterReceipt, type StudioConversationReference } from "@brandai/contracts";
+import { StudioMaterial, resolveGenerationSize, type EditorDocumentView, type SolPosterInput, type SolPosterReceipt, type StudioConversationReference } from "@brandai/contracts";
 import { NovartApiError } from "../../lib/novart-api-client";
 import { ownedCanvasEngine } from "../../lib/owned-canvas-engine";
 import { assignOwnedImageNames, ownedImageName, type OwnedCanvasDocument, type OwnedCanvasItem } from "../../lib/owned-canvas-model";
@@ -677,15 +677,19 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
   const briefImage = selectedIds.length === 1 ? document?.items.find(item => item.id === selectedIds[0] && item.kind === "image" && item.assetId && item.assetSha256) : undefined;
   const solLayerSelected = !!briefImage && isSolImageLayer(briefImage);
   const solLayerGroupSelected = !solLayerSelected && !!document?.items.some(item => selectedIds.includes(item.id) && isSolImageLayer(item));
-  async function preparePosterBrief() {
-    const api = apiRef.current, context = projectContextRef.current, item = briefImage;
+  async function preparePosterBrief(archiveTarget?: SolPosterInput["target"]) {
+    const api = apiRef.current, context = projectContextRef.current;
+    const item = archiveTarget ? docRef.current?.items.find(value=>value.kind==="image" &&
+      value.id===archiveTarget.shapeId && value.assetSha256===archiveTarget.assetSha256 && value.assetId) : briefImage;
+    if (archiveTarget && !item) throw new Error("本方案关联的原图已变化，请核对画布中的原素材。");
     if (!item?.assetSha256 || !context || !api) throw new Error("请先选择一张已保存的商品图或图层。");
     const state = context.snapshot();
     if (state.dirty || state.busy || state.status !== "ready" || !state.server) throw new Error("请先保存或重新读取项目资料。");
     const saved = await prepareLayers();
     if (context !== projectContextRef.current || api !== apiRef.current || !alive.current || !writableRef.current
-        || selectedForBrief.current.length !== 1 || selectedForBrief.current[0] !== item.id
-        || !saved.document.items.some(v=>v.id===item.id && v.assetId===item.assetId && v.assetSha256===item.assetSha256))
+        || (!archiveTarget && (selectedForBrief.current.length !== 1 || selectedForBrief.current[0] !== item.id))
+        || !saved.document.items.some(v=>v.id===item.id && v.assetId===item.assetId && v.assetSha256===item.assetSha256 &&
+          (!archiveTarget || v.versionId===item.versionId)))
       throw new Error("选区、素材或项目已变化，请重新选择。");
     return { target: { shapeId: item.id, assetSha256: item.assetSha256 }, documentRevision: saved.revision, contextRevision: state.server.revision };
   }
@@ -1142,7 +1146,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
               const doc=docRef.current;
               if(!doc || !alive.current || !writableRef.current || saveBlocked.current || saveBusy.current || pendingSave.current ||
                 viewRef.current?.revision!==expectedRevision || sequence.current!==savedSequence.current ||
-                selectedForBrief.current.length!==1 || selectedForBrief.current[0]!==row.target.shapeId)
+                (command.kind==="layer" && (selectedForBrief.current.length!==1 || selectedForBrief.current[0]!==row.target.shapeId)))
                 throw new Error("画布或选区已变化，请待保存后重新确认。");
               const next=placeSolDesign(doc,workspaceId,row,command);
               if(next===doc)return;
