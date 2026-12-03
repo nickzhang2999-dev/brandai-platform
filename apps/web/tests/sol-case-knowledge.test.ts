@@ -8,6 +8,7 @@ import { SolResearchEvidence } from "../src/components/owned-canvas/SolResearchE
 import { measureDesignImage } from "../src/lib/inspiration/sol-image-measurements";
 import sharp from "sharp";
 import { compareLabeledQueries,evaluateResearchLibrary,researchCorpusFingerprint,withRetainedResearchVectors,type PrivateRerankShortlist,type RetrievalExperiment } from "../src/lib/inspiration/sol-retrieval-evaluation";
+import { rankVisualMatches } from "../src/lib/inspiration/sol-retrieval";
 import { readRetainedVectors } from "../src/lib/inspiration/sol-retained-vectors";
 import { embeddingCacheKey,embeddingCacheProfile,embeddingSpace,type CachedEmbedding } from "../src/lib/inspiration/semantic";
 import { ApiException } from "../src/lib/api-exception";
@@ -24,6 +25,42 @@ const raw:InspirationCaseCard={libraryId:"studio",caseId:"one",revision:1,title:
     {claimId:"editor",kind:"media_statement",text:"设计师采访",sourceIds:["a"],imageIds:[]},
     {claimId:"interpret",kind:"analysis_inference",text:"可能在传达递进关系",sourceIds:["b"],imageIds:["b"]}]};
 describe("image-level design evidence",()=>{
+  it("reads the actual pixel match and excludes cached images outside the authorized case and its sources",async()=>{
+    const query="极简留白";
+    const card={...raw,claims:["a","b"].map(id=>({claimId:id,kind:"visual_observation" as const,text:query,sourceIds:[],imageIds:[id]}))};
+    const seed={width:36,height:36,palette:["#eeeeee"],lightness:Array<number>(9).fill(90)};
+    const dark={...seed,palette:["#111111"],lightness:Array<number>(9).fill(7)};
+    const denied={...card,caseId:"denied",analysisAllowed:false};
+    const noOrigin={...card,caseId:"no-origin",sources:[]};
+    const measurements=new Map([
+      [card.caseId,new Map([["a",dark],["b",dark],["c",seed],["outside-case",seed]])],
+      [denied.caseId,new Map([["a",seed]])],
+      [noOrigin.caseId,new Map([["a",seed]])],
+    ]);
+    const ranked=rankVisualMatches([denied,card,noOrigin],query,seed,measurements,6);
+    expect(ranked.map(c=>[c.caseId,c.matchedImageId])).toEqual([[card.caseId,"c"]]);
+    expect(readCaseKnowledge(card,link,first,{query})?.images.map(i=>i.imageId)).toEqual(["a","b"]);
+
+    const search={kind:"inspiration" as const,query,year:null,mode:"fuzzy" as const};
+    const previous={search,candidates:[second],selected:second,currentOnly:false};
+    const tool=createReferenceTool(async()=>{},async()=>({
+      sources:{search,candidates:[first],selected:first,currentOnly:false},cards:[link],
+      imageMatches:ranked.map(c=>({key:first,imageId:c.matchedImageId})),
+    }),"",{previous,read:async(keys,phrase,imageId)=>{
+      const seedCard={...raw,images:[img("a")]};
+      return keys.flatMap(key=>{
+        const item=readCaseKnowledge(key.id===first.id?card:seedCard,link,key,{query:phrase,imageId});
+        if(item && key.id===second.id)item.images[0]!.measurements=seed;
+        return item?[item]:[];
+      });
+    }});
+    expect(await tool.search({...search,imageRef:"selected",imageId:"a"})).toMatchObject({cards:[{
+      ref:referenceHandle(first),matchedImageId:"c",
+    }]});
+    expect(await tool.read({ref:referenceHandle(first),imageId:"c",query})).toMatchObject({status:"read",cases:[{images:[{imageId:"c",sourceId:"c"}]}]});
+    expect(tool.sources?.consulted).toContainEqual({key:first,imageIds:["c"],claimIds:[]});
+  });
+
   it("keeps an image-only observation on its own source in paired reads, replay and visible citations",async()=>{
     const a="a", b="b";
     const card:InspirationCaseCard={...raw,images:[img(a),img(b)],claims:[

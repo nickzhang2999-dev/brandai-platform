@@ -3,12 +3,12 @@ import { z } from "zod";
 import { SolReferenceLookup, SolResearchSelection, type SolReferenceKey, type SolReferenceLookupIssue, type SolResearchCase } from "@brandai/contracts";
 import { ApiException } from "./api-exception";
 import { InspirationLibraryNotReady } from "./inspiration/library-scope";
-import type { PosterSources } from "./sol-poster-references";
+import type { PosterImageMatch, PosterSources } from "./sol-poster-references";
 import { researchBasis,researchSelection,searchCardBasis } from "./inspiration/sol-case-knowledge";
 import type { SolImageQuery } from "./inspiration/sol-retrieval";
 
 type Card = {title:string; style:string[]; date:string|null};
-type Lookup = (query:SolReferenceLookup,image?:SolImageQuery)=>Promise<{sources:PosterSources;cards:Card[]}>;
+type Lookup = (query:SolReferenceLookup,image?:SolImageQuery)=>Promise<{sources:PosterSources;cards:Card[];imageMatches?:PosterImageMatch[]}>;
 type Research = {
   read:(keys:SolReferenceKey[],query?:string,imageId?:string,offset?:number)=>Promise<SolResearchCase[]>;
   previous?:PosterSources;
@@ -136,12 +136,16 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         const keepEarlier=(miss && (current.candidates.length || (current.lookupIssue && current.search.kind!==query.kind))) ||
           (current.selected && !direct);
         latest={...(keepEarlier?current:result),...(consulted.length&&{consulted})};
+        const imageMatches=image && new Map((found.imageMatches??[]).map(match=>[referenceHandle(match.key),match.imageId]));
         return {status:result.selected?"selected":result.candidates.length?"choose":"empty",
           ...(alternative && {alternative:true}),
           ...(found.cards.length>0 && {basis:searchCardBasis}),
           ...(image&&{comparison:"palette_and_lightness_with_text"}),
-          cards:found.cards.map((c,i)=>({title:c.title.slice(0,160),style:c.style.slice(0,8),date:c.date,
-            ...(result.candidates[i]&&{ref:referenceHandle(result.candidates[i]!)})})),
+          cards:found.cards.map((c,i)=>{
+            const key=result.candidates[i], ref=key&&referenceHandle(key);
+            const matchedImageId=ref&&imageMatches?.get(ref);
+            return {title:c.title.slice(0,160),style:c.style.slice(0,8),date:c.date,...(ref&&{ref}),...(matchedImageId&&{matchedImageId})};
+          }),
           remaining:3-seen.size};
       } catch(error){
         issue=error instanceof InspirationLibraryNotReady ? "library_not_ready" :

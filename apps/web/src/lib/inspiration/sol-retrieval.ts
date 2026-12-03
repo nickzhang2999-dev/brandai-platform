@@ -13,6 +13,11 @@ import { readRetainedVectors } from "./sol-retained-vectors";
 
 type Vectors={query:CachedEmbedding;items:Map<string,CachedEmbedding>};
 export type SolImageQuery={key:SolReferenceKey;imageId:string;measurements:SolImageMeasurements};
+type DesignCaseHit=InspirationCaseCard & {matchedImageId?:string};
+function sourceBackedImages(card:InspirationCaseCard) {
+  const sources=new Set(card.sources.map(source=>source.sourceId));
+  return card.images.filter(image=>image.sourceId && sources.has(image.sourceId));
+}
 export function rankDesignCases(cases:InspirationCaseCard[],query:string,limit:number,vectors?:Vectors) {
   const candidates=cases.filter(c=>c.analysisAllowed).map(c=>({caseId:c.caseId,card:c,allowed:true,
     keywordScore:designEvidenceScore(c,query),embedding:vectors?.items.get(c.caseId)}));
@@ -23,37 +28,50 @@ export function rankDesignCases(cases:InspirationCaseCard[],query:string,limit:n
 }
 
 // Fuse independent ranks so a long paragraph cannot outweigh all image evidence by repeating a keyword.
-export function rankVisualMatches(cards:InspirationCaseCard[],query:string,seed:SolImageMeasurements,measured:Map<string,SolImageMeasurements[]>,limit:number) {
-  const rows=cards.filter(c=>c.analysisAllowed&&measured.get(c.caseId)?.length);
-  const visuals=rows.map(c=>({c,score:Math.max(...measured.get(c.caseId)!.map(m=>paletteAndLightSimilarity(seed,m)))}))
-    .sort((a,b)=>b.score-a.score||a.c.caseId.localeCompare(b.c.caseId));
-  const scores=new Map(visuals.map((v,i)=>[v.c.caseId,1/(61+i)]));
+export function rankVisualMatches(cards:InspirationCaseCard[],query:string,seed:SolImageMeasurements,measured:Map<string,Map<string,SolImageMeasurements>>,limit:number) {
+  const visuals=cards.flatMap(card=>{
+    const images=measured.get(card.caseId);
+    if(!card.analysisAllowed || !images)return [];
+    let best:{imageId:string;score:number}|undefined;
+    for(const {imageId} of sourceBackedImages(card)){
+      const measurement=images.get(imageId);
+      if(!measurement)continue;
+      const score=paletteAndLightSimilarity(seed,measurement);
+      if(!best || score>best.score)best={imageId,score};
+    }
+    return best?[{card:{...card,matchedImageId:best.imageId},score:best.score}]:[];
+  }).sort((a,b)=>b.score-a.score||a.card.caseId.localeCompare(b.card.caseId));
+  const rows=visuals.map(v=>v.card);
+  const scores=new Map(rows.map((card,i)=>[card.caseId,1/(61+i)]));
   const lexical=rankDesignCases(rows,query,rows.length);
   for(const [i,c] of lexical.entries())scores.set(c.caseId,scores.get(c.caseId)!+1/(61+i));
-  return [...rows].sort((a,b)=>scores.get(b.caseId)!-scores.get(a.caseId)!||a.caseId.localeCompare(b.caseId)).slice(0,limit);
+  return rows.sort((a,b)=>scores.get(b.caseId)!-scores.get(a.caseId)!||a.caseId.localeCompare(b.caseId)).slice(0,limit);
 }
 async function matchPixels(ws:string,libraryId:string,pool:InspirationCaseCard[],query:string,seed:SolImageQuery){
-  const allowed=pool.filter(c=>c.caseId!==seed.key.id);
+  const allowed=pool.filter(c=>c.analysisAllowed && c.libraryId===libraryId && c.caseId!==seed.key.id);
   const candidateKeys=new Map(allowed.map(c=>{
     const version=hashStudioPayload([libraryId,c.caseId,c.revision]);
-    return [c.caseId,c.images.slice(0,2).map(i=>measurementKey(libraryId,c.caseId,version,i.imageId))];
+    return [c.caseId,sourceBackedImages(c).slice(0,3).map(i=>({imageId:i.imageId,key:measurementKey(libraryId,c.caseId,version,i.imageId)}))];
   }));
-  const cache=await prisma.inspirationEmbedding.findMany({where:{workspaceId:ws,key:{in:[...candidateKeys.values()].flat()}},select:{key:true,payloadJson:true}});
+  const keys=[...candidateKeys.values()].flatMap(entries=>entries.map(entry=>entry.key));
+  const cache=await prisma.inspirationEmbedding.findMany({where:{workspaceId:ws,key:{in:keys}},select:{key:true,payloadJson:true}});
   const indexed=new Map(cache.flatMap(entry=>{const p=SolImageMeasurements.safeParse(entry.payloadJson);return p.success?[[entry.key,p.data] as const]:[];}));
-  const measured=new Map<string,SolImageMeasurements[]>();
-  for(const c of allowed)measured.set(c.caseId,candidateKeys.get(c.caseId)!.flatMap(k=>indexed.has(k)?[indexed.get(k)!]:[]));
+  const measured=new Map([...candidateKeys].map(([caseId,entries])=>[caseId,new Map(entries.flatMap(({imageId,key})=>{
+    const measurement=indexed.get(key);
+    return measurement?[[imageId,measurement] as const]:[];
+  }))]));
   // A cold query can inspect six archived originals locally. Scaling the catalog must not scale per-turn decoding.
   const preferred=rankDesignCases(allowed,query,6);
-  const cold=[...new Map([...preferred,...allowed].map(c=>[c.caseId,c])).values()].filter(c=>!measured.get(c.caseId)?.length).slice(0,6);
+  const cold=[...new Map([...preferred,...allowed].map(c=>[c.caseId,c])).values()].filter(c=>!measured.get(c.caseId)?.size).slice(0,6);
   for(const c of cold){
-    const image=c.images[0];
+    const image=sourceBackedImages(c)[0];
     if(!image)continue;
     const key={kind:"inspiration" as const,id:c.caseId,libraryId,version:hashStudioPayload([libraryId,c.caseId,c.revision])};
     const item:SolResearchCase={key,title:c.title,url:"",summary:"",industries:[],statements:[],sources:[],imageCount:c.images.length,nextOffset:null,
       images:[{...image,title:"",evidence:[]}]};
     await addKnownImageMeasurements(ws,item,true);
     const m=item.images[0]?.measurements;
-    if(m)measured.set(c.caseId,[m]);
+    if(m)measured.get(c.caseId)!.set(image.imageId,m);
   }
   return rankVisualMatches(allowed,query,seed.measurements,measured,6);
 }
@@ -62,7 +80,7 @@ async function searchableCases(...scope:Parameters<typeof currentCases>) {
   if(!hasActiveRelease)throw new InspirationLibraryNotReady();
   return cases;
 }
-export async function findDesignCases(ws:string,query:string,expanded:string,brand:string|undefined,exact=false,image?:SolImageQuery):Promise<InspirationCaseCard[]> {
+export async function findDesignCases(ws:string,query:string,expanded:string,brand:string|undefined,exact=false,image?:SolImageQuery):Promise<DesignCaseHit[]> {
   if(!inspirationEnabled())throw new InspirationLibraryNotReady();
   const library=await resolveLibrary(ws);
   const eligible=(c:InspirationCaseCard)=>c.libraryId===library.id && c.analysisAllowed && (!brand||c.brandOrTeam.toLowerCase()===brand.toLowerCase());
@@ -70,11 +88,17 @@ export async function findDesignCases(ws:string,query:string,expanded:string,bra
   if(exact)return lexical.filter(c=>c.title.toLowerCase()===query.toLowerCase()).sort((a,b)=>a.caseId.localeCompare(b.caseId)).slice(0,6);
   if(image){
     if(image.key.kind!=="inspiration"||image.key.libraryId!==library.id)return [];
-    const pool=(await searchableCases(ws,library.id)).filter(eligible).slice(0,500);
+    const isCurrentSeed=(c:InspirationCaseCard)=>c.caseId===image.key.id && c.analysisAllowed &&
+      hashStudioPayload([library.id,c.caseId,c.revision])===image.key.version &&
+      sourceBackedImages(c).some(i=>i.imageId===image.imageId);
+    const current=await searchableCases(ws,library.id);
+    if(!current.some(isCurrentSeed))return [];
+    const pool=current.filter(eligible).slice(0,500);
     const ranked=await matchPixels(ws,library.id,[...new Map([...lexical,...pool].map(c=>[c.caseId,c])).values()],expanded,image);
     const fresh=await searchableCases(ws,library.id,[image.key.id,...ranked.map(c=>c.caseId)]);
-    if(!fresh.some(c=>c.analysisAllowed&&c.caseId===image.key.id&&hashStudioPayload([library.id,c.caseId,c.revision])===image.key.version&&c.images.some(i=>i.imageId===image.imageId)))return [];
-    return ranked.filter(c=>fresh.some(f=>eligible(f)&&f.caseId===c.caseId&&f.revision===c.revision));
+    if(!fresh.some(isCurrentSeed))return [];
+    return ranked.filter(c=>fresh.some(f=>eligible(f)&&f.caseId===c.caseId&&f.revision===c.revision&&
+      sourceBackedImages(f).some(i=>i.imageId===c.matchedImageId)));
   }
   const profile=embeddingCacheProfile();
   if(!profile)return rankDesignCases(lexical,expanded,6);

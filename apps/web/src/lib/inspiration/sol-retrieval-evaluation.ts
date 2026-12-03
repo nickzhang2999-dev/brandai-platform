@@ -89,9 +89,9 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
     const qVector=vectorData?.queries[q.id], queryEmbedding=boundVector&&vectorData&&validVector(qVector,vectorData.dimensions)?
       {space:vectorData.space,dimensions:vectorData.dimensions,vector:qVector}:null;
     const pixelQuery=q.image?measurements.get(q.image.caseId)?.get(q.image.imageId):undefined;
-    const pixels=new Map(candidates.map(c=>[c.caseId,[...(measurements.get(c.caseId)?.values()??[])]]));
+    const pixels=new Map(candidates.map(c=>[c.caseId,measurements.get(c.caseId)??new Map<string,SolImageMeasurements>()]));
     const vectorReady=!!queryEmbedding && candidates.every(c=>vectors.has(c.caseId));
-    const pixelsReady=!q.image || (!!pixelQuery && candidates.every(c=>pixels.get(c.caseId)!.length>0));
+    const pixelsReady=!q.image || (!!pixelQuery && candidates.every(c=>c.images.some(image=>pixels.get(c.caseId)!.has(image.imageId))));
     let shortlist:string[]=[];
     function timed(method:Method,run:()=>string[],unavailable?:string){
       if(unavailable)return {method,unavailable};

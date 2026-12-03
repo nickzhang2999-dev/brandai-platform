@@ -16,6 +16,7 @@ export const PosterSources = z.object({
   consulted:z.array(SolResearchSelection).max(4).optional(),
 });
 export type PosterSources = z.infer<typeof PosterSources>;
+export type PosterImageMatch = { key: z.infer<typeof SolReferenceKey>; imageId: string };
 type Db = Pick<Prisma.TransactionClient,"project">;
 const projectFields = (workspaceId: string) => ({
   id:true, name:true, campaign:true, startDate:true, endDate:true, tags:true,
@@ -47,8 +48,9 @@ function referenceTerms(text:string) {
   return [...new Set([text,...words])].slice(0,9);
 }
 // The caller has checked active workspace membership. Only public-facing project metadata and active case tags are projected.
-export async function searchPosterSources(ws:string, projectId:string, search:SolReferenceLookup, now=new Date(),image?:SolImageQuery):Promise<PosterSources> {
+export async function searchPosterSources(ws:string, projectId:string, search:SolReferenceLookup, now=new Date(),image?:SolImageQuery):Promise<PosterSources & {imageMatches?:PosterImageMatch[]}> {
   let cards:SolReferenceCard[];
+  const imageMatches:PosterImageMatch[]=[];
   if(search.kind==="campaign"){
     const term=search.query.trim();
     const year=search.year;
@@ -91,11 +93,15 @@ export async function searchPosterSources(ws:string, projectId:string, search:So
   } else {
     const term=search.query.trim();
     const terms=search.mode==="fuzzy"?referenceTerms(term):[term];
-    cards=(await findDesignCases(ws,term,terms.join(" "),search.brand,search.mode==="exact",image)).map(c=>inspirationCard(ws,c));
+    cards=(await findDesignCases(ws,term,terms.join(" "),search.brand,search.mode==="exact",image)).map(c=>{
+      const card=inspirationCard(ws,c);
+      if(c.matchedImageId)imageMatches.push({key:asSourceKey(card),imageId:c.matchedImageId});
+      return card;
+    });
   }
   const candidates=cards.map(asSourceKey);
   const one=cards.length===1 && !(search.year && !cards[0]!.date);
-  return {search,candidates,selected:one?candidates[0]!:null,currentOnly:false};
+  return {search,candidates,selected:one?candidates[0]!:null,currentOnly:false,...(imageMatches.length && {imageMatches})};
 }
 export async function liveSourceCards(db:Db, ws:string, projectId:string, keys:PosterSources["candidates"]){
   if(!keys.length)return [];

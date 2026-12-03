@@ -902,11 +902,11 @@ export async function runPosterBrief(id: string) {
     const signal = AbortSignal.timeout(Math.max(1, Math.min(90_000, +expiresAt - Date.now())));
     let sources=inheritedSources;
     const referenceTool=createReferenceTool(validate,async (query,image)=>{
-      const found=await searchPosterSources(row.workspaceId,projectId,query,row.createdAt,image);
+      const {imageMatches,...found}=await searchPosterSources(row.workspaceId,projectId,query,row.createdAt,image);
       const view=await sourceView(prisma,row.workspaceId,projectId,found);
       if(view.stale || view.candidates.length!==found.candidates.length)throw new ApiException(409,"参考已变更");
       await knowledge.rememberReferences(found.candidates);
-      return {sources:found,cards:view.candidates};
+      return {sources:found,cards:view.candidates,imageMatches};
     },input.conversation?.message,{previous:inheritedSources,read:(keys,query,imageId,offset)=>
       readReferenceEvidence(prisma,row.workspaceId,projectId,keys,query,imageId,offset)});
     if(referenceTool.hasTarget){

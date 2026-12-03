@@ -85,7 +85,7 @@ await mount("dsh-skill");
 await mount("dsh-skill-filesystem", {includeDefaultRoots:false, customSkillDirs:[skillDir], watch:false});
 await mount("dsh-tool-skill");
 const tools = {
-  read_reference: "Read the authorized images, individual observations, source and design methods of a search result by its ref. Compare two references with compareWith. Use imageId for specific evidence and offset for the next page. Distinguish image observations from your suggestions.",
+  read_reference: "Read the authorized images, individual observations, source and design methods of a search result by its ref. For an image-guided hit, use the same card's matchedImageId as imageId to check the exact matching image and its source. Compare two references with compareWith. Use offset for the next page. Distinguish image observations from your suggestions.",
   search_design_memory: "Recall confirmed preferences or project experience relevant to this brief. Read only the current project and designer scope. Cite source and version when used. Preferences defer to current instructions and brand rules.",
   search_references: "Search authorized design references. Load design-research first. Use exact with the original title. Keep keywords supplied by the designer in query. Use fuzzy to explore style, composition or use. Use structured to browse authorized brand history if there is no search term, or to use literal keywords and filters. An alternative result is only a candidate for the designer to choose.",
   prepare_edit: "Inspect whether the designer authorizes preparing an edit of the selected work; execution requires a separate confirmation.",

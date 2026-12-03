@@ -1,15 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { prisma } from "@brandai/db";
+import sharp from "sharp";
 import { expect, it, vi } from "vitest";
 import { initializeDailyPolicy } from "../src/lib/inspiration/daily-receipts";
 import { canonical, sha256 } from "../src/lib/inspiration/protocol";
 import { createSnapshotImport, syncSnapshotTick } from "../src/lib/inspiration/snapshot-import";
-import { createReferenceTool } from "../src/lib/sol-reference-tool";
-import { readReferenceEvidence, requireResearchEvidence, requireSelectedSource, searchPosterSources, sourceView } from "../src/lib/sol-poster-references";
+import { createReferenceTool, referenceHandle } from "../src/lib/sol-reference-tool";
+import { readReferenceEvidence, requireResearchEvidence, requireSelectedSource, searchPosterSources, sourceView, type PosterSources } from "../src/lib/sol-poster-references";
 import { researchSelection } from "../src/lib/inspiration/sol-case-knowledge";
 import { embeddingCacheKey, embeddingConfig, embeddingSpace } from "../src/lib/inspiration/semantic";
 import { caseEmbeddingText } from "../src/lib/inspiration/catalog";
 import { currentCases } from "../src/lib/inspiration/service";
+import { measurementKey } from "../src/lib/inspiration/sol-image-measurements";
+import { hashStudioPayload } from "../src/lib/studio-generation-policy";
 import { bytes, fixture, keys, recipient, replaceParts } from "./helpers/inspiration-snapshot-fixture";
 
 const { login } = vi.hoisted(() => ({login:vi.fn()}));
@@ -37,9 +40,11 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     await prisma.user.createMany({data:[owner,outsider].map(id=>({id,email:id+"@example.invalid"}))});
     await prisma.brandWorkspace.create({ data: { id: workspace, name: "研究测试", ownerId: owner } });
     await prisma.project.create({ data: { id: project, name: "案例参考", workspaceId: workspace } });
-    const lookup = (ws=workspace,projectId=project) => createReferenceTool(async()=>{},async query=>{
-      const sources=await searchPosterSources(ws,projectId,query);
-      return {sources,cards:(await sourceView(prisma,ws,projectId,sources)).candidates};
+    const lookup = (ws=workspace,projectId=project,previous?:PosterSources) => createReferenceTool(async()=>{},async(query,image)=>{
+      const {imageMatches,...sources}=await searchPosterSources(ws,projectId,query,new Date(),image);
+      return {sources,imageMatches,cards:(await sourceView(prisma,ws,projectId,sources)).candidates};
+    },"",{
+      previous,read:(refs,query,imageId,offset)=>readReferenceEvidence(prisma,ws,projectId,refs,query,imageId,offset),
     });
     const missingTitle={kind:"inspiration",mode:"exact",query:"不存在的案例",year:null};
     // An uninitialized configured receiver, a disabled library and an authorized library without a release
@@ -55,10 +60,13 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     expect.soft(await lookup().search(missingTitle),"active package absent").toEqual(notReady);
 
     const input = await fixture(5);
+    const darkImage=await sharp({create:{width:3,height:2,channels:3,background:"#111111"}}).png().toBuffer();
+    const darkHash=sha256(darkImage);
+    const darkObject={...input.object,path:`images/${darkHash}.png`,sha256:darkHash,size:darkImage.length};
     for (const part of input.parts) for (const record of part.records) {
       const index = Number(record.case_id.slice(-6));
       const body = record.case;
-      const editorial = body.editorial as { publication_use_basis: { recipient: typeof receiver } };
+      const editorial = body.editorial as { publication_use_basis: { recipient: typeof receiver; sha256:string } };
       editorial.publication_use_basis.recipient = receiver;
       body.permissions = { display: "allowed", analysis: index === 1 ? "denied" : "allowed" };
       body.sources[0]!.permissions = { display: "allowed", analysis: index === 2 ? "denied" : "allowed" };
@@ -67,16 +75,33 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
         body.title="茶饮包装";
         body.tags.industry=["food-beverage"];
         body.claims[0]!.text="侧光勾出瓶身轮廓。";
+        const cover=body.images[0]!, source=body.sources[0]!;
+        body.sources.push({...source,source_id:"detail-source",url:"https://example.invalid/detail"},
+          {...source,source_id:"matched-source",url:"https://example.invalid/matched-image"});
+        body.images=[
+          {...cover,path:darkObject.path},
+          {...cover,image_id:"detail",source_id:"detail-source",path:darkObject.path},
+          {...cover,image_id:"matched-third",source_id:"matched-source"},
+        ];
+        body.claims.push(
+          {...body.claims[0]!,claim_id:"other-detail",image_ids:["detail"],text:"侧光展示另一侧。"},
+          {...body.claims[0]!,claim_id:"matched-detail",image_ids:["matched-third"],text:"弧形边缘延伸版面。"},
+        );
+        editorial.publication_use_basis.sha256=darkHash;
+        part.objects.push(darkObject);
+        part.objects.sort((a,b)=>a.path < b.path ? -1 : 1);
       }
       record.content_hash = sha256(canonical(body));
     }
-    const manifest = replaceParts({ ...input.manifest, recipient: receiver }, input.parts);
+    const manifest = replaceParts({ ...input.manifest, recipient: receiver,
+      image_count:2,image_bytes:input.image.length+darkImage.length }, input.parts);
     async function receive(release:typeof manifest,parts:typeof input.parts) {
       const session=await createSnapshotImport(library,bytes(release),keys);
       let complete=false;
       for(let tick=0;tick<5 && !complete;tick++)({complete}=await syncSnapshotTick(library,{
         sessionId:session.id,workerId:"sol-research",maxObjects:64,beforeActivate:async()=>{},
-        fetchPart:async hash=>bytes(parts[release.parts.findIndex(part=>part.sha256===hash)]!),fetchObject:async()=>input.image,
+        fetchPart:async hash=>bytes(parts[release.parts.findIndex(part=>part.sha256===hash)]!),
+        fetchObject:async hash=>hash===darkHash?darkImage:input.image,
       }));
       expect(complete).toBe(true);
     }
@@ -100,11 +125,32 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     const pair=[results.selected!,second.selected!];
     const studies=await readReferenceEvidence(prisma,workspace,project,pair);
     expect(studies[1]).toMatchObject({industries:["食品饮料"],images:[{imageId:"image",sourceId:"source",
-      measurements:{width:3,height:2,palette:["#345678"],lightness:Array(9).fill(32)},
-      evidence:[{kind:"visual_observation",text:"侧光勾出瓶身轮廓。",sourceIds:["source"]}]}]});
+      measurements:{width:3,height:2,palette:["#111111"],lightness:Array(9).fill(7)},
+      evidence:[{kind:"visual_observation",text:"侧光勾出瓶身轮廓。",sourceIds:["source"]}]},{imageId:"detail"}]});
     const seed={key:pair[0]!,imageId:"image",measurements:studies[0]!.images[0]!.measurements!};
     const visuallySimilar=()=>searchPosterSources(workspace,project,{kind:"inspiration",query:"",year:null,mode:"fuzzy"},new Date(),seed);
+    await prisma.inspirationEmbedding.createMany({data:["synthetic-000001","synthetic-000002","synthetic-000003"].map(caseId=>({
+      workspaceId:workspace,key:measurementKey(library.id,caseId,hashStudioPayload([library.id,caseId,1]),"image"),
+      payloadJson:seed.measurements,
+    }))});
     expect((await visuallySimilar()).candidates).toEqual([pair[1]]);
+    // The first two pictures win on text. The signed, measured third picture wins on pixels.
+    const defaultPage=await readReferenceEvidence(prisma,workspace,project,[pair[1]!],"侧光");
+    expect(defaultPage[0]?.images.map(image=>image.imageId)).toEqual(["image","detail"]);
+    await readReferenceEvidence(prisma,workspace,project,[pair[1]!],"","matched-third");
+    const compare=lookup(workspace,project,results);
+    const matches=await compare.search({kind:"inspiration",query:"侧光",year:null,mode:"fuzzy",imageRef:"selected",imageId:"image"});
+    const hit={ref:referenceHandle(pair[1]!),matchedImageId:"matched-third"};
+    expect(matches).toMatchObject({comparison:"palette_and_lightness_with_text",cards:[hit]});
+    const request={ref:hit.ref,imageId:hit.matchedImageId};
+    expect(await compare.read(request)).toMatchObject({status:"read",cases:[{images:[{
+      imageId:hit.matchedImageId,sourceId:"matched-source",
+      evidence:[{claimId:"matched-detail",sourceIds:["matched-source"]}],
+    }]}]});
+    expect(await compare.read({...request,ref:referenceHandle(pair[0]!)})).toMatchObject({status:"stale"});
+    const matchedEvidence=(await sourceView(prisma,workspace,project,compare.sources!)).research?.find(c=>c.key.id===pair[1]!.id);
+    expect(matchedEvidence).toMatchObject({images:[{imageId:hit.matchedImageId}],
+      sources:[{sourceId:"matched-source",url:"https://example.invalid/matched-image"}]});
     const withEvidence={...results,consulted:studies.map(researchSelection)};
     const savedSources=JSON.parse(JSON.stringify({...results,consulted:[researchSelection(studies[0]!)]}));
     expect(savedSources.selected).not.toHaveProperty("url");
@@ -165,6 +211,8 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     login.mockResolvedValue({user:{id:owner}});
 
     await prisma.inspirationState.update({ where: { libraryId: library.id }, data: { withdrawn: ["synthetic-000004"], withdrawalSequence: 1 } });
+    expect(await compare.read({...request,query:"撤回后复查"})).toMatchObject({status:"stale"});
+    expect(await sourceView(prisma,workspace,project,compare.sources!)).toMatchObject({stale:true,research:[]});
     expect(await sourceView(prisma,workspace,project,withEvidence)).toMatchObject({stale:true,research:[],selected:{id:"synthetic-000000"}});
     await expect(readReferenceEvidence(prisma,workspace,project,pair)).rejects.toMatchObject({status:409});
     expect((await visuallySimilar()).candidates).toEqual([]);
