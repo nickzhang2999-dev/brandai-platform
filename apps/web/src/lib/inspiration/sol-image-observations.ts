@@ -1,10 +1,12 @@
 import type { InspirationCaseCard } from "@brandai/contracts";
 import { sourcedImageObservations } from "./catalog";
+import { SOL_TOOL_CLAIM_LENGTH } from "./sol-case-knowledge";
 
 const words = new Intl.Segmenter("zh", { granularity: "word" });
 const han = /^\p{Script=Han}+$/u;
 const particles = new Set("的地得了着过和与及或在对把被由又也就还才请给很是都能要将跟而从向");
 const normalize = (text: string) => text.normalize("NFKC").toLocaleLowerCase();
+type ImageObservation = {claimId:string; readableText:string};
 
 function queryFeatures(query: string) {
   const strong = new Set<string>();
@@ -33,25 +35,29 @@ function queryFeatures(query: string) {
 }
 
 /** Score only the observations attributable to an individual, source-backed image. */
-export function rankObservedImages(cards: readonly InspirationCaseCard[], query: string) {
+export function rankObservedImages(cards: readonly InspirationCaseCard[], query: string, requiredDetails: readonly string[] = []) {
   const { features, weak } = queryFeatures(query);
-  if (features.length < 2) return [];
-  const photos = cards.flatMap(card => {
+  const required = [...new Set(requiredDetails.map(normalize))];
+  if (!required.length && features.length < 2) return [];
+  const photos = cards.filter(card=>card.analysisAllowed).flatMap(card => {
     const sources = new Set(card.sources.map(source => source.sourceId));
-    const imageObservations = new Map<string, Map<string, string>>();
+    const imageObservations = new Map<string, Map<string, ImageObservation>>();
     for (const claim of sourcedImageObservations(card)) {
       if (claim.imageIds.length !== 1) continue;
       const id = claim.imageIds[0]!;
-      const notes = imageObservations.get(id) ?? new Map<string, string>();
+      const notes = imageObservations.get(id) ?? new Map<string, ImageObservation>();
       // Match the excerpt returned as evidence by read_reference.
       const excerpt = normalize(claim.text.slice(0, 279));
-      if (!notes.has(excerpt)) notes.set(excerpt, claim.claimId);
+      if (!notes.has(excerpt)) notes.set(excerpt, {
+        claimId:claim.claimId,
+        readableText:required.length ? normalize(claim.text.slice(0,SOL_TOOL_CLAIM_LENGTH)) : "",
+      });
       imageObservations.set(id, notes);
     }
     return card.images.flatMap(image => {
       const notes = imageObservations.get(image.imageId);
       return notes && image.sourceId && sources.has(image.sourceId)
-        ? [{ card, imageId: image.imageId, notes: [...notes].map(([text, claimId])=>({text,claimId})) }]
+        ? [{ card, imageId: image.imageId, notes: [...notes].map(([text, note])=>({text,...note})) }]
         : [];
     });
   });
@@ -61,13 +67,22 @@ export function rankObservedImages(cards: readonly InspirationCaseCard[], query:
     const idf = Math.log(1 + (photos.length - frequency + 0.5) / (frequency + 0.5));
     return [term, idf * (term.length === 1 ? 0.25 : 1)] as const;
   }));
-  return photos.flatMap(({ card, imageId, notes }) => notes.flatMap(({text,claimId}) => {
-    const matched = features.filter(term => text.includes(term));
-    const distinct = matched.filter(term => !matched.some(other => other !== term && other.includes(term)));
-    // A single keyword or only character overlap leaves the case available without pinning a photograph.
-    if (distinct.length < 2) return [];
-    const score = [...matched, ...weak.filter(term => text.includes(term))]
-      .reduce((sum, term) => sum + termWeights.get(term)!, 0);
-    return [{ card, imageId, claimId, score }];
-  })).sort((a, b) => b.score - a.score || a.card.caseId.localeCompare(b.card.caseId));
+  const score = (terms: readonly string[]) => terms
+    .reduce((sum,term)=>sum+termWeights.get(term)!,0);
+  return photos.flatMap(({ card, imageId, notes }) => {
+    if (required.length) {
+      // The same photo must cover each literal detail in the excerpts the Agent can read.
+      const supporting = required.map(detail=>notes.find(note=>note.readableText.includes(detail)));
+      if(supporting.some(note=>!note))return [];
+      const evidence=[...new Set(supporting.map(note=>note!))];
+      const matched=[...features,...weak].filter(term=>evidence.some(note=>note.text.includes(term)));
+      return [{card,imageId,claimIds:evidence.map(note=>note.claimId),score:score(matched)}];
+    }
+    return notes.flatMap(({text,claimId})=>{
+      const matched=features.filter(term=>text.includes(term));
+      const distinct=matched.filter(term=>!matched.some(other=>other!==term && other.includes(term)));
+      // A single keyword or only character overlap leaves a case available without pinning a photo.
+      return distinct.length<2 ? [] : [{card,imageId,claimIds:[claimId],score:score([...matched,...weak.filter(term=>text.includes(term))])}];
+    });
+  }).sort((a,b)=>b.score-a.score || a.card.caseId.localeCompare(b.card.caseId));
 }

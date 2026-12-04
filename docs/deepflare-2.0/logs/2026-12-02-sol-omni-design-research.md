@@ -181,6 +181,12 @@ Omni V3 共享快照可为同案的多张图片分别签发原有的 V2 使用�
 
 同一组词边界和同一批逐图观察上，试跑了 MiniSearch 7.2.0 的 BM25+，也比较了现有分词加文档频率的做法。两者对原题的首图排序相同。运行版沿用现有 PostgreSQL 和 Node.js 的 ICU 分词。 [MiniSearch 7.2.0](https://github.com/lucaong/minisearch/releases/tag/v7.2.0) · [PostgreSQL 全文检索说明](https://www.postgresql.org/docs/16/textsearch-controls.html)
 
+## 12 月 4 日 · 指定画面需同图证据
+
+当用户点名照片里必须看到的细节，Sol 通过现有 DSH 搜索工具将短语交给检索。每项线索都需出现在同一张图可读、有来源的观察中，可以由该图的多条观察共同支持。证据不足时返回 `photo_details_unproven`，相关案例仍可供研究。一次普通搜索先找到的照片不会成为后来更严格查询的默认命中。读取和重开时继续核对同一版本、原图及支撑观察。词项出现在观察里只表示有记录，Sol 还需读回判断记录究竟说可见、缺失还是无法确认。
+
+沿用独立观察版签名包和相同的 16 张真实馆藏图。要求同时出现内槽和红头火柴时，之前的普通排序命中闭盒图。新版按指定细节请求，返回相关案例和缺少图片依据，指定命中为 0。按另两个已记录细节请求闭盒视图，返回该图并在重开后找到相同观察。四道既有事实题、两道图片匹配对照，以及九道留出题中的五次首图命中均维持。另用本机 Rust、固定 DSH 和环回协议替身核对参数和缺依据回执能够来回传递。Flash 自然语言选择条件及最终说明待在真实轮次验证。 [DSH 原生工具声明](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/core/tools/README.md#register-a-tool)
+
 ## 复用与许可证
 
 资料权限、签名发布、案例版本、画布接口和计算空间沿用 DeepFlare。真实像素读取复用项目已安装的 Sharp 0.33.5，依赖包声明 Apache-2.0。数据库沿用 PostgreSQL。pgvector 可在同库增加向量索引，但当前对照没有证明迁移收益，本次未安装扩展。[Sharp 许可证](https://github.com/lovell/sharp/blob/v0.33.5/LICENSE) · [PostgreSQL 许可证](https://www.postgresql.org/about/licence/) · [pgvector 许可证](https://github.com/pgvector/pgvector/blob/master/LICENSE)

@@ -10,7 +10,7 @@ export const executionEvent = z.discriminatedUnion("kind", [
   z.object({ kind:z.literal("model_dispatch"), call, clientRequestId }),
   z.object({ kind:z.literal("model_response"), call, clientRequestId, providerRequestId, status:z.number().int().min(100).max(599) }),
   z.object({ kind:z.literal("tool_result"), tool:z.union([SolReadTool,z.literal("skill"),z.literal("unknown")]),
-    outcome:z.enum(["selected","choose","empty",...SolReferenceLookupIssue.options,"disabled","invalid_query","unsupported_filter","duplicate","limit","already_returned","read","compared","found","conflict","stale","invalid_request","image_unavailable","unknown_reference"]).nullish().catch(null),
+    outcome:z.enum(["selected","choose","empty",...SolReferenceLookupIssue.options,"disabled","invalid_query","unsupported_filter","duplicate","limit","already_returned","read","compared","found","conflict","stale","invalid_request","image_unavailable","unknown_reference","photo_details_unproven"]).nullish().catch(null),
     skill:SolSkillName.nullable().catch(null), error:z.boolean().nullable(), seq }),
   z.object({ kind:z.literal("answer_received"), bytes:z.number().int().nonnegative(), seq }),
   z.object({ kind:z.literal("invalid_output"), detail:z.string().max(220) }),

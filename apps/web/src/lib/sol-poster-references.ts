@@ -3,7 +3,7 @@ import { SolReferenceKey, SolReferenceLookup, SolReferenceLookupIssue, SolResear
 import { z } from "zod";
 import { hashStudioPayload } from "./studio-generation-policy";
 import { currentCases } from "./inspiration/service";
-import { readCampaignKnowledge, readCaseKnowledge } from "./inspiration/sol-case-knowledge";
+import { readCampaignKnowledge, readCaseKnowledge, SOL_IMAGE_EVIDENCE_LIMIT } from "./inspiration/sol-case-knowledge";
 import { findDesignCases, referenceSearchTerms, sourceBackedImages, type SolImageQuery } from "./inspiration/sol-retrieval";
 import { addKnownImageMeasurements } from "./inspiration/sol-image-measurements";
 export { renderResearchGrounding } from "./inspiration/sol-case-knowledge";
@@ -12,6 +12,7 @@ import { ApiException } from "./api";
 const PosterImageMatch = z.object({
   key:SolReferenceKey,imageId:SolResearchSelection.shape.imageIds.element,
   observationId:SolResearchSelection.shape.claimIds.element.optional(),
+  observationIds:z.array(SolResearchSelection.shape.claimIds.element).min(1).max(SOL_IMAGE_EVIDENCE_LIMIT).optional(),
 }).strict();
 export const PosterSources = z.object({
   search: SolReferenceLookup, candidates: z.array(SolReferenceKey).max(6),
@@ -48,7 +49,8 @@ export function sameSource(a:z.infer<typeof SolReferenceKey>,b:z.infer<typeof So
   return a.kind===b.kind && a.id===b.id && a.libraryId===b.libraryId && a.version===b.version;
 }
 // The caller has checked active workspace membership. Only public-facing project metadata and active case tags are projected.
-export async function searchPosterSources(ws:string, projectId:string, search:SolReferenceLookup, now=new Date(),image?:SolImageQuery):Promise<PosterSources> {
+export async function searchPosterSources(ws:string, projectId:string, search:SolReferenceLookup, now=new Date(),image?:SolImageQuery,
+  requiredDetails?:readonly string[]):Promise<PosterSources> {
   let cards:SolReferenceCard[];
   const imageMatches:PosterImageMatch[]=[];
   if(search.kind==="campaign"){
@@ -93,10 +95,12 @@ export async function searchPosterSources(ws:string, projectId:string, search:So
   } else {
     const term=search.query.trim();
     const terms=search.mode==="fuzzy"?referenceSearchTerms(term):[term];
-    cards=(await findDesignCases(ws,term,terms.join(" "),search.brand,search.mode==="exact",image)).map(c=>{
+    const expanded=[...new Set([...terms,...(requiredDetails??[])])].join(" ");
+    cards=(await findDesignCases(ws,term,expanded,search.brand,search.mode==="exact",image,requiredDetails)).map(c=>{
       const card=inspirationCard(ws,c);
       if(c.matchedImageId)imageMatches.push({
         key:asSourceKey(card),imageId:c.matchedImageId,...(c.matchedObservationId&&{observationId:c.matchedObservationId}),
+        ...(c.matchedObservationIds&&{observationIds:c.matchedObservationIds}),
       });
       return card;
     });
@@ -173,6 +177,7 @@ export async function readReferenceEvidence(db:Db,ws:string,projectId:string,key
       const observationId=match?.observationId;
       const found=readCaseKnowledge(c,card,key,{query,imageId,offset,preferredImageId:match?.imageId,
         preferredObservationId:observationId && (!selection || selection.claimIds.includes(observationId)) ? observationId : undefined,
+        preferredObservationIds:match?.observationIds,
         selection});
       if(found)results.push(found);
     }

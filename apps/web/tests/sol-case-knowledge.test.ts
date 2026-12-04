@@ -50,6 +50,41 @@ describe("image-level design evidence",()=>{
     expect(readCaseKnowledge(good,link,first,{...pinned,preferredImageId:"a"})).toBeNull();
   });
 
+  it("requires every requested photo detail on the same image and retains all supporting observations",()=>{
+    const query="鸵鸟 火柴盒";
+    const observation=(claimId:string,imageId:string,text:string)=>({
+      claimId,kind:"visual_observation" as const,text,sourceIds:[imageId],imageIds:[imageId],
+    });
+    const closed={...raw,claims:[
+      observation("closed","a","鸵鸟印花的火柴盒闭合，端盖朝外。"),
+      observation("grooves","b","画面露出盒体内槽。"),
+      observation("match-heads","c","画面中有一排红头火柴。"),
+    ]};
+    const details=["内槽","红头火柴"];
+    expect(rankTextDesignCases([closed],query,query,6)[0]?.matchedImageId).toBe("a");
+    expect(rankTextDesignCases([closed],query,query,6,undefined,details)[0]).toMatchObject({caseId:first.id});
+    expect(rankTextDesignCases([closed],query,query,6,undefined,details)[0]?.matchedImageId).toBeUndefined();
+
+    const opened={...closed,claims:[...closed.claims.filter(c=>c.claimId!=="grooves"),
+      observation("extra-view","c","俯拍画面露出盒体内槽。"),
+    ]};
+    expect(rankTextDesignCases([opened],query,query,6,undefined,details)[0]).toMatchObject({
+      matchedImageId:"c",matchedObservationIds:["extra-view","match-heads"],
+    });
+    const match={preferredImageId:"c",preferredObservationIds:["extra-view","match-heads"]};
+    expect(readCaseKnowledge(opened,link,first,match)?.images[0]?.evidence.map(c=>c.claimId))
+      .toEqual(["extra-view","match-heads"]);
+    expect(readCaseKnowledge(closed,link,first,match)).toBeNull();
+    expect(rankTextDesignCases([{...opened,analysisAllowed:false}],query,query,6,undefined,details)).toEqual([]);
+  });
+
+  it("requires details in the excerpt returned to the Agent",()=>{
+    const query="鸵鸟 火柴盒";
+    const card={...raw,claims:[{claimId:"caption",kind:"visual_observation" as const,sourceIds:["a"],imageIds:["a"],
+      text:"鸵鸟图案的火柴盒。"+"纹理".repeat(101)+"红头火柴"}]};
+    expect(rankTextDesignCases([card],query,query,6,undefined,["红头火柴"])[0]?.matchedImageId).toBeUndefined();
+  });
+
   it("does not raise a pixel match using a description tied to another image in the same case",()=>{
     const query="斜放留白";
     const seed={width:36,height:36,palette:["#eeeeee"],lightness:Array<number>(9).fill(90)};

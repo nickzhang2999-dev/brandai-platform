@@ -4,11 +4,12 @@ import { SolReferenceLookup, SolResearchSelection, type SolReferenceKey, type So
 import { ApiException } from "./api-exception";
 import { InspirationLibraryNotReady, SolReferenceImageUnavailable } from "./inspiration/library-scope";
 import type { PosterImageMatch, PosterSources, ReferenceEvidenceReadOptions } from "./sol-poster-references";
-import { researchBasis,researchSelection,searchCardBasis } from "./inspiration/sol-case-knowledge";
+import { researchBasis,researchSelection,searchCardBasis,SOL_IMAGE_EVIDENCE_LIMIT,SOL_TOOL_CLAIM_LENGTH } from "./inspiration/sol-case-knowledge";
 import type { SolImageQuery } from "./inspiration/sol-retrieval";
 
 type Card = {title:string; style:string[]; date:string|null};
-type Lookup = (query:SolReferenceLookup,image?:SolImageQuery)=>Promise<{sources:PosterSources;cards:Card[];imageMatches?:PosterImageMatch[]}>;
+type Lookup = (query:SolReferenceLookup,image?:SolImageQuery,requiredDetails?:readonly string[])=>
+  Promise<{sources:PosterSources;cards:Card[];imageMatches?:PosterImageMatch[]}>;
 type Research = {
   read:(keys:SolReferenceKey[],query?:string,imageId?:string,offset?:number,options?:ReferenceEvidenceReadOptions)=>Promise<SolResearchCase[]>;
   previous?:PosterSources;
@@ -32,7 +33,9 @@ function mergeSelections(existing:SolResearchSelection[],read:SolResearchCase[])
 }
 // Only verified IDs and excerpts cross the DSH IPC boundary. The browser gets authorized links on receipt read.
 function toolCase(c:SolResearchCase) {
-  const claim=(x:SolResearchCase["statements"][number])=>({claimId:x.claimId,kind:x.kind,text:x.text.slice(0,200),sourceIds:x.sourceIds});
+  const claim=(x:SolResearchCase["statements"][number])=>({
+    claimId:x.claimId,kind:x.kind,text:x.text.slice(0,SOL_TOOL_CLAIM_LENGTH),sourceIds:x.sourceIds,
+  });
   return {ref:referenceHandle(c.key),kind:c.key.kind,title:c.title.slice(0,160),summary:c.summary.slice(0,320),
     basis:researchBasis(c),industries:c.industries,imageCount:c.imageCount,nextOffset:c.nextOffset,
     images:c.images.map(i=>({imageId:i.imageId,...(i.sourceId&&{sourceId:i.sourceId}),evidence:i.evidence.map(claim),
@@ -124,9 +127,12 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
       await validate();
       const parsed=SolReferenceLookup.extend({query:SolReferenceLookup.shape.query.default(""),year:SolReferenceLookup.shape.year.default(null),
         imageRef:handle.optional(),imageId:z.string().min(1).max(128).optional(),
-        imageUse:z.enum(["appearance","reference_only"]).optional()}).safeParse(args);
+        imageUse:z.enum(["appearance","reference_only"]).optional(),
+        requiredPhotoDetails:z.array(z.string().trim().min(1).max(60).regex(/[\p{L}\p{N}]/u))
+          .min(1).max(SOL_IMAGE_EVIDENCE_LIMIT).optional(),
+      }).safeParse(args);
       if(!parsed.success)return {status:"invalid_query"};
-      const {imageRef,imageId,imageUse,...query}=parsed.data;
+      const {imageRef,imageId,imageUse,requiredPhotoDetails,...query}=parsed.data;
       if(!!imageRef!==!!imageId || (imageUse && !imageRef))return {status:"invalid_query"};
       if(imageRef && imageId && searchRequired && !latest)return searchRequired;
       const seed=imageRef?resolveReference(imageRef):null;
@@ -143,12 +149,13 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
       }
       query.mode??=query.kind==="campaign" && !query.query?"structured":"fuzzy";
       if(seed && (query.mode!=="fuzzy" || query.kind!=="inspiration"))return {status:"invalid_query"};
+      if(requiredPhotoDetails && (query.kind!=="inspiration" || (seed && !referenceOnly)))return {status:"invalid_query"};
       if(query.kind==="inspiration" && (query.product || query.campaignType || query.year))
         return {status:"unsupported_filter"};
       if(referenceOnly && !/[\p{L}\p{N}]/u.test(query.query))return {status:"invalid_query"};
       if(!query.query && !seed && !(query.kind==="campaign" && query.mode==="structured"))return {status:"invalid_query"};
       const key=JSON.stringify({...query,query:query.query.toLowerCase(),imageRef:seed?referenceHandle(seed):undefined,imageId,
-        imageUse:seed?imageUse??"appearance":undefined});
+        imageUse:seed?imageUse??"appearance":undefined,requiredPhotoDetails});
       if(seen.has(key))return {status:"duplicate"};
       if(seen.size>=3)return {status:"limit"};
       seen.add(key);
@@ -177,7 +184,8 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
             image={key:seed,imageId,measurements:original.measurements};
           }
         }
-        const found=image?await lookup(query,image):await lookup(query);
+        const found=requiredPhotoDetails ? await lookup(query,image,requiredPhotoDetails) :
+          image ? await lookup(query,image) : await lookup(query);
         await validate();
         issue=undefined;
         const direct=matchesTarget(query) && (query.mode==="exact" || (target?.mode==="keyword" && query.mode==="structured"));
@@ -200,13 +208,15 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         // Keep the earlier selection or lookup issue when another search yields no new case.
         const keepEarlier=(miss && (current.candidates.length || (current.lookupIssue && current.search.kind!==query.kind))) ||
           (current.selected && !direct);
-        if(!keepEarlier)for(const candidate of result.candidates){
+        if(!keepEarlier || requiredPhotoDetails)for(const candidate of result.candidates){
           const handle=referenceHandle(candidate);
           if(!imageMatches.has(handle))matchedImages.delete(handle);
         }
         latest=retainMatches({...(keepEarlier?current:result),...(consulted.length&&{consulted})});
-        return {status:result.selected?"selected":result.candidates.length?"choose":"empty",
+        const unproven=!!requiredPhotoDetails && !imageMatches.size;
+        return {status:unproven?"photo_details_unproven":result.selected?"selected":result.candidates.length?"choose":"empty",
           ...(alternative && {alternative:true}),
+          ...(requiredPhotoDetails && {photoEvidence:unproven?"required_terms_missing":"observation_terms_present"}),
           ...(found.cards.length>0 && {basis:searchCardBasis}),
           ...(image&&{comparison:referenceOnly?"text_with_reference_only":"palette_and_lightness_with_text"}),
           cards:found.cards.map((c,i)=>{
@@ -244,7 +254,7 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         const match=matchedImages.get(referenceHandle(key));
         return match?[match]:[];
       });
-      const token=JSON.stringify([keys.map(referenceHandle),imageId,query,offset??0,preferred.map(match=>match.imageId)]);
+      const token=JSON.stringify([keys.map(referenceHandle),imageId,query,offset??0,preferred]);
       if(reads.has(token))return {status:"duplicate"};
       if(reads.size>=8)return {status:"limit"};
       reads.add(token);
