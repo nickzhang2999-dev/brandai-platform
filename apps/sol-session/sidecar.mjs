@@ -96,9 +96,11 @@ await mount("dsh-working-directory");
 await mount("dsh-deepseek-llm-api-extensions");
 await mount("dsh-session-log-deepseek");
 await mount("dsh-session-persistence-jsonl", { root: join(process.env.DSH_HOME, "sessions"), compression:"none" });
+// Keep the local overflow check aligned with the Flash route when its tools return long research results.
+const contextWindow = model === "deepseek-v4.1-flash" ? 65_536 : 8192;
 await mount("dsh-llm-pi-ai", { providers: { "sol-pilot": {
   baseURL: url.href.replace(/\/$/, ""), api: "openai-completions",
-  models: [{id:model, name:model, contextWindow:8192}], retryPolicy:{mode:"normal", maxRetries:0},
+  models: [{id:model, name:model, contextWindow}], retryPolicy:{mode:"normal", maxRetries:0},
   apiKeyEnv:"SOL_LOCAL_INFERENCE_KEY"
 } } });
 await mount("dsh-agent-loop", { agents: [] });
