@@ -3,7 +3,7 @@ import { Prisma, prisma } from '@brandai/db';
 import { Manifest, Withdrawal, canonical, checkedPackageSize, sha256, validatePackage, validatePackageMetadata, verifySigned, type PublishedCase } from './protocol';
 import { boundedBody, receiverOrigin, syncConfig, syncSizeLimits } from './config';
 import { CONTENT_SYNC_ERROR, WITHDRAWAL_SYNC_ERROR, DAILY_IMAGE_LIMIT_CODE } from './sync-status';
-import { assertEnvelopeScope, assertPublicationScope, publicationUseBasis } from './publication-scope';
+import { assertEnvelopeScope, assertPublicationScope } from './publication-scope';
 import { libraryScope, type LibraryInput, type LibraryScope } from './library-scope';
 import { beginDailyReceipt, dailyReceiptsEnabled, recordDailyReceipt, DailyReceiptLimit } from './daily-receipts';
 import {isSnapshotRelease,assertSnapshotReadScope} from './snapshot-catalog';
@@ -65,11 +65,7 @@ export async function installPackage(input: LibraryInput, raw: Buffer, files: Ma
   const library=libraryScope(input),libraryId=library.id;
   assertEnvelopeScope(verifySigned(Manifest.parse(JSON.parse(raw.toString())),keys),library,receiverOrigin());
   const {manifest:m,records,mimes}=await validatePackage(raw,files,keys), digest=sha256(raw);
-  for (const record of records) if (record.case) {
-    assertPublicationScope(record.case, library, receiverOrigin());
-    const basis = publicationUseBasis(record.case);
-    if (basis && m.files.find(file => file.path === record.case!.images[0]!.path)?.sha256 !== basis.sha256) throw new Error('Publication image checksum mismatch');
-  }
+  for (const record of records) if (record.case) assertPublicationScope(record.case, library, receiverOrigin());
   signal?.throwIfAborted();
   await prisma.$transaction(async tx => {
     await lockLibrary(tx,libraryId);

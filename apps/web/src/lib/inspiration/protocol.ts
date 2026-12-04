@@ -1,7 +1,7 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { z } from 'zod';
 import sharp from 'sharp';
-import { LibraryRecipient, validatePublicationBinding } from './publication-scope';
+import { assertPublicationImageChecksums, LibraryRecipient, validatePublicationBinding } from './publication-scope';
 import { syncSizeLimits } from './config';
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
@@ -53,10 +53,11 @@ export function verifySigned<T extends { key_id: string; signature: string }>(va
 }
 function unique(values: string[]) { if (new Set(values).size !== values.length) throw new Error('Duplicate identity'); }
 export function validateCase(c: PublishedCase) {
-  validatePublicationBinding(c);
+  const publication = validatePublicationBinding(c);
   unique(c.sources.map(s => s.source_id)); unique(c.images.map(i => i.image_id)); unique(c.claims.map(c => c.claim_id));
   const sources = new Set(c.sources.map(s => s.source_id)), images = new Set(c.images.map(i => i.image_id));
   if (c.images.some(i => !sources.has(i.source_id)) || c.claims.some(c => (!c.source_ids.length && !c.image_ids.length) || c.source_ids.some(s => !sources.has(s)) || c.image_ids.some(i => !images.has(i)))) throw new Error('Broken evidence reference');
+  return publication;
 }
 /** Authenticate records and their declared image inventory before fetching image bytes. */
 export function validatePackageMetadata(raw:Buffer,recordBytes:Buffer,keys:Record<string,string>) {
@@ -76,9 +77,10 @@ export function validatePackageMetadata(raw:Buffer,recordBytes:Buffer,keys:Recor
   for (const r of records) {
     if (r.op === 'upsert') {
       if (!r.case || r.case.case_id !== r.case_id || r.case.revision !== r.revision || sha256(canonical(r.case)) !== r.content_hash) throw new Error('Invalid case record');
-      validateCase(r.case); for (const i of r.case.images) { if (!inventory.has(i.path)) throw new Error('Missing image'); used.add(i.path); }
-      const basis=validatePublicationBinding(r.case);
-      if(basis&&inventory.get(r.case.images[0]!.path)?.sha256!==basis.sha256)throw new Error('Publication image checksum mismatch');
+      const publication = validateCase(r.case);
+      if (publication?.basis.schema_version === 3) throw new Error('Multi-image publication requires a complete snapshot');
+      for (const i of r.case.images) { if (!inventory.has(i.path)) throw new Error('Missing image'); used.add(i.path); }
+      assertPublicationImageChecksums(publication, path => inventory.get(path)?.sha256);
     } else if (r.case || sha256(canonical({op:r.op,case_id:r.case_id,revision:r.revision})) !== r.content_hash) throw new Error('Invalid delete record');
   }
   if (used.size !== inventory.size) throw new Error('Unreferenced package file');

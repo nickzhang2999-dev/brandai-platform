@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import sharp from 'sharp';
 import { InspirationSnapshotManifest, InspirationSnapshotObjectDescriptor } from '@brandai/contracts';
 import { canonical, sha256 } from '../src/lib/inspiration/protocol';
+import { assertPublicationScope, validatePublicationBinding } from '../src/lib/inspiration/publication-scope';
 import { validateSnapshotManifest, validateSnapshotPart, validateSnapshotObject, validateSnapshotInventory } from '../src/lib/inspiration/snapshot-protocol';
 import { bytes, describePart, fixture, keys, recipient, replaceParts, signed } from './helpers/inspiration-snapshot-fixture';
 
@@ -86,6 +87,42 @@ describe('bounded snapshot v3 protocol', () => {
     expect(() => check(p => {p.records[0]!.case.claims[0]!.image_ids = ['missing'];})).toThrow('evidence');
     expect(() => check(p => {p.objects[0] = {...p.objects[0]!, path: `images/${'a'.repeat(64)}.png`, sha256: 'a'.repeat(64)};})).toThrow('Missing');
     expect(() => check(p => {p.objects.push({...p.objects[0]!, path: `images/${'f'.repeat(64)}.png`, sha256: 'f'.repeat(64)});p.objects.sort((a,b)=>a.path < b.path ? -1 : 1);})).toThrow('Unreferenced');
+  });
+
+  it('binds every image independently to its signed shared case, source and recipient', async () => {
+    const f = await fixture(1), original = f.parts[0]!, record = original.records[0]!;
+    const firstGrant = validatePublicationBinding(record.case)!.basis;
+    if (firstGrant.schema_version !== 2) throw new Error('Expected a single-image fixture');
+    const second = await sharp({create: {width: 3, height: 2, channels: 3, background: '#cc4400'}}).png().toBuffer();
+    const checksum = sha256(second), path = `images/${checksum}.png`;
+    const grant = {
+      schema_version: 3, recipient, case_id: record.case_id, revision: record.revision,
+      images: [
+        {image_id: 'detail', source_id: 'detail-source', grant: {...firstGrant, sha256: checksum}},
+        {image_id: 'image', source_id: 'source', grant: firstGrant},
+      ],
+    };
+    record.case.sources.push({...record.case.sources[0]!, source_id: 'detail-source'});
+    record.case.images.push({...record.case.images[0]!, image_id: 'detail', source_id: 'detail-source', path});
+    original.objects.push({...f.object, path, sha256: checksum, size: second.length});
+    original.objects.sort((a, b) => a.path < b.path ? -1 : 1);
+    const check = (alter?: (basis: typeof grant) => void) => {
+      const part = structuredClone(original);
+      const basis = structuredClone(grant);
+      alter?.(basis);
+      part.records[0]!.case.editorial = {publication_use_basis: basis};
+      part.records[0]!.content_hash = sha256(canonical(part.records[0]!.case));
+      const manifest = replaceParts({...f.manifest, image_count: 2, image_bytes: f.image.length + second.length}, [part]);
+      return validateSnapshotPart(bytes(part), manifest.parts[0]!, manifest);
+    };
+    expect(check().records[0]!.case.images.map(image => image.image_id)).toEqual(['image', 'detail']);
+    expect(() => check(basis => {basis.images.pop();})).toThrow();
+    expect(() => check(basis => {basis.images[0]!.image_id = 'image';})).toThrow('Duplicate publication image grant');
+    expect(() => check(basis => {basis.images[0]!.source_id = 'source';})).toThrow('source binding');
+    expect(() => check(basis => {basis.images[0]!.grant.revision += 1;})).toThrow('source binding');
+    expect(() => check(basis => {basis.images[0]!.grant.sha256 = firstGrant.sha256;})).toThrow('image binding');
+    expect(() => check(basis => {basis.images[0]!.grant.recipient.library_id = 'another-library';})).toThrow('recipient');
+    expect(() => assertPublicationScope(check().records[0]!.case, 'workspace', recipient.origin)).toThrow('recipient');
   });
 
   it('checks global unique image totals and conflicting declarations across parts', async () => {

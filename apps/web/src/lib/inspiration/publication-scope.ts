@@ -11,12 +11,20 @@ const basisFields={policy_id: id, policy_sha256: hash,
   sha256: hash, input_binding: hash,
   authorization_source: z.literal('operator_policy'),
 };
+const LibraryPublication = z.object({...basisFields,schema_version:z.literal(2),recipient:LibraryRecipient}).strict();
 export const PublicationUseBasis = z.discriminatedUnion('schema_version',[
   z.object({...basisFields,schema_version:z.literal(1),recipient:z.object({ origin: z.string().url().refine(value => { const u = new URL(value); return u.protocol === 'https:' && u.origin === value; }), workspace_id: id }).strict()}).strict(),
-  z.object({...basisFields,schema_version:z.literal(2),recipient:LibraryRecipient}).strict(),
+  LibraryPublication,
+  z.object({
+    schema_version: z.literal(3),
+    recipient: LibraryRecipient,
+    case_id: id,
+    revision: basisFields.revision,
+    images: z.array(z.object({image_id: id, source_id: id, grant: LibraryPublication}).strict()).min(2).max(500),
+  }).strict(),
 ]);
 
-export function publicationUseBasis(value: PublishedCase) {
+function publicationUseBasis(value: PublishedCase) {
   const editorial = value.editorial;
   if (!editorial || typeof editorial !== 'object' || Array.isArray(editorial) || !('publication_use_basis' in editorial)) return null;
   return PublicationUseBasis.parse(editorial.publication_use_basis);
@@ -25,10 +33,33 @@ export function publicationUseBasis(value: PublishedCase) {
 export function validatePublicationBinding(value: PublishedCase) {
   const basis = publicationUseBasis(value);
   if (!basis) return null;
-  if (basis.asset_id !== value.case_id || basis.revision !== value.revision || value.images.length !== 1) throw new Error('Publication source binding mismatch');
-  // A single-asset grant cannot authorize additional images in the same case.
-  if (!new RegExp(`^images/${basis.sha256}\\.(?:png|jpe?g|webp)$`).test(value.images[0]!.path)) throw new Error('Publication image binding mismatch');
-  return basis;
+  const bindImage = (image: PublishedCase['images'][number], digest: string) => {
+    if (!new RegExp(`^images/${digest}\\.(?:png|jpe?g|webp)$`).test(image.path)) throw new Error('Publication image binding mismatch');
+    return {path: image.path, sha256: digest};
+  };
+  if (basis.schema_version !== 3) {
+    if (basis.asset_id !== value.case_id || basis.revision !== value.revision || value.images.length !== 1) throw new Error('Publication source binding mismatch');
+    return {basis, imageBindings: [bindImage(value.images[0]!, basis.sha256)]};
+  }
+
+  if (basis.case_id !== value.case_id || basis.revision !== value.revision || basis.images.length !== value.images.length) throw new Error('Publication source binding mismatch');
+  const grants = new Map(basis.images.map(entry => [entry.image_id, entry]));
+  if (grants.size !== basis.images.length) throw new Error('Duplicate publication image grant');
+  const imageBindings = value.images.map(image => {
+    const entry = grants.get(image.image_id);
+    if (!entry || entry.source_id !== image.source_id || entry.grant.asset_id !== value.case_id || entry.grant.revision !== value.revision) throw new Error('Publication source binding mismatch');
+    const {recipient, sha256} = entry.grant;
+    if (recipient.origin !== basis.recipient.origin || recipient.library_id !== basis.recipient.library_id) throw new Error('Publication recipient mismatch');
+    return bindImage(image, sha256);
+  });
+  return {basis, imageBindings};
+}
+
+export function assertPublicationImageChecksums(
+  publication: ReturnType<typeof validatePublicationBinding>,
+  checksumAt: (path: string) => string | undefined,
+) {
+  if (publication?.imageBindings.some(image => checksumAt(image.path) !== image.sha256)) throw new Error('Publication image checksum mismatch');
 }
 
 export function assertEnvelopeScope(value:{schema_version:number;recipient?:unknown},input:LibraryInput,origin:string|null) {
@@ -41,8 +72,9 @@ export function assertEnvelopeScope(value:{schema_version:number;recipient?:unkn
 }
 export function assertPublicationScope(value: PublishedCase, input: LibraryInput, origin: string | null) {
   const library=typeof input==='string'?{id:input,kind:'WORKSPACE',legacyWorkspaceId:input}:input;
-  const basis = validatePublicationBinding(value);
+  const publication = validatePublicationBinding(value), basis = publication?.basis;
   if(library.kind==='SHARED') {
-    if(!basis||basis.schema_version!==2||!origin||basis.recipient.origin!==origin||basis.recipient.library_id!==library.id)throw new Error('Publication recipient mismatch');
+    if(!basis||basis.schema_version===1||!origin||basis.recipient.origin!==origin||basis.recipient.library_id!==library.id)throw new Error('Publication recipient mismatch');
   }else if(basis&&(basis.schema_version!==1||!origin||basis.recipient.origin!==origin||basis.recipient.workspace_id!==library.legacyWorkspaceId))throw new Error('Publication recipient mismatch');
+  return publication;
 }

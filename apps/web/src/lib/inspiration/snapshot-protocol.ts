@@ -8,7 +8,7 @@ import {
   InspirationSnapshotRecipient,
 } from '@brandai/contracts';
 import { canonical, PublishedCase, sha256, validateCase, verifySigned } from './protocol';
-import { assertPublicationScope, validatePublicationBinding } from './publication-scope';
+import { assertPublicationImageChecksums, assertPublicationScope } from './publication-scope';
 
 export type SnapshotManifest = InspirationSnapshotManifest;
 export type SnapshotPartDescriptor = InspirationSnapshotPartDescriptor;
@@ -82,14 +82,12 @@ export function validateSnapshotPart(raw: Buffer, candidate: SnapshotPartDescrip
     const value = PublishedCase.parse(record.case);
     if (record.case_id !== value.case_id || record.revision !== value.revision || sha256(canonical(value)) !== record.content_hash) throw new Error('Invalid case record');
     validateCase(value);
-    // This reuses case-level v2 grants; v3 changes transport, never grant scope.
-    assertPublicationScope(value, {id: manifest.recipient.library_id, kind: 'SHARED', ownerId: '', legacyWorkspaceId: null}, manifest.recipient.origin);
+    const publication = assertPublicationScope(value, {id: manifest.recipient.library_id, kind: 'SHARED', ownerId: '', legacyWorkspaceId: null}, manifest.recipient.origin);
     for (const image of value.images) {
       if (!objects.has(image.path)) throw new Error('Missing snapshot image');
       used.add(image.path);
     }
-    const basis = validatePublicationBinding(value);
-    if (basis && objects.get(value.images[0]!.path)?.sha256 !== basis.sha256) throw new Error('Publication image checksum mismatch');
+    assertPublicationImageChecksums(publication, path => objects.get(path)?.sha256);
     records.push({...record, case: value});
   }
   if (used.size !== objects.size) throw new Error('Unreferenced snapshot image');
