@@ -15,7 +15,7 @@ import { hashStudioPayload } from "../src/lib/studio-generation-policy";
 import { measureDesignImage,measurementKey } from "../src/lib/inspiration/sol-image-measurements";
 import { readSnapshotImageMeasurements } from "../src/lib/inspiration/snapshot-image-measurements";
 import { evaluateResearchLibrary,researchCorpusFingerprint,RetrievalExperiment,withRetainedResearchVectors,type PrivateRerankShortlist } from "../src/lib/inspiration/sol-retrieval-evaluation";
-import { sourceBackedImages,visualCandidateImages } from "../src/lib/inspiration/sol-retrieval";
+import { referenceSearchTerms,sourceBackedImages,visualCandidateImages } from "../src/lib/inspiration/sol-retrieval";
 
 async function measureFrozenCase(workspaceId:string,libraryId:string,releaseId:string,
   card:InspirationCaseCard,imageIds:string[],legacyImageHashes:(releaseId:string)=>Promise<ReadonlyMap<string,string>>) {
@@ -83,6 +83,25 @@ async function run(){
   if(args.queries.length && cases.length>=200 &&
     (!args.corpusSha256 || new Set(args.queries.map(query=>query.id)).size!==args.queries.length))
     throw new Error("JUDGMENTS_MUST_IDENTIFY_ONE_FROZEN_CORPUS");
+
+  const textCandidateIds=new Map<string,Set<string>>();
+  if(cases.length>=200){
+    const versions=new Map(cases.map(card=>[card.caseId,card.revision]));
+    for(const query of args.queries.filter(query=>!query.image)){
+      // Use the same catalog page as a Studio lookup, restricted to the frozen cohort.
+      const expanded=referenceSearchTerms(query.query.trim()).join(" ");
+      const current=await currentCases(workspaceId,library.id,undefined,{query:expanded});
+      if(!current.hasActiveRelease)throw new Error("CORPUS_CHANGED");
+      const ids=new Set<string>();
+      for(const card of current.cases){
+        const revision=versions.get(card.caseId);
+        if(revision===undefined)continue;
+        if(card.libraryId!==library.id || !card.analysisAllowed || card.revision!==revision)throw new Error("CORPUS_CHANGED");
+        ids.add(card.caseId);
+      }
+      textCandidateIds.set(query.id,ids);
+    }
+  }
 
   const hasImageQuery=args.queries.some(query=>query.image);
   const preparePixels=!!(values["measure-pixels"] && hasImageQuery && release && args.corpusSha256 && cases.length>=200);
@@ -158,7 +177,7 @@ async function run(){
   }
   const {experiment,source}=await withRetainedResearchVectors(args,library.id,cases);
   const shortlists:PrivateRerankShortlist[]=[];
-  const result=evaluateResearchLibrary(experiment,library.id,cases,measured,outputName?row=>shortlists.push(row):undefined);
+  const result=evaluateResearchLibrary(experiment,library.id,cases,measured,outputName?row=>shortlists.push(row):undefined,textCandidateIds);
   await checkProject();
   const currentLibrary=await resolveLibrary(workspaceId,args.libraryId);
   if(currentLibrary.id!==library.id||currentLibrary.ownerId!==library.ownerId)throw new Error("LIBRARY_CHANGED");
@@ -172,6 +191,7 @@ async function run(){
     JSON.stringify({format:"scoped-handles-v1",judgmentsSha256:result.judgmentsSha256,rows:shortlists}),{flag:"wx",mode:0o600});
   const runs="runs" in result?result.runs.map((r,i)=>({queryNumber:i+1,measures:r.measures})):undefined;
   console.log(JSON.stringify({...result,runs,preparedQueries:shortlists.filter(row=>row.input.length>0).length,
+    textQueriesFromCatalog:textCandidateIds.size,
     ...(values["measure-pixels"]?{pixelPreparation}:{}),
     retainedVectors:{source,caseHits:source==="retained_cache"?Object.keys(experiment.embeddings!.cases).length:null,
       queryHits:source==="retained_cache"?Object.keys(experiment.embeddings!.queries).length:null}},null,2));

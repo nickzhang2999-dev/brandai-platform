@@ -302,6 +302,15 @@ describe("frozen-corpus comparison",()=>{
     expect(evaluateResearchLibrary(study,"studio",cases,new Map())).toMatchObject({status:"insufficient_authorized_cases",inventory:{cases:2}});
     expect(()=>evaluateResearchLibrary(study,"unrelated",cases,new Map())).toThrow("INVALID_CORPUS_SCOPE");
   });
+  it("uses the actual catalog shortlist for text cases and never backfills an empty result from the study corpus",()=>{
+    const shortlists:PrivateRerankShortlist[]=[];
+    const result=compareLabeledQueries(study,cases,new Map(),row=>shortlists.push(row),new Map([["direction",new Set(["two"])]]));
+    expect(result.perMethod.find(row=>row.method==="keyword")).toMatchObject({judged:1,hitAt5:1});
+    expect(result.perMethod.find(row=>row.method==="imageText")).toMatchObject({judged:1,hitAt5:0});
+    expect(shortlists[0]?.input).toEqual([]);
+    expect(result.rerankCoverage.emptyShortlist).toBe(1);
+    expect(()=>compareLabeledQueries(study,cases,new Map(),undefined,new Map())).toThrow("MISSING_TEXT_CATALOG_CANDIDATES");
+  });
   it("replays a separately recorded vector and matching rerank shortlist on the same labeled task",()=>{
     const inputs={...study,embeddings:{providerRunId:"fixture",space:"fixture",dimensions:2,cases:{one:[1,0],two:[0,1]},queries:{direction:[1,0]}},
       reranker:{providerRunId:"fixture",queries:{direction:{input:["one"],scores:{one:0.9}}}}};

@@ -27,6 +27,7 @@ export const RetrievalExperiment=z.object({
 }).strict();
 export type RetrievalExperiment=z.infer<typeof RetrievalExperiment>;
 type Measurements=Map<string,Map<string,SolImageMeasurements>>;
+type TextCandidateIds=ReadonlyMap<string,ReadonlySet<string>>;
 export type PrivateRerankShortlist={queryHandle:string;input:string[];inputSha256:string};
 const digest=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export function researchQueryHandle(args:Pick<RetrievalExperiment,"workspaceId"|"projectId"|"userId">,corpus:string,q:RetrievalExperiment["queries"][number]){
@@ -70,7 +71,7 @@ function judge(ranking:string[],relevant:Set<string>){
 function unique(ids:string[]){return new Set(ids).size===ids.length;}
 function rounded(value:number){return Math.round(value*10_000)/10_000;}
 export function evaluateResearchLibrary(args:RetrievalExperiment,libraryId:string,cases:InspirationCaseCard[],measurements:Measurements,
-  prepare?:(row:PrivateRerankShortlist)=>void) {
+  prepare?:(row:PrivateRerankShortlist)=>void,textCandidateIds?:TextCandidateIds) {
   if(cases.some(c=>!c.analysisAllowed||c.libraryId!==libraryId)||!unique(cases.map(c=>c.caseId)))throw new Error("INVALID_CORPUS_SCOPE");
   const corpusSha256=researchCorpusFingerprint({workspaceId:args.workspaceId,libraryId},cases);
   const inventory={corpusSha256,cases:cases.length,images:cases.reduce((n,c)=>n+c.images.length,0),
@@ -80,11 +81,11 @@ export function evaluateResearchLibrary(args:RetrievalExperiment,libraryId:strin
   if(cases.length<200 || cases.length>500)return {status:"insufficient_authorized_cases",inventory};
   if(!args.queries.length)return {status:"awaiting_relevance_judgments",inventory};
   if(!args.corpusSha256 || !unique(args.queries.map(q=>q.id)))throw new Error("JUDGMENTS_MUST_IDENTIFY_ONE_FROZEN_CORPUS");
-  return {...compareLabeledQueries(args,cases,measurements,prepare),inventory};
+  return {...compareLabeledQueries(args,cases,measurements,prepare,textCandidateIds),inventory};
 }
 // Same scoring function for the large gated run and small offline regressions.
 export function compareLabeledQueries(args:RetrievalExperiment,cases:InspirationCaseCard[],measurements:Measurements,
-  prepare?:(row:PrivateRerankShortlist)=>void){
+  prepare?:(row:PrivateRerankShortlist)=>void,textCandidateIds?:TextCandidateIds){
   const corpusBinding=args.corpusSha256??researchCorpusFingerprint({workspaceId:args.workspaceId,libraryId:cases[0]?.libraryId??""},cases);
   const judgmentsSha256=researchJudgmentsFingerprint(args,corpusBinding);
   if(args.judgmentsSha256 && args.judgmentsSha256!==judgmentsSha256)throw new Error("JUDGMENTS_CHANGED");
@@ -111,6 +112,10 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
     if([...relevant].some(id=>!caseInputs.has(id)||id===q.image?.caseId) || (q.image&&!cases.some(c=>c.caseId===q.image!.caseId&&sourceBackedImages(c).some(i=>i.imageId===q.image!.imageId))))
       throw new Error("JUDGMENT_OUTSIDE_CORPUS");
     const candidates=cases.filter(c=>c.caseId!==q.image?.caseId);
+    const catalogIds=q.image?undefined:textCandidateIds?.get(q.id);
+    if(!q.image && textCandidateIds && !catalogIds)throw new Error("MISSING_TEXT_CATALOG_CANDIDATES");
+    const designCandidates=catalogIds?candidates.filter(c=>catalogIds.has(c.caseId)):candidates;
+    const designQuery=referenceSearchTerms(q.query.trim()).join(" ");
     const queryHandle=researchQueryHandle(args,corpusBinding,q);
     const boundVector=!args.corpusSha256||vectorData?.queryHandles?.[q.id]===queryHandle;
     const qVector=vectorData?.queries[q.id], queryEmbedding=boundVector&&vectorData&&validVector(qVector,vectorData.dimensions)?
@@ -131,8 +136,8 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
       timed("vector",()=>rankEmbeddings(queryEmbedding!,candidates.map(c=>({caseId:c.caseId,allowed:true,embedding:vectors.get(c.caseId)}))).filter(x=>x.score>0).map(x=>x.caseId),
         vectorReady?undefined:"missing_approved_vectors"),
       timed("imageText",()=> (pixelQuery
-        ? rankVisualMatches(candidates,referenceSearchTerms(q.query).join(" "),pixelQuery,pixels,20)
-        : rankDesignCases(candidates,q.query,20)).map(c=>c.caseId),
+        ? rankVisualMatches(candidates,designQuery,pixelQuery,pixels,20)
+        : rankDesignCases(designCandidates,designQuery,20)).map(c=>c.caseId),
         pixelsReady?undefined:"missing_measured_images"),
     ];
     const rerankCandidates=shortlist.map(id=>({handle:digest([queryHandle,id]),inputSha256:caseInputs.get(id)!.inputSha256}));
