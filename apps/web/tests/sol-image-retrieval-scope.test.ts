@@ -3,12 +3,15 @@ import type { InspirationCaseCard, SolImageMeasurements } from "@brandai/contrac
 import { findDesignCases, type SolImageQuery } from "@/lib/inspiration/sol-retrieval";
 import { SolReferenceImageUnavailable } from "@/lib/inspiration/library-scope";
 import { hashStudioPayload } from "@/lib/studio-generation-policy";
+import { ApiException } from "@/lib/api-exception";
 
 const services = vi.hoisted(() => ({
   currentCases: vi.fn(),
   readMeasurements: vi.fn(),
   computeMeasurement: vi.fn(),
+  findEmbeddings: vi.fn(),
 }));
+vi.mock("@brandai/db", () => ({prisma:{inspirationEmbedding:{findMany:services.findEmbeddings}}}));
 vi.mock("@/lib/inspiration/service", () => ({ currentCases: services.currentCases, getCase: vi.fn() }));
 vi.mock("../src/auth", () => ({ auth: vi.fn() }));
 vi.mock("@/lib/inspiration/config", () => ({ inspirationEnabled: () => true }));
@@ -43,6 +46,7 @@ describe("Sol reference image lookup scope", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     services.readMeasurements.mockResolvedValue(new Map([[candidate.caseId, new Map([["picture", pixel]])]]));
+    services.findEmbeddings.mockResolvedValue([]);
   });
 
   it("uses a known reference outside the default candidate pool and excludes that case from results", async () => {
@@ -88,6 +92,57 @@ describe("Sol reference image lookup scope", () => {
     expect(hits.map(c=>[c.caseId,c.matchedImageId])).toEqual([[multi.caseId,"four"]]);
     expect(services.readMeasurements).toHaveBeenCalledWith(libraryId,[{caseId:multi.caseId,revision:multi.revision}]);
     expect(services.computeMeasurement).not.toHaveBeenCalled();
+  });
+
+  it("measures the photo containing every required detail ahead of a closer sibling, without combining separate views", async () => {
+    const picture = (imageId: string) => ({imageId,sourceId:"origin",url:"/images/"+imageId});
+    const note = (claimId: string,imageId: string,text: string) => ({
+      claimId,kind:"visual_observation" as const,text,imageIds:[imageId],sourceIds:["origin"],
+    });
+    const both = {...candidate,images:[picture("front"),picture("interior")],claims:[
+      note("tray","interior","木质内槽清楚可见"),note("matches","interior","红头火柴排列在右侧"),
+    ]};
+    const separate = {...fixture("split","火柴盒"),images:[picture("first"),picture("second")],claims:[
+      note("split-tray","first","木质内槽清楚可见"),note("split-matches","second","红头火柴排列在右侧"),
+    ]};
+    services.currentCases.mockImplementation(async (_workspace,_library,ids) =>
+      current(ids?[seed,both,separate].filter(c=>ids.includes(c.caseId)):[both,separate]));
+    services.readMeasurements.mockResolvedValue(new Map([
+      [both.caseId,new Map([["front",pixel]])],
+      [separate.caseId,new Map([["first",pixel],["second",pixel]])],
+    ]));
+    services.computeMeasurement.mockImplementation(async (_ws,item) => {
+      item.images[0].measurements={...pixel,lightness:Array<number>(9).fill(14)};
+    });
+    const hits=await findDesignCases(workspaceId,"火柴盒 内槽 红头火柴","火柴盒 内槽 红头火柴",
+      undefined,false,appearance,["内槽","红头火柴"]);
+    expect(hits.map(c=>c.caseId)).toEqual([both.caseId,separate.caseId]);
+    expect(hits[0]).toMatchObject({matchedImageId:"interior",matchedObservationIds:["tray","matches"]});
+    expect(hits[1]).not.toHaveProperty("matchedImageId");
+    expect(hits[1]).not.toHaveProperty("matchedObservationId");
+    expect(services.computeMeasurement).toHaveBeenCalledTimes(1);
+    expect(services.computeMeasurement).toHaveBeenCalledWith(workspaceId,
+      expect.objectContaining({images:[expect.objectContaining({imageId:"interior"})]}),true);
+  });
+
+  it("gives eligible cases a first measurement even when another case has many views and is withdrawn", async () => {
+    const evidenceCase=(id:string,views:number):InspirationCaseCard=>{
+      const images=Array.from({length:views},(_,i)=>({imageId:"view-"+i,sourceId:"origin",url:"/images/"+i}));
+      return {...fixture(id,"火柴盒"),images,claims:images.map(({imageId})=>({claimId:imageId,
+        kind:"visual_observation",text:"内槽和红头火柴同框",imageIds:[imageId],sourceIds:["origin"]}))};
+    };
+    const withdrawn=evidenceCase("a-many-views",7), accessible=evidenceCase("b-one-view",1);
+    services.currentCases.mockImplementation(async (_workspace,_library,ids) =>
+      current(ids?[seed,accessible].filter(c=>ids.includes(c.caseId)):[withdrawn,accessible]));
+    services.readMeasurements.mockResolvedValue(new Map());
+    services.computeMeasurement.mockImplementation(async (_ws,item) => {
+      if(item.key.id===withdrawn.caseId)throw new ApiException(404,"case withdrawn");
+      item.images[0].measurements=pixel;
+    });
+    const hits=await findDesignCases(workspaceId,"火柴盒 内槽 红头火柴","火柴盒 内槽 红头火柴",
+      undefined,false,appearance,["内槽","红头火柴"]);
+    expect(services.computeMeasurement.mock.calls.map(([,item])=>item.key.id)).toEqual([withdrawn.caseId,accessible.caseId]);
+    expect(hits.map(hit=>[hit.caseId,hit.matchedImageId])).toEqual([[accessible.caseId,"view-0"]]);
   });
 
   it.each(["withdrawn", "new-revision", "missing-source"])(

@@ -149,7 +149,7 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
       }
       query.mode??=query.kind==="campaign" && !query.query?"structured":"fuzzy";
       if(seed && (query.mode!=="fuzzy" || query.kind!=="inspiration"))return {status:"invalid_query"};
-      if(requiredPhotoDetails && (query.kind!=="inspiration" || (seed && !referenceOnly)))return {status:"invalid_query"};
+      if(requiredPhotoDetails && query.kind!=="inspiration")return {status:"invalid_query"};
       if(query.kind==="inspiration" && (query.product || query.campaignType || query.year))
         return {status:"unsupported_filter"};
       if(referenceOnly && !/[\p{L}\p{N}]/u.test(query.query))return {status:"invalid_query"};
@@ -195,7 +195,7 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         const hits=found.sources.imageMatches??found.imageMatches??[];
         const imageMatches=new Map<string,PosterImageMatch>();
         for(const match of hits){
-          if(!match.observationId && (!image || referenceOnly))continue;
+          if(!match.observationId && (!image || referenceOnly || requiredPhotoDetails))continue;
           const handle=referenceHandle(match.key);
           if(!result.candidates.some(candidate=>referenceHandle(candidate)===handle))continue;
           matchedImages.set(handle,match);

@@ -325,6 +325,33 @@ it("deduplicates the old and explicit appearance modes without suppressing a dif
   expect(lookup).toHaveBeenNthCalledWith(2,expect.anything(),{key:imageSeed,imageId:sourceImage.imageId,use:"reference_only"});
 });
 
+it("checks required details in the same measured photo and treats a pixel-only match as a lead",async()=>{
+  const result={...imageSeed,id:"candidate"};
+  const previous=exactMatch(query,imageSeed,"参考图").sources;
+  const measured={width:20,height:10,palette:["#657c31"],lightness:Array<number>(9).fill(48)};
+  const read=vi.fn(async(keys:SolReferenceKey[])=>keys[0]?.id===imageSeed.id
+    ? [seedResearch({images:[{...sourceImage,measurements:measured}]})] : [researchCase(result,"候选案例")]);
+  const evidence={key:result,imageId:"view-with-details",observationId:"whole-photo"};
+  const lookup=vi.fn(async(q:SolReferenceSearch,_image?:SolImageQuery,details?:readonly string[])=>({
+    ...exactMatch(q,result,"候选案例"),
+    imageMatches:details?.includes("内槽")?[evidence]:[{key:result,imageId:"similar-colors"}],
+  }));
+  const tool=createReferenceTool(async()=>{},lookup,"",{read,previous});
+  const base={...textImageQuery,imageRef:referenceHandle(imageSeed),imageUse:"appearance" as const};
+  expect(await tool.search({...base,requiredPhotoDetails:["内槽","红头火柴"]})).toMatchObject({
+    comparison:"palette_and_lightness_with_text",photoEvidence:"observation_terms_present",
+    cards:[{matchedImageId:evidence.imageId,imageMatchBasis:"observation_text"}],
+  });
+  expect(lookup).toHaveBeenLastCalledWith(expect.objectContaining({kind:"inspiration"}),
+    {key:imageSeed,imageId:sourceImage.imageId,measurements:measured},["内槽","红头火柴"]);
+  await tool.read({ref:referenceHandle(result)});
+  expect(read).toHaveBeenLastCalledWith([result],undefined,undefined,undefined,{imageMatches:[evidence]});
+  const emptyDetails=await tool.search({...base,requiredPhotoDetails:["未收录的细节"]});
+  expect(emptyDetails).toMatchObject({status:"photo_details_unproven",photoEvidence:"required_terms_missing"});
+  expect(emptyDetails).not.toHaveProperty("cards.0.matchedImageId");
+  expect(tool.sources?.imageMatches).toBeUndefined();
+});
+
 it.each([
   seedResearch({sources:[]}),
   seedResearch({key:{...imageSeed,version:"b".repeat(64)}}),
