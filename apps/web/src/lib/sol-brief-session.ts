@@ -156,6 +156,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
           const reason = signal.aborted ? "会话等待已中止" :
             line === "scene outside the loaded skill" ? "所请求的场景未在当前技能内加载" :
             line === "read outside the admitted snapshot" ? "工具读取超出本轮资料范围" :
+            line === "model output limit reached" ? "模型答复达到长度上限，未交付完整方案" :
             line === "no completed assistant reply" ? "会话结束时缺少完整答复" :
             line === "out of order session event" ? "会话事件顺序异常" :
             error.killed ? "会话进程被终止" : "会话进程未正常结束";

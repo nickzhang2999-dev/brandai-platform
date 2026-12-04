@@ -7,6 +7,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const MODEL_OUTPUT_TOKENS: usize = 3072;
 const TOOLS: [&str; 13] = [
     "get_brand_context",
     "get_project_context",
@@ -54,7 +55,7 @@ struct Runtime {
     sequence: u64,
     events: Vec<Value>,
     answer: Option<String>,
-    terminal: bool,
+    end_reason: Option<String>,
     stream: bool,
     repair: bool,
     tool_names: std::collections::HashMap<String, String>,
@@ -206,8 +207,10 @@ impl Runtime {
             }
         }
         if kind == "turn/end" {
-            self.terminal =
-                e.pointer("/data/reason/kind").and_then(Value::as_str) == Some("completed");
+            self.end_reason = e
+                .pointer("/data/reason/kind")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
         }
         Ok(())
     }
@@ -315,7 +318,7 @@ fn run() -> Result<Value> {
         sequence: 0,
         events: vec![],
         answer: None,
-        terminal: false,
+        end_reason: None,
         stream: false,
         repair,
         tool_names: Default::default(),
@@ -326,7 +329,7 @@ fn run() -> Result<Value> {
     let hello = rt.rpc(
         1,
         "initialize",
-        json!({"cwd":work,"model":model,"provider":"sol-pilot","maxTokens":360}),
+        json!({"cwd":work,"model":model,"provider":"sol-pilot","maxTokens":MODEL_OUTPUT_TOKENS}),
     )?;
     if hello["serverInfo"]["name"] != "deepseek-harness-sdk-runtime"
         || hello["tools"] != json!(TOOLS)
@@ -355,7 +358,7 @@ fn run() -> Result<Value> {
     rt.skill_calls.clear();
     rt.tool_names.clear();
     rt.answer = None;
-    rt.terminal = false;
+    rt.end_reason = None;
     rt.events.clear();
     rt.stream = v["streamEvidence"] == true;
     let prompt = v["prompt"].as_str().ok_or("no admitted prompt")?;
@@ -369,8 +372,10 @@ fn run() -> Result<Value> {
     if !rt.child.wait()?.success() {
         return Err("sidecar shutdown failed".into());
     }
-    if !rt.terminal || rt.answer.is_none() {
-        return Err("no completed assistant reply".into());
+    match rt.end_reason.as_deref() {
+        Some("completed") if rt.answer.is_some() => {}
+        Some("max-tokens") => return Err("model output limit reached".into()),
+        _ => return Err("no completed assistant reply".into()),
     }
     Ok(
         json!({"sessionId":scope,"version":hello["version"],"libraryRevision":hello["libraryRevision"],"messageId":accepted["messageId"],
