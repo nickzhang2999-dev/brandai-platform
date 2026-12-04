@@ -3,7 +3,7 @@ import { catalogKeywordScore, scoreSearchText, sourcedImageObservations, tagLabe
 
 type PublishedClaim = InspirationCaseCard["claims"][number];
 type Claim = SolResearchCase["statements"][number];
-type ReadOptions = { query?:string; imageId?:string; offset?:number; selection?:SolResearchSelection };
+type ReadOptions = { query?:string; imageId?:string; offset?:number; selection?:SolResearchSelection; preferredImageId?:string };
 
 const PAGE_IMAGES = 2;
 const PAGE_CLAIMS = 3;
@@ -41,7 +41,7 @@ export function paletteAndLightSimilarity(a:SolImageMeasurements,b:SolImageMeasu
 /** Project one signed revision. A case-level inference never becomes an observation of every image. */
 export function readCaseKnowledge(card:InspirationCaseCard,link:SolReferenceCard,key:SolReferenceKey,options:ReadOptions={}):SolResearchCase|null {
   if (!card.analysisAllowed) return null;
-  const {query="",imageId,selection,offset=0}=options;
+  const {query="",imageId,selection,offset=0,preferredImageId}=options;
   const sourceIdsInCase=new Set(card.sources.map(s=>s.sourceId));
   const cleanClaims=card.claims.filter(c=>c.text.trim() && (c.sourceIds.length || c.imageIds.length) &&
     c.sourceIds.every(id=>sourceIdsInCase.has(id)));
@@ -55,6 +55,7 @@ export function readCaseKnowledge(card:InspirationCaseCard,link:SolReferenceCard
     for(const id of claim.imageIds)imageScores.set(id,Math.max(imageScores.get(id)??0,score));
   }
   const rankedImages=card.images.map((image,index)=>({image,index})).sort((a,b)=>
+    Number(b.image.imageId===preferredImageId)-Number(a.image.imageId===preferredImageId) ||
     (imageScores.get(b.image.imageId)??0)-(imageScores.get(a.image.imageId)??0));
   const page=selection ? rankedImages.filter(x=>selection.imageIds.includes(x.image.imageId))
     : imageId ? rankedImages.filter(x=>x.image.imageId===imageId) : rankedImages.slice(offset,offset+PAGE_IMAGES);

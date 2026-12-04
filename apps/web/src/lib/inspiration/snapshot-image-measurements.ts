@@ -5,7 +5,7 @@ import { receiverOrigin } from "./config";
 import { snapshotAnalysisAllowedSql } from "./snapshot-catalog";
 
 const storedMeasurements = z.object({ version: z.literal(1), data: SolImageMeasurements.nullable() });
-type ImageTarget = { caseId: string; revision: number; imageId: string };
+type ImageTarget = { caseId: string; revision: number; imageId?: string };
 type ClaimedImage = { sha256: string; until: Date };
 
 function activeImages(libraryId: string, origin: string) {
@@ -31,7 +31,7 @@ function activeImages(libraryId: string, origin: string) {
   `;
 }
 
-/** Callers supply the already authorized library, case revisions and picture ids. Never reads archive bytes. */
+/** Read retained measurements by authorized case revision, optionally narrowed to a single image. */
 export async function readSnapshotImageMeasurements(libraryId: string, targets: ImageTarget[]) {
   const measurements = new Map<string, Map<string, SolImageMeasurements>>();
   const origin = receiverOrigin();
@@ -41,7 +41,8 @@ export async function readSnapshotImageMeasurements(libraryId: string, targets: 
     SELECT i."caseId", i."imageId", asset."pixelMeasurements" AS payload
     FROM current_images i
     JOIN jsonb_to_recordset(${JSON.stringify(targets)}::jsonb) AS target("caseId" text, revision int, "imageId" text)
-      USING ("caseId", revision, "imageId")
+      ON target."caseId"=i."caseId" AND target.revision=i.revision
+        AND (target."imageId" IS NULL OR target."imageId"=i."imageId")
     JOIN "InspirationSnapshotObject" asset ON asset."libraryId"=${libraryId} AND asset.sha256=i.sha256
     WHERE asset."pixelMeasurements" IS NOT NULL
   `);

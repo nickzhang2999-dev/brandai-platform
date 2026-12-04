@@ -14,7 +14,7 @@ import { rankVisualMatches } from "../src/lib/inspiration/sol-retrieval";
 import { readRetainedVectors } from "../src/lib/inspiration/sol-retained-vectors";
 import { embeddingCacheKey,embeddingCacheProfile,embeddingSpace,type CachedEmbedding } from "../src/lib/inspiration/semantic";
 import { ApiException } from "../src/lib/api-exception";
-import { PosterSources } from "../src/lib/sol-poster-references";
+import { PosterSources, type ReferenceEvidenceReadOptions } from "../src/lib/sol-poster-references";
 vi.mock("../src/auth",()=>({auth:vi.fn()}));
 
 const first={kind:"inspiration" as const,id:"one",libraryId:"studio",version:"a".repeat(64)};
@@ -89,22 +89,32 @@ describe("image-level design evidence",()=>{
 
     const search={kind:"inspiration" as const,query,year:null,mode:"fuzzy" as const};
     const previous={search,candidates:[second],selected:second,currentOnly:false};
-    const tool=createReferenceTool(async()=>{},async()=>({
+    const lookup=async()=>({
       sources:{search,candidates:[first],selected:first,currentOnly:false},cards:[link],
       imageMatches:ranked.map(c=>({key:first,imageId:c.matchedImageId})),
-    }),"",{previous,read:async(keys,phrase,imageId)=>{
+    });
+    const read=async(keys:SolReferenceKey[],phrase?:string,imageId?:string,offset?:number,options?:ReferenceEvidenceReadOptions)=>{
       const seedCard={...raw,images:[img("a")]};
       return keys.flatMap(key=>{
-        const item=readCaseKnowledge(key.id===first.id?card:seedCard,link,key,{query:phrase,imageId});
+        const preferredImageId=options?.imageMatches?.find(match=>referenceHandle(match.key)===referenceHandle(key))?.imageId;
+        const item=readCaseKnowledge(key.id===first.id?card:seedCard,link,key,{query:phrase,imageId,offset,preferredImageId});
         if(item && key.id===second.id)item.images[0]!.measurements=seed;
         return item?[item]:[];
       });
-    }});
+    };
+    const tool=createReferenceTool(async()=>{},lookup,"",{previous,read});
     expect(await tool.search({...search,imageRef:"selected",imageId:"a"})).toMatchObject({cards:[{
       ref:referenceHandle(first),matchedImageId:"c",
     }]});
     expect(await tool.read({ref:referenceHandle(first),imageId:"c",query})).toMatchObject({status:"read",cases:[{images:[{imageId:"c",sourceId:"c"}]}]});
     expect(tool.sources?.consulted).toContainEqual({key:first,imageIds:["c"],claimIds:[]});
+    const resumed=PosterSources.parse(JSON.parse(JSON.stringify(tool.sources)));
+    expect(resumed.imageMatches).toEqual([{key:first,imageId:"c"}]);
+    const nextTurn=createReferenceTool(async()=>{},lookup,"",{previous:resumed,read});
+    const general=await nextTurn.read({ref:referenceHandle(first),query});
+    expect(general).toHaveProperty("cases.0.images.0.imageId","c");
+    expect(await nextTurn.read({ref:referenceHandle(first),imageId:"a",query})).toHaveProperty("cases.0.images.0.imageId","a");
+    expect(nextTurn.sources?.imageMatches).toEqual([{key:first,imageId:"c"}]);
   });
 
   it("keeps an image-only observation on its own source in paired reads, replay and visible citations",async()=>{
@@ -352,7 +362,7 @@ describe("frozen-corpus comparison",()=>{
       providerReceipts:{embeddings:issued.usage},perMethod:expect.arrayContaining([expect.objectContaining({method:"vector",judged:1})]),
     });
   });
-  it("uses a fourth image only as an explicit query anchor while the third image can rank its case for another query",()=>{
+  it("uses an archived fourth image both as a query anchor and a ranking candidate",()=>{
     const extra={...cases[1]!,images:[...raw.images,img("d")],sources:[...raw.sources,{sourceId:"d",url:"https://example.invalid/d"}]};
     const pool=[raw,extra];
     const queries=[
@@ -360,11 +370,11 @@ describe("frozen-corpus comparison",()=>{
       {id:"fourth-seed",query:"相近的光线",image:{caseId:extra.caseId,imageId:"d"},relevant:[raw.caseId]},
     ];
     const pixels={width:36,height:36,palette:["#667788"],lightness:Array<number>(9).fill(45)};
-    const otherImages=new Map([["d",pixels]]);
+    const otherImages=new Map<string,typeof pixels>();
     const measurements=new Map([[raw.caseId,new Map([["a",pixels]])],[extra.caseId,otherImages]]);
     const result=()=>compareLabeledQueries({...study,queries},pool,measurements).runs.map(run=>run.measures.find(row=>row.method==="imageText"));
-    expect(result()).toMatchObject([{unavailable:"missing_measured_images"},{hitAt5:1}]);
-    otherImages.set("c",pixels);
+    expect(result()).toMatchObject([{unavailable:"missing_measured_images"},{unavailable:"missing_measured_images"}]);
+    otherImages.set("d",pixels);
     expect(result()).toMatchObject([{hitAt5:1},{hitAt5:1}]);
   });
   it("counts measured empty retrievals as misses and leaves missing provider receipts unscored",()=>{

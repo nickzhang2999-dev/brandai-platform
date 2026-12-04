@@ -5,7 +5,7 @@ import { z } from "zod";
 import { caseEmbeddingText,catalogKeywordScore } from "./catalog";
 import { embeddingCacheProfile,embeddingSpace,rankEmbeddings,validVector,type CachedEmbedding } from "./semantic";
 import { readRetainedVectors } from "./sol-retained-vectors";
-import { rankDesignCases,rankVisualMatches,referenceSearchTerms,sourceBackedImages,visualCandidateImages } from "./sol-retrieval";
+import { rankDesignCases,rankVisualMatches,referenceSearchTerms,sourceBackedImages } from "./sol-retrieval";
 
 const id=z.string().min(1).max(128);
 const score=z.number().finite();
@@ -102,7 +102,7 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
     }
     vectors.set(c.caseId,{space:vectorData.space,dimensions:vectorData.dimensions,vector});
   }
-  const pixels=new Map(cases.map(card=>[card.caseId,new Map(visualCandidateImages(card).flatMap(({imageId})=>{
+  const pixels=new Map(cases.map(card=>[card.caseId,new Map(sourceBackedImages(card).flatMap(({imageId})=>{
     const measurement=measurements.get(card.caseId)?.get(imageId);
     return measurement?[[imageId,measurement] as const]:[];
   }))]));

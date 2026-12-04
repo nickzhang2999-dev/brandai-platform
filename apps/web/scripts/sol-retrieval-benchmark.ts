@@ -15,7 +15,7 @@ import { hashStudioPayload } from "../src/lib/studio-generation-policy";
 import { measureDesignImage,measurementKey } from "../src/lib/inspiration/sol-image-measurements";
 import { readSnapshotImageMeasurements } from "../src/lib/inspiration/snapshot-image-measurements";
 import { evaluateResearchLibrary,researchCorpusFingerprint,RetrievalExperiment,withRetainedResearchVectors,type PrivateRerankShortlist } from "../src/lib/inspiration/sol-retrieval-evaluation";
-import { referenceSearchTerms,sourceBackedImages,visualCandidateImages } from "../src/lib/inspiration/sol-retrieval";
+import { legacyMeasurementCandidates,referenceSearchTerms,sourceBackedImages } from "../src/lib/inspiration/sol-retrieval";
 
 async function measureFrozenCase(workspaceId:string,libraryId:string,releaseId:string,
   card:InspirationCaseCard,imageIds:string[],legacyImageHashes:(releaseId:string)=>Promise<ReadonlyMap<string,string>>) {
@@ -116,20 +116,18 @@ async function run(){
   }
   const imageIdsByCase=new Map(cases.map(card=>{
     const anchors=args.queries.flatMap(q=>q.image?.caseId===card.caseId?[q.image.imageId]:[]);
-    const candidates=visualCandidateImages(card).map(image=>image.imageId);
+    const candidates=sourceBackedImages(card).map(image=>image.imageId);
     return [card.caseId,{candidates,anchors}] as const;
   }));
-  const measured=await readSnapshotImageMeasurements(library.id,cases.flatMap(card=>{
-    const {candidates,anchors}=imageIdsByCase.get(card.caseId)!;
-    return [...new Set([...candidates,...anchors])].map(imageId=>({caseId:card.caseId,revision:card.revision,imageId}));
-  }));
+  const measured=await readSnapshotImageMeasurements(library.id,cases.map(card=>({caseId:card.caseId,revision:card.revision})));
   // Reuse library measurements first, followed by retained workspace measurements.
   for(let i=0;i<cases.length;i+=50){
     const keys=new Map<string,{caseId:string;imageId:string}>();
     for(const c of cases.slice(i,i+50)){
       const version=hashStudioPayload([library.id,c.caseId,c.revision]);
-      const {candidates,anchors}=imageIdsByCase.get(c.caseId)!;
-      for(const imageId of new Set([...candidates,...anchors])){
+      const {anchors}=imageIdsByCase.get(c.caseId)!;
+      const legacyIds=legacyMeasurementCandidates(c).map(image=>image.imageId);
+      for(const imageId of new Set([...legacyIds,...anchors])){
         if(!measured.get(c.caseId)?.has(imageId))
           keys.set(measurementKey(library.id,c.caseId,version,imageId),{caseId:c.caseId,imageId});
       }

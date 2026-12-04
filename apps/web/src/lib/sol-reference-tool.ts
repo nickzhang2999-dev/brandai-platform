@@ -98,6 +98,17 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
   const previous=research?.previous?.currentOnly ? undefined : research?.previous;
   for(const k of [...(previous?.candidates??[]),...(previous?.consulted??[]).map(c=>c.key),...(previous?.selected?[previous.selected]:[])])
     inherited.set(referenceHandle(k),k);
+  const matchedImages=new Map(previous?.imageMatches?.filter(match=>inherited.has(referenceHandle(match.key)))
+    .map(match=>[referenceHandle(match.key),match]));
+  function retainMatches(state:PosterSources):PosterSources{
+    const keys=state.selected?[state.selected,...state.candidates]:state.candidates;
+    const handles=new Set([...keys,...(state.consulted??[]).map(item=>item.key)].map(referenceHandle));
+    const imageMatches=[...handles].flatMap(handle=>{
+      const match=matchedImages.get(handle);
+      return match?[match]:[];
+    }).slice(0,6);
+    return {...state,imageMatches:imageMatches.length?imageMatches:undefined};
+  }
   let latest:PosterSources|undefined;
   let issue:SolReferenceLookupIssue|undefined;
   function resolveReference(ref:string){
@@ -173,6 +184,14 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         const alternative=!!(target && found.cards.length && !direct);
         const result:PosterSources=alternative?{...found.sources,selected:null,alternative:true}:found.sources;
         result.candidates.forEach(k=>available.set(referenceHandle(k),k));
+        const hits=image && !referenceOnly ? (found.sources.imageMatches??found.imageMatches??[]) : [];
+        const imageMatches=new Map<string,string>();
+        for(const match of hits){
+          const handle=referenceHandle(match.key);
+          if(!result.candidates.some(candidate=>referenceHandle(candidate)===handle))continue;
+          matchedImages.set(handle,match);
+          imageMatches.set(handle,match.imageId);
+        }
         const miss=!result.candidates.length;
         const current=miss && image && latest===empty && !target && previous?.selected ? previous : latest;
         const consulted=mergeSelections(current.consulted??(target?[]:previous?.consulted??[]),inspected);
@@ -180,15 +199,14 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         // Keep the earlier selection or lookup issue when another search yields no new case.
         const keepEarlier=(miss && (current.candidates.length || (current.lookupIssue && current.search.kind!==query.kind))) ||
           (current.selected && !direct);
-        latest={...(keepEarlier?current:result),...(consulted.length&&{consulted})};
-        const imageMatches=image && !referenceOnly ? new Map((found.imageMatches??[]).map(match=>[referenceHandle(match.key),match.imageId])) : undefined;
+        latest=retainMatches({...(keepEarlier?current:result),...(consulted.length&&{consulted})});
         return {status:result.selected?"selected":result.candidates.length?"choose":"empty",
           ...(alternative && {alternative:true}),
           ...(found.cards.length>0 && {basis:searchCardBasis}),
           ...(image&&{comparison:referenceOnly?"text_with_reference_only":"palette_and_lightness_with_text"}),
           cards:found.cards.map((c,i)=>{
             const key=result.candidates[i], ref=key&&referenceHandle(key);
-            const matchedImageId=ref&&imageMatches?.get(ref);
+            const matchedImageId=ref&&imageMatches.get(ref);
             return {title:c.title.slice(0,160),style:c.style.slice(0,8),date:c.date,...(ref&&{ref}),...(matchedImageId&&{matchedImageId})};
           }),
           remaining:3-seen.size};
@@ -215,12 +233,18 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
       const first=resolveReference(ref), second=compareWith?resolveReference(compareWith):null;
       if(!first || (compareWith && !second))return {status:"unknown_reference"};
       if(second && referenceHandle(first)===referenceHandle(second))return {status:"invalid_request"};
-      const keys=second?[first,second]:[first], token=JSON.stringify([keys.map(referenceHandle),imageId,query,offset??0]);
+      const keys=second?[first,second]:[first];
+      const preferred=imageId?[]:keys.flatMap(key=>{
+        const match=matchedImages.get(referenceHandle(key));
+        return match?[match]:[];
+      });
+      const token=JSON.stringify([keys.map(referenceHandle),imageId,query,offset??0,preferred.map(match=>match.imageId)]);
       if(reads.has(token))return {status:"duplicate"};
       if(reads.size>=8)return {status:"limit"};
       reads.add(token);
       try{
-        const cases=await research.read(keys,query,imageId,offset);
+        const cases=preferred.length ? await research.read(keys,query,imageId,offset,{imageMatches:preferred}) :
+          await research.read(keys,query,imageId,offset);
         await validate();
         if(cases.length!==keys.length || cases.some((c,i)=>referenceHandle(c.key)!==referenceHandle(keys[i]!)))return {status:"stale"};
         const current=latest??state;
@@ -229,7 +253,7 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         const selected=current.selected??(!target&&!current.alternative?first:null);
         const candidates=selected&&!current.candidates.some(c=>referenceHandle(c)===referenceHandle(selected)) ?
           [selected,...current.candidates].slice(0,6) : current.candidates;
-        latest={...current,selected,candidates,consulted};
+        latest=retainMatches({...current,selected,candidates,consulted});
         issue=undefined;
         return {status:second?"compared":"read",cases:cases.map(toolCase),remaining:8-reads.size};
       }catch(error){

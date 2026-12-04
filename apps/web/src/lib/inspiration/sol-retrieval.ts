@@ -27,7 +27,7 @@ export function sourceBackedImages(card:InspirationCaseCard) {
   const sources=new Set(card.sources.map(source=>source.sourceId));
   return card.images.filter(image=>image.sourceId && sources.has(image.sourceId));
 }
-export function visualCandidateImages(card:InspirationCaseCard) {
+export function legacyMeasurementCandidates(card:InspirationCaseCard) {
   return sourceBackedImages(card).slice(0,3);
 }
 export function rankDesignCases(cases:InspirationCaseCard[],query:string,limit:number,vectors?:Vectors) {
@@ -65,14 +65,19 @@ export function rankVisualMatches(cards:InspirationCaseCard[],query:string,seed:
 }
 async function matchPixels(ws:string,libraryId:string,pool:InspirationCaseCard[],query:string,seed:Extract<SolImageQuery,{measurements:SolImageMeasurements}>){
   const allowed=pool.filter(c=>c.analysisAllowed && c.libraryId===libraryId && c.caseId!==seed.key.id);
+  const measured=await readSnapshotImageMeasurements(libraryId,allowed.map(c=>({caseId:c.caseId,revision:c.revision})));
   const candidateKeys=new Map(allowed.map(c=>{
     const version=hashStudioPayload([libraryId,c.caseId,c.revision]);
-    return [c.caseId,visualCandidateImages(c).map(i=>({caseId:c.caseId,revision:c.revision,
+    const backed=sourceBackedImages(c), retained=measured.get(c.caseId);
+    const images=new Map(backed.flatMap(({imageId})=>{
+      const item=retained?.get(imageId);
+      return item?[[imageId,item] as const]:[];
+    }));
+    measured.set(c.caseId,images);
+    return [c.caseId,legacyMeasurementCandidates(c).filter(i=>!images.has(i.imageId)).map(i=>({
       imageId:i.imageId,key:measurementKey(libraryId,c.caseId,version,i.imageId)}))];
   }));
-  const targets=[...candidateKeys.values()].flat();
-  const measured=await readSnapshotImageMeasurements(libraryId,targets);
-  const keys=targets.filter(t=>!measured.get(t.caseId)?.has(t.imageId)).map(t=>t.key);
+  const keys=[...candidateKeys.values()].flatMap(entries=>entries.map(entry=>entry.key));
   const cache=keys.length?await prisma.inspirationEmbedding.findMany({where:{workspaceId:ws,key:{in:keys}},select:{key:true,payloadJson:true}}):[];
   const indexed=new Map(cache.flatMap(entry=>{const p=SolImageMeasurements.safeParse(entry.payloadJson);return p.success?[[entry.key,p.data] as const]:[];}));
   for(const [caseId,entries] of candidateKeys){
@@ -87,7 +92,7 @@ async function matchPixels(ws:string,libraryId:string,pool:InspirationCaseCard[]
   const preferred=rankDesignCases(allowed,query,6);
   const cold=[...new Map([...preferred,...allowed].map(c=>[c.caseId,c])).values()].filter(c=>!measured.get(c.caseId)?.size).slice(0,6);
   for(const c of cold){
-    const image=visualCandidateImages(c)[0];
+    const image=sourceBackedImages(c)[0];
     if(!image)continue;
     const key={kind:"inspiration" as const,id:c.caseId,libraryId,version:hashStudioPayload([libraryId,c.caseId,c.revision])};
     const item:SolResearchCase={key,title:c.title,url:"",summary:"",industries:[],statements:[],sources:[],imageCount:c.images.length,nextOffset:null,

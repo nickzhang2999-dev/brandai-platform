@@ -68,6 +68,28 @@ describe("Sol reference image lookup scope", () => {
     expect(services.computeMeasurement).not.toHaveBeenCalled();
   });
 
+  it("considers later archived measurements without expanding the cold decode allowance", async () => {
+    const multi = {...candidate, images:[...["one","two","three","four"].map(imageId=>({
+      imageId, sourceId: "origin", url: "/images/" + imageId,
+    })), {imageId:"not-sourced", sourceId:"absent", url:"/images/not-sourced"}]};
+    const darker = {...pixel, lightness:Array<number>(9).fill(20)};
+    const all = new Map([
+      ["one",darker],["two",darker],["three",darker],
+      ["four",{...pixel,lightness:Array<number>(9).fill(54)}],["not-sourced",pixel],
+    ]);
+    services.readMeasurements.mockImplementation(async (_library, targets: Array<{imageId?:string}>) => {
+      const images = new Map([...all].filter(([imageId])=>targets.some(target=>!target.imageId||target.imageId===imageId)));
+      return new Map([[multi.caseId,images]]);
+    });
+    services.currentCases.mockImplementation(async (_workspace, _library, ids) =>
+      current(ids?[seed,multi].filter(c=>ids.includes(c.caseId)):[multi]));
+
+    const hits=await findDesignCases(workspaceId,"","",undefined,false,appearance);
+    expect(hits.map(c=>[c.caseId,c.matchedImageId])).toEqual([[multi.caseId,"four"]]);
+    expect(services.readMeasurements).toHaveBeenCalledWith(libraryId,[{caseId:multi.caseId,revision:multi.revision}]);
+    expect(services.computeMeasurement).not.toHaveBeenCalled();
+  });
+
   it.each(["withdrawn", "new-revision", "missing-source"])(
     "separates a %s reference during lookup from an ordinary empty result",
     async (state) => {
