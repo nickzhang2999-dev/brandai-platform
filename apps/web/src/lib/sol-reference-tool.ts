@@ -184,13 +184,14 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         const alternative=!!(target && found.cards.length && !direct);
         const result:PosterSources=alternative?{...found.sources,selected:null,alternative:true}:found.sources;
         result.candidates.forEach(k=>available.set(referenceHandle(k),k));
-        const hits=image && !referenceOnly ? (found.sources.imageMatches??found.imageMatches??[]) : [];
-        const imageMatches=new Map<string,string>();
+        const hits=found.sources.imageMatches??found.imageMatches??[];
+        const imageMatches=new Map<string,PosterImageMatch>();
         for(const match of hits){
+          if(!match.observationId && (!image || referenceOnly))continue;
           const handle=referenceHandle(match.key);
           if(!result.candidates.some(candidate=>referenceHandle(candidate)===handle))continue;
           matchedImages.set(handle,match);
-          imageMatches.set(handle,match.imageId);
+          imageMatches.set(handle,match);
         }
         const miss=!result.candidates.length;
         const current=miss && image && latest===empty && !target && previous?.selected ? previous : latest;
@@ -199,6 +200,10 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         // Keep the earlier selection or lookup issue when another search yields no new case.
         const keepEarlier=(miss && (current.candidates.length || (current.lookupIssue && current.search.kind!==query.kind))) ||
           (current.selected && !direct);
+        if(!keepEarlier)for(const candidate of result.candidates){
+          const handle=referenceHandle(candidate);
+          if(!imageMatches.has(handle))matchedImages.delete(handle);
+        }
         latest=retainMatches({...(keepEarlier?current:result),...(consulted.length&&{consulted})});
         return {status:result.selected?"selected":result.candidates.length?"choose":"empty",
           ...(alternative && {alternative:true}),
@@ -206,8 +211,9 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
           ...(image&&{comparison:referenceOnly?"text_with_reference_only":"palette_and_lightness_with_text"}),
           cards:found.cards.map((c,i)=>{
             const key=result.candidates[i], ref=key&&referenceHandle(key);
-            const matchedImageId=ref&&imageMatches.get(ref);
-            return {title:c.title.slice(0,160),style:c.style.slice(0,8),date:c.date,...(ref&&{ref}),...(matchedImageId&&{matchedImageId})};
+            const match=ref?imageMatches.get(ref):undefined;
+            return {title:c.title.slice(0,160),style:c.style.slice(0,8),date:c.date,...(ref&&{ref}),
+              ...(match&&{matchedImageId:match.imageId,...(match.observationId&&{imageMatchBasis:"observation_text"})})};
           }),
           remaining:3-seen.size};
       } catch(error){

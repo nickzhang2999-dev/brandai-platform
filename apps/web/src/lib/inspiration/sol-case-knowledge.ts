@@ -3,7 +3,10 @@ import { catalogKeywordScore, scoreSearchText, sourcedImageObservations, tagLabe
 
 type PublishedClaim = InspirationCaseCard["claims"][number];
 type Claim = SolResearchCase["statements"][number];
-type ReadOptions = { query?:string; imageId?:string; offset?:number; selection?:SolResearchSelection; preferredImageId?:string };
+type ReadOptions = {
+  query?:string; imageId?:string; offset?:number; selection?:SolResearchSelection;
+  preferredImageId?:string; preferredObservationId?:string;
+};
 
 const PAGE_IMAGES = 2;
 const PAGE_CLAIMS = 3;
@@ -41,12 +44,14 @@ export function paletteAndLightSimilarity(a:SolImageMeasurements,b:SolImageMeasu
 /** Project one signed revision. A case-level inference never becomes an observation of every image. */
 export function readCaseKnowledge(card:InspirationCaseCard,link:SolReferenceCard,key:SolReferenceKey,options:ReadOptions={}):SolResearchCase|null {
   if (!card.analysisAllowed) return null;
-  const {query="",imageId,selection,offset=0,preferredImageId}=options;
+  const {query="",imageId,selection,offset=0,preferredImageId,preferredObservationId}=options;
   const sourceIdsInCase=new Set(card.sources.map(s=>s.sourceId));
   const cleanClaims=card.claims.filter(c=>c.text.trim() && (c.sourceIds.length || c.imageIds.length) &&
     c.sourceIds.every(id=>sourceIdsInCase.has(id)));
   if (selection?.imageIds.some(id=>!card.images.some(i=>i.imageId===id))) return null;
   if (imageId && !card.images.some(i=>i.imageId===imageId)) return null;
+  if (preferredObservationId && !sourcedImageObservations(card).some(claim=>claim.claimId===preferredObservationId &&
+    claim.imageIds.length===1 && claim.imageIds[0]===preferredImageId)) return null;
   const relevant=byRelevance(cleanClaims,query);
   const imageScores=new Map<string,number>();
   for(const claim of relevant) {
@@ -66,6 +71,8 @@ export function readCaseKnowledge(card:InspirationCaseCard,link:SolReferenceCard
     // A claim may identify several images; each image-only citation resolves through the displayed picture.
     const imageSource=image.sourceId && sourceIdsInCase.has(image.sourceId) ? image.sourceId : undefined;
     const claims=relevant.filter(c=>c.imageIds.includes(image.imageId) && (c.sourceIds.length || imageSource));
+    if(preferredObservationId && image.imageId===preferredImageId)claims.sort((a,b)=>
+      Number(b.claimId===preferredObservationId)-Number(a.claimId===preferredObservationId));
     const evidence=selection ? claims.filter(c=>selection.claimIds.includes(c.claimId))
       : imageId ? claims.slice(offset,offset+PAGE_CLAIMS) : claims.slice(0,PAGE_CLAIMS);
     if(imageId && !selection && offset+PAGE_CLAIMS<claims.length)nextOffset=offset+PAGE_CLAIMS;

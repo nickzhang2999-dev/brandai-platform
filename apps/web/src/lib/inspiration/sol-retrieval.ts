@@ -11,13 +11,14 @@ import { readSnapshotImageMeasurements } from "./snapshot-image-measurements";
 import { hashStudioPayload } from "../studio-generation-policy";
 import { embeddingCacheProfile,rankEmbeddings,rankHybrid,type CachedEmbedding } from "./semantic";
 import { readRetainedVectors } from "./sol-retained-vectors";
+import { rankObservedImages } from "./sol-image-observations";
 
 type Vectors={query:CachedEmbedding;items:Map<string,CachedEmbedding>};
 export type SolImageQuery={key:SolReferenceKey;imageId:string} & (
   | {use?:"appearance";measurements:SolImageMeasurements}
   | {use:"reference_only"}
 );
-type DesignCaseHit=InspirationCaseCard & {matchedImageId?:string};
+type DesignCaseHit=InspirationCaseCard & {matchedImageId?:string; matchedObservationId?:string};
 export function referenceSearchTerms(text:string) {
   const words=Array.from(new Intl.Segmenter("zh",{granularity:"word"}).segment(text))
     .filter(x=>x.isWordLike && x.segment.length>1).map(x=>x.segment);
@@ -37,6 +38,17 @@ export function rankDesignCases(cases:InspirationCaseCard[],query:string,limit:n
   const eligible=candidates.filter(c=>c.keywordScore>0||positives.has(c.caseId));
   const ranked=rankHybrid(eligible.map(c=>positives.has(c.caseId)?c:{...c,embedding:undefined}),vectors?.query??null,limit);
   return ranked.cases.map(row=>row.card);
+}
+
+export function rankTextDesignCases(cases:InspirationCaseCard[],query:string,expanded:string,limit:number,vectors?:Vectors):DesignCaseHit[] {
+  const found = new Map<string, DesignCaseHit>();
+  for (const hit of rankObservedImages(cases,query)) {
+    if (!found.has(hit.card.caseId)) {
+      found.set(hit.card.caseId,{...hit.card,matchedImageId:hit.imageId,matchedObservationId:hit.claimId});
+    }
+  }
+  const fallback = rankDesignCases(cases,expanded,limit,vectors);
+  return [...found.values(),...fallback.filter(c=>!found.has(c.caseId))].slice(0,limit);
 }
 
 // Fuse independent ranks so a long paragraph cannot outweigh all image evidence by repeating a keyword.
@@ -123,7 +135,7 @@ export async function findDesignCases(ws:string,query:string,expanded:string,bra
     if(!seed.some(isCurrentSeed))throw new SolReferenceImageUnavailable();
     let ranked:DesignCaseHit[];
     if(image.use==="reference_only"){
-      ranked=rankDesignCases(lexical.filter(c=>c.caseId!==image.key.id),expanded,6);
+      ranked=rankTextDesignCases(lexical.filter(c=>c.caseId!==image.key.id),query,expanded,6);
     }else{
       const pool=(await searchableCases(ws,library.id)).filter(eligible).slice(0,500);
       ranked=await matchPixels(ws,library.id,[...new Map([...lexical,...pool].map(c=>[c.caseId,c])).values()],expanded,image);
@@ -131,18 +143,19 @@ export async function findDesignCases(ws:string,query:string,expanded:string,bra
     const fresh=await searchableCases(ws,library.id,[image.key.id,...ranked.map(c=>c.caseId)]);
     if(!fresh.some(isCurrentSeed))throw new SolReferenceImageUnavailable();
     return ranked.filter(c=>fresh.some(f=>eligible(f)&&f.caseId===c.caseId&&f.revision===c.revision&&
-      (image.use==="reference_only" || sourceBackedImages(f).some(i=>i.imageId===c.matchedImageId))));
+      (!c.matchedImageId || sourceBackedImages(f).some(i=>i.imageId===c.matchedImageId))));
   }
   const profile=embeddingCacheProfile();
-  if(!profile)return rankDesignCases(lexical,expanded,6);
+  if(!profile)return rankTextDesignCases(lexical,query,expanded,6);
   const q=(await readRetainedVectors(ws,library.id,profile,new Map([["query",query]]))).get("query");
-  if(!q)return rankDesignCases(lexical,expanded,6);
+  if(!q)return rankTextDesignCases(lexical,query,expanded,6);
 
   // The bounded active pool enables recall with zero shared words. No image or query leaves DeepFlare on this path.
   const pool=(await searchableCases(ws,library.id)).filter(eligible).slice(0,500);
   const cases=[...new Map([...pool,...lexical].map(c=>[c.caseId,c])).values()];
   const items=await readRetainedVectors(ws,library.id,profile,new Map(cases.map(c=>[c.caseId,caseEmbeddingText(c)])));
-  const ranked=rankDesignCases(cases,expanded,6,{query:q,items});
+  const ranked=rankTextDesignCases(cases,query,expanded,6,{query:q,items});
   const fresh=await searchableCases(ws,library.id,ranked.map(c=>c.caseId));
-  return ranked.filter(c=>fresh.some(f=>eligible(f)&&f.caseId===c.caseId&&f.revision===c.revision));
+  return ranked.filter(c=>fresh.some(f=>eligible(f)&&f.caseId===c.caseId&&f.revision===c.revision&&
+    (!c.matchedImageId || sourceBackedImages(f).some(i=>i.imageId===c.matchedImageId))));
 }

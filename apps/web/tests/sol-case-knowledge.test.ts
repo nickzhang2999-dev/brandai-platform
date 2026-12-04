@@ -10,7 +10,7 @@ import { measureDesignImage } from "../src/lib/inspiration/sol-image-measurement
 import sharp from "sharp";
 import { caseEmbeddingText } from "../src/lib/inspiration/catalog";
 import { compareLabeledQueries,evaluateResearchLibrary,researchCorpusFingerprint,researchQueryHandle,RetrievalExperiment,withRetainedResearchVectors,type PrivateRerankShortlist } from "../src/lib/inspiration/sol-retrieval-evaluation";
-import { rankVisualMatches } from "../src/lib/inspiration/sol-retrieval";
+import { rankTextDesignCases, rankVisualMatches } from "../src/lib/inspiration/sol-retrieval";
 import { readRetainedVectors } from "../src/lib/inspiration/sol-retained-vectors";
 import { embeddingCacheKey,embeddingCacheProfile,embeddingSpace,type CachedEmbedding } from "../src/lib/inspiration/semantic";
 import { ApiException } from "../src/lib/api-exception";
@@ -27,6 +27,29 @@ const raw:InspirationCaseCard={libraryId:"studio",caseId:"one",revision:1,title:
     {claimId:"editor",kind:"media_statement",text:"设计师采访",sourceIds:["a"],imageIds:[]},
     {claimId:"interpret",kind:"analysis_inference",text:"可能在传达递进关系",sourceIds:["b"],imageIds:["b"]}]};
 describe("image-level design evidence",()=>{
+  it("locates the source-backed observation on one image, rather than mixing clues from several images",()=>{
+    const search="木纹 圆形";
+    const bad={...raw,caseId:"mixed",claims:[
+      {claimId:"a-text",kind:"visual_observation" as const,text:"浅灰木纹",sourceIds:["a"],imageIds:["a"]},
+      {claimId:"b-text",kind:"visual_observation" as const,text:"圆形文字框",sourceIds:["b"],imageIds:["b"]},
+      {claimId:"shared",kind:"visual_observation" as const,text:"木纹 圆形",sourceIds:["a"],imageIds:["a","b"]},
+      {claimId:"wrong-source",kind:"visual_observation" as const,text:"木纹 圆形",sourceIds:["missing"],imageIds:["c"]},
+    ]};
+    const good={...raw,claims:[
+      {claimId:"older",kind:"visual_observation" as const,text:"独立标志",sourceIds:["c"],imageIds:["c"]},
+      {claimId:"chosen",kind:"visual_observation" as const,text:"木纹底上置有圆形标志",sourceIds:["c"],imageIds:["c"]},
+    ]};
+    const ranked=rankTextDesignCases([bad,good],search,search,6);
+    expect(ranked[0]).toMatchObject({caseId:good.caseId,matchedImageId:"c",matchedObservationId:"chosen"});
+    expect(ranked.find(card=>card.caseId===bad.caseId)?.matchedImageId).toBeUndefined();
+    expect(rankTextDesignCases([good],"圆形","圆形",6)[0]?.matchedImageId).toBeUndefined();
+    const pinned={preferredImageId:"c",preferredObservationId:"chosen"};
+    expect(readCaseKnowledge(good,link,first,{query:"独立标志",...pinned})).toMatchObject({
+      images:[{imageId:"c",sourceId:"c",evidence:[{claimId:"chosen"},{claimId:"older"}]},{imageId:"a"}],
+    });
+    expect(readCaseKnowledge(good,link,first,{...pinned,preferredImageId:"a"})).toBeNull();
+  });
+
   it("does not raise a pixel match using a description tied to another image in the same case",()=>{
     const query="斜放留白";
     const seed={width:36,height:36,palette:["#eeeeee"],lightness:Array<number>(9).fill(90)};

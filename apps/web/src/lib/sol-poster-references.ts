@@ -9,7 +9,10 @@ import { addKnownImageMeasurements } from "./inspiration/sol-image-measurements"
 export { renderResearchGrounding } from "./inspiration/sol-case-knowledge";
 import { ApiException } from "./api";
 
-const PosterImageMatch = z.object({key:SolReferenceKey,imageId:SolResearchSelection.shape.imageIds.element}).strict();
+const PosterImageMatch = z.object({
+  key:SolReferenceKey,imageId:SolResearchSelection.shape.imageIds.element,
+  observationId:SolResearchSelection.shape.claimIds.element.optional(),
+}).strict();
 export const PosterSources = z.object({
   search: SolReferenceLookup, candidates: z.array(SolReferenceKey).max(6),
   selected: SolReferenceKey.nullable(), currentOnly: z.boolean(), alternative: z.literal(true).optional(),
@@ -92,7 +95,9 @@ export async function searchPosterSources(ws:string, projectId:string, search:So
     const terms=search.mode==="fuzzy"?referenceSearchTerms(term):[term];
     cards=(await findDesignCases(ws,term,terms.join(" "),search.brand,search.mode==="exact",image)).map(c=>{
       const card=inspirationCard(ws,c);
-      if(c.matchedImageId)imageMatches.push({key:asSourceKey(card),imageId:c.matchedImageId});
+      if(c.matchedImageId)imageMatches.push({
+        key:asSourceKey(card),imageId:c.matchedImageId,...(c.matchedObservationId&&{observationId:c.matchedObservationId}),
+      });
       return card;
     });
   }
@@ -161,9 +166,14 @@ export async function readReferenceEvidence(db:Db,ws:string,projectId:string,key
     for(const c of cases){
       const card=inspirationCard(ws,c),key=libraryKeys.find(k=>sameSource(k,card));
       if(!key)continue;
-      const match=!imageId && !selections ? options.imageMatches?.find(entry=>sameSource(entry.key,key)) : undefined;
+      const selection=selections?.find(s=>sameSource(s.key,key));
+      const match=!imageId ? options.imageMatches?.find(entry=>sameSource(entry.key,key) &&
+        (!selection || selection.imageIds.includes(entry.imageId))) : undefined;
       if(match && !sourceBackedImages(c).some(i=>i.imageId===match.imageId))throw staleRecord();
-      const found=readCaseKnowledge(c,card,key,{query,imageId,offset,preferredImageId:match?.imageId,selection:selections?.find(s=>sameSource(s.key,key))});
+      const observationId=match?.observationId;
+      const found=readCaseKnowledge(c,card,key,{query,imageId,offset,preferredImageId:match?.imageId,
+        preferredObservationId:observationId && (!selection || selection.claimIds.includes(observationId)) ? observationId : undefined,
+        selection});
       if(found)results.push(found);
     }
   }
@@ -177,7 +187,7 @@ export async function readReferenceEvidence(db:Db,ws:string,projectId:string,key
 }
 export async function requireResearchEvidence(db:Db,ws:string,projectId:string,s:PosterSources|undefined){
   if(!s || s.currentOnly || !s.consulted?.length)return [];
-  return readReferenceEvidence(db,ws,projectId,s.consulted.map(c=>c.key),"",undefined,0,s.consulted);
+  return readReferenceEvidence(db,ws,projectId,s.consulted.map(c=>c.key),"",undefined,0,s.consulted,{imageMatches:s.imageMatches});
 }
 export async function requireSelectedSource(db:Db,ws:string,p:string,s:PosterSources|undefined) {
   if(!s||s.currentOnly)return null;

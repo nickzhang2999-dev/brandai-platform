@@ -208,6 +208,24 @@ it("reuses the selected reference when an ordinary follow-up does not request a 
   expect(lookup).not.toHaveBeenCalled();
 });
 
+it("passes a text-linked image and observation to the read tool and drops a prior match in a new unpinned search",async()=>{
+  const key:SolReferenceKey={...card,kind:"inspiration",libraryId:"library"};
+  const base=exactMatch(query,key,"案例");
+  const match={key,imageId:"detail",observationId:"observation-detail"};
+  const read=vi.fn(async()=>[researchCase(key,"案例")]);
+  const tool=createReferenceTool(async()=>{},async()=>({
+    ...base,sources:{...base.sources,imageMatches:[match]},
+  }),"",{read});
+  expect(await tool.search(query)).toMatchObject({cards:[{matchedImageId:"detail",imageMatchBasis:"observation_text"}]});
+  expect(tool.sources?.imageMatches).toEqual([match]);
+  await tool.read({ref:"selected"});
+  expect(read).toHaveBeenCalledWith([key],undefined,undefined,undefined,{imageMatches:[match]});
+
+  const nextTurn=createReferenceTool(async()=>{},async()=>base,"",{previous:tool.sources,read});
+  expect(await nextTurn.search({...query,query:"案例目录"})).not.toHaveProperty("cards.0.matchedImageId");
+  expect(nextTurn.sources?.imageMatches).toBeUndefined();
+});
+
 it.each(["current","inherited"] as const)("keeps the %s selection and the verified seed when image search returns no match",async(selection)=>{
   const seed:SolReferenceKey={...card,kind:"inspiration",libraryId:"library"};
   const measurements={width:20,height:10,palette:["#657c31"],lightness:Array<number>(9).fill(48)};
