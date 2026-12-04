@@ -8,6 +8,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MODEL_OUTPUT_TOKENS: usize = 3072;
+const FLASH_OUTPUT_TOKENS: usize = 16_384;
 const TOOLS: [&str; 13] = [
     "get_brand_context",
     "get_project_context",
@@ -326,10 +327,15 @@ fn run() -> Result<Value> {
         loaded: vec![],
     };
     let model = env::var("SOL_DSH_MODEL")?;
+    // Flash uses this limit for its reasoning and its final answer in the same turn.
+    let output_tokens = match model.as_str() {
+        "deepseek-v4.1-flash" => FLASH_OUTPUT_TOKENS,
+        _ => MODEL_OUTPUT_TOKENS,
+    };
     let hello = rt.rpc(
         1,
         "initialize",
-        json!({"cwd":work,"model":model,"provider":"sol-pilot","maxTokens":MODEL_OUTPUT_TOKENS}),
+        json!({"cwd":work,"model":model,"provider":"sol-pilot","maxTokens":output_tokens}),
     )?;
     if hello["serverInfo"]["name"] != "deepseek-harness-sdk-runtime"
         || hello["tools"] != json!(TOOLS)
