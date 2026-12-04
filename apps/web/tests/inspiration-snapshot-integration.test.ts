@@ -1,11 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const f = vi.hoisted(() => ({state: vi.fn(), session: vi.fn(), create: vi.fn(), tick: vi.fn(), object: vi.fn(), legacy: vi.fn(), fetch: vi.fn(), keys: {} as Record<string, string>}));
+const f = vi.hoisted(() => ({state: vi.fn(), session: vi.fn(), create: vi.fn(), tick: vi.fn(), object: vi.fn(), legacy: vi.fn(),
+  fetch: vi.fn(), archiveRead: vi.fn(), archive: null as {releaseId:string;manifestSha256:string}|null, keys: {} as Record<string, string>}));
 vi.mock('@brandai/db', () => ({prisma: {inspirationState: {findUnique: f.state}, inspirationSnapshotImport: {findUnique: f.session}, inspirationImage: {findUnique: f.legacy}}}));
 vi.mock('../src/lib/inspiration/snapshot-import', () => ({createSnapshotImport: f.create, syncSnapshotTick: f.tick, getSnapshotObject: f.object}));
 vi.mock('../src/lib/inspiration/config', async importOriginal => ({...await importOriginal<object>(),
-  syncConfig: () => ({transport: 'http', baseUrl: 'https://synthetic.invalid/feed', token: 'synthetic-only', keys: f.keys}),
+  syncConfig: () => f.archive ? {transport:'preview-archive', archive:f.archive, keys:f.keys} :
+    {transport: 'http', baseUrl: 'https://synthetic.invalid/feed', token: 'synthetic-only', keys: f.keys},
   receiverOrigin: () => 'https://snapshot.example.invalid',
 }));
+vi.mock('../src/lib/inspiration/publisher-fetch',async importOriginal=>{
+  const actual=await importOriginal<typeof import('../src/lib/inspiration/publisher-fetch')>();
+  const readPublisherPath:typeof actual.readPublisherPath=(connection,...args)=>
+    connection.transport==='preview-archive' ? f.archiveRead(...args) : actual.readPublisherPath(connection,...args);
+  return {...actual,readPublisherPath};
+});
 import { synchronizeSnapshot } from '../src/lib/inspiration/snapshot-sync';
 import { readInspirationImage } from '../src/lib/inspiration/image-store';
 import { sha256 } from '../src/lib/inspiration/protocol';
@@ -19,6 +27,7 @@ let raw: Buffer;
 let latest: {schema_version: number; recipient: typeof recipient; status: string; release: {release_id: string; sequence: number; manifest_sha256: string}};
 beforeEach(async () => {
   vi.resetAllMocks();vi.stubGlobal('fetch', f.fetch);
+  f.archive=null;
   const sample = await fixture(1), manifest = signed({...sample.manifest, release_id: 'fixed-release', sequence: 3});
   raw = bytes(manifest);f.keys = {...keys};
   session = {id: 'fixed-session', libraryId: library.id, releaseId: 'fixed-release', sequence: 3, manifest, rootHash: sha256(raw)};
@@ -91,6 +100,23 @@ describe('snapshot discovery, fixed intent and image read boundary', () => {
     f.fetch.mockResolvedValueOnce(new Response(JSON.stringify({...latest, release: {...latest.release, manifest_sha256: '0'.repeat(64)}}))).mockResolvedValueOnce(new Response(raw));
     await expect(synchronizeSnapshot(library, new AbortController().signal, async () => {})).rejects.toThrow('checksum');
     expect(f.create).not.toHaveBeenCalled();
+  });
+  it('checks the approved preview archive before downloading and again when a task resumes or activates',async()=>{
+    f.archive={releaseId:session.releaseId,manifestSha256:'0'.repeat(64)};
+    f.archiveRead.mockResolvedValueOnce(Buffer.from(JSON.stringify(latest)));
+    await expect(synchronizeSnapshot(library,AbortSignal.timeout(5000),async()=>{})).rejects.toThrow('Approved preview archive');
+    expect(f.archiveRead).toHaveBeenCalledOnce();
+    expect(f.create).not.toHaveBeenCalled();
+
+    f.session.mockResolvedValue(session);
+    await expect(synchronizeSnapshot(library,AbortSignal.timeout(5000),async()=>{}, {sessionId:session.id}))
+      .rejects.toThrow('Approved preview archive');
+    expect(f.tick).not.toHaveBeenCalled();
+
+    f.archive={releaseId:session.releaseId,manifestSha256:session.rootHash};
+    f.tick.mockImplementation(async(_library,options)=>{await options.beforeActivate();return {status:'ACTIVE',complete:true};});
+    await expect(synchronizeSnapshot(library,AbortSignal.timeout(5000),async()=>{f.archive!.manifestSha256='0'.repeat(64);},
+      {sessionId:session.id})).rejects.toThrow('Approved preview archive');
   });
   it('awaits durable task pinning and rechecks authority immediately before activation', async () => {
     await expect(synchronizeSnapshot(library, new AbortController().signal, async () => {}, {onSession: async () => {throw new Error('task expired');}})).rejects.toThrow('expired');

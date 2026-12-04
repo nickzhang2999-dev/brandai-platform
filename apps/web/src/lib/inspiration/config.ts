@@ -1,6 +1,7 @@
 import { dataScope } from '../../../runtime-data-scope.mjs';
 import { z } from 'zod';
 import type { ObjectStorageReader } from '../s3';
+import { previewArchiveScope } from './preview-archive-scope';
 
 export const inspirationEnabled = () => process.env.INSPIRATION_ENABLED === 'true';
 // Defaults retain the trial profile. Operator overrides stay within A's signed
@@ -34,7 +35,8 @@ export function receiverOrigin(): string | null {
 type LibraryKind = 'WORKSPACE'|'SHARED';
 export type PublisherConnection =
   | { transport:'http'; baseUrl:string; token:string; keys:Record<string,string> }
-  | { transport:'storage'; libraryId:string; storage:ObjectStorageReader; keys:Record<string,string> };
+  | { transport:'storage'; libraryId:string; storage:ObjectStorageReader; keys:Record<string,string> }
+  | { transport:'preview-archive'; archive:ReturnType<typeof previewArchiveScope>; keys:Record<string,string> };
 
 const StoragePublisher = z.object({
   endpoint:z.string().url().max(2048),
@@ -63,6 +65,13 @@ export function syncConfig(kind:LibraryKind='WORKSPACE', libraryId?:string):Publ
   const token = process.env.INSPIRATION_READ_TOKEN?.trim();
   const keys = JSON.parse(process.env.INSPIRATION_TRUSTED_KEYS_JSON || '{}') as Record<string,string>;
   const transport = kind==='SHARED' ? process.env.INSPIRATION_SHARED_PUBLISHER_TRANSPORT?.trim() : undefined;
+  if (transport === 'preview-archive') {
+    const archive = previewArchiveScope();
+    if (value || process.env.INSPIRATION_SHARED_PUBLISHER_STORAGE_CONFIG?.trim())
+      throw new Error('Isolated preview archive cannot use another publisher connection');
+    if ((libraryId && libraryId !== archive.libraryId) || !Object.keys(keys).length) return null;
+    return { transport:'preview-archive', archive, keys };
+  }
   if (transport === 'storage') {
     const configuredId = process.env.INSPIRATION_SHARED_LIBRARY_ID?.trim();
     if (value || !dataScope() || process.env.INSPIRATION_SNAPSHOT_V3_ENABLED !== 'true' ||

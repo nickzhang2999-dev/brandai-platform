@@ -152,7 +152,7 @@ async function syncReplicaContent(library: LibraryScope, signal: AbortSignal,bef
     const current=state?.activeRelease?await prisma.inspirationRelease.findUnique({where:{libraryId_releaseId:{libraryId,releaseId:state.activeRelease}}}):null;
     if(isSnapshotRelease(current))throw new Error('Snapshot discovery rollback');
   }else if(continuation.sessionId)throw new Error('snapshot_v3_disabled');
-  if(c.transport==='storage')return;
+  if(c.transport!=='http')return;
   const fetchPath=async(path:string,max:number)=>boundedBody(await fetch(`${c.baseUrl}${path}`,{headers:{Authorization:`Bearer ${c.token}`},redirect:'error',signal,cache:'no-store'}),max);
   const latest=JSON.parse((await fetchPath('/latest',65536)).toString('utf8'));
   assertEnvelopeScope({...latest,schema_version:latest.schema_version??1},library,receiverOrigin());

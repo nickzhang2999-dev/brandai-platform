@@ -3,9 +3,10 @@ import {afterEach,describe,expect,it,vi} from 'vitest';
 import {PublisherReadError,readPublisher,readPublisherPath} from '../src/lib/inspiration/publisher-fetch';
 import {syncConfig,syncConfigured,type PublisherConnection} from '../src/lib/inspiration/config';
 const url='https://publisher.invalid/private-path',token='private-token';
-const {getObjectStream}=vi.hoisted(()=>({getObjectStream:vi.fn()}));
+const {getObjectStream,getEffectiveStorage}=vi.hoisted(()=>({getObjectStream:vi.fn(),getEffectiveStorage:vi.fn()}));
 vi.mock('../src/lib/s3',()=>({getObjectStream}));
-afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();getObjectStream.mockReset();});
+vi.mock('../src/lib/settings',()=>({getEffectiveStorage}));
+afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();getObjectStream.mockReset();getEffectiveStorage.mockReset();});
 describe('bounded publisher reads',()=>{
   it('recovers a transient read using the same URL and authorization',async()=>{
     const fetch=vi.fn().mockRejectedValueOnce(new TypeError('private-network-data')).mockResolvedValueOnce(new Response('ok'));
@@ -94,4 +95,47 @@ describe('private storage publication reads',()=>{
     await expect(readPublisherPath(connection,'test-library','/snapshots/latest',8,controller.signal,'discovery')).rejects.toMatchObject({name:'AbortError'});
     expect(body.destroyed).toBe(true);
   });
+});
+
+it('reads only the pinned first archive from the isolated preview application storage',async()=>{
+  const manifestSha256='a'.repeat(64);
+  const libraryId='df-2-sol-open-design-201';
+  for(const [key,value] of Object.entries({
+    VITE_GIT_BRANCH:'df-2-sol',NOVART_DATA_SCOPE:'novart_preview_df_2_sol',
+    INSPIRATION_ENABLED:'true',INSPIRATION_SNAPSHOT_V3_ENABLED:'true',
+    INSPIRATION_CONTENT_SYNC_MODE:'manual',INSPIRATION_SHARED_PUBLISHER_TRANSPORT:'preview-archive',
+    INSPIRATION_SHARED_LIBRARY_ID:libraryId,INSPIRATION_SHARED_SETUP_LIBRARY_ID:libraryId,
+    SOL_PILOT_USER_ID:'pilot',INSPIRATION_SHARED_SETUP_OWNER_ID:'pilot',
+    INSPIRATION_RECEIVER_ORIGIN:'https://df-2-sol-brandai-platform.geole.me',
+    INSPIRATION_SHARED_PUBLISHER_URL:'',INSPIRATION_SHARED_PUBLISHER_STORAGE_CONFIG:'',
+    INSPIRATION_TRUSTED_KEYS_JSON:'{"fixture":"fixture public key"}',
+    INSPIRATION_PREVIEW_ARCHIVE_MANIFEST_SHA256:manifestSha256,
+    INSPIRATION_PREVIEW_ARCHIVE_PLAN_SHA256:'b'.repeat(64),
+  }))vi.stubEnv(key,value);
+  const connection=syncConfig('SHARED',libraryId)!;
+  expect(connection).toMatchObject({transport:'preview-archive',archive:{manifestSha256}});
+  expect(syncConfig('SHARED','another-library')).toBeNull();
+  const signal=AbortSignal.timeout(5000);
+  await expect(readPublisherPath(connection,libraryId,'/snapshots/releases/unapproved/manifest',8,signal,'manifest'))
+    .rejects.toMatchObject({status:404});
+  expect(getEffectiveStorage).not.toHaveBeenCalled();
+
+  const storage={configured:true,endpoint:'https://storage.example',bucket:'application-assets'};
+  getEffectiveStorage.mockResolvedValue(storage);
+  getObjectStream.mockResolvedValueOnce({body:Readable.from([Buffer.from('signed')]),contentLength:6});
+  const path=`/snapshots/releases/${libraryId}/manifest`;
+  await expect(readPublisherPath(connection,libraryId,path,8,signal,'manifest')).resolves.toEqual(Buffer.from('signed'));
+  expect(getObjectStream).toHaveBeenCalledWith(
+    `inspiration-preview-bootstrap/${libraryId}/${manifestSha256}${path}`,expect.any(AbortSignal),
+    {...storage,bucket:`df-2-sol-archive-${manifestSha256.slice(0,20)}`});
+  getEffectiveStorage.mockResolvedValue({...storage,endpoint:'http://8.8.8.8:9000'});
+  await expect(readPublisherPath(connection,libraryId,path,8,signal,'manifest')).rejects.toBeInstanceOf(PublisherReadError);
+  getEffectiveStorage.mockResolvedValue({configured:false});
+  await expect(readPublisherPath(connection,libraryId,path,8,signal,'manifest')).rejects.toBeInstanceOf(PublisherReadError);
+  expect(getObjectStream).toHaveBeenCalledOnce();
+  vi.stubEnv('VITE_GIT_BRANCH','main');
+  expect(syncConfigured('SHARED',libraryId)).toBe(false);
+  vi.stubEnv('VITE_GIT_BRANCH','df-2-sol');
+  vi.stubEnv('INSPIRATION_SHARED_SETUP_OWNER_ID','another-owner');
+  expect(syncConfigured('SHARED',libraryId)).toBe(false);
 });

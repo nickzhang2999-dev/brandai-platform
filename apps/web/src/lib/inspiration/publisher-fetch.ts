@@ -1,5 +1,6 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import {boundedBody,type PublisherConnection} from './config';
+import { protectedPreviewArchiveEndpoint } from './preview-archive-scope';
 
 export type PublisherPhase='withdrawals'|'discovery'|'manifest'|'part'|'object';
 export class PublisherReadError extends Error {
@@ -46,13 +47,18 @@ export async function readPublisherPath(
   connection: PublisherConnection, libraryId:string, path:string, max:number, signal:AbortSignal, phase:PublisherPhase,
 ):Promise<Buffer> {
   if(connection.transport==='http') return readPublisher(connection.baseUrl+path,connection.token,max,signal,phase);
-  if(connection.libraryId!==libraryId||!storagePaths[phase].test(path))
+  const archive=connection.transport==='preview-archive' ? connection.archive : undefined;
+  const configuredLibrary=connection.transport==='preview-archive' ? connection.archive.libraryId : connection.libraryId;
+  if(configuredLibrary!==libraryId || !storagePaths[phase].test(path) ||
+    (archive&&phase!=='withdrawals'&&phase!=='discovery'&&!path.startsWith(`/snapshots/releases/${archive.releaseId}/`)))
     throw new PublisherReadError(phase,'http',1,404);
   signal.throwIfAborted();
   const timeout=AbortSignal.timeout(15000),combined=AbortSignal.any([signal,timeout]);
   try {
     const {getObjectStream}=await import('../s3');
-    const {body,contentLength}=await getObjectStream('inspiration-publisher/'+libraryId+path,combined,connection.storage);
+    const storage=connection.transport==='storage' ? connection.storage : await previewArchiveStorage(connection.archive.bucket);
+    const prefix=archive?.objectPrefix ?? 'inspiration-publisher/'+libraryId;
+    const {body,contentLength}=await getObjectStream(prefix+path,combined,storage);
     const abortStream=()=>body.destroy();
     combined.addEventListener('abort',abortStream,{once:true});
     try {
@@ -80,4 +86,12 @@ export async function readPublisherPath(
     const status=metadata?.httpStatusCode;
     throw new PublisherReadError(phase,status?'http':'network',metadata?.attempts??1,status);
   }
+}
+
+async function previewArchiveStorage(bucket:string) {
+  const {getEffectiveStorage}=await import('../settings');
+  const storage=await getEffectiveStorage();
+  if(!storage.configured)throw new Error('Review archive storage is not configured');
+  await protectedPreviewArchiveEndpoint(storage.endpoint);
+  return {...storage,bucket};
 }
