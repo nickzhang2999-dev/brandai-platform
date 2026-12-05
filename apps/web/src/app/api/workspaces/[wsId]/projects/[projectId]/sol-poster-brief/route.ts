@@ -6,6 +6,8 @@ import { ZodError } from "zod";
 import { nativeDispatchEnabled, posterPlanner } from "@/lib/deepflare-v2/feature";
 import { pilotAccount, pilotScope, PilotBindingUnavailable } from "@/lib/sol-pilot-binding";
 import { readPilotBudget } from "@/lib/sol-pilot-budget";
+import { STUDIO_IMAGE_TOOL_MASK_MAX_BYTES } from "@brandai/contracts";
+import { solMaskedEditAvailable } from "@/lib/studio-image-tools";
 type Context = { params: Promise<{ wsId: string; projectId: string }> };
 async function handle(req: Request, ctx: Context) {
   try {
@@ -15,8 +17,13 @@ async function handle(req: Request, ctx: Context) {
     if (req.method === "GET") {
       const {rows,canArrangeDetail}=await posterBriefPage(wsId, projectId, user.id, new URL(req.url).searchParams.get("before"));
       let budget;
+      let maskedEdit = false;
       if(pilotAccount(wsId,user.id)) {
-        try { budget=await readPilotBudget(pilotScope(wsId,user.id)); }
+        try {
+          const scope = pilotScope(wsId,user.id);
+          budget = await readPilotBudget(scope);
+          maskedEdit = budget.edit.state === "available" && solMaskedEditAvailable(scope);
+        }
         catch(error) {if(!(error instanceof PilotBindingUnavailable))throw error;}
       }
       const ready=budget?.text.state==="available" || budget?.text.state==="exhausted";
@@ -26,10 +33,15 @@ async function handle(req: Request, ctx: Context) {
       "X-Sol-Agent":ready && posterPlanner(wsId)==="dsh" ? "1":"0",
       "X-Sol-Detail-Layout":canArrangeDetail ? "1":"0",
       "X-Sol-Layer-Edit":budget?.text.state==="available" && budget.edit.state==="available" && posterPlanner(wsId)==="dsh" && nativeDispatchEnabled(wsId) ? "1":"0",
+      "X-Sol-Masked-Edit":maskedEdit ? "1" : "0",
       "X-Sol-Appearance":budget?.generate.state==="available" ? "1" : "0" } });
     }
     if (!isWorkbenchSameOrigin(req)) throw new ApiException(403, "请求来源无效。");
-    const input = await readWorkbenchJson(req, 8192);
+    const masked = req.headers.get("X-Sol-Masked-Edit") === "1";
+    if (masked) pilotScope(wsId,user.id);
+    const input = await readWorkbenchJson(req, masked ? Math.ceil(STUDIO_IMAGE_TOOL_MASK_MAX_BYTES/3)*4 + 8192 : 8192);
+    if (masked && (!input || typeof input !== "object" || !("action" in input) || input.action !== "confirm-edit" || !("mask" in input)))
+      throw new ApiException(422,"请选择要局部修改的作品并绘制蒙版。");
     if (typeof input === "object" && input !== null && "action" in input &&
         (input.action === "stop-session" || input.action === "withdraw-brief" || input.action === "cancel-queued-image"))
       return Response.json(await stopPosterWork(wsId, projectId, user.id, input));

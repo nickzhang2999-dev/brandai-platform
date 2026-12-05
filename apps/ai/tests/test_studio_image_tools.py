@@ -112,6 +112,40 @@ async def test_inpaint_white_area_changes_black_area_keeps_every_source_pixel():
     form = parts(calls[0]); converted = Image.open(io.BytesIO(form["mask"])); assert converted.size == (96,64)
     assert converted.getpixel((25,15))[3] == 0 and converted.getpixel((0,0))[3] == 255
 
+
+def test_sol_inpaint_sends_the_confirmed_rules_and_keeps_pixels_outside_the_mask():
+    from app.main import app
+    from app.providers import resolve_image_provider
+    from fastapi.testclient import TestClient
+
+    source = Image.new("RGBA", (96, 64), (18, 31, 64, 255))
+    mask = Image.new("L", source.size, 0)
+    mask.paste(255, (20, 10, 40, 30))
+    body = layer_request(source)
+    body["imageTool"] = {"operation": "inpaint", "mask": data(mask)}
+    body["generation"]["sellingPoint"] = "Warm the wall"
+    calls = []
+    old = app.dependency_overrides.copy()
+    app.dependency_overrides[resolve_image_provider] = lambda: provider(
+        Image.new("RGBA", (192, 128), "white"), calls=calls
+    )
+    try:
+        response = TestClient(app).post("/v1/studio/edit", json=body, headers={"X-DF-Sol-Binding": "fixture"})
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(old)
+    assert response.status_code == 200 and len(calls) == 1
+    form = parts(calls[0])
+    assert b"Warm the wall" in form["prompt"]
+    assert b"Keep the brand colour" in form["prompt"] and b"Keep the logo proportions" in form["prompt"]
+    assert b"Avoid: No added watermark" in form["prompt"]
+    version = response.json()["versions"][0]
+    restored = Image.open(io.BytesIO(base64.b64decode(version["imageUrl"].split(",", 1)[1])))
+    assert restored.size == source.size
+    assert restored.tobytes() == Image.composite(Image.new("RGBA", source.size, "white"), source, mask).tobytes()
+    assert version["params"]["sourcePixelProtection"] == "outside-mask"
+
+
 @pytest.mark.parametrize("mask", [Image.new("RGB", (95,64), "white"), Image.new("RGB", (96,64), "black"), Image.new("RGBA", (96,64), (255,255,255,0))])
 def test_invalid_mask_dimensions_empty_region_or_alpha_fail_before_upstream(mask):
     calls = []

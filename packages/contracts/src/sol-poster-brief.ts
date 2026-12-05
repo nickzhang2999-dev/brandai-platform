@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { StudioWorkflowTarget } from "./studio-workflow";
+import { StudioImageToolMask } from "./studio-image-tools";
 import { StudioLayerEditTarget } from "./studio-generation";
 import { NativeProjectQueryInput } from "./native-project";
 import { RuleStrength } from "./enums";
@@ -127,7 +128,9 @@ export const SolPosterConfirm = SolPosterInput.pick({ target: true, documentRevi
   returnResult:z.boolean().optional(), action: z.enum(["confirm-appearance","confirm-set"]), briefId: z.string().regex(/^spb_[0-9a-f]{64}$/),
 }).strict();
 
-export const SolConfirmEdit = SolPosterConfirm.omit({action:true,iteration:true}).extend({action:z.literal("confirm-edit")}).strict();
+export const SolConfirmEdit = SolPosterConfirm.omit({action:true,iteration:true}).extend({
+  action:z.literal("confirm-edit"), mask:StudioImageToolMask.optional(),
+}).strict();
 export const SolPosterModelInput = z.object({
   product: z.string().min(1).max(512), brand: z.string().max(512),
   goal: z.string().max(1000), audience: z.string().max(1000), visualRequirements: z.string().max(2000),

@@ -6,16 +6,26 @@ const {chromium}=require("playwright");
 const web=path.resolve(__dirname,"..");
 const fromWeb=createRequire(path.join(web,"package.json"));
 const fromVite=createRequire(createRequire(fromWeb.resolve("vitest/package.json")).resolve("vite/package.json"));
-module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,memoryHandler,editTargets={},generations=[],styleOptions=[],readOnly=false,exercise}){
+module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,memoryHandler,editTargets={},generations=[],styleOptions=[],readOnly=false,maskSource,exercise}){
   const entry=[
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolPosterBriefPanel} from "./src/components/owned-canvas/SolPosterBriefPanel";',
+    'import {OwnedImageMask} from "./src/components/owned-canvas/OwnedImageMask";',
     'import {placeSolDesign} from "./src/components/owned-canvas/sol-design-placement";',
     'import {emptyOwnedDocument,parseOwnedDocument,serializeOwnedDocument} from "./src/lib/owned-canvas-model";',
-    'const config='+JSON.stringify({workspaceId,projectId,userId,scope,editTargets,generations,styleOptions,readOnly})+';',
+    'const config='+JSON.stringify({workspaceId,projectId,userId,scope,editTargets,generations,styleOptions,readOnly,maskSource})+';',
     'config.onOpenProjectMaterials=()=>{window.openedProjectMaterials=true;};',
     'async function applyCanvas(row,command){const doc=localStorage.detail?parseOwnedDocument(JSON.parse(localStorage.detail)):emptyOwnedDocument();if(!doc.items.length)doc.items.push({id:row.target.shapeId,assetSha256:row.target.assetSha256,kind:"image",url:"/source",parentId:doc.pageId,x:0,y:0,w:100,h:100,rotation:0,opacity:1});localStorage.detail=JSON.stringify(serializeOwnedDocument(placeSolDesign(doc,config.workspaceId,row,command)));window.headings=parseOwnedDocument(JSON.parse(localStorage.detail)).items.filter(i=>i.kind==="text").map(i=>i.text);}',
-    'function Fixture(){const [selected,setSelected]=React.useState(config.scope.target);return <SolPosterBriefPanel {...config} name="测试作品" selectionId={selected.shapeId} selectionAssetId={selected.assetId} selectionHash={selected.assetSha256} prepare={async archiveTarget=>{await window.beforeSolPrepare?.();return {...config.scope,target:archiveTarget??{shapeId:selected.shapeId,assetSha256:selected.assetSha256}};}} onReadTasks={async ids=>{window.readTasks=ids;}} onEditTask={async (id,version)=>{const target=config.editTargets[id]??{...config.scope.target,assetId:"archived",versionId:"v1",requestId:id};window.editTarget=id;window.attemptedVersion=version;setSelected(target);return target;}} onApplyCanvas={applyCanvas} onGeneration={t=>window.accepted=t.requestId} onOpenTask={id=>window.opened=id}/>;}',
+    'function Fixture(){',
+    'const [selected,setSelected]=React.useState(config.scope.target);',
+    'const [paint,setPaint]=React.useState(null);',
+    'return <><SolPosterBriefPanel {...config} name="测试作品" selectionId={selected.shapeId} selectionAssetId={selected.assetId} selectionHash={selected.assetSha256}',
+    'maskOpen={!!paint} onPaintEdit={config.maskSource && (async (row,instruction,submit)=>setPaint({row,instruction,submit}))}',
+    'prepare={async archiveTarget=>{await window.beforeSolPrepare?.();return {...config.scope,target:archiveTarget??{shapeId:selected.shapeId,assetSha256:selected.assetSha256}};}}',
+    'onReadTasks={async ids=>{window.readTasks=ids;}} onEditTask={async (id,version)=>{const target=config.editTargets[id]??{...config.scope.target,assetId:"archived",versionId:"v1",requestId:id};window.editTarget=id;window.attemptedVersion=version;setSelected(target);return target;}}',
+    'onApplyCanvas={applyCanvas} onGeneration={t=>window.accepted=t.requestId} onOpenTask={id=>window.opened=id}/>',
+    '{paint && <OwnedImageMask source={config.maskSource} name="测试作品" readOnly={config.readOnly} title="涂抹要修改的区域" initialInstruction={paint.instruction} fixedInstruction confirmLabel="确认局部改图一次" onSubmit={paint.submit} onClose={()=>setPaint(null)} />}</>;',
+    '}',
     'createRoot(document.getElementById("root")).render(<Fixture/>);'
   ].join("\n");
   const bundle=await fromVite("esbuild").build({stdin:{contents:entry,resolveDir:web,loader:"tsx"},bundle:true,write:false,jsx:"automatic",

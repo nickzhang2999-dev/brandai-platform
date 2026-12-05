@@ -10,7 +10,7 @@ import { SolBudgetSummary, readCanvasBudget, pilotActionAvailable, pilotActionUn
 import { SolPosterStop } from "@brandai/contracts";
 import { designDeliveryEdit, posterFollowUp, posterRoles, posterRoleLabels, posterTaskLabel } from "./sol-poster-work";
 import { matchesSolImageLayer, solLayerArchive } from "./sol-layer-edit";
-import { SolImageSet, SolPosterConfirm, SolPosterInput, SolPosterReceipt, StudioGenerationView } from "@brandai/contracts";
+import { SolConfirmEdit, SolImageSet, SolPosterConfirm, SolPosterInput, SolPosterReceipt, StudioGenerationView } from "@brandai/contracts";
 
 type ArchivedTarget=SolPosterInput["target"] & {requestId:string;assetId:string;versionId:string};
 type CompareTarget=ArchivedTarget & {briefId:string};
@@ -27,6 +27,8 @@ type Props = {
   onReplaceLayer: (row: SolPosterReceipt, versionId: string, assetSha256: string) => Promise<void>;
   onReadTasks: (ids: string[]) => Promise<void>;
   onEditTask: (requestId:string,versionId?:string) => Promise<ArchivedTarget>;
+  onPaintEdit?: (row:SolPosterReceipt,instruction:string,submit:(mask:string)=>Promise<void>) => Promise<void>;
+  maskOpen?: boolean;
   onOpenTask: (requestId: string) => void;
 };
 const list = z.array(SolPosterReceipt);
@@ -100,6 +102,7 @@ export function SolPosterBriefPanel(props: Props) {
   const [budget,setBudget]=useState<SolCanvasBudget|null>(null);
   const latestBudget=useRef<SolCanvasBudget|null>(null);
   const [layerReady,setLayerReady]=useState(false);
+  const [maskReady,setMaskReady]=useState(false);
   const [detailLayoutReady,setDetailLayoutReady]=useState(false);
   const [submittedLayers,setSubmittedLayers]=useState<string[]>([]);
   const [pilotReady,setPilotReady]=useState(false);
@@ -192,6 +195,7 @@ export function SolPosterBriefPanel(props: Props) {
     setAgentMode(res.headers.get("X-Sol-Agent")==="1");
     setSessionMode(res.headers.get("X-Sol-Conversation")==="1");
     setLayerReady(res.headers.get("X-Sol-Layer-Edit")==="1");
+    setMaskReady(res.headers.get("X-Sol-Masked-Edit")==="1");
     setDetailLayoutReady(res.headers.get("X-Sol-Detail-Layout")==="1");
     const appearance=res.headers.get("X-Sol-Appearance")==="1";
     setAppearanceReady(appearance);
@@ -408,23 +412,41 @@ export function SolPosterBriefPanel(props: Props) {
       if (!scope.signal.aborted) setError(e instanceof Error && e.name === "TimeoutError" ? "确认回执超时，请刷新记录核对。" : errorText(e));
     } finally { locked.current = false; if (!scope.signal.aborted) setBusy(false); }
   }
-  async function approveEdit(row:SolPosterReceipt){
-    if (locked.current || !canApproveEdit(row)) return;
+  async function approveEdit(row:SolPosterReceipt,mask?:string){
+    const scope=lifetime.current;
+    if (!scope || scope.signal.aborted || locked.current || !canApproveEdit(row)) {
+      if(mask)throw new Error("修改建议或当前画布已变化，请重新核对。");
+      return;
+    }
     locked.current=true;setBusy(true);setError("");
     try{
-      const prepared=await props.prepare();
+      const prepared=await props.prepare(mask ? row.target : undefined);
+      if(scope.signal.aborted)throw new Error("项目已切换，请重新核对修改建议。");
       if(!row.layerEdit)requireWholeImageEdit();
       if (row.layerEdit) setSubmittedLayers(ids=>[...ids,row.id]);
-      const response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json","X-Novart-User":props.userId},
-        body:JSON.stringify({...prepared,returnResult:!row.layerEdit && returnFor===row.id,action:"confirm-edit",briefId:row.id}),signal:AbortSignal.timeout(20000)});
+      const body=SolConfirmEdit.parse({...prepared,returnResult:!row.layerEdit && returnFor===row.id,action:"confirm-edit",briefId:row.id,mask});
+      const response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json","X-Novart-User":props.userId,
+        ...(mask && {"X-Sol-Masked-Edit":"1"})},body:JSON.stringify(body),signal:AbortSignal.any([scope.signal,AbortSignal.timeout(20000)])});
       const data=await response.json();
       if(!response.ok) {
         if (row.layerEdit && [400,401,403,404,422,429].includes(response.status)) setSubmittedLayers(ids=>ids.filter(id=>id!==row.id));
         throw new Error(data.error || "改稿提交结果未知，请刷新记录。");
       }
       const task=StudioGenerationView.parse(data);
+      if(scope.signal.aborted)return;
+      revision.current++;
+      setRows(current=>current.map(item=>item.id===row.id ? {...item,editRequestId:task.requestId} : item));
       props.onGeneration(task);setRefresh(v=>v+1);
-    }catch(e){setError(errorText(e));}finally{locked.current=false;setBusy(false);}
+    }catch(e){if(!scope.signal.aborted)setError(errorText(e));if(mask)throw e;}
+    finally{locked.current=false;if(!scope.signal.aborted)setBusy(false);}
+  }
+  async function paintEdit(row:SolPosterReceipt){
+    const instruction=row.review?.editInstruction;
+    if(!props.onPaintEdit || !maskReady || !instruction || locked.current || props.maskOpen || !canApproveEdit(row))return;
+    locked.current=true;setBusy(true);setError("");
+    try { await props.onPaintEdit(row,instruction,mask=>approveEdit(row,mask)); }
+    catch(e){setError(errorText(e));}
+    finally{locked.current=false;setBusy(false);}
   }
   function canPlaceDetail(row:SolPosterReceipt){
     return detailLayoutReady && !props.readOnly && ready && !busy && !row.withdrawnAt && !row.sessionStopped && !stale(row) && !row.conversation?.question &&
@@ -456,7 +478,7 @@ export function SolPosterBriefPanel(props: Props) {
       (!row.references || row.references.currentOnly || !!row.references.selected);
   }
   function canApproveEdit(row:SolPosterReceipt) {
-    if (!canEdit || row.status !== "SUCCEEDED" || row.editRequestId || !canConfirm(row)) return false;
+    if (!canEdit || props.maskOpen || row.status !== "SUCCEEDED" || row.editRequestId || !canConfirm(row)) return false;
     if (!row.layerEdit) return !props.layerSelection && (returnFor!==row.id || canReturnAfterImage);
     return canPrepareLayer && !submittedLayers.includes(row.id) && matchesSolImageLayer(row.layerEdit, props.selectionId, props.selectionAssetId, props.selectionHash);
   }
@@ -703,7 +725,10 @@ export function SolPosterBriefPanel(props: Props) {
               submittedLayers.includes(row.id) ? <p>本次改图提交状态待确认，可刷新记录查看。</p> :
               canPrepareLayer && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void approveEdit(row)}>确认只改此图层一次</button>
             ) : !props.layerSelection && (canEdit
-              ? <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void approveEdit(row)}>确认对所选作品改图一次</button>
+              ? <div className="flex flex-wrap gap-x-3 gap-y-1">
+                {maskReady && props.onPaintEdit && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void paintEdit(row)}>涂抹后只改选区</button>}
+                <button type="button" className="underline" title="直接确认将进行整图改稿" disabled={!canApproveEdit(row)} onClick={()=>void approveEdit(row)}>确认对所选作品改图一次</button>
+              </div>
               : editUnavailableReason && <p>改图暂不可用 · {editUnavailableReason}。可查看上方的修改建议。</p>))}
           </div> : row.result ? <><ol className="list-decimal pl-4">
           <li>外观图 · {row.result.choices.appearance}</li><li>场景图 · {row.result.choices.scene}</li>

@@ -100,6 +100,29 @@ describe("generation archive worker (unit fixtures; no provider or remote storag
     row.output.params.solLayerAlphaVerified=true; await runStudioGenerationArtifactJob(job());
     expect(row.status).toBe("SUCCEEDED");expect(f.version.mock.calls[0][0].create.params).not.toHaveProperty("solLayerAlphaVerified");
   });
+  it.each(["valid", "missing-evidence", "wrong-source", "resized"])("requires the approved Sol mask and pixel protection before publication: %s", async scenario => {
+    const source = { assetId: "source", sha256: sha, width: 48, height: 32, shapeId: "shape:source", recipeHash: "b".repeat(64) };
+    const pixelEvidence = { sourcePixelProtection: "outside-mask", protectedPixelCount: 1500, editedPixelCount: 36, maskSha256: "c".repeat(64), independentQuality: "not-reviewed" };
+    row.request.jobData = { studioEdit: source, studioImageTool: { operation: "inpaint" }, solPilotBindingId: "pilot",
+      solKnowledgeBriefId: "spb_" + sha, targets: [{ width: 48, height: 32 }] };
+    row.output.params.imageKind = "EDITED";
+    row.output.params.studioPostprocess.imageTool = "inpaint";
+    row.output.params.studioPostprocess.editSource = scenario === "wrong-source" ? { ...source, sha256: "d".repeat(64) } : source;
+    if (scenario !== "missing-evidence") row.output.params.imageToolPixelEvidence = pixelEvidence;
+    if (scenario === "resized") f.process.mockResolvedValue({ body: bytes, mimeType: "image/png", width: 32, height: 48,
+      sizeBytes: bytes.length, sha256: sha, appliedAssetIds: [] });
+    await runStudioGenerationArtifactJob(job());
+    if (scenario === "valid") {
+      expect(row.status).toBe("SUCCEEDED");
+      expect(f.editLock).toHaveBeenCalledWith(tx, "w", "p", source, true);
+      expect(f.version.mock.calls[0][0].create.params).toMatchObject({ imageToolPixelEvidence: pixelEvidence, source: { operation: "inpaint" } });
+    } else {
+      expect(row.status).toBe("FAILED");
+      expect(f.upload).not.toHaveBeenCalled();
+      expect(f.version).not.toHaveBeenCalled();
+      expect(row.output.imageUrl).not.toBeNull();
+    }
+  });
   it.each([false, true])("revalidates frozen project sources under locks and publishes only server-owned lineage; revoked=%s", async revoked => {
     const context = { projectId: "p", revision: 2, facts: { goal: "任务资料", audience: "", approvedCopy: "内部确认文案", visualRequirements: "" }, materials: [],
       master: { assetId: "master", assetSha256: sha, shapeId: null, name: "主稿", versionId: "v1", width: 48, height: 32 }, updatedAt: null };

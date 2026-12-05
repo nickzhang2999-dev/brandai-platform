@@ -42,6 +42,7 @@ import { nextOwnedImagePosition } from "./owned-image-placement";
 import { createOwnedEditorApi, type Material, type UploadTask, type GenerationTask, type PersistentImage, type GenerationInput, type WorkflowInput, type DecompositionTask } from "./owned-editor-api";
 
 type InitialTask = { kind: "STUDIO_UPLOAD" | "STUDIO_GENERATION" | "STUDIO_DECOMPOSITION"; id: string };
+type SolMaskEdit = { briefId: string; target: SolPosterInput["target"]; instruction: string; submit(mask: string): Promise<void> };
 export type OwnedEditorClientProps = { workspaceId: string; projectId: string; userId: string; solBriefEnabled?: boolean; readOnly?: boolean; projectName?: string; initialTask?: InitialTask; initialSurface?: "canvas" | "writing"; writingTaskId?: string };
 type ProductApi = ReturnType<typeof createOwnedEditorApi>;
 const { decodeDocument: decodeOwnedCanvas, encodeDocument: encodeOwnedCanvas, serializeDocument: serializeOwnedDocument,
@@ -70,7 +71,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
   const surfaceRef = useRef(surface); surfaceRef.current = surface;
   const conversationRef = useRef<OwnedConversationHandle | null>(null);
   const [resizingImage, setResizingImage] = useState<OwnedCanvasItem | null>(null);
-  const [maskingImage, setMaskingImage] = useState<{ item: OwnedCanvasItem; material: PersistentImage; decompositionRequestId?: string } | null>(null);
+  const [maskingImage, setMaskingImage] = useState<{ item: OwnedCanvasItem; material: PersistentImage; decompositionRequestId?: string; sol?: SolMaskEdit } | null>(null);
   const [imageTools, setImageTools] = useState<z.infer<typeof StudioImageToolCapabilities> | undefined>();
   const imageToolOperation = useRef<z.infer<typeof StudioImageToolInput> | null>(null), imageToolBusy = useRef(false);
   const [pendingImageTool, setPendingImageTool] = useState(false);
@@ -791,6 +792,20 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       setPanel("generate");
     } finally { if (alive.current && apiRef.current === api && workflowRef.current === session) { workflowCompleteBusy.current = false; setWorkflowCompleting(false); } }
   }
+  async function openImageMask(id:string, sol?:SolMaskEdit) {
+    const api=apiRef.current;
+    if (!api) throw new Error("素材服务尚未准备完成。");
+    const saved=await prepareLayers();
+    const item=saved.document.items.find(value=>value.id===id && value.kind==="image");
+    if (!item || sol && item.assetSha256!==sol.target.assetSha256) throw new Error("原图片已变化，请重新选择。");
+    if (item.crop || item.flipX || item.flipY || Math.abs(item.rotation)>1e-6) throw new Error("请先重置这张图片的裁切、翻转和旋转，再涂抹原图。");
+    const material=(await api.listMaterials()).find(value=>value.assetId===item.assetId && value.assetSha256===item.assetSha256);
+    const current=docRef.current?.items.find(value=>value.id===item.id);
+    if (!material || !current || !alive.current || apiRef.current!==api || !writableRef.current || current.assetId!==item.assetId ||
+      current.assetSha256!==item.assetSha256 || current.crop || current.flipX || current.flipY || Math.abs(current.rotation)>1e-6)
+      throw new Error("原图片或画布已变化，请重新打开蒙版工具。");
+    setMaskingImage({item:{...current},material,sol});
+  }
   async function imageAction(action: "quick-edit" | "add-reference" | "layers" | "resize" | "remove-background" | "inpaint", ids: string[]) {
     if (action === "layers") { setSelectedIds(ids); setPanel("layers"); return; }
     if (action === "resize") { const item = docRef.current?.items.find(value => value.id === ids[0]); if (writableRef.current && item?.kind === "image") setResizingImage({ ...item }); return; }
@@ -805,15 +820,10 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       return;
     }
     try {
+      if (action === "inpaint") { await openImageMask(ids[0]!); return; }
       const saved = await prepareLayers(), api = apiRef.current;
       if (!api) throw new Error("素材服务尚未准备完成。");
       const references = selectedOwnedConversationReferences(saved.document, ids, await api.listMaterials());
-      if (action === "inpaint") {
-        const item = saved.document.items.find(value => value.id === ids[0]), material = (await api.listMaterials()).find(value => value.assetId === item?.assetId && value.assetSha256 === item?.assetSha256);
-        if (!item || !material) throw new Error("原图片还未确认持久化。");
-        if (item.crop || item.flipX || item.flipY || Math.abs(item.rotation) > 1e-6) throw new Error("请先重置这张图片的裁切、翻转和旋转，再涂抹原图。");
-        setMaskingImage({ item: { ...item }, material }); return;
-      }
       if (action === "remove-background") { await submitImageTool("remove-background", ids[0]!); return; }
       if (!conversationRef.current) throw new Error("对话还未恢复，请稍后再试。");
       conversationRef.current.addReferences(references);
@@ -1119,11 +1129,14 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       <main className="relative min-h-0 min-w-0 flex-1">
         {document ? <OwnedCanvas key={projectId} document={document} focusImageId={focusImageId} focusRequest={focusRequest} clipboardScope={`${userId}:${workspaceId}:${projectId}`} onChange={changeDocument} readOnly={!canEdit || placingSolLayer} onUploadFiles={uploadFiles} onOpenMaterials={() => setPanel("materials")} onReplaceImage={replaceImage} pngExportControl={pngExportControl} originalDownloadUrl={item => item.assetId ? `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(item.assetId)}/raw` : undefined} onExport={(format, scope) => exportDocument(format, scope)} onSelectionChange={onCanvasSelection} onImageSelect={id => void chooseCanvasTarget(id)} onImageAction={(action, ids) => void imageAction(action, ids)} imageTools={imageTools} selectSolLayersIndividually={solBriefEnabled} /> : <div className="grid h-full place-content-center text-sm text-muted-foreground">{saveError ? "画布未能打开，原数据没有被修改。" : "正在读取项目…"}</div>}
         {resizingImage && document && <OwnedImageResize document={document} item={resizingImage} readOnly={!canEdit} onClose={() => setResizingImage(null)} onStore={async (file, sourceShapeId) => { if (!writableRef.current || uploadOperation.current || uploadBusy.current) throw new Error("请先确认正在上传的图片。"); uploadOperation.current = { file, sourceShapeId, mutationId: crypto.randomUUID() }; setPendingUpload(true); const completed = await runUpload(); if (!completed) throw new Error("上传结果尚未确认，图片文件仍保留，请在任务中继续读取。"); }} />}
-        {maskingImage && <OwnedImageMask key={`${maskingImage.item.id}:${maskingImage.material.assetSha256}:${maskingImage.decompositionRequestId ?? "general"}`} source={maskingImage.material} name={`图片${maskingImage.item.imageNumber ?? ""}`} readOnly={!canEdit}
+        {maskingImage && <OwnedImageMask key={`${maskingImage.item.id}:${maskingImage.material.assetSha256}:${maskingImage.sol?.briefId ?? maskingImage.decompositionRequestId ?? "general"}`} source={maskingImage.material} name={`图片${maskingImage.item.imageNumber ?? ""}`} readOnly={!canEdit}
+          {...(maskingImage.sol ? { title: "涂抹要修改的区域", initialInstruction: maskingImage.sol.instruction, fixedInstruction: true,
+            confirmLabel: "确认局部改图一次", description: "在原稿上涂抹要改的地方。未涂抹的区域保留原始像素，结果另存为新版本。" } : {})}
           {...(maskingImage.decompositionRequestId ? { title: "修复分层原图背景", initialInstruction: OWNED_LAYER_REPAIR_INSTRUCTION,
             description: "请涂抹需要移除的主体和投影，未涂抹区域保持原始像素。遮挡处依据周围内容推断，需核对纹理与结构；结果另存新版本，原图与现有图层保留。" } : {})}
-          onClose={() => setMaskingImage(null)} onSubmit={(mask, instruction) => submitImageTool("inpaint", maskingImage.item.id, mask, instruction,
-            { assetId: maskingImage.material.assetId, assetSha256: maskingImage.material.assetSha256, decompositionRequestId: maskingImage.decompositionRequestId })} />}
+          onClose={() => setMaskingImage(null)} onSubmit={(mask, instruction) => maskingImage.sol ? maskingImage.sol.submit(mask)
+            : submitImageTool("inpaint", maskingImage.item.id, mask, instruction,
+              { assetId: maskingImage.material.assetId, assetSha256: maskingImage.material.assetSha256, decompositionRequestId: maskingImage.decompositionRequestId })} />}
       </main>
       <aside aria-label="创作面板" hidden={!panel || surface === "writing"} className={(panel && surface !== "writing" ? "flex " : "hidden ") + "absolute inset-y-0 right-0 z-20 w-[min(380px,92vw)] flex-col border-l border-border bg-card shadow-lg md:relative md:w-[360px] md:shrink-0 md:shadow-none"}>
         <div className="flex items-center border-b border-border px-2" role="tablist" aria-label="创作方式">
@@ -1140,6 +1153,8 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
               generationPoll.resume(); setPollPaused(false);
             }}
             generations={generations}
+            maskOpen={!!maskingImage?.sol}
+            onPaintEdit={(row,instruction,submit) => openImageMask(row.target.shapeId, {briefId:row.id,target:row.target,instruction,submit})}
             layerSelection={solLayerSelected ? "layer" : solLayerGroupSelected ? "group" : undefined}
             onReplaceLayer={replaceSolLayer}
             onApplyCanvas={async (row,command,expectedRevision)=>{

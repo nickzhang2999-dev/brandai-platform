@@ -1,6 +1,7 @@
 import { bindTestPilot } from "./sol-pilot-fixture";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import sharp from "sharp";
 
 const f = vi.hoisted(() => ({
   transaction: vi.fn(), find: vi.fn(), create: vi.fn(), update: vi.fn(), rules: vi.fn(),
@@ -23,7 +24,7 @@ vi.mock("../src/lib/rules", () => ({ getConfirmedRules: f.rules }));
 vi.mock("../src/lib/studio-generation-queue", () => ({ enqueueStudioGeneration: f.enqueue }));
 vi.mock("../src/lib/studio-copywriting-queue", () => ({ enqueueStudioCopywriting: vi.fn() }));
 
-import { confirmPosterAppearance, confirmPosterSet, createPosterBrief } from "../src/lib/sol-poster-brief";
+import { confirmPosterAppearance, confirmPosterSet, confirmSolEdit, createPosterBrief } from "../src/lib/sol-poster-brief";
 const input = { mutationId: "11111111-1111-4111-8111-111111111111", documentRevision: 1, contextRevision: 1,
   target: { shapeId: "shape:shirt", assetSha256: "a".repeat(64) }, conversation: { message: "夏季海报" } };
 const rules = [{ id: "logo", strength:"STRONG", summary: "固定品牌标志", evidence: [{ assetId: "logo-v1" }] },
@@ -38,8 +39,9 @@ beforeEach(() => {
   vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH", "1");
   vi.stubEnv("SOL_DSH_ENABLED", "1");
   f.context.mockResolvedValue({ materials: [], facts: { goal: "", audience: "students" } });
-  const tx = { $queryRaw: vi.fn(), asyncTask: { findMany:async()=>[], count: async () => 0, findUnique: vi.fn(), findFirst: f.find, create: f.create, update: f.update },
-    editorDocument: { findUnique: async () => ({ workspaceId: "ws", revision: 1, canvas: "canvas" }) },
+  const document = async () => ({ workspaceId: "ws", revision: 1, canvas: "canvas" });
+  const tx = { $queryRaw: vi.fn(), asyncTask: { findMany:async()=>[], count: async () => 0, findUnique: vi.fn(), findFirst: f.find, findFirstOrThrow: f.find, create: f.create, update: f.update },
+    editorDocument: { findUnique: document, findUniqueOrThrow: document },
     workbenchProjectState: { findUnique: async () => null }, brandWorkspace: { findUniqueOrThrow: async () => ({ name: "brand" }) } };
   f.transaction.mockImplementation(callback => callback(tx));
   f.create.mockImplementation(({ data }) => ({ ...data, status: "PENDING", createdAt: new Date(), error: null }));
@@ -89,6 +91,35 @@ async function completedBrief(styleAssetId?: string) {
   const confirmation = { action: "confirm-appearance", briefId: brief.id, target: input.target, contextRevision: 1, documentRevision: 1 };
   return { row, confirm: () => confirmPosterAppearance("ws", "project", "author", confirmation) };
 }
+
+it("pins a painted Sol edit to the approved image and returns its original task on a matching replay", async () => {
+  const {row}=await completedBrief();
+  const editInstruction="把墙面改暖，保留桌面。";
+  row.inputJson.input.conversation={message:editInstruction,access:"prepare-edit"};
+  row.resultJson={model:"test",audit:{skill:"targeted-revision/v1"},review:{recommendation:editInstruction,editInstruction,
+    versionId:null,checkedHash:null,evidence:[]}};
+  f.update.mockImplementation(({data})=>Object.assign(row,data));
+  const accepted={requestId:imageRequestId};
+  f.read.mockResolvedValue(accepted);
+  const png=async (width:number,height:number)=>"data:image/png;base64,"+(await sharp({create:{width,height,channels:3,background:"white"}}).png().toBuffer()).toString("base64");
+  const mask=await png(100,100);
+  const command={action:"confirm-edit",briefId:row.id,target:input.target,documentRevision:1,contextRevision:1,mask};
+  vi.stubEnv("STUDIO_INPAINT_ENABLED","1");
+  await expect(confirmSolEdit("ws","project","author",command)).rejects.toMatchObject({status:503});
+  vi.stubEnv("SOL_PILOT_EDIT_BINDING",JSON.stringify({bindingId:"test-binding",model:"gpt-image-2.6-sunburst",
+    baseUrl:"https://unit.invalid/v1",apiKey:"fixture"}));
+  await expect(confirmSolEdit("ws","project","author",{...command,mask:await png(101,100)})).rejects.toMatchObject({status:422});
+  await expect(confirmSolEdit("ws","project","author",{...command,target:{...command.target,assetSha256:"d".repeat(64)}})).rejects.toMatchObject({status:409});
+  expect(f.accept).not.toHaveBeenCalled();
+  await expect(confirmSolEdit("ws","project","author",command)).resolves.toEqual(accepted);
+  expect(f.accept.mock.calls[0]![4]).toMatchObject({solPilotBindingId:"test-binding",solKnowledgeBriefId:row.id,
+    imageTool:{operation:"inpaint",mask},imageToolInputHash:row.resultJson.editMaskHash,
+    intent:{targetReferenceId:"product",requestedSize:{width:100,height:100},prompt:editInstruction}});
+  await expect(confirmSolEdit("ws","project","author",command)).resolves.toEqual(accepted);
+  await expect(confirmSolEdit("ws","project","author",{...command,mask:undefined})).rejects.toMatchObject({status:409});
+  expect(f.accept).toHaveBeenCalledTimes(1);
+  expect(f.enqueue).toHaveBeenCalledTimes(1);
+});
 
 describe("Sol approval binds the full rule set before reserving a generation", () => {
   it("rejects a second member before accessing project data or reserving quota", async () => {

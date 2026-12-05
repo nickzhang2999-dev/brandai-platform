@@ -1,9 +1,9 @@
 import { prisma, Prisma } from "@brandai/db";
-import { STUDIO_IMAGE_RECEIPT_RECOVERY_MS } from "@brandai/contracts";
+import { STUDIO_IMAGE_RECEIPT_RECOVERY_MS, StudioImageToolSpec } from "@brandai/contracts";
 import { STUDIO_GENERATION_OUTPUT_TTL_MS, STUDIO_GENERATION_TTL_MS, STUDIO_GENERATION_COMMIT_GRACE_MS } from "@brandai/contracts";
 import { ApiException } from "./api";
 import { AiServiceFailure, StudioImageReceiptUnavailable } from "./ai-failure";
-import { studioGenerationContextHash, requireStudioGenerationServices, validateStudioOutputSource } from "./studio-generation-policy";
+import { studioGenerationContextHash, requireStudioGenerationServices, validateStudioOutputSource, hashStudioPayload } from "./studio-generation-policy";
 import { requireArtifactWrite } from "./studio-generation-artifacts";
 import { studioEditSourceFailureReason } from "./studio-generation-edit";
 export type StudioRequest = Prisma.StudioGenerationRequestGetPayload<Record<string, never>>;
@@ -106,6 +106,14 @@ export async function assertStudioGenerationReady(request: StudioRequest, signal
         throw new ApiException(409,"原设计方案已撤回或终止。");
       const job=current.jobData as Prisma.JsonObject;
       const edit=job.studioEdit;
+      if (job.studioImageTool) {
+        const tool=StudioImageToolSpec.safeParse(job.studioImageTool);
+        const approval=brief.resultJson as Prisma.JsonObject | null;
+        if(!tool.success || tool.data.operation!=="inpaint" || !tool.data.mask || approval?.editRequestId!==current.id ||
+          (brief.inputJson as Prisma.JsonObject).pilotBindingId!==job.solPilotBindingId ||
+          approval.editMaskHash!==job.studioImageToolInputHash || approval.editMaskHash!==hashStudioPayload(tool.data.mask))
+          throw new ApiException(409,"改图任务与已确认的区域不一致，请核对原建议。");
+      }
       if (edit && typeof edit==="object" && !Array.isArray(edit) && "decomposition" in edit) {
         const {matchesSolLayerApproval}=await import("./sol-decomposition-identity");
         if (!matchesSolLayerApproval(brief,edit.decomposition,job.solPilotBindingId,current.id))

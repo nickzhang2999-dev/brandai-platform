@@ -35,6 +35,7 @@ import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, obs
 import { requireSolEditComparison, assertSolEditComparisonCurrent } from "./sol-edit-comparison";
 import { comparisonParents, comparisonReview, confirmedComparison, requireComparisonHistory, type ConfirmedComparison } from "./sol-comparison-receipt";
 import { StudioConversationPixels,SolReadTool, SolConfirmEdit, SolPosterStop, SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
+import { assertStudioToolMaskHeader, solMaskedEditAvailable } from "./studio-image-tools";
 
 import { reservePilotCalls, releaseUnusedPilotText } from "./sol-pilot-budget";
 import { pilotAccount, pilotModel, pilotScope } from "./sol-pilot-binding";
@@ -566,25 +567,36 @@ export async function confirmPosterSet(workspaceId:string,projectId:string,userI
 export async function confirmSolEdit(workspaceId:string,projectId:string,userId:string,raw:unknown,requiredSession?:string){
   if(!pilotAccount(workspaceId,userId)) throw new ApiException(403,"此账号未获 Sol 试点调用权限。");
   const cmd=SolConfirmEdit.parse(raw);
+  const maskHash=cmd.mask ? hashStudioPayload(cmd.mask) : undefined;
   await requireStudioMaterialProject(workspaceId,userId,projectId,true);
   const scope={kind,workspaceId,refId:projectId,...ownedBriefFilter(userId,requiredSession)};
   const where={...scope,id:cmd.briefId};
   const read=(requestId:string)=>readStudioGeneration(workspaceId,userId,{projectId,requestId});
+  function existingEdit(row:Row){
+    const requestId=receipt(row).editRequestId;
+    if(!requestId)return undefined;
+    const saved=(row.resultJson as Prisma.JsonObject).editMaskHash;
+    if(saved!==maskHash && (saved!==undefined || maskHash!==undefined))
+      throw new ApiException(409,"这条建议已有改稿任务。请先查看原任务，再确认新的修改范围。");
+    return requestId;
+  }
   const initial=await prisma.asyncTask.findFirst({where});
   if(!initial)throw new ApiException(404,"找不到这项修改建议。");
-  const replay=receipt(initial).editRequestId;
+  const replay=existingEdit(initial);
   if(replay)return read(replay);
   permit(workspaceId,true);
   if(!nativeDispatchEnabled(workspaceId) || posterPlanner(workspaceId)!=="dsh")throw new ApiException(503,"当前工作区尚未开放 Sol 改图。");
   const pilot=pilotScope(workspaceId,userId);
   if(Stored.parse(initial.inputJson).pilotBindingId!==pilot.bindingId) throw new ApiException(409,"改图建议的模型绑定已变更，请重新生成建议。");
+  if(cmd.mask && !solMaskedEditAvailable(pilot))throw new ApiException(503,"当前试点尚未开放涂抹区域改图。");
   await requireStudioGenerationServices({scope:pilot,operation:"edit"});
   const accepted=await runStudioGenerationIntake(async tx=>{
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${workspaceId}))::text`;
     await requireArtifactWrite(tx,workspaceId,projectId,userId);
     const row=await tx.asyncTask.findFirstOrThrow({where});
+    const existing=existingEdit(row);
+    if(existing)return {id:existing,job:null};
     const view=receipt(row);
-    if(view.editRequestId)return {id:view.editRequestId,job:null};
     await requireSessionKnowledge(tx,workspaceId,projectId,userId,row.inputJson);
     const saved=Stored.parse(row.inputJson);
     if(!saved.session || (requiredSession && !saved.iterationOrigin) || saved.planner!=="dsh" ||
@@ -603,6 +615,7 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
     if(hashBrandRules(rules)!==saved.brandRulesHash)throw new ApiException(409,"品牌规范已更新，请重新审阅。");
     const source=await requireSelectedSource(tx,workspaceId,projectId,savedSources(row));
     const layer=saved.layerTarget && await selectedSolLayer(tx,{workspaceId,projectId,userId},saved.input,doc.canvas,saved.layerTarget);
+    if(layer && cmd.mask)throw new ApiException(422,"当前选中的是分层图。请直接确认对此图层的改稿。");
     const {assetId}=layer ?? await resolveStudioSelectedMaterial(tx,workspaceId,projectId,cmd.target,doc.canvas);
     if(assetId!==saved.assetId)throw new ApiException(409,"所选作品已经替换。");
     const material=layer ? solLayerMaterial(layer) : await requireTrustedStudioBrandProjectMaterial(tx,workspaceId,projectId,assetId,cmd.target.assetSha256);
@@ -614,18 +627,21 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
     const state=await tx.workbenchProjectState.findUnique({where:{projectId},select:{workflowRevision:true}});
     const size=StudioConversationPixels.safeParse({width:material.width,height:material.height});
     if(!size.success)throw new ApiException(422,"原图尺寸超出整图修改支持范围，请先调整尺寸。");
+    if(cmd.mask)assertStudioToolMaskHeader(cmd.mask,size.data.width,size.data.height);
     const prompt=iteration ? iterationInstruction(iteration.grant) : view.review.editInstruction;
     const input=StudioGenerationInput.parse({projectId,mutationId:randomUUID(),prompt,documentRevision:doc.revision,workflowRevision:state?.workflowRevision??0,sizeSelection:{ratioKey:"1:1",resolutionTier:"1K"}});
     const request=await acceptStudioGeneration(tx,{workspaceId,projectId,userId,mutationId:input.mutationId},input,hashStudioPayload({briefId:row.id,input}),{
       solPilotBindingId:pilot.bindingId,solKnowledgeBriefId:row.id,
       ...(layer && {solLayer:layer}),
       ...(saved.iterationOrigin && {solIteration:{...saved.iterationOrigin,reviewBriefId:row.id}}),
+      ...(cmd.mask && {imageTool:{operation:"inpaint",mask:cmd.mask},imageToolInputHash:maskHash}),
       canvas:doc.canvas,projectContext:context,...(source && {solReference:asSourceKey(source)}),
       references:[{referenceId:assetId,assetId,...cmd.target,name:material.fileName,width:material.width,height:material.height,
         purpose:"REFERENCE",...(material.generationVersionId && {versionId:material.generationVersionId})}],
       intent:{action:"modify",prompt,targetReferenceId:assetId,referenceIds:[],requestedSize:size.data,sizeSource:"target",
         sizeSelection:input.sizeSelection,parser:"safe-rules-v1",clarification:null}});
-    await tx.asyncTask.update({where:{id:row.id},data:{resultJson:{...(row.resultJson as Prisma.JsonObject),editRequestId:request.id,...(cmd.returnResult && {returnState:"waiting",returnStarted:new Date().toISOString()})}}});
+    await tx.asyncTask.update({where:{id:row.id},data:{resultJson:{...(row.resultJson as Prisma.JsonObject),editRequestId:request.id,
+      ...(maskHash && {editMaskHash:maskHash}),...(cmd.returnResult && {returnState:"waiting",returnStarted:new Date().toISOString()})}}});
     if(iteration)await tx.asyncTask.update({where:{id:iteration.parent.id},data:{resultJson:{
       ...(iteration.parent.resultJson as Prisma.JsonObject),returnState:"editing",returnNote:"已提交一次定向改图，等待这份修改稿归档。",
       iteration:{...iteration.grant,editRequestId:request.id}}}});

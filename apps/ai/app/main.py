@@ -421,7 +421,8 @@ async def studio_edit(
         if override is not None and override != provider.model:
             raise HTTPException(status_code=422, detail="Model differs from pilot binding")
     if req.imageTool:
-        return await run_with_receipt(request, lambda: run_studio_image_tool(req, provider))
+        brand_constrained = bool(request and request.headers.get("X-DF-Sol-Binding"))
+        return await run_with_receipt(request, lambda: run_studio_image_tool(req, provider, brand_constrained=brand_constrained))
     prepare_studio_edit(req, provider)
     return await run_with_receipt(request, lambda: _generate(req.generation, provider, studio_source=req.imageUrl))
 

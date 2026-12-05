@@ -534,6 +534,8 @@ export async function runGenerateJob(
 
   async function runGenerationInner(): Promise<GenerateJobResult> {
     const layer = job.data.studioEdit?.decomposition;
+    const maskedSol = Boolean(studio && solPilot && job.data.studioImageTool?.operation === "inpaint");
+    const unbrandedTool = !!job.data.studioImageTool && !maskedSol;
     if (layer && (!studio || !solPilot || !job.data.solKnowledgeBriefId || job.data.studioImageTool)) {
       throw new ApiException(409,"图层改稿缺少试点授权或已确认的修改建议。");
     }
@@ -1125,12 +1127,13 @@ export async function runGenerateJob(
     });
     aiConstraints = chatBrandPolicy.aiConstraints;
 
-    if (layer) {
-      // Repainting an isolated layer cannot composite a mandatory mark or send another image.
+    if (layer || maskedSol) {
+      // Local edits cannot overlay a mandatory mark or use a second strict reference.
       // Optional inspiration can be omitted; keep textual constraints and all hard blocks.
       if (studioExact?.layout || resolvedOutputOverlays.some(overlay => overlay.enabled) ||
         aiConstraints.referenceImages.some(ref => ref.mode !== "INSPIRATION" || ref.polarity !== "positive")) {
-        throw new ApiException(422,"当前品牌或项目要求额外的图像参考、标识或水印，无法只修改这一层。请使用整稿编辑。");
+        throw new ApiException(422,layer ? "当前品牌或项目要求额外的图像参考、标识或水印，无法只修改这一层。请使用整稿编辑。"
+          : "当前品牌或项目要求额外的图像参考、标识或水印，暂无法只修改涂抹区。请核对品牌要求。");
       }
       aiConstraints = {...aiConstraints, referenceImages:[]};
     }
@@ -1164,7 +1167,7 @@ export async function runGenerateJob(
       // M3 — forward the chosen text mode (defaults to "direct" when a job was
       // enqueued before this field existed, preserving legacy behavior).
       textMode: job.data.textMode ?? "direct",
-      ...((studio && !job.data.studioImageTool) || constraintsEnabled() || hasExplicitPicks ? { aiConstraints } : {}),
+      ...((studio && !unbrandedTool) || constraintsEnabled() || hasExplicitPicks ? { aiConstraints } : {}),
       ...(imageSystemPrompt ? { systemPrompt: imageSystemPrompt } : {}),
     };
     // Bind the final request after the static instruction has been appended.
@@ -1190,7 +1193,7 @@ export async function runGenerateJob(
     // 审计留痕与实际发给 AI 的规则同源（Codex P2）：chat-origin/direct 分支
     // 刻意不发品牌规则（baseFields.brandRules = []），若仍把全量 confirmed
     // 规则 id 盖进版本 params，导出/审计会声称这些规则塑造了图——与事实相反。
-    const appliedRuleIds = job.data.studioImageTool ? [] : baseFields.brandRules.map((r) => r.id);
+    const appliedRuleIds = unbrandedTool ? [] : baseFields.brandRules.map((r) => r.id);
     // Brand colours reach the model as prompt text, so a render can ignore them
     // (a green subject coming back red). Check the finished pixels against the
     // palette that was actually sent, and record the outcome on the version.
@@ -1202,7 +1205,7 @@ export async function runGenerateJob(
     const archiveParams = studio ? {
       visualFidelitySnapshot, appliedRuleIds, appliedBrandRuleCount: appliedRuleIds.length,
       brandConstraintMode: appliedRuleIds.length ? "BRANDED" : "FREE",
-      brandRuleApplicationReason: job.data.studioImageTool ? "IMAGE_TOOL" : appliedRuleIds.length ? "APPLIED" : "NO_APPLICABLE_RULES", sceneType, ...constraintEcho,
+      brandRuleApplicationReason: unbrandedTool ? "IMAGE_TOOL" : appliedRuleIds.length ? "APPLIED" : "NO_APPLICABLE_RULES", sceneType, ...constraintEcho,
       ...(job.data.studioImageTool ? { imageTool: job.data.studioImageTool.operation } : {}),
       textMode: job.data.textMode ?? "direct", imageKind: studioEdit ? "EDITED" : "GENERATED",
       ...(styleKeywords.length ? { styleKeywords } : {}),
@@ -1214,7 +1217,7 @@ export async function runGenerateJob(
         ...(brandPalette.length ? { colourCheckPalette: brandPalette } : {}),
         ...(job.data.studioImageTool ? { imageTool: job.data.studioImageTool.operation } : {}),
         ...(job.data.studioConversationSize ? { conversationSize: job.data.studioConversationSize } : {}),
-        automaticBrandLogoAssetId: job.data.studioImageTool ? null : automaticBrandLogoAsset?.id ?? null, brandRules: job.data.studioImageTool ? [] : brandRules,
+        automaticBrandLogoAssetId: job.data.studioImageTool ? null : automaticBrandLogoAsset?.id ?? null, brandRules: unbrandedTool ? [] : brandRules,
         ...(studioExact?.layout ? { exactLayout: studioExact.layout } : {}),
         ...(studioEdit ? { editSource: job.data.studioEdit } : {}),
         assetSha256: Object.fromEntries((studioReferences?.audit ?? []).map(item => [String(item.assetId), String(item.sha256)])) },
@@ -1399,7 +1402,7 @@ export async function runGenerateJob(
           await targetDeadline.run((async () => {
           const request = GenerateRequest.parse({
             ...baseFields,
-            ...(job.data.studioImageTool ? { brandRules: [], aiConstraints: { ...baseFields.aiConstraints, referenceImages: [] } } : {}),
+            ...(unbrandedTool ? { brandRules: [], aiConstraints: { ...baseFields.aiConstraints, referenceImages: [] } } : {}),
             versionCount: 1,
             // Custom dialog pixels (e.g. 1080×1920 or 1024×576) can be valid
             // deliverables but invalid model inputs. Only adapt the transport;

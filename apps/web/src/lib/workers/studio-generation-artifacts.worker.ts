@@ -59,6 +59,13 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
     const imageTool = processing.imageTool;
     const jobData=object(row.request.jobData);
     const layer=editSource?.decomposition;
+    const solMask=!!jobData.solPilotBindingId && (imageTool==="inpaint" || object(jobData.studioImageTool).operation==="inpaint");
+    if (solMask) {
+      const accepted=StudioEditSourceSnapshot.safeParse(jobData.studioEdit);
+      if (!editSource || !accepted.success || !isDeepStrictEqual(accepted.data,editSource) || imageTool!=="inpaint" ||
+        object(jobData.studioImageTool).operation!=="inpaint" || layer || exact || processing.watermarkOverlays.length)
+        throw new ApiException(409,"归档的改稿与已确认的局部编辑范围不符，未发布图片。");
+    }
     if (layer || object(jobData.studioEdit).decomposition !== undefined) {
       const accepted=StudioEditSourceSnapshot.safeParse(jobData.studioEdit);
       if (!layer || !accepted.success || !isDeepStrictEqual(accepted.data,editSource) ||
@@ -129,6 +136,10 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
       await requireStudioLayerPixelProtection(original,final.body,layer.width,layer.height,signal);
     }
     if (imageTool === "remove-background") await requireStudioTransparentForeground(final.body, signal);
+    const pixelProtection=studioImageToolPixelEvidence(imageTool,object(params.imageToolPixelEvidence),final.width,final.height);
+    if (solMask && (!pixelProtection.imageToolPixelEvidence || sized?.resized || final.mimeType!=="image/png" ||
+      final.width!==editSource?.width || final.height!==editSource?.height))
+      throw new ApiException(422,"缺少所选区域的像素保护回执，原始结果保留，暂未发布。");
     if (logoId && !final.appliedAssetIds.includes(logoId)) throw new ApiException(422, "品牌标志合成未完成，未发布图片。");
     signal.throwIfAborted();
     // Content-addressed per-output keys make a stalled older upload harmless:
@@ -160,9 +171,9 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
       const current = await tx.studioGeneratedMaterial.findUnique({ where: { outputId }, include: { output: { select: { expiresAt: true } } } });
       if (!current || current.status !== "RUNNING" || current.attemptToken !== token || current.expiresAt.getTime() <= Date.now() || current.output.expiresAt.getTime() <= Date.now()) throw new ApiException(409, "归档任务已结束或超时，迟到结果未发布。");
       signal.throwIfAborted();
-      const { studioPostprocess: _privateSnapshot, studioSourceRetention: _privateRetention, imageToolPixelEvidence: pixelEvidence, layerRepair: _untrustedRepair, projectContext: _untrustedContext, solLayerAlphaVerified: _untrustedAlpha, ...publicParams } = params;
+      const { studioPostprocess: _privateSnapshot, studioSourceRetention: _privateRetention, imageToolPixelEvidence: _privatePixelEvidence, layerRepair: _untrustedRepair, projectContext: _untrustedContext, solLayerAlphaVerified: _untrustedAlpha, ...publicParams } = params;
       const finalParams = { ...publicParams, ...(colourFidelity ? { colourFidelity } : {}), actualSize: { actualWidth: final.width, actualHeight: final.height },
-        ...studioImageToolPixelEvidence(imageTool, object(pixelEvidence), final.width, final.height),
+        ...pixelProtection,
         ...(verifiedLayerRepair ? { layerRepair: verifiedLayerRepair } : {}),
         ...(projectContext ? { projectContext: { revision: projectContext.revision,
           master: projectContext.master ? { assetId: projectContext.master.assetId, assetSha256: projectContext.master.assetSha256, versionId: projectContext.master.versionId } : null,

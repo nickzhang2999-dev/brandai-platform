@@ -10,12 +10,21 @@ import { hashStudioPayload, type StudioConversationAcceptance } from "./studio-g
 import { submitStudioGeneration, readStudioGeneration } from "./studio-generation";
 import { requireArtifactWrite } from "./studio-generation-artifacts";
 import { requireStudioLayerRepairParent } from "./studio-layer-repair";
+import { pilotModel, PilotBindingUnavailable, type PilotScope } from "./sol-pilot-binding";
+
+const supportsInpaint = (model: string) => /^gpt-image-2(?:[.-]|$)/.test(model.trim().toLowerCase());
+
+export function solMaskedEditAvailable(scope: PilotScope) {
+  if (process.env.STUDIO_INPAINT_ENABLED !== "1") return false;
+  try { return supportsInpaint(pilotModel(scope, "edit").model); }
+  catch (error) { if (error instanceof PilotBindingUnavailable) return false; throw error; }
+}
 
 /** No key or provider URL is returned. Unverified adapters remain unavailable. */
 export async function studioImageToolCapabilities() {
   const [settings, storage] = await Promise.all([getEffectiveAiSettings(), getEffectiveStorage()]);
-  const provider = settings.image.provider.trim().toLowerCase(), model = settings.image.model.trim().toLowerCase();
-  const supported = provider !== "mock" && !!settings.image.apiKey.trim() && /^gpt-image-2(?:[.-]|$)/.test(model);
+  const provider = settings.image.provider.trim().toLowerCase();
+  const supported = provider !== "mock" && !!settings.image.apiKey.trim() && supportsInpaint(settings.image.model);
   const baseReason = !supported ? "真实图片编辑模型尚未配置，图片工具不会调用演示服务。" : !storage.configured ? "对象存储未配置，暂时无法保存工具结果。" : null;
   const enabled = process.env.STUDIO_IMAGE_TOOLS_ENABLED === "1";
   const feature = (name: string) => {

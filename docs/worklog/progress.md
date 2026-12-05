@@ -928,3 +928,5 @@ Prepared the project-owned one-time production model migration and real provider
 ## 2026-12-05 · 真实改稿与审稿
 
 已在独立预览复核横版初稿、定向改稿和真实视觉对照。视觉检查查出桌面变化，画布重开保留两版。文字建议的重复画布读取已补本机回归，方稿和仅改指定区域的成品待验。专项账本对账并撤销临时模型绑定。[具体结果](../deepflare-2.0/logs/2026-12-02-sol-design-agent-review.md#12-月-5-日--双图审稿回读与文字建议)
+
+本机补齐 Sol 画布选区改稿。原图版本和涂抹范围一起确认，归档保留未涂抹的原始像素。用现有真实失败稿回放，桌面及全部区外像素均与原稿一致。真实网关的选区处理和成品待补验。[选区改稿回放](../deepflare-2.0/logs/2026-12-02-sol-design-agent-review.md#原稿选区与像素保护)

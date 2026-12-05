@@ -78,14 +78,14 @@ def prepare_studio_image_tool(req: StudioEditRequest, provider):
     return source, mask, provider_size
 
 
-def _layer_edit_prompt(req: StudioEditRequest) -> str:
+def _scoped_edit_prompt(req: StudioEditRequest, instruction: str) -> str:
     generation = req.generation
     parts = [generation.systemPrompt] if generation.systemPrompt else []
     parts.extend(rule.summary for rule in generation.brandRules if rule.status == "CONFIRMED")
     if generation.aiConstraints:
         parts.extend(generation.aiConstraints.promptAdditions)
         parts.extend("Avoid: " + term for term in generation.aiConstraints.negativePrompt)
-    parts.append("Edit the requested visible content of this single archived layer. Keep the exact frame and silhouette.")
+    parts.append(instruction)
     parts.append(generation.sellingPoint)
     if generation.scene:
         parts.append(generation.scene)
@@ -94,7 +94,7 @@ def _layer_edit_prompt(req: StudioEditRequest) -> str:
     return "\n".join(parts)
 
 
-async def run_studio_image_tool(req: StudioEditRequest, provider) -> GenerateResponse:
+async def run_studio_image_tool(req: StudioEditRequest, provider, *, brand_constrained=False) -> GenerateResponse:
     source, mask, provider_size = prepare_studio_image_tool(req, provider)
     tool = req.imageTool.operation
     payload = {"prompt": req.generation.sellingPoint, "width": provider_size[0], "height": provider_size[1],
@@ -106,11 +106,13 @@ async def run_studio_image_tool(req: StudioEditRequest, provider) -> GenerateRes
         buffer = io.BytesIO()
         visible.save(buffer, format="PNG")
         payload["mask"] = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
-        payload["prompt"] = _layer_edit_prompt(req)
+        payload["prompt"] = _scoped_edit_prompt(req, "Edit the requested visible content of this single archived layer. Keep the exact frame and silhouette.")
     elif tool == "remove-background":
         payload["background"] = "transparent"
     else:
         payload["mask"] = req.imageTool.mask
+        if brand_constrained:
+            payload["prompt"] = _scoped_edit_prompt(req, "Make the requested change inside the editable mask. Preserve the source composition and everything outside that region.")
     ref = await call_with_retry_policy("never", provider.edit, req.imageUrl,
                                       "REMOVE_BACKGROUND" if tool == "remove-background" else "INPAINT", payload)
     # Bounded data response only: no provider-returned URL may initiate SSRF.

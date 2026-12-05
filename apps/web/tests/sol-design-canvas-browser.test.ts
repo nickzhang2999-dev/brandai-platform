@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { it, expect } from "vitest";
 import type { Page } from "playwright";
 import { SolPosterReceipt } from "@brandai/contracts";
+import sharp from "sharp";
 import { locateArchivedWork } from "../src/components/owned-canvas/sol-poster-work";
 
 const project="project-a",ws="brand-a",owner="designer";
@@ -29,10 +30,12 @@ function receipt(fields:Partial<SolPosterReceipt>={}):SolPosterReceipt{
     result:{choices,approvedCopy:"",visualRequirements:"",rules:[]},conversation:{message:"给我一张主图",audience:"",question:null,resumed:false,reusedDirection:false},...fields};
 }
 async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any[],view:{rows:SolPosterReceipt[];budget:string|null;appearance:boolean;pilot:boolean;reads:number})=>Promise<void>,
-  options:{generations?:object[];styleOptions?:{assetId:string;name:string}[];readOnly?:boolean;onStop?:(briefId:string)=>Promise<SolPosterReceipt>;memoryHandler?:(req:Request)=>Promise<Response>}={}) {
+  options:{generations?:object[];styleOptions?:{assetId:string;name:string}[];readOnly?:boolean;onStop?:(briefId:string)=>Promise<SolPosterReceipt>;
+    memoryHandler?:(req:Request)=>Promise<Response>;maskSource?:{url:string;width:number;height:number}}={}) {
   const view={rows:initial,budget:JSON.stringify(allowance) as string|null,appearance:true,pilot:true,reads:0};
   const handler=async(req:Request)=>{
     const headers=new Headers({"X-Sol-Pilot":view.pilot?"1":"0","X-Sol-Agent":view.pilot?"1":"0","X-Sol-Conversation":"1","X-Sol-Appearance":view.pilot && view.appearance?"1":"0"});
+    if(options.maskSource)headers.set("X-Sol-Masked-Edit","1");
     if(view.budget!==null) headers.set("X-Sol-Pilot-Budget",view.budget);
     if(req.method==="GET"){view.reads++;return Response.json(view.rows,{headers});}
     const body=await req.json();
@@ -41,7 +44,8 @@ async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any
       view.rows=view.rows.map(row=>row.id===updated.id?updated:row);
       return Response.json(updated,{headers});
     }
-    if(body.action==="confirm-appearance"){
+    if(body.action==="confirm-appearance" || (body.action==="confirm-edit" && options.maskSource && req.headers.get("X-Sol-Masked-Edit")==="1")){
+      if(body.action==="confirm-edit")view.rows=view.rows.map(row=>row.id===body.briefId?{...row,editRequestId:archived}:row);
       return Response.json({requestId:archived,mutationId:randomUUID(),projectId:project,generationId:"gen",status:"PENDING",progress:null,
         expiresAt:now,archiveExpiresAt:null,archiveProcessingExpiresAt:null,displayText:"等待出图",resultState:"PENDING",results:[],error:null,archiveError:null,canRetryArchive:false},{headers});
     }
@@ -55,6 +59,43 @@ async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any
     exercise:(page:Page,requests:any[])=>exercise(page,requests,view)});
 }
 const withBrowser=it.skipIf(!process.env.TEST_CHROME);
+
+withBrowser("paints and submits one frozen Sol mask after a separate confirmation",async()=>{
+  const image=await sharp({create:{width:100,height:100,channels:3,background:"navy"}}).png().toBuffer();
+  const maskSource={url:"data:image/png;base64,"+image.toString("base64"),width:100,height:100};
+  const suggestion="把墙面改暖，保留桌面。";
+  const edit=receipt({result:null,review:{recommendation:suggestion,editInstruction:suggestion,versionId:null,checkedHash:null,evidence:[]}});
+  await panel([edit],async(page,requests)=>{
+    const start=page.getByRole("button",{name:"涂抹后只改选区",exact:true});
+    const dialog=page.getByRole("dialog",{name:"涂抹要修改的区域"});
+    await start.click();
+    await dialog.getByRole("button",{name:"关闭蒙版工具"}).click();
+    expect(requests).toHaveLength(0);
+    await start.click();
+    const confirm=dialog.getByRole("button",{name:"确认局部改图一次"});
+    const paint=dialog.getByTestId("owned-inpaint-mask");
+    expect(await confirm.isDisabled()).toBe(true);
+    expect(await page.getByRole("button",{name:"确认对所选作品改图一次",exact:true}).isDisabled()).toBe(true);
+    expect(await dialog.getByLabel("蒙版修改说明").inputValue()).toBe(suggestion);
+    expect(await dialog.getByLabel("蒙版修改说明").getAttribute("readonly")).not.toBeNull();
+    await dialog.locator("img").evaluate(img=>(img as HTMLImageElement).decode());
+    await paint.click({position:{x:30,y:30}});
+    await confirm.click();
+    await dialog.waitFor({state:"hidden"});
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({action:"confirm-edit",briefId:edit.id,target:edit.target,
+      documentRevision:scope.documentRevision,contextRevision:scope.contextRevision});
+    const png=sharp(Buffer.from(requests[0].mask.split(",")[1],"base64"));
+    const {data,info}=await png.removeAlpha().greyscale().raw().toBuffer({resolveWithObject:true});
+    expect(info).toMatchObject({width:100,height:100});
+    expect(data[99*100+99]).toBe(0);
+    expect(data.includes(255)).toBe(true);
+    await page.reload();
+    await page.locator("summary").first().click();
+    await page.getByRole("button",{name:"打开改稿任务",exact:true}).waitFor();
+    expect(requests).toHaveLength(1);
+  },{maskSource});
+},30_000);
 
 withBrowser("clears a new reference choice without clearing the named follow-up or its session",async()=>{
   const candidate={kind:"campaign" as const,id:"case-a",version:"1".repeat(64),
