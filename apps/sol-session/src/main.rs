@@ -46,6 +46,25 @@ fn scoped_read(scope: &str, facts: &Value, params: &Value) -> Result<Value> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TurnEndReason {
+    Completed,
+    MaxTokens,
+    ContextWindowExceeded,
+    Other,
+}
+
+impl TurnEndReason {
+    fn from_event(reason: &Value) -> Self {
+        match (reason["kind"].as_str(), reason["error"]["code"].as_str()) {
+            (Some("completed"), _) => Self::Completed,
+            (Some("max-tokens"), _) => Self::MaxTokens,
+            (Some("error"), Some("CONTEXT_WINDOW_EXCEEDED")) => Self::ContextWindowExceeded,
+            _ => Self::Other,
+        }
+    }
+}
+
 struct Runtime {
     child: Child,
     input: ChildStdin,
@@ -56,7 +75,7 @@ struct Runtime {
     sequence: u64,
     events: Vec<Value>,
     answer: Option<String>,
-    end_reason: Option<String>,
+    end_reason: Option<TurnEndReason>,
     stream: bool,
     repair: bool,
     tool_names: std::collections::HashMap<String, String>,
@@ -208,10 +227,7 @@ impl Runtime {
             }
         }
         if kind == "turn/end" {
-            self.end_reason = e
-                .pointer("/data/reason/kind")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            self.end_reason = Some(TurnEndReason::from_event(&e["data"]["reason"]));
         }
         Ok(())
     }
@@ -378,9 +394,12 @@ fn run() -> Result<Value> {
     if !rt.child.wait()?.success() {
         return Err("sidecar shutdown failed".into());
     }
-    match rt.end_reason.as_deref() {
-        Some("completed") if rt.answer.is_some() => {}
-        Some("max-tokens") => return Err("model output limit reached".into()),
+    match rt.end_reason {
+        Some(TurnEndReason::Completed) if rt.answer.is_some() => {}
+        Some(TurnEndReason::MaxTokens) => return Err("model output limit reached".into()),
+        Some(TurnEndReason::ContextWindowExceeded) => {
+            return Err("model context window exceeded".into());
+        }
         _ => return Err("no completed assistant reply".into()),
     }
     Ok(
@@ -401,6 +420,24 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn distinguishes_context_and_output_limits_from_other_failures() {
+        assert_eq!(
+            TurnEndReason::from_event(&json!({"kind":"error","error":{"code":"CONTEXT_WINDOW_EXCEEDED"}})),
+            TurnEndReason::ContextWindowExceeded
+        );
+        assert_eq!(
+            TurnEndReason::from_event(&json!({"kind":"max-tokens"})),
+            TurnEndReason::MaxTokens
+        );
+        assert_eq!(
+            TurnEndReason::from_event(&json!({"kind":"error","error":{
+                "code":"PI_AI_ERROR","message":"CONTEXT_WINDOW_EXCEEDED"
+            }})),
+            TurnEndReason::Other
+        );
+    }
+
     #[test]
     fn reads_only_admitted_fields_in_current_session() {
         let facts = json!({"brand":"B","product":"P","private":"hidden"});

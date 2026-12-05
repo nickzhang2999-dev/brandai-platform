@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access, lstat, readdir } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { executionEvent, type ExecutionJournal } from "./sol-execution-evidence";
+import { executionEvent, SOL_CONTEXT_WINDOW_MESSAGE, SOL_MODEL_OUTPUT_LIMIT_MESSAGE, type ExecutionJournal } from "./sol-execution-evidence";
 import { PilotMediaPostNotSent, type PilotModel } from "./sol-pilot-binding";
 import { z } from "zod";
 import { SolLayerChange,SolSkillName, SolSkillVersion, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolPosterModelInput, type SolPosterInput } from "@brandai/contracts";
@@ -156,7 +156,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
           const reason = signal.aborted ? "会话等待已中止" :
             line === "scene outside the loaded skill" ? "所请求的场景未在当前技能内加载" :
             line === "read outside the admitted snapshot" ? "工具读取超出本轮资料范围" :
-            line === "model output limit reached" ? "模型答复达到长度上限，未交付完整方案" :
+            line === "model context window exceeded" ? SOL_CONTEXT_WINDOW_MESSAGE :
+            line === "model output limit reached" ? SOL_MODEL_OUTPUT_LIMIT_MESSAGE :
             line === "no completed assistant reply" ? "会话结束时缺少完整答复" :
             line === "out of order session event" ? "会话事件顺序异常" :
             error.killed ? "会话进程被终止" : "会话进程未正常结束";

@@ -6,6 +6,7 @@ import {expect,it,vi} from "vitest";
 import {GET,POST} from "../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-design-memory/route";
 import SolTracePage from "../src/app/(admin)/admin/sol-trace/page";
 import {solTrace} from "../src/lib/sol-trace";
+import {SOL_CONTEXT_WINDOW_MESSAGE,SOL_MODEL_OUTPUT_LIMIT_MESSAGE} from "../src/lib/sol-execution-evidence";
 const {login}=vi.hoisted(()=>({login:vi.fn()}));
 vi.mock("../src/auth",()=>({auth:login}));
 const db=process.env.SOL_AGENT_TEST_DB;
@@ -84,6 +85,11 @@ it.skipIf(!db)("scopes confirmed memory and replays a full Sol trace only for ad
     expect(page).toContain("网关回执号 "+providerRequestId);
     expect(page).toContain("HTTP 503");
     expect(page).not.toContain(malformedReceipt);
+    for(const [error,stop] of [[SOL_CONTEXT_WINDOW_MESSAGE,"模型上下文超限"],[SOL_MODEL_OUTPUT_LIMIT_MESSAGE,"模型输出超限"]] as const){
+      const id="spb_"+randomUUID().replaceAll("-","").repeat(2);
+      await prisma.asyncTask.create({data:{...data,id,status:"FAILED",error:error+"。可以查看已有任务。",inputJson:{userId:owner}}});
+      expect((await solTrace(id)).turns).toMatchObject([{id,status:"FAILED",stop}]);
+    }
     const outputHash="a".repeat(64),sourceHash="b".repeat(64),origin="spb_"+"c".repeat(64);
     const check={planHash:"d".repeat(64),evidence:["本地测试敏感视觉描述"],comparison:{
       sourceVersionId:"v1",sourceSha256:sourceHash,outputVersionId:"v2",outputSha256:outputHash,outcome:"pass"}};

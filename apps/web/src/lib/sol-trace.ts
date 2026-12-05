@@ -1,4 +1,4 @@
-import {savedExecutionEvent} from "./sol-execution-evidence";
+import {savedExecutionEvent,SOL_CONTEXT_WINDOW_MESSAGE,SOL_MODEL_OUTPUT_LIMIT_MESSAGE} from "./sol-execution-evidence";
 import {prisma} from "@brandai/db";
 import {SolReadTool,SolSkillName} from "@brandai/contracts";
 import {z} from "zod";
@@ -36,6 +36,8 @@ async function visualEvidence(raw:unknown,owner:z.infer<typeof meta>,workspaceId
 }
 function cause(error:string|null){
   if(!error)return null;
+  if(error.startsWith(SOL_CONTEXT_WINDOW_MESSAGE))return "模型上下文超限";
+  if(error.startsWith(SOL_MODEL_OUTPUT_LIMIT_MESSAGE))return "模型输出超限";
   if(/取消|撤回|终止/.test(error))return "已停止或撤回";
   if(/超时|过期/.test(error))return "超过任务时限";
   if(/权限|授权|许可/.test(error))return "权限或授权不满足";
