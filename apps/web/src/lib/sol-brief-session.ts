@@ -108,7 +108,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   if (!exe) throw new Error("Sol session runtime unavailable");
   const prompt = [
     "本轮设计需求（仅作设计参考）：" + turn.message,
-    turn.compareEditFor ? "本轮授权对照改稿与它实际使用的原稿。inspect_visual 含同一次检查的变更、保留项和不确定项。结合这些观察给出设计建议，人工签认由设计师完成。" : "",
+    turn.compareEditFor ? `本轮授权对照改稿与它实际使用的原稿。inspect_visual 含同一次检查的变更、保留项和不确定项。根据这些观察在 ${SolReview.shape.recommendation.maxLength} 字以内给出建议，人工签认由设计师完成。` : "",
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
     turn.audience ? "用户对上次受众问题的答复：" + turn.audience : "",
     turn.direction ? "已确认沿用的构图：" + JSON.stringify(turn.direction) : "",
@@ -283,10 +283,11 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         const reason=field==="directions" ? "创意方向字段不符合交付格式" : field==="recommendation" ? "缺少有效的文字建议或建议超过长度限制" : "审阅答复字段不符合格式";
         throw formatError(skill,reason,proposal.error.issues);
       }
-      // A change to a canvas property needs the selected layer. Pixel judgements need the visual observation as well.
+      // The paired inspection already proved which selected canvas output was read above.
+      // Other canvas advice still needs the selected object, and pixel advice needs a visual read.
       const layerOnly=skill==="targeted-revision" && !!proposal.data.layerChange;
       const needed=research?["get_project_context"]:guidance?["get_brand_context","get_selected_product"]:
-        ["observe_canvas",...(layerOnly?[]:["inspect_visual"])];
+        turn.compareEditFor ? [] : ["observe_canvas",...(layerOnly?[]:["inspect_visual"])];
       for(const name of needed){
         const available=(research || guidance) ? r.reads.some(read=>read.name===name) : called(SolReadTool.parse(name));
         if(!available)throw new SolSessionReplyError("缺少必要的资料读取："+name);

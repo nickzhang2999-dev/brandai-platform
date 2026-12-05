@@ -75,6 +75,24 @@ it("requires the actual paired observation before citing a visual comparison und
     kind:"review", review:{recommendation:"请核对标题。",editInstruction:null},
   });
 });
+it("delivers a critique from the verified edit pair without another canvas read", async () => {
+  const turn = {message:"对照前后两张，检查桌面有没有跟着变暖。", access:"review" as const, inspectImage:true as const,
+    compareEditFor:"spb_"+"0".repeat(64)};
+  const comparison = {sourceVersionId:"original",sourceSha256:"b".repeat(64),
+    outputVersionId:"revised",outputSha256:"c".repeat(64),outcome:"fail" as const};
+  const vision = {versionId:"revised",checkedHash:comparison.outputSha256,evidence:["桌面也变暖了"],comparison};
+  fixture.skill="design-critique";
+  fixture.reads=["inspect_visual","read_work_result","get_brand_context","get_project_context"];
+  fixture.answer={recommendation:"桌面也偏暖，建议缩小修改区域。",editInstruction:null};
+  await expect(plan(false,undefined,turn,"设计师",false,undefined,vision)).resolves.toMatchObject({
+    kind:"review",review:{recommendation:fixture.answer.recommendation,...vision},
+  });
+  expect(fixture.frame?.prompt).toContain("800 字以内");
+  const wrongPair = {...vision,comparison:{...comparison,outputSha256:"d".repeat(64)}};
+  await expect(plan(false,undefined,turn,"设计师",false,undefined,wrongPair)).rejects.toThrow("尚未读取本次两版作品");
+  await expect(plan(false,undefined,{message:"查看这张图",access:"review"},"设计师",false,undefined,vision))
+    .rejects.toThrow("observe_canvas");
+});
 it.each(["design-critique","targeted-revision"])("keeps %s canvas proposals strictly shaped",async skill=>{
   fixture.skill=skill; fixture.reads=["observe_canvas","inspect_visual","prepare_edit"];
   fixture.answer={recommendation:"审阅选中的作品",editInstruction:null,closingNote:"额外说明"};
