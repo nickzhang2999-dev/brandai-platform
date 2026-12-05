@@ -46,6 +46,32 @@ describe("server-owned studio fidelity snapshot", () => {
     expect(build({ ...input, prompt: "x".repeat(4000) }).plan).not.toBeNull();
     expect(build({ ...input, brandRules: [{ ...rule("long"), value: { content: "x".repeat(4001) } }] }).plan).toBeNull();
   });
+  it("can review a researched Sol draft without turning its provider prompt into hard user requirements", () => {
+    const prompt = Array.from({ length: 68 }, (_, i) => `参考观察${i}`).join("，");
+    const brief = {
+      userRequest: "给绿苹果出横版海报，保留绿色",
+      visualRequirements: "商品标识清晰",
+      approvedCopy: "夏日轻风",
+      productSha256: "d".repeat(64),
+      creativeDirection: "斜向光带与大面积留白",
+    };
+    const referenceAudit = [{ assetId: "product", sha256: brief.productSha256, source: "asset:product", polarity: "positive" }];
+    const common = { ...input, prompt, referenceAudit, brandRules: [rule("hard"), rule("weak", "WEAK")] };
+    expect(build(common).plan).toBeNull();
+    const snapshot = build({ ...common, brief });
+    const constraints = snapshot.plan?.constraints ?? [];
+    expect(constraints.find(c => c.id === "user-request")).toMatchObject({ expected: brief.userRequest, strength: "hard" });
+    expect(constraints.filter(c => c.attribute === "user-request-clause").map(c => c.expected)).toEqual(["给绿苹果出横版海报", "保留绿色"]);
+    expect(constraints.find(c => c.id === "sol-project-visual-requirements")).toMatchObject({ expected: brief.visualRequirements, strength: "hard" });
+    expect(constraints.find(c => c.id === "sol-approved-artwork-copy")?.expected).toContain(brief.approvedCopy);
+    expect(constraints.find(c => c.id === "sol-product-appearance")).toMatchObject({ target: expect.stringContaining(brief.productSha256), strength: "hard" });
+    expect(constraints.find(c => c.id === "sol-creative-direction")).toMatchObject({ expected: brief.creativeDirection, strength: "soft" });
+    expect(constraints.find(c => c.id === "brand-hard")?.strength).toBe("hard");
+    expect(constraints.find(c => c.id === "brand-weak")?.strength).toBe("soft");
+    expect(constraints.some(c => c.expected.includes("参考观察"))).toBe(false);
+    expect(build({ ...common, brief: { ...brief, approvedCopy: "" } }).inputSha256).not.toBe(snapshot.inputSha256);
+    expect(build({ ...common, prompt: prompt + "。", brief }).inputSha256).not.toBe(snapshot.inputSha256);
+  });
   it("image tools use user/tool intent and source, never brand or style constraints", () => {
     const snapshot = build({ ...input, brandRules: [rule("brand")], editSource: source, imageTool: { operation: "remove-background" } });
     expect(snapshot.imageTool).toBe(true);

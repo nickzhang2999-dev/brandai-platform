@@ -17,12 +17,14 @@ import type { StudioConversationReference, StudioConversationIntent, StudioImage
 import { inspectStudioLayerRepair } from "./studio-layer-repair";
 import { assertStudioProjectContextSources } from "./studio-project-context";
 import type { SolDecompositionTarget } from "./sol-decomposition-identity";
+import type { StudioFidelityBrief } from "./studio-visual-fidelity";
 
 /** Only a server-persisted conversation may supply this snapshot. It is never
  * accepted as part of StudioGenerationInput or from browser JSON. */
 export type StudioConversationAcceptance = {
   solPilotBindingId?: string;
   solKnowledgeBriefId?: string;
+  studioFidelityBrief?: StudioFidelityBrief;
   solLayer?: SolDecompositionTarget;
   solIteration?: import("./sol-iteration").IterationOrigin & { reviewBriefId:string };
   solReference?: import("@brandai/contracts").SolReferenceKey;
@@ -144,6 +146,7 @@ export async function prepareStudioGeneration(db: Prisma.TransactionClient, ws: 
     scene: "", chatDisplayText: "", versionCount: 1, textMode: "direct", sizeSelection: input.sizeSelection, assetUsages: usages }), chatDisplayText: input.prompt }, { client: db, persistHardBlock: false });
   const jobData = { ...prepared.jobData, ...(pilotBindingId && {solPilotBindingId:pilotBindingId}),
     ...(accepted?.solKnowledgeBriefId && {solKnowledgeBriefId:accepted.solKnowledgeBriefId}),
+    ...(accepted?.studioFidelityBrief && { studioFidelityBrief: accepted.studioFidelityBrief }),
     ...(accepted?.solIteration && {solIteration:accepted.solIteration}),
     ...(accepted?.solReference && {solReference:accepted.solReference}),
     ...(accepted ? { targets: [{ key: "conversation", label: "对话输出", width: size.width, height: size.height }],

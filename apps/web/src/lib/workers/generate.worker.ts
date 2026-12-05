@@ -1,5 +1,5 @@
 import { traceStudioDelivery } from "../studio-delivery-trace";
-import { buildStudioVisualFidelitySnapshot, STUDIO_VISUAL_FIDELITY_PROMPT } from "@/lib/studio-visual-fidelity";
+import { buildStudioVisualFidelitySnapshot, STUDIO_VISUAL_FIDELITY_PROMPT, type StudioFidelityBrief } from "@/lib/studio-visual-fidelity";
 import { createWorkerDeadline, generationRunBudgetMs, settleWorkerCleanup, GENERATION_TARGET_MS } from "../worker-deadline";
 import { inlineStudioGenerationReferences } from "@/lib/studio-generation-references";
 import { claimStudioGeneration, assertStudioGenerationReady, finishStudioGeneration, stageStudioGenerationOutput } from "@/lib/studio-generation-lifecycle";
@@ -171,6 +171,7 @@ export interface GenerateJobData {
   studioExactLayout?: StudioExactSnapshot;
   solPilotBindingId?: string;
   solKnowledgeBriefId?: string;
+  studioFidelityBrief?: StudioFidelityBrief;
   studioEdit?: StudioEditSourceSnapshot;
   studioImageTool?: StudioImageToolSpec;
   studioImageToolInputHash?: string;
@@ -1176,7 +1177,7 @@ export async function runGenerateJob(
       prompt: generation.sellingPoint, brandRules: chatBrandPolicy.brandRules,
       editSource: studioEdit ? job.data.studioEdit ?? null : null,
       referenceAudit: studioReferences?.audit ?? [], imageTool: job.data.studioImageTool,
-      effectiveConstraints: baseFields.aiConstraints,
+      effectiveConstraints: baseFields.aiConstraints, brief: job.data.studioFidelityBrief,
     }) : null;
     const constraintEcho = (studio || constraintsEnabled())
       ? {

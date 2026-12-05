@@ -210,6 +210,10 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     row.resultJson.choices.appearance=appearance;
     await confirm();
     expect(f.accept.mock.calls[0]![2].prompt).toContain(appearance);
+    expect(f.accept.mock.calls[0]![4].studioFidelityBrief).toMatchObject({
+      userRequest: "不要写「光」，不要写「旧夏」", productSha256: input.target.assetSha256,
+      creativeDirection: appearance,
+    });
   });
   it("accepts three distinct deliverables in one transaction and replays all three saved IDs", async()=>{
     const {row}=await completedBrief();

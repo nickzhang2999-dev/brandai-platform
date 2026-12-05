@@ -29,10 +29,18 @@ function canonical(value: unknown): unknown {
     .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, item]) => [key, canonical(item)]));
   return value;
 }
+export type StudioFidelityBrief = {
+  userRequest: string;
+  visualRequirements: string;
+  approvedCopy: string;
+  productSha256: string;
+  creativeDirection: string;
+};
+
 export type StudioVisualFidelityInput = {
   prompt: string; brandRules: BrandRule[]; editSource: StudioEditSourceSnapshot | null;
   referenceAudit: Array<Record<string, unknown>>; imageTool?: StudioImageToolSpec;
-  effectiveConstraints?: AIConstraints;
+  effectiveConstraints?: AIConstraints; brief?: StudioFidelityBrief;
 };
 
 /** No model planner, no truncation. Unsupported inventories remain reviewable unknowns. */
@@ -42,19 +50,42 @@ export function buildStudioVisualFidelitySnapshot(input: StudioVisualFidelityInp
     revision: "visual-fidelity-guard/1", prompt: input.prompt, brandRules: rules,
     editSource: input.editSource, referenceAudit: input.imageTool ? [] : input.referenceAudit,
     imageTool: input.imageTool ?? null, effectiveConstraints: input.effectiveConstraints ?? null,
+    ...(input.brief && { brief: input.brief }),
   }))).digest("hex");
   const references = z.array(StudioFidelityReferenceImage).max(8).safeParse(input.imageTool ? [] : input.referenceAudit);
   const constraints: Array<Record<string, unknown>> = [];
-  if (input.prompt.trim()) constraints.push({ id: "user-request", target: "本次用户指令明确指定的对象、区域与整体构图",
-    attribute: "user-request", expected: input.prompt, strength: "hard", source: "user" });
+  const request = input.brief?.userRequest ?? input.prompt;
+  const requestTarget = input.brief
+    ? "用户对本张作品明确提出的画面要求。按先后顺序采用仍有效的要求，整组数量和研究步骤由工作流核对。"
+    : "本次用户指令明确指定的对象、区域与整体构图";
+  if (request.trim()) constraints.push({ id: "user-request", target: requestTarget,
+    attribute: "user-request", expected: request, strength: "hard", source: "user" });
   // Full original text above remains the interpretation context. Independent
   // clauses make omitted colour/count/text requirements visible as missing IDs.
-  const clauses = input.prompt.split(/[。！？!?；;，,、\n]+|(?<!\d)\.(?!\d)|\b(?:and|also|then|while)\b|并且|而且|以及|同时|且/iu).map(value => value.trim()).filter(Boolean);
+  const clauses = request.split(/[。！？!?；;，,、\n]+|(?<!\d)\.(?!\d)|\b(?:and|also|then|while)\b|并且|而且|以及|同时|且/iu).map(value => value.trim()).filter(Boolean);
   if (clauses.length > 1) clauses.forEach((clause, index) => constraints.push({
     id: `user-request-${String(index + 1).padStart(3, "0")}`,
-    target: "按user-request完整上下文定位本子要求的对象/区域，不能孤立解释省略的主语",
+    target: input.brief ? "按 user-request 的完整上下文核对本项是否仍适用于本张作品"
+      : "按user-request完整上下文定位本子要求的对象/区域，不能孤立解释省略的主语",
     attribute: "user-request-clause", expected: clause, strength: "hard", source: "user",
   }));
+  if (input.brief) {
+    const { visualRequirements, approvedCopy, productSha256, creativeDirection } = input.brief;
+    if (visualRequirements.trim()) constraints.push({ id: "sol-project-visual-requirements",
+      target: "项目对本张作品明确规定的视觉要求", attribute: "project-visual-requirements",
+      expected: visualRequirements, strength: "hard", source: "user" });
+    constraints.push(
+      { id: "sol-approved-artwork-copy", target: "本张作品新增的海报文字", attribute: "approved-copy",
+        expected: approvedCopy.trim() ? "新增文案限于以下批准内容，保留商品自身标识。\n" + approvedCopy
+          : "保留商品自身标识，禁止添加海报文案和旧活动口号。",
+        strength: "hard", source: "user" },
+      { id: "sol-product-appearance", target: "成品中的原商品，对照原图 SHA-256 " + productSha256,
+        attribute: "product-appearance", expected: "逐项核对同一商品的颜色、形状和可见标识。原图不可用、对象无法定位或标识看不清时，报告待核验。",
+        strength: "hard", source: "source" },
+      { id: "sol-creative-direction", target: "已选方案的构图和视觉表达", attribute: "creative-direction",
+        expected: creativeDirection, strength: "soft", source: "source" },
+    );
+  }
   for (const rule of rules) constraints.push({ id: `brand-${rule.id}`, target: "本条品牌规则明确适用的对象或区域；不得无差别覆盖其他主体",
     attribute: rule.type, expected: `${rule.strength === "FORBIDDEN" ? "禁止出现/违反：" : "规则要求："}${rule.summary}\n结构化要求：${JSON.stringify(canonical(rule.value))}`,
     strength: rule.strength === "WEAK" ? "soft" : "hard", source: "brand" });

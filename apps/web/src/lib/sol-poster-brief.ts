@@ -502,7 +502,8 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
     if(ledger.stopped || (view.planningRecord?.planner==="dsh" && ledger.ids.length+roles.filter(role=>!ids[role]).length>SOL_IMAGE_LIMIT))
       throw new ApiException(409,"任务已终止或已用完四次出图额度。");
     const jobs:{id:string;job:GenerateJobData}[]=[];
-    const copy=posterCopyPolicy(session.designNotes??input.conversation?.message??"",facts.approvedCopy);
+    const userRequest = session.designNotes ?? input.conversation?.message ?? "";
+    const copy=posterCopyPolicy(userRequest,facts.approvedCopy);
     const descriptors=view.result && {appearance:["商品外观海报",view.result.choices.appearance],scene:["商品使用场景海报",view.result.choices.scene],detail:["商品卖点细节海报",view.result.choices.detail]} as const;
     const pending=roles.filter(role=>!ids[role]).map(role=>{
       const item=view.design?.items[orderedRoles.indexOf(role)];
@@ -532,6 +533,8 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
       documentRevision: doc.revision, workflowRevision: workflow?.workflowRevision ?? 0 });
     const native = await acceptStudioGeneration(tx, { workspaceId, userId, projectId, mutationId: request.mutationId }, request,
       hashStudioPayload({ briefId: row.id, role, request }), { solPilotBindingId:pilot.bindingId,solKnowledgeBriefId:row.id, canvas: doc.canvas, ...(source && {solReference:asSourceKey(source)}),
+        studioFidelityBrief: { userRequest, visualRequirements: facts.visualRequirements ?? "", approvedCopy: copy.copy,
+          productSha256: input.target.assetSha256, creativeDirection: composition },
         references: [{ referenceId: assetId, assetId, ...input.target, name: material.fileName,
           width: material.width, height: material.height, purpose: "ADAPTIVE" },
           ...(style ? [{referenceId: style.assetId, assetId: style.assetId, assetSha256: style.assetSha256, name: style.name,
