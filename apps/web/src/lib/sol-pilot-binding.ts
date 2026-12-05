@@ -9,10 +9,15 @@ export type PilotModel = {
   dispatchWindow?: { expiresAt: number; verifyBeforeDispatch: () => void };
 };
 
-const maxTextCalls = 32;
-const fullMediaRound = "sol-product-20261202-media-next";
+const pilotLimits = { text: 32, generate: 2, edit: 1, vision: 1 } as const;
+const legacyMediaRound = "sol-product-20261202-media-next";
 export const SOL_PILOT_MEDIA_WINDOW_PROTOCOL = "df-sol-pilot-media-window-v1";
+export const SOL_PILOT_MEDIA_WINDOW_LIMITS_PROTOCOL = "df-sol-pilot-media-window-v2";
 type PilotMediaWindow = { expiresAt: number; proof: string };
+
+function requiresMediaWindow(bindingId: string) {
+  return /^sol-product-\d{8}-media-[a-z0-9-]+$/.test(bindingId);
+}
 
 export function pilotAccount(workspaceId: string, userId: string) {
   return !!userId && isDeepFlareV2Enabled(workspaceId) && userId === process.env.SOL_PILOT_USER_ID;
@@ -27,7 +32,7 @@ function activePilotScope(workspaceId: string, userId: string): PilotScope {
 
 export function pilotScope(workspaceId: string, userId: string): PilotScope {
   const scope = activePilotScope(workspaceId, userId);
-  if (scope.bindingId === fullMediaRound) resolveMediaWindow(scope);
+  if (requiresMediaWindow(scope.bindingId)) resolveMediaWindow(scope);
   return scope;
 }
 
@@ -61,12 +66,17 @@ function resolveMediaWindow(scope: PilotScope) {
         !text || text !== process.env.SOL_PILOT_TEXT_BINDING_SECRET || !generate || !edit) throw new PilotBindingUnavailable();
 
     const grant = JSON.parse(process.env.SOL_PILOT_TEXT_REUSE_GRANT ?? "");
-    const { expiresAt, proof, textLimit } = grant;
+    const { expiresAt, proof, textLimit, generateLimit } = grant;
+    const legacy = scope.bindingId === legacyMediaRound;
     const now = Math.floor(Date.now() / 1000);
-    if (Object.keys(grant).length !== 3 || textLimit !== maxTextCalls || typeof proof !== "string" ||
+    if (typeof proof !== "string" ||
         !Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt - now > 2 * 60 * 60) throw new PilotBindingUnavailable();
-    const fields = [SOL_PILOT_MEDIA_WINDOW_PROTOCOL, text, scope.userId, scope.workspaceId, scope.bindingId,
-      expiresAt, textLimit, pool, generate, edit, vision];
+    if (legacy ? Object.keys(grant).length !== 3 || textLimit !== pilotLimits.text
+      : Object.keys(grant).length !== 4 || !Number.isSafeInteger(textLimit) || textLimit < 1 || textLimit > pilotLimits.text ||
+        (generateLimit !== 1 && generateLimit !== pilotLimits.generate)) throw new PilotBindingUnavailable();
+    const protocol = legacy ? SOL_PILOT_MEDIA_WINDOW_PROTOCOL : SOL_PILOT_MEDIA_WINDOW_LIMITS_PROTOCOL;
+    const fields = [protocol, text, scope.userId, scope.workspaceId, scope.bindingId,
+      expiresAt, textLimit, ...(legacy ? [] : [generateLimit]), pool, generate, edit, vision];
     if (proof !== createHash("sha256").update(JSON.stringify(fields)).digest("hex")) throw new PilotBindingUnavailable();
 
     const checkedProvider = (raw: string, model: string, sameRound: boolean) => {
@@ -82,7 +92,8 @@ function resolveMediaWindow(scope: PilotScope) {
       edit: checkedProvider(edit, "gpt-image-2.6-sunburst", true),
       vision: vision ? checkedProvider(vision, "gpt-6-luna", true) : undefined,
     };
-    return { providers, textLimit: maxTextCalls, window: { expiresAt, proof } satisfies PilotMediaWindow };
+    const limits: Record<PilotOperation, number> = legacy ? pilotLimits : { ...pilotLimits, text: textLimit, generate: generateLimit };
+    return { providers, limits, window: { expiresAt, proof } satisfies PilotMediaWindow };
   } catch { throw new PilotBindingUnavailable(); }
 }
 
@@ -95,7 +106,7 @@ function approvedFlashTextLimit(scope: PilotScope, binding: string, grant: strin
     || typeof proof !== "string" || provider.model !== "deepseek-v4.1-flash"
     || !provider.baseUrl.startsWith("https://") || /^(?:[*.•]+|redacted|disabled|unset|placeholder|revoked)$/i.test(provider.apiKey)
     || binding !== process.env.SOL_PILOT_TEXT_BINDING_SECRET
-    || (textLimit !== undefined && (!Number.isSafeInteger(textLimit) || textLimit < 1 || textLimit > maxTextCalls))) {
+    || (textLimit !== undefined && (!Number.isSafeInteger(textLimit) || textLimit < 1 || textLimit > pilotLimits.text))) {
     throw new PilotBindingUnavailable();
   }
   const identity = [binding, scope.userId, scope.workspaceId, scope.bindingId, expiresAt];
@@ -104,16 +115,16 @@ function approvedFlashTextLimit(scope: PilotScope, binding: string, grant: strin
     : ["df-sol-pilot-text-source-v2", ...identity, textLimit];
   const expected = createHash("sha256").update(JSON.stringify(signedFields)).digest("hex");
   if (proof !== expected) throw new PilotBindingUnavailable();
-  return textLimit ?? maxTextCalls;
+  return textLimit ?? pilotLimits.text;
 }
 
-function resolvePilotBinding(scope: PilotScope, operation: PilotOperation): { provider: PilotModel; textLimit: number; window?: PilotMediaWindow } {
+function resolvePilotBinding(scope: PilotScope, operation: PilotOperation): { provider: PilotModel; limit: number; window?: PilotMediaWindow } {
   if (activePilotScope(scope.workspaceId, scope.userId).bindingId !== scope.bindingId) throw new PilotBindingUnavailable();
-  if (scope.bindingId === fullMediaRound) {
-    const { providers, textLimit, window } = resolveMediaWindow(scope);
+  if (requiresMediaWindow(scope.bindingId)) {
+    const { providers, limits, window } = resolveMediaWindow(scope);
     const provider = providers[operation];
     if (!provider) throw new PilotBindingUnavailable();
-    return { provider, textLimit, window };
+    return { provider, limit: limits[operation], window };
   }
   try {
     const binding = process.env["SOL_PILOT_" + operation.toUpperCase() + "_BINDING"] ?? "";
@@ -122,8 +133,8 @@ function resolvePilotBinding(scope: PilotScope, operation: PilotOperation): { pr
     if (grant ? bindingId === scope.bindingId : bindingId !== scope.bindingId) {
       throw new PilotBindingUnavailable();
     }
-    const textLimit = grant ? approvedFlashTextLimit(scope, binding, grant, provider) : maxTextCalls;
-    return { provider, textLimit };
+    const limit = grant ? approvedFlashTextLimit(scope, binding, grant, provider) : pilotLimits[operation];
+    return { provider, limit };
   } catch { throw new PilotBindingUnavailable(); }
 }
 
@@ -139,9 +150,13 @@ export function pilotModel(scope: PilotScope, operation: PilotOperation): PilotM
   } } };
 }
 
+export function pilotCallLimit(scope: PilotScope, operation: PilotOperation): number {
+  return requiresMediaWindow(scope.bindingId) || (operation === "text" && process.env.SOL_PILOT_TEXT_REUSE_GRANT)
+    ? resolvePilotBinding(scope, operation).limit : pilotLimits[operation];
+}
+
 export function pilotTextLimit(scope: PilotScope): number {
-  return scope.bindingId === fullMediaRound || process.env.SOL_PILOT_TEXT_REUSE_GRANT
-    ? resolvePilotBinding(scope, "text").textLimit : maxTextCalls;
+  return pilotCallLimit(scope, "text");
 }
 
 export function pilotOperation(path: string, hasImage: boolean): PilotOperation {

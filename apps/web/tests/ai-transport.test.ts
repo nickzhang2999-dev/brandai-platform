@@ -85,8 +85,11 @@ it("uses only the active window's explicit skipped acknowledgement as proof of n
   await expect(ai.generate(body,{solPilot:{...scope,bindingId:"test-binding"}})).rejects.not.toBeInstanceOf(PilotMediaPostNotSent);
 });
 
-it("still receives an already submitted response and reads its archived receipt after expiry",async()=>{
-  const {scope,expiresAt}=bindTestMediaWindow();
+it.each([
+  {},
+  {bindingId:"sol-product-20261205-media-final",generateLimit:1},
+])("still receives an already submitted response and reads its archived receipt after expiry: %j",async options=>{
+  const {scope,expiresAt}=bindTestMediaWindow(options);
   const clock=vi.spyOn(Date,"now").mockReturnValue(expiresAt*1000-1);
   f.fetch.mockImplementationOnce(async()=>{
     clock.mockReturnValue(expiresAt*1000);

@@ -1,10 +1,8 @@
 import { prisma, type Prisma } from "@brandai/db";
 import { ApiException } from "./api-exception";
-import { pilotModel, pilotScope, pilotTextLimit, PilotBindingUnavailable, type PilotScope, type PilotOperation } from "./sol-pilot-binding";
+import { pilotModel, pilotScope, pilotCallLimit, PilotBindingUnavailable, type PilotScope, type PilotOperation } from "./sol-pilot-binding";
 import { nativeDispatchEnabled, posterPlanner } from "./deepflare-v2/feature";
 import { getEffectiveStorage } from "./settings";
-
-const mediaLimits = { generate:2, edit:1, vision:1 } as const;
 
 export async function readPilotBudget(scope:PilotScope) {
   if(pilotScope(scope.workspaceId,scope.userId).bindingId!==scope.bindingId)throw new PilotBindingUnavailable();
@@ -13,14 +11,15 @@ export async function readPilotBudget(scope:PilotScope) {
   const dsh=posterPlanner(scope.workspaceId)==="dsh";
   function quota(operation:PilotOperation, enabled:boolean) {
     const used=rows.find(row=>row.operation===operation)?.used??0;
+    let limit: number;
     try {
       pilotModel(scope,operation);
+      limit=pilotCallLimit(scope,operation);
     } catch(error) {
       if(!(error instanceof PilotBindingUnavailable))throw error;
       return {limit:0,used,remaining:0,state:"unconfigured" as const};
     }
     if(!enabled)return {limit:0,used,remaining:0,state:"disabled" as const};
-    const limit=operation==="text"?pilotTextLimit(scope):mediaLimits[operation];
     return {limit,used,remaining:Math.max(0,limit-used),state:used>=limit?"exhausted" as const:"available" as const};
   }
   const active=process.env.DEEPFLARE_V2_NATIVE_DISPATCH!=="paused";
@@ -40,7 +39,7 @@ export async function readPilotBudget(scope:PilotScope) {
 // The same binding has one allowance across sessions, projects and workers.
 // A missing upstream receipt keeps the reservation, including after a crash.
 export async function reservePilotCalls(tx: Prisma.TransactionClient, scope:PilotScope, operation:PilotOperation, wanted:number) {
-  const limit=operation==="text" ? pilotTextLimit(scope) : mediaLimits[operation];
+  const limit=pilotCallLimit(scope,operation);
   await tx.$executeRaw`INSERT INTO "SolPilotUsage" ("bindingId", operation) VALUES (${scope.bindingId}, ${operation})
     ON CONFLICT DO NOTHING`;
   const [row]=await tx.$queryRaw<{used:number}[]>`SELECT used FROM "SolPilotUsage" WHERE "bindingId"=${scope.bindingId}

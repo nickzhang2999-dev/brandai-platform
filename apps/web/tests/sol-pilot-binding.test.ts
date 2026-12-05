@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { pilotScope, pilotHeaders, pilotModel, pilotTextLimit, PilotMediaPostNotSent } from "../src/lib/sol-pilot-binding";
+import { pilotScope, pilotHeaders, pilotModel, pilotCallLimit, pilotTextLimit, PilotMediaPostNotSent } from "../src/lib/sol-pilot-binding";
 import { bindTestPilot, bindTestFlashReuse as installGrant, bindTestMediaWindow, flashTestSource as original } from "./sol-pilot-fixture";
 
 beforeEach(() => {
@@ -101,6 +101,33 @@ it("limits the dedicated generation pool to its verified operations",()=>{
   vi.stubEnv("DF_WORKER_ROLE","all");
   expect(()=>pilotScope(scope.workspaceId,scope.userId)).toThrow();
 });
+
+it("uses signed limits for a new media round and stops on limit tampering or missing authorization",()=>{
+  const previous=bindTestMediaWindow();
+  expect(pilotCallLimit(previous.scope,"generate")).toBe(2);
+  const {scope,grant}=bindTestMediaWindow({bindingId:"sol-product-20261205-media-final",textLimit:24,generateLimit:1});
+  expect(pilotScope(scope.workspaceId,scope.userId)).toEqual(scope);
+  expect(pilotTextLimit(scope)).toBe(24);
+  expect(pilotCallLimit(scope,"generate")).toBe(1);
+  const edit=pilotModel(scope,"edit").dispatchWindow!;
+  expect(edit.expiresAt).toBe(grant.expiresAt);
+  const changedGrants=[{...grant,generateLimit:2},{...grant,textLimit:25},previous.grant];
+  for(const changed of changedGrants){
+    vi.stubEnv("SOL_PILOT_TEXT_REUSE_GRANT",JSON.stringify(changed));
+    expect(()=>pilotScope(scope.workspaceId,scope.userId)).toThrow();
+    expect(()=>pilotCallLimit(scope,"generate")).toThrow();
+    expect(()=>edit.verifyBeforeDispatch()).toThrow(PilotMediaPostNotSent);
+  }
+  vi.stubEnv("SOL_PILOT_TEXT_REUSE_GRANT","");
+  expect(()=>pilotModel(scope,"edit")).toThrow();
+});
+
+it.each([{generateLimit:0,textLimit:32},{generateLimit:3,textLimit:32},{generateLimit:1,textLimit:33}])(
+  "rejects signed media allowances outside the pilot caps: %j",limits=>{
+    const {scope}=bindTestMediaWindow({bindingId:"sol-product-20261205-media-final",...limits});
+    expect(()=>pilotScope(scope.workspaceId,scope.userId)).toThrow();
+  },
+);
 
 it.each([
   ["SOL_PILOT_USER_ID","another-user"],

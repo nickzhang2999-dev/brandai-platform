@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { prisma } from "@brandai/db";
 import { expect,it,vi } from "vitest";
 import { readPilotBudget,reservePilotCalls,releaseUnusedPilotText } from "../src/lib/sol-pilot-budget";
-import { bindTestPilot, bindTestFlashReuse } from "./sol-pilot-fixture";
+import { bindTestPilot, bindTestFlashReuse, bindTestMediaWindow } from "./sol-pilot-fixture";
 
 function requireTestDatabase() {
   const url=new URL(process.env.SOL_AGENT_TEST_DB!);
@@ -42,5 +42,35 @@ it.skipIf(!process.env.SOL_AGENT_TEST_DB)("shares a lower approved allowance acr
   }finally{
     vi.unstubAllEnvs();
     await prisma.$executeRaw`DELETE FROM "SolPilotUsage" WHERE "bindingId"=${scope.bindingId}`;
+  }
+});
+
+it.skipIf(!process.env.SOL_AGENT_TEST_DB)("keeps the previous media ledger while applying the new one-image cap across workers",async()=>{
+  requireTestDatabase();
+  const suffix=randomUUID().replaceAll("-","");
+  const prior={bindingId:"sol-product-20261202-media-test-"+suffix,generateLimit:2};
+  const next={bindingId:"sol-product-20261205-media-test-"+suffix,generateLimit:1};
+  const {scope:previous}=bindTestMediaWindow(prior);
+  try {
+    expect(await prisma.$transaction(tx=>reservePilotCalls(tx,previous,"generate",2))).toBe(2);
+    const {scope}=bindTestMediaWindow(next);
+    const opening=await readPilotBudget(scope);
+    expect(opening.generate).toMatchObject({limit:1,used:0});
+    const contenders=await Promise.allSettled(Array.from({length:5},()=>
+      prisma.$transaction(tx=>reservePilotCalls(tx,scope,"generate",1))));
+    expect(contenders.filter(result=>result.status==="fulfilled").map(result=>result.value)).toEqual([1]);
+    for(const result of contenders)if(result.status==="rejected")expect(result.reason).toMatchObject({status:429});
+    const latest=await readPilotBudget(scope);
+    expect(latest.generate).toEqual({limit:1,used:1,remaining:0,state:"exhausted"});
+    bindTestMediaWindow({...next,expiresAt:Math.floor(Date.now()/1000)-1});
+    await expect(prisma.$transaction(tx=>reservePilotCalls(tx,scope,"edit",1))).rejects.toMatchObject({status:503});
+    expect(await prisma.solPilotUsage.findMany({where:{bindingId:{in:[prior.bindingId,next.bindingId]}},
+      select:{bindingId:true,operation:true,used:true},orderBy:{bindingId:"asc"}})).toEqual([
+      {bindingId:prior.bindingId,operation:"generate",used:2},
+      {bindingId:next.bindingId,operation:"generate",used:1},
+    ]);
+  }finally{
+    vi.unstubAllEnvs();
+    await prisma.solPilotUsage.deleteMany({where:{bindingId:{in:[prior.bindingId,next.bindingId]}}});
   }
 });
