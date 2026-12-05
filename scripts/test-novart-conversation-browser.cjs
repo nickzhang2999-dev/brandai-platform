@@ -414,7 +414,15 @@ createRoot(document.getElementById('root')!).render(<Fixture/>);`);
   stage='structured-r2-correction';
   const completedRow=row(task({status:'SUCCEEDED',resultState:'READY',results:[result]}),{messageId:'model-result-message',mutationId:frozenInput.mutationId,text:frozenInput.text,references,originalInput:frozenInput,status:'SUCCEEDED',intent:{...modelIntent,action:'generate',clarification:null,options:[],correctionOptions:[modelOptions[1]],imagePrompt:'实际已经使用的春日生成描述'},clarification:null});
   await show([completedRow]);const correctionPosts=postInputs.length;await page.getByText('判断错了',{exact:true}).click();await page.getByText(/会重新生成并消耗额度/).waitFor();assert.equal(postInputs.length,correctionPosts);
-  await input().fill('修正判断也不能覆盖新草稿');await saved();await button('只修改第一张图片').click();await until(()=>postInputs.length===correctionPosts+1);assert.equal(postInputs.at(-1).decision.kind,'correction');assert.equal(await input().inputValue(),'修正判断也不能覆盖新草稿');check('correction-discloses-cost-and-needs-explicit-choice-before-one-new-request');
+  await input().fill('修正判断也不能覆盖新草稿');
+  await saved();
+  await button('只修改第一张图片').click();
+  await until(() => postInputs.length === correctionPosts + 1);
+  assert.equal(postInputs.at(-1).decision.kind, 'correction');
+  // A recorded POST can precede the browser receiving and checking its receipt.
+  await input().and(page.locator(':enabled')).waitFor();
+  assert.equal(await input().inputValue(), '修正判断也不能覆盖新草稿');
+  check('correction-discloses-cost-and-needs-explicit-choice-before-one-new-request');
   await show([{...completedRow,intent:{...completedRow.intent,modelStatus:'UNKNOWN',options:modelOptions},status:'CLARIFICATION'}]);assert.equal(await page.getByTestId('conversation-correction-options').count(),0);assert.equal(await page.getByTestId('conversation-clarification-options').count(),0);assert.equal(await button('参考生成新图').count(),0);assert.equal(await button('只修改第一张图片').count(),0);check('unknown-model-result-never-offers-paid-clarification-or-correction');
   await show([{...completedRow,status:'RUNNING',generation:task()}]);assert.equal(await page.getByTestId('conversation-correction-options').count(),0);check('running-generation-never-offers-paid-correction');
   await show([{...modelRow,originalInput:undefined}]);assert.equal(await button('只修改第一张图片').count(),0);await page.getByText(/这条历史需求缺少原始设置/).waitFor();check('historical-options-without-frozen-input-do-not-guess-current-draft-settings');
