@@ -35,6 +35,7 @@ function mergeSelections(existing:SolResearchSelection[],read:SolResearchCase[])
 function toolCase(c:SolResearchCase) {
   const claim=(x:SolResearchCase["statements"][number])=>({
     claimId:x.claimId,kind:x.kind,text:x.text.slice(0,SOL_TOOL_CLAIM_LENGTH),sourceIds:x.sourceIds,
+    ...(x.singleImageId && {singleImageId:x.singleImageId}),
   });
   return {ref:referenceHandle(c.key),kind:c.key.kind,title:c.title.slice(0,160),summary:c.summary.slice(0,320),
     basis:researchBasis(c),industries:c.industries,imageCount:c.imageCount,nextOffset:c.nextOffset,

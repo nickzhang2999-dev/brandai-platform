@@ -1,3 +1,4 @@
+import { prepareSolGenerationPrompt } from "../src/lib/sol-generation-input";
 import { randomUUID } from "node:crypto";
 import { prisma } from "@brandai/db";
 import { expect, it, vi } from "vitest";
@@ -154,6 +155,14 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     expect(matchedEvidence).toMatchObject({images:[{imageId:hit.matchedImageId}],
       sources:[{sourceId:"source",url:"https://example.invalid/matched-image"}]});
     const withEvidence={...results,consulted:studies.map(researchSelection)};
+    const horizontal="用侧光勾出商品轮廓，保留墙面留白。";
+    const evidenceForConfirmation=await requireResearchEvidence(prisma,workspace,project,withEvidence);
+    const ready=prepareSolGenerationPrompt(horizontal,horizontal,evidenceForConfirmation,[{
+      ref:hit.ref,imageId:hit.matchedImageId,claimId:"claim",application:horizontal,
+    }]);
+    expect(ready.audit.techniques[0]).toMatchObject({key:pair[1],imageId:"matched-image",claimId:"claim"});
+    expect(ready.prompt).toContain("侧光勾出瓶身轮廓。");
+
     const savedSources=JSON.parse(JSON.stringify({...results,consulted:[researchSelection(studies[0]!)]}));
     expect(savedSources.selected).not.toHaveProperty("url");
     const restored=await sourceView(prisma,workspace,project,savedSources);

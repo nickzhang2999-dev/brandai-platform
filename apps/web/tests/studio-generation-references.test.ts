@@ -22,6 +22,11 @@ describe("private source transport and public audit", () => {
   it("never copies upstream request echoes, base64 or signed URL params into visible version metadata", () => {
     expect(studioProviderParams({ actualWidth: 20, model: "model", request: { secret: true }, appliedReferenceImages: refs, quality: "data:image/png;base64,raw", provider: "https://signed/x" })).toEqual({ actualWidth: 20, model: "model" });
   });
+  it("only preserves validated HTTP prompt digests and a boolean verbatim check", () => {
+    const receipt = { providerPromptSha256: "b".repeat(64), providerBriefSha256: "c".repeat(64), providerBriefVerbatim: false };
+    expect(studioProviderParams(receipt)).toEqual(receipt);
+    expect(studioProviderParams({ providerPromptSha256: "https://private", providerBriefSha256: "partial", providerBriefVerbatim: "yes" })).toEqual({});
+  });
   it("rejects changed bytes under the same accepted object key before producing a provider reference", async () => {
     f.inspect.mockResolvedValue({ mimeType: "image/png", sha256: "b".repeat(64) });
     await expect(inlineStudioGenerationReferences("w", refs, new AbortController().signal, { asset: "a".repeat(64) })).rejects.toMatchObject({ status: 422 });

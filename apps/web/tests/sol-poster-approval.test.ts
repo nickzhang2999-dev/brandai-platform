@@ -5,7 +5,7 @@ import sharp from "sharp";
 
 const f = vi.hoisted(() => ({
   transaction: vi.fn(), find: vi.fn(), create: vi.fn(), update: vi.fn(), rules: vi.fn(),
-  accept: vi.fn(), read: vi.fn(), enqueue: vi.fn(), context: vi.fn(),
+  accept: vi.fn(), read: vi.fn(), history:vi.fn(), enqueue: vi.fn(), context: vi.fn(),
 }));
 vi.mock("@brandai/db", async load => ({ ...await load<object>(),
   prisma: { $transaction: f.transaction, asyncTask: { findFirst: f.find } },
@@ -40,7 +40,7 @@ beforeEach(() => {
   vi.stubEnv("SOL_DSH_ENABLED", "1");
   f.context.mockResolvedValue({ materials: [], facts: { goal: "", audience: "students" } });
   const document = async () => ({ workspaceId: "ws", revision: 1, canvas: "canvas" });
-  const tx = { $queryRaw: vi.fn(), asyncTask: { findMany:async()=>[], count: async () => 0, findUnique: vi.fn(), findFirst: f.find, findFirstOrThrow: f.find, create: f.create, update: f.update },
+  const tx = { $queryRaw: vi.fn(), studioGenerationRequest:{findMany:f.history}, asyncTask: { findMany:async()=>[], count: async () => 0, findUnique: vi.fn(), findFirst: f.find, findFirstOrThrow: f.find, create: f.create, update: f.update },
     editorDocument: { findUnique: document, findUniqueOrThrow: document },
     workbenchProjectState: { findUnique: async () => null }, brandWorkspace: { findUniqueOrThrow: async () => ({ name: "brand" }) } };
   f.transaction.mockImplementation(callback => callback(tx));
@@ -225,7 +225,25 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     ids.forEach(id=>f.accept.mockResolvedValueOnce({id,jobData:{}}));
     f.update.mockImplementationOnce(async({data})=>Object.assign(row,data));
     const command={action:"confirm-set",briefId:row.id,target:input.target,contextRevision:1,documentRevision:1};
+    const {POST}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+    const {requireUser}=await import("../src/lib/api");
+    vi.mocked(requireUser).mockResolvedValue({id:"author"} as Awaited<ReturnType<typeof requireUser>>);
+    vi.stubEnv("SOL_PILOT_BINDING_ID","");
+    const preview=await POST(new Request("http://localhost/api/audit",{method:"POST",headers:{
+      Origin:"http://localhost","Content-Type":"application/json","X-Novart-User":"author"},
+      body:JSON.stringify({...command,action:"audit-generation-inputs"}),
+    }),{params:Promise.resolve({wsId:"ws",projectId:"project"})});
+    expect(preview.status).toBe(200);
+    const {drafts}=await preview.json();
+    expect(drafts).toHaveLength(3);
+    expect(f.accept).not.toHaveBeenCalled();
+    expect(f.enqueue).not.toHaveBeenCalled();
+    expect(f.update).not.toHaveBeenCalled();
+    bindTestPilot("author");
     await confirmPosterSet("ws","project","author",command);
+    expect(drafts.map((draft:{prompt:string})=>draft.prompt)).toEqual(f.accept.mock.calls.map(call=>call[2].prompt));
+    expect(row.resultJson.generationInputs).toEqual(ids.map((requestId,i)=>expect.objectContaining({requestId,confirmedBy:"author",
+      promptSha256:drafts[i].promptSha256,optionalGrounding:"no-research",direction:drafts[i].direction,techniques:[]})));
     expect(f.accept.mock.calls.map(call=>call[2].prompt)).toEqual([
       expect.stringContaining("商品外观海报"),expect.stringContaining("商品使用场景海报"),expect.stringContaining("商品卖点细节海报")]);
     expect(f.accept.mock.calls.map(call=>call[2].prompt)).toEqual(Object.values(choices).map(value=>expect.stringContaining(value)));
@@ -234,6 +252,21 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     await confirmPosterSet("ws","project","author",command);
     expect(f.accept).toHaveBeenCalledTimes(3);expect(f.enqueue).toHaveBeenCalledTimes(3);
     expect(f.read.mock.calls.slice(-3).map(x=>x[2].requestId)).toEqual(ids);
+    // Requests accepted by an earlier version retain their actual material/hash; absent historic approvals stay unknown.
+    delete row.resultJson.generationInputs;
+    vi.stubEnv("SOL_PILOT_BINDING_ID","");
+    f.history.mockResolvedValueOnce(ids.map((id,i)=>({id,prompt:drafts[i].prompt,sizeSelection:{ratioKey:"1:1"},
+      artifacts:[{versionId:"v"+i,sha256:"a".repeat(64),version:{params:{}}}]})));
+    const history=await POST(new Request("http://localhost/api/audit",{method:"POST",headers:{
+      Origin:"http://localhost","Content-Type":"application/json","X-Novart-User":"author"},
+      body:JSON.stringify({...command,action:"audit-generation-inputs",mode:"accepted"}),
+    }),{params:Promise.resolve({wsId:"ws",projectId:"project"})});
+    expect(history.status).toBe(200);
+    const {accepted}=await history.json();
+    expect(accepted[1]).toMatchObject({requestId:ids[1],audit:null,acceptedPromptSha256:drafts[1].promptSha256,
+      archives:[{versionId:"v1",sha256:"a".repeat(64),provider:null}]});
+    expect(f.accept).toHaveBeenCalledTimes(3);
+
   });
   it.each([undefined,{nextStep:"ask_audience"}])("keeps unanswered old and explicit audience questions outside the paid path",async audit=>{
     const {row,confirm}=await completedBrief();

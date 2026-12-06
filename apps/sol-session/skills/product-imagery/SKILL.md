@@ -10,3 +10,5 @@ metadata:
 只讨论创意时用 recommendation 和可选的 directions.items（每项包含 title、idea）。要交给设计师确认制作时，返回 {"primarySkill":"product-imagery","design":{"items":[{"title":"交付物名称","direction":"具体画面指引","ratio":"1:1"}]}}。scene 可选，可写自定义的场景名称。一次可确认 1 至 3 张，每张画幅选 1:1、4:5、9:16、16:9 或 3:4。出图前由设计师明确批准。
 
 若需了解某类图的做法，可用 read_skill_reference 查 main-image、lifestyle-image、model-image、selling-point 或 specification。参考资料按需读取；用户要求外部或历史案例时由 design-research 检索并核对出处。
+
+准备交付逐图研究过的方案时，逐稿使用 design.items，每项含 title、direction、ratio 和 techniques。每个实际采用的观察写成 {"ref":"本次 read_reference 返回的 R-标识","imageId":"原图标识","claimId":"观察标识","application":"在这张稿上具体怎么用"}。只可选择带有匹配 singleImageId 的逐图观察，application 原样写进该稿的 direction 供设计师确认。只查阅资料、没有借用具体逐图观察时填空数组。单纯的文字建议沿用原格式。

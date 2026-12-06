@@ -43,6 +43,16 @@ export async function inlineStudioGenerationReferences(workspaceId: string, refe
 export function studioProviderParams(value: unknown): Record<string, string | number | boolean> {
   if (!value || typeof value !== "object") return {};
   const allow = new Set(["model", "provider", "seed", "targetKey", "targetLabel", "ratioKey", "resolutionTier", "requestedRatio", "requestedWidth", "requestedHeight", "actualWidth", "actualHeight", "size", "quality"]);
-  return Object.fromEntries(Object.entries(value).filter(([key, item]) => allow.has(key) &&
-    ((typeof item === "string" && item.length <= 200 && !/data:|https?:|base64/i.test(item)) || typeof item === "boolean" || (typeof item === "number" && Number.isFinite(item))))) as Record<string, string | number | boolean>;
+  const fields: Record<string, string | number | boolean> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key === "providerPromptSha256" || key === "providerBriefSha256") {
+      if (typeof item === "string" && /^[0-9a-f]{64}$/.test(item)) fields[key] = item;
+    } else if (key === "providerBriefVerbatim") {
+      if (typeof item === "boolean") fields[key] = item;
+    } else if (allow.has(key) && ((typeof item === "string" && item.length <= 200 && !/data:|https?:|base64/i.test(item))
+      || typeof item === "boolean" || (typeof item === "number" && Number.isFinite(item)))) {
+      fields[key] = item;
+    }
+  }
+  return fields;
 }

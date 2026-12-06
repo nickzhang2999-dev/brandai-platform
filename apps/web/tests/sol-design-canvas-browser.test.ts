@@ -31,7 +31,7 @@ function receipt(fields:Partial<SolPosterReceipt>={}):SolPosterReceipt{
 }
 async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any[],view:{rows:SolPosterReceipt[];budget:string|null;appearance:boolean;pilot:boolean;reads:number})=>Promise<void>,
   options:{generations?:object[];styleOptions?:{assetId:string;name:string}[];readOnly?:boolean;onStop?:(briefId:string)=>Promise<SolPosterReceipt>;
-    memoryHandler?:(req:Request)=>Promise<Response>;maskSource?:{url:string;width:number;height:number}}={}) {
+    inputAudit?:(mode:string)=>Response;memoryHandler?:(req:Request)=>Promise<Response>;maskSource?:{url:string;width:number;height:number}}={}) {
   const view={rows:initial,budget:JSON.stringify(allowance) as string|null,appearance:true,pilot:true,reads:0};
   const handler=async(req:Request)=>{
     const headers=new Headers({"X-Sol-Pilot":view.pilot?"1":"0","X-Sol-Agent":view.pilot?"1":"0","X-Sol-Conversation":"1","X-Sol-Appearance":view.pilot && view.appearance?"1":"0"});
@@ -39,6 +39,7 @@ async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any
     if(view.budget!==null) headers.set("X-Sol-Pilot-Budget",view.budget);
     if(req.method==="GET"){view.reads++;return Response.json(view.rows,{headers});}
     const body=await req.json();
+    if(body.action==="audit-generation-inputs" && options.inputAudit)return options.inputAudit(body.mode);
     if(body.action==="stop-session" && options.onStop){
       const updated=await options.onStop(body.briefId);
       view.rows=view.rows.map(row=>row.id===updated.id?updated:row);
@@ -59,6 +60,28 @@ async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any
     exercise:(page:Page,requests:any[])=>exercise(page,requests,view)});
 }
 const withBrowser=it.skipIf(!process.env.TEST_CHROME);
+
+withBrowser("reads each planned input and its archived receipt without dispatching a generation",async()=>{
+  const brief=receipt(), hash="b".repeat(64), instruction="标题留白，风扇保留底座";
+  await panel([brief],async(page,requests,view)=>{
+    await page.getByText("预览逐稿生成输入（不调用模型）",{exact:true}).click();
+    await page.getByText("待确认生成输入全文",{exact:true}).click();
+    expect(await page.getByText(instruction,{exact:true}).isVisible()).toBe(true);
+    view.rows=[{...brief,imageRequestId:archived}];
+    view.pilot=false;
+    await page.reload();
+    await page.locator("summary").first().click();
+    await page.getByText("核对归档稿生成输入",{exact:true}).click();
+    await page.getByText("当前权限仅能核对历史请求、摘要和归档。",{exact:true}).waitFor();
+    expect(await page.getByText(instruction,{exact:true}).count()).toBe(0);
+    expect(await page.getByText("生成请求 · "+archived,{exact:true}).isVisible()).toBe(true);
+    expect(requests).toEqual(["planned","accepted"].map(mode=>({
+      action:"audit-generation-inputs",mode,briefId:first,...scope,
+    })));
+  },{inputAudit:mode=>Response.json(mode==="planned"
+    ? {drafts:[{title:"场景",prompt:instruction,promptSha256:hash,consulted:[],techniques:[],optionalGrounding:"no-research"}]}
+    : {accepted:[{requestId:archived,audit:null,acceptedPrompt:null,acceptedPromptSha256:hash,archives:[]}]})});
+});
 
 withBrowser("paints and submits one frozen Sol mask after a separate confirmation",async()=>{
   const image=await sharp({create:{width:100,height:100,channels:3,background:"navy"}}).png().toBuffer();

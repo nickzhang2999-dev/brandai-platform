@@ -35,7 +35,22 @@ export default async function SolTracePage({searchParams}:{searchParams:Promise<
       {turn.stop && <p>停止或失败原因 · {turn.stop}</p>}
       {turn.visualEvidence && <p>审阅记录含对应版本的视觉证据。</p>}
       {turn.visualAttempt && <p>本轮新视觉检查 · {turn.visualAttempt==="confirmed"?"收到一次有效回执":"已进入提交阶段，实际用量待对账"}</p>}
-      <ul>{turn.outputs.map(out=><li key={out.id}>{out.kind} · {out.id} · {out.status} · {out.submitted?"有提交起始记录":"无提交起始记录"} · 已归档 {out.versions.length} 版 {out.versions.join("，")} {out.reason}</li>)}</ul>
+      <ul>{turn.outputs.map(out=><li key={out.id}>{out.kind} · {out.id} · {out.status} · {out.submitted?"有提交起始记录":"无提交起始记录"} · 已归档 {out.versions.length} 版 {out.versions.join("，")} {out.reason}
+        {out.kind==="初稿" && <details><summary>逐稿生成输入与归档</summary>
+          <p>受理输入 SHA-256 · {out.acceptedPromptSha256??"未知"}</p>
+          {out.inputAudit ? <><p>{out.inputAudit.role} · {out.inputAudit.ratio} · {out.inputAudit.confirmedAt} · 受理输入与确认摘要{out.promptMatches?"一致":"不一致"}</p>
+            <p>确认构图 SHA-256 · {out.inputAudit.directionSha256}</p><p>确认的品牌规则 {out.inputAudit.brandRuleCount} 条 · 快照 SHA-256 {out.inputAudit.brandRulesHash}</p>
+            <p>可选研究说明 · {({"all-cases":"保留全部案例摘要","first-case":"仅保留首案例摘要",omitted:"省略", "no-research":"未查阅"})[out.inputAudit.optionalGrounding]}</p>
+            <p>本稿采用 {out.inputAudit.techniques.length} 项逐图手法</p>
+            {out.inputAudit.techniques.map((t,i)=><p key={i}>用法 SHA-256 {t.applicationSha256} · {t.key.id} @ {t.key.version} · {t.imageId} / {t.claimId}</p>)}
+            <pre className="overflow-auto whitespace-pre-wrap">{JSON.stringify(out.inputAudit.consulted,null,2)}</pre></>
+            : <p>这份请求未记录逐稿手法绑定及降级情况，无法追认。</p>}
+          {out.archives.map(a=><div key={a.versionId}><p>归档版本 {a.versionId} · SHA-256 {a.sha256??"未知"} · 归档记录的生图规则数 {a.appliedBrandRuleCount??"未知"}</p>
+            {a.provider ? <><p>出站提示词 SHA-256 · {a.provider.providerPromptSha256}</p>
+              <p>传给供应商的简报 SHA-256 · {a.provider.providerBriefSha256} ·
+                {a.provider.matchesAccepted?"保留完整受理简报":"未核实完整保留受理简报"}</p></>
+              : <p>本版没有可核对的供应商输入回执。</p>}</div>)}
+        </details>}</li>)}</ul>
     </article>)}
   </section>;
 }

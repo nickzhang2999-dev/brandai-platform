@@ -13,6 +13,7 @@ import { canonical,sha256 } from "../src/lib/inspiration/protocol";
 import { currentCases } from "../src/lib/inspiration/service";
 import { createSnapshotImport,syncSnapshotTick } from "../src/lib/inspiration/snapshot-import";
 import { measurementKey } from "../src/lib/inspiration/sol-image-measurements";
+import { sourceBackedImages } from "../src/lib/inspiration/sol-retrieval";
 import { researchCorpusFingerprint } from "../src/lib/inspiration/sol-retrieval-evaluation";
 import { hashStudioPayload } from "../src/lib/studio-generation-policy";
 import { bytes,fixture,keys,recipient,replaceParts } from "./helpers/inspiration-snapshot-fixture";
@@ -88,8 +89,11 @@ it.skipIf(!database)("measures a cold, authorized image study through the real C
     expect(cases).toHaveLength(201);
     const anchor="synthetic-000000", retained="synthetic-000010", corrupt="synthetic-000200";
     const corpusSha256=researchCorpusFingerprint({workspaceId,libraryId:library.id},cases);
+    const imageJudgments=cases.filter(c=>c.caseId!==anchor).flatMap(c=>sourceBackedImages(c).map(image=>({
+      caseId:c.caseId,imageId:image.imageId,relevant:c.caseId===corrupt,
+    })));
     const base={workspaceId,projectId,userId:owner,libraryId:library.id,corpusSha256,
-      queries:[{id:"image-query",query:"",image:{caseId:anchor,imageId:"image"},relevant:[corrupt]}]};
+      queries:[{id:"image-query",query:"",image:{caseId:anchor,imageId:"image"},relevant:[corrupt],imageJudgments}]};
     await writeFile(inputPath,JSON.stringify(base));
     await prisma.inspirationEmbedding.create({data:{workspaceId,key:measurementKey(library.id,retained,
       hashStudioPayload([library.id,retained,1]),"image"),payloadJson:{width:3,height:2,palette:["#345678"],lightness:Array(9).fill(32)}}});
@@ -101,7 +105,11 @@ it.skipIf(!database)("measures a cold, authorized image study through the real C
     const measured=await benchmark("--measure-pixels","--prepare-rerank","shortlist.private.json");
     expect(measured).toMatchObject({inventory:{cases:201,casesWithPixelMeasurements:201},preparedQueries:1,
       pixelPreparation:{attempted:200,measuredInMemory:200,unavailable:0},rerankCoverage:{missingShortlist:0,missingReceipt:1}});
-    expect(measured.perMethod.find((method:{method:string})=>method.method==="imageText")).toMatchObject({judged:1});
+    const imageMethod=measured.perMethod.find((method:{method:string})=>method.method==="imageText");
+    expect(imageMethod).toMatchObject({judged:1,recallAt10:expect.any(Number),mrr:expect.any(Number),ndcgAt10:expect.any(Number),
+      imageTop5:{labeledQueries:1,knownHitQueries:1,unknown:0}});
+    expect(imageMethod.imageTop5.relevant+imageMethod.imageTop5.irrelevant).toBe(5);
+    expect(measured.providerReceipts).toEqual({embeddings:null,reranker:null});
     const shortlist=JSON.parse(await readFile(shortlistPath,"utf8"));
     expect(shortlist).toMatchObject({format:"scoped-handles-v1",judgmentsSha256:expect.stringMatching(/^[a-f0-9]{64}$/),
       rows:[{queryHandle:expect.stringMatching(/^[a-f0-9]{64}$/),inputSha256:expect.stringMatching(/^[a-f0-9]{64}$/)}]});

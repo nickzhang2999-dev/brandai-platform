@@ -23,6 +23,7 @@ from .providers import (
     resolve_vlm_provider,
 )
 from .providers.base import ImageProvider, LayerProvider, VLMProvider
+from .providers.prompt_receipt import capture_sol_prompt
 from .providers.retry_policy import call_with_retry_policy
 from .studio_edit_schemas import StudioEditRequest, STUDIO_EDIT_REVISION
 from .studio_image_tool_schemas import STUDIO_IMAGE_TOOLS_REVISION
@@ -402,7 +403,17 @@ async def generate(
         override = (req.aiConstraints.machineRules or {}).get("model")
         if override is not None and override != provider.model:
             raise HTTPException(status_code=422, detail="Model differs from pilot binding")
-    return await run_with_receipt(request, lambda: _generate(req, provider))
+    async def render():
+        single_output = len(req.targets) == 1 if req.targets else req.versionCount == 1
+        if not (single_output and request is not None and request.headers.get("X-DF-Sol-Binding")):
+            return await _generate(req, provider)
+        with capture_sol_prompt(req.sellingPoint) as receipt:
+            result = await _generate(req, provider)
+            if len(result.versions) == 1:
+                result.versions[0].params.update(receipt)
+            return result
+
+    return await run_with_receipt(request, render)
 
 
 @app.get("/v1/studio/image-receipt", include_in_schema=False)

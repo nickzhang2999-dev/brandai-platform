@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access, lstat, readdir } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { executionEvent, SOL_CONTEXT_WINDOW_MESSAGE, SOL_MODEL_OUTPUT_LIMIT_MESSAGE, type ExecutionJournal } from "./sol-execution-evidence";
+import { executionEvent, SOL_CONTEXT_RESUME_MESSAGE, SOL_CONTEXT_WINDOW_MESSAGE, SOL_MODEL_OUTPUT_LIMIT_MESSAGE, type ExecutionJournal } from "./sol-execution-evidence";
 import { PilotMediaPostNotSent, type PilotModel } from "./sol-pilot-binding";
 import { z } from "zod";
 import { SolLayerChange,SolSkillName, SolSkillVersion, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolPosterModelInput, type SolPosterInput } from "@brandai/contracts";
@@ -156,7 +156,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
           const reason = signal.aborted ? "会话等待已中止" :
             line === "scene outside the loaded skill" ? "所请求的场景未在当前技能内加载" :
             line === "read outside the admitted snapshot" ? "工具读取超出本轮资料范围" :
-            line === "model context window exceeded" ? SOL_CONTEXT_WINDOW_MESSAGE :
+            line === "model context window exceeded" ? (binding.resume ? SOL_CONTEXT_RESUME_MESSAGE : SOL_CONTEXT_WINDOW_MESSAGE) :
             line === "model output limit reached" ? SOL_MODEL_OUTPUT_LIMIT_MESSAGE :
             line === "no completed assistant reply" ? "会话结束时缺少完整答复" :
             line === "out of order session event" ? "会话事件顺序异常" :
@@ -267,7 +267,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       return {kind:"review" as const,review:SolReview.parse({...prose(recommendation),directions}),search:facts.referencePlanning?search:undefined,model:r.model,audit:trace};
     }
     const nextStep=(suggested:"ask_audience"|"ready"|undefined)=>suggested==="ask_audience" && !binding.audience ? "ask_audience" as const : "ready" as const;
-    if(production){
+    if(production || (skill==="brand-poster" && "design" in output)){
       const checkedPlan=z.object({design:SolDesignPlan,nextStep:z.enum(["ready","ask_audience"]).optional(),search:searchField}).strict().safeParse(output);
       if(!checkedPlan.success)throw formatError(skill,"作品方案字段不符合交付格式",checkedPlan.error.issues);
       const plan=checkedPlan.data;

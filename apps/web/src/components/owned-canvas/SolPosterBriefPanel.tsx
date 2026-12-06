@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { SolCanvasCommand } from "./sol-design-placement";
 import { SolDesignMemory, SolMemoryEvidence } from "./SolDesignMemory";
+import { SolGenerationInputAudit } from "./SolGenerationInputAudit";
 import { SolResearchEvidence } from "./SolResearchEvidence";
 import { referenceLookupNotice } from "../../lib/sol-reference-notice";
 import { SolBudgetSummary, readCanvasBudget, pilotActionAvailable, pilotActionUnavailableReason, SolIterationComparison, SolIterationPermission, type IterationDraft, type SolCanvasBudget } from "./SolTaskAuthorization";
@@ -665,6 +666,8 @@ export function SolPosterBriefPanel(props: Props) {
             <ul className="list-disc pl-4">{row.memoryHistory.map((line,index)=><li key={index}>{line}</li>)}</ul></>
           : <p>{row.memoryStale?"本轮可用的设计经验或对应品牌规范已更新。":"本轮参考资料已更新或撤回。"}请重新查找后继续。</p>}
         {workIds(row).map(id=><button type="button" key={id} onClick={()=>props.onOpenTask(id)}>查看已有作品任务</button>)}
+        {row.status==="SUCCEEDED" && !!(row.imageRequestId || row.imageSet || row.deliveries?.length) &&
+          <SolGenerationInputAudit key={journal+row.id+"/accepted/"+String(!!row.withdrawnAt || stale(row))} row={row} userId={props.userId} endpoint={endpoint} mode="accepted"/>}
         {sessionStopButton(row.id)}
       </article>:<article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
         <h4 className="font-semibold">{row.product} · {row.brand}</h4>
@@ -695,12 +698,18 @@ export function SolPosterBriefPanel(props: Props) {
           {row.planningRecord.libraryRevision && <p>技能库版本 {row.planningRecord.libraryRevision.slice(0,12)}</p>}
           {row.planningRecord.lastSequence!==null && <p>会话事件序号 {row.planningRecord.lastSequence} · 模型主动读取工具 {row.planningRecord.toolReads.length} 次</p>}
         </details>}
+        {row.status==="SUCCEEDED" && !!(row.imageRequestId || row.imageSet || row.deliveries?.length) &&
+          <SolGenerationInputAudit key={journal+row.id+"/accepted/"+String(!!row.withdrawnAt || stale(row))} row={row} userId={props.userId} endpoint={endpoint} mode="accepted"/>}
+        {!props.readOnly && row.id===latest?.id && !row.withdrawnAt && !stale(row) && !row.deliveries && !row.imageSet && productionReady(row) &&
+          <SolGenerationInputAudit key={journal+row.id+"/planned"} row={row} userId={props.userId} endpoint={endpoint} mode="planned"/>}
         {sessionStopButton(row.id)}
         {agentMode && (canIterate || iteration?.briefId===row.id) && productionReady(row) && latest?.id===row.id && !row.deliveries && !row.imageSet &&
           <SolIterationPermission row={row} draft={iteration} onChange={setIteration} disabled={props.readOnly || !ready || busy || !pilotReady}/>}
         {row.design ? <div><ol className="list-decimal space-y-2 pl-5">{row.design.items.map((item,i)=>{
           const id=row.deliveries?.[i], task=props.generations.find(t=>t.requestId===id);
-          return <li key={i}><strong>{item.title}</strong> · {item.ratio}<p>{item.direction}</p>{id && <>
+          return <li key={i}><strong>{item.title}</strong> · {item.ratio}<p>{item.direction}</p>{item.techniques && <p>{item.techniques.length
+            ? item.techniques.map(t=>t.ref+" · "+t.imageId+" / "+t.claimId+" · "+t.application).join("；")
+            : "本稿没有采用逐图观察。"}</p>}{id && <>
             {posterTaskLabel(task)} · <button type="button" className="underline" onClick={()=>props.onOpenTask(id)}>查看作品</button>
             {editButtons(row,id,row.id===latest?.id && followUp.kind==="choose-delivery" ? message.trim() : undefined)}
             {!props.readOnly && task?.status==="PENDING" && <button type="button" className="ml-2 underline" disabled={busy}

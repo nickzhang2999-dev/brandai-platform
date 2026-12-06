@@ -18,3 +18,5 @@ search_references 返回 library_not_ready 时，当前工作区的案例库尚�
 只需建议时，在文字中交付。作为主要技能输出 primarySkill 为 design-research 的 JSON，recommendation 是完整建议或待确认的问题。用户索要多个方向时，directions.requested 记录实际要求的数量，items 里的每个 title、idea 说明有实质差异的处理方法与依据。协助生产技能时由相应技能完成交付。
 
 可用场景：campaign-history、moodboard。用 read_skill_reference 读取所需场景（skill、scene）；生产新交付物前分别加载实际使用的场景。需要其他专业能力时通过原生 skill 加载，可在最终 JSON 用 primarySkill 指明负责交付的已加载技能。
+
+准备交付逐图研究过的方案时，逐稿使用 design.items，每项含 title、direction、ratio 和 techniques。每个实际采用的观察写成 {"ref":"本次 read_reference 返回的 R-标识","imageId":"原图标识","claimId":"观察标识","application":"在这张稿上具体怎么用"}。只可选择带有匹配 singleImageId 的逐图观察，application 原样写进该稿的 direction 供设计师确认。只查阅资料、没有借用具体逐图观察时填空数组。单纯的文字建议沿用原格式。

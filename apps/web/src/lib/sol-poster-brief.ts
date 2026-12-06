@@ -27,8 +27,9 @@ import { getConfirmedRules } from "./rules";
 import { enqueueStudioCopywriting } from "./studio-copywriting-queue";
 import { recordUsage } from "./usage";
 import { z } from "zod";
+import { archivedBrandRuleCount,checkArchivedBrief,prepareSolGenerationPrompt,promptSha256,readGenerationInputAudit,type GenerationInputAudit } from "./sol-generation-input";
 import { posterCopyPolicy, proposesExcludedPosterCopy } from "./sol-poster-copy";
-import { PosterSources, asSourceKey, searchPosterSources, sourceView, readReferenceEvidence, requireResearchEvidence, renderResearchGrounding, requireSelectedSource, sameSource } from "./sol-poster-references";
+import { PosterSources, asSourceKey, searchPosterSources, sourceView, readReferenceEvidence, requireResearchEvidence, requireSelectedSource, sameSource } from "./sol-poster-references";
 import { planSessionBrief, requireSolSessionLog, SessionBinding, SolSessionReplyError } from "./sol-brief-session";
 import { captureSolCheckpoint, requireSolCheckpointKey, restoreSolCheckpoint, type SolCheckpointScope } from "./sol-session-checkpoint";
 import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, sessionWork, resultIds } from "./sol-agent-work";
@@ -125,6 +126,7 @@ function receipt(row: Row) {
   const reviewed=row.status==="SUCCEEDED" ? ReviewResult.safeParse(row.resultJson) : null;
   const review=reviewed?.success ? reviewed.data : null;
   const saved = row.status==="SUCCEEDED" && !review ? SolPosterModelReply.partial({choices:true}).extend({
+    generationInputs:z.array(z.unknown()).optional(),
     design:SolDesignPlan.optional(),deliveries:SolPosterReceipt.shape.deliveries,
     returnState:SolPosterReceipt.shape.returnState,returnNote:SolPosterReceipt.shape.returnNote,iteration:SolPosterReceipt.shape.iteration,returnStarted:z.string().datetime().optional(),
     imageRequestId: SolPosterReceipt.shape.imageRequestId, imageSet: SolPosterReceipt.shape.imageSet, sources:PosterSources.optional(),
@@ -419,12 +421,119 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
   return liveReceipt(row,workspaceId,projectId,userId);
 }
 
+const posterRoles:SolImageRole[]=["appearance","scene","detail"];
+async function preparePosterDrafts(tx:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,
+  row:Row,view:ReturnType<typeof receipt>,roles:SolImageRole[],confirmation:z.infer<typeof SolPosterConfirm>,readOnly=false){
+  const { input, assetId, facts, session, brandRulesHash, styleHash } = Stored.parse(row.inputJson);
+  await requireSessionKnowledge(tx,workspaceId,projectId,userId,row.inputJson);
+  if (view.status !== "SUCCEEDED" || (!view.result && !view.design) || !session || view.conversation?.question ||
+      (input.conversation?.access && input.conversation.access!=="suggest"))
+    throw new ApiException(409, "请先完成可出图的设计方案并答复待确认问题。");
+  const latest = await tx.asyncTask.findFirst({ where: {kind,workspaceId,refId:projectId,inputJson:{path:["userId"],equals:userId}}, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true } });
+  if (latest?.id !== row.id) throw new ApiException(409, "简报已有更新，请确认最新一版。");
+  if (confirmation.target.shapeId !== input.target.shapeId || confirmation.target.assetSha256 !== input.target.assetSha256 ||
+      confirmation.contextRevision !== input.contextRevision) throw new ApiException(409, "商品或项目资料已变化，请重新生成简报。");
+  const doc = await tx.editorDocument.findUnique({ where: { projectId } });
+  if (doc?.workspaceId !== workspaceId || (!readOnly && doc.revision !== confirmation.documentRevision)) throw new ApiException(409, "画布已更新，请重新读取。");
+  const selected = await resolveStudioSelectedMaterial(tx, workspaceId, projectId, input.target, doc.canvas);
+  if (selected.assetId !== assetId) throw new ApiException(409, "选中的商品已被替换。");
+  const material = await requireTrustedStudioBrandProjectMaterial(tx, workspaceId, projectId, assetId, input.target.assetSha256);
+  const context = await freezeStudioProjectContext(tx, workspaceId, projectId, input.contextRevision);
+  const style = input.styleAssetId ? context.materials.find(item => item.assetId === input.styleAssetId && item.role === "STYLE") : undefined;
+  if (input.styleAssetId && (!style || style.assetSha256 !== styleHash || style.name !== facts.styleReferenceName))
+    throw new ApiException(409, "风格参考已更新，请重新生成简报。");
+  const currentRules = await getConfirmedRules(workspaceId, { respectKitAvailability: true, client: tx });
+  const brand = await tx.brandWorkspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { name: true } });
+  if (brand.name !== facts.brand || material.fileName !== facts.product ||
+      brandRulesHash !== hashBrandRules(currentRules))
+    throw new ApiException(409, "商品或品牌规范已更新，请重新生成简报。");
+  const source=await requireSelectedSource(tx,workspaceId,projectId,savedSources(row));
+  const evidence=await requireResearchEvidence(tx,workspaceId,projectId,savedSources(row));
+  const workflow = await tx.workbenchProjectState.findUnique({ where: { projectId }, select: { workflowRevision: true } });
+  const ids:Partial<Record<SolImageRole,string>>={};
+  if(view.imageRequestId)ids.appearance=view.imageRequestId;
+  const ledger=await sessionWork(tx,workspaceId,projectId,userId,session.id);
+  if(ledger.stopped || (view.planningRecord?.planner==="dsh" && ledger.ids.length+roles.filter(role=>!ids[role]).length>SOL_IMAGE_LIMIT))
+    throw new ApiException(409,"任务已终止或已用完四次出图额度。");
+  const userRequest = session.designNotes ?? input.conversation?.message ?? "";
+  const copy=posterCopyPolicy(userRequest,facts.approvedCopy);
+  const descriptors=view.result && {appearance:["商品外观海报",view.result.choices.appearance],scene:["商品使用场景海报",view.result.choices.scene],detail:["商品卖点细节海报",view.result.choices.detail]} as const;
+  const pending=roles.filter(role=>!ids[role]).map(role=>{
+    const item=view.design?.items[posterRoles.indexOf(role)];
+    const [label,composition]=item?[item.title,item.direction]:descriptors![role];
+    return {role,item,label,composition};
+  });
+  const conflicts=pending.filter(({label,composition})=>proposesExcludedPosterCopy(label,copy.excluded)||
+    proposesExcludedPosterCopy(composition,copy.excluded)).map(({role})=>"第 "+(posterRoles.indexOf(role)+1)+" 稿");
+  if(conflicts.length)throw new ApiException(422,conflicts.join("、")+"的画面文字仍包含本轮排除的文案，请修改对应方案后再确认。");
+  const prepared=pending.map(({role,item,label,composition})=>{
+    const instructions = [
+      "品牌：" + facts.brand, "商品：" + facts.product, session.audience && "受众：" + session.audience,
+      facts.goal && "项目目标：" + facts.goal,
+      "设计需求（按时间顺序，调整处以最后一次为准）：\n" + copy.designNotes,
+      facts.visualRequirements && "视觉要求：" + facts.visualRequirements,
+      copy.copy ? "画面文字仅限本次确认的文案，不添加历史活动口号：" + copy.copy : "画面不添加文字或旧口号。",
+      source && "参考来源的视觉标签（仅借用风格，禁止复制旧活动的口号、商品和标识）：" + source.style.join("、"),
+      "本次仅生成一张" + label + "。构图：" + composition + "。按选中原图保留商品颜色、形状与标识。",
+      style && "第二张图片仅参考构图、用光与氛围。商品、商标和文案以第一张商品图和本次要求为准。",
+    ].filter(Boolean).join("\n");
+    const sizeSelection = { ratioKey:item?.ratio ?? "1:1", resolutionTier:"1K" } as const;
+    return {role,label,composition,sizeSelection,...prepareSolGenerationPrompt(instructions,composition,evidence,item?.techniques)};
+  });
+  return {prepared,input,assetId,facts,doc,workflow,ids,material,source,style,userRequest,copy,brandRuleCount:currentRules.length,brandRulesHash:hashBrandRules(currentRules)};
+}
+
+/** Uses the same authoritative inputs as approval. Does not reserve a budget or create generation requests. */
+export async function inspectPosterDrafts(workspaceId:string,projectId:string,userId:string,raw:unknown){
+  permit(workspaceId,false);
+  if(!pilotAccount(workspaceId,userId))throw new ApiException(403,"此账号未获 Sol 试点权限。");
+  const inspect=SolPosterConfirm.omit({iteration:true,returnResult:true}).extend({action:z.literal("audit-generation-inputs"),
+    mode:z.enum(["planned","accepted"]).optional()}).parse(raw);
+  const confirmation={...inspect,action:"confirm-set" as const};
+  await requireStudioMaterialProject(workspaceId,userId,projectId,inspect.mode!=="accepted");
+  return prisma.$transaction(async tx=>{
+    const row=await tx.asyncTask.findFirst({where:{kind,id:inspect.briefId,workspaceId,refId:projectId,inputJson:{path:["userId"],equals:userId}}});
+    if(!row)throw new ApiException(404,"找不到这份简报。");
+    const view=receipt(row);
+    if(inspect.mode==="accepted"){
+      let canReadOriginal=!view.withdrawnAt;
+      if(canReadOriginal)try{
+        await requireSessionKnowledge(tx,workspaceId,projectId,userId,row.inputJson);
+        await requireSelectedSource(tx,workspaceId,projectId,savedSources(row));
+      }catch(error){
+        if(!(error instanceof ApiException) || ![403,404,409,422].includes(error.status))throw error;
+        canReadOriginal=false;
+      }
+      const ids=view.deliveries ?? (view.imageSet ? Object.values(view.imageSet) : view.imageRequestId ? [view.imageRequestId] : []);
+      const requests=await tx.studioGenerationRequest.findMany({where:{workspaceId,projectId,userId,id:{in:ids}},
+        select:{id:true,prompt:true,sizeSelection:true,artifacts:{where:{workspaceId,projectId,userId,status:"SUCCEEDED"},
+          select:{versionId:true,sha256:true,version:{select:{params:true}}}}}});
+      return {briefId:row.id,accepted:ids.map(id=>{
+        const req=requests.find(r=>r.id===id);
+        if(!req)throw new ApiException(409,"原生成请求无法核对。");
+        const acceptedPromptSha256=promptSha256(req.prompt);
+        return {requestId:id,acceptedPrompt:canReadOriginal?req.prompt:null,acceptedPromptSha256,size:req.sizeSelection,
+          audit:canReadOriginal?readGenerationInputAudit(row.resultJson,id):null,
+          archives:req.artifacts.filter(a=>a.versionId).map(a=>({versionId:a.versionId,sha256:a.sha256,
+            appliedBrandRuleCount:archivedBrandRuleCount(a.version?.params),provider:checkArchivedBrief(a.version?.params,acceptedPromptSha256)}))};
+      })};
+    }
+    if(view.withdrawnAt)throw new ApiException(409,"方案已撤回，请核对当前授权资料。");
+    if(view.deliveries || view.imageSet)
+      throw new ApiException(409,"此方案已经受理，请核对已受理的逐稿记录。");
+    const roles=view.design ? posterRoles.slice(0,view.design.items.length) : posterRoles;
+    const {prepared,ids,brandRulesHash,brandRuleCount,doc}=await preparePosterDrafts(tx,workspaceId,projectId,userId,row,view,roles,confirmation,true);
+    return {briefId:row.id,documentRevision:doc.revision,brandRulesHash,brandRuleCount,previouslyAccepted:ids,
+      drafts:prepared.map(({role,label,composition,sizeSelection,prompt,audit})=>({role,title:label,direction:composition,
+        ratio:sizeSelection.ratioKey,prompt,...audit}))};
+  },{isolationLevel:"RepeatableRead"});
+}
+
 /** All requested images and their quota reservations commit together. Queue recovery reads the same durable requests. */
 async function confirmPosterImages(workspaceId:string, projectId:string, userId:string, raw:unknown) {
   permit(workspaceId,false);
   if(!pilotAccount(workspaceId,userId)) throw new ApiException(403,"此账号未获 Sol 试点调用权限。");
   const confirmation=SolPosterConfirm.parse(raw);
-  const orderedRoles:SolImageRole[]=["appearance","scene","detail"];
   await requireStudioMaterialProject(workspaceId,userId,projectId,true);
   const scope={kind,workspaceId,refId:projectId,inputJson:{path:["userId"],equals:userId}};
   const briefWhere={...scope,id:confirmation.briefId};
@@ -440,7 +549,7 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
   if(!initial)throw new ApiException(404,"找不到这份简报。");
   const design=receipt(initial).design;
   if(design && confirmation.action!=="confirm-set")throw new ApiException(422,"请确认设计方案中的交付清单。");
-  const roles=design ? orderedRoles.slice(0,design.items.length) : confirmation.action==="confirm-set"?orderedRoles:orderedRoles.slice(0,1);
+  const roles=design ? posterRoles.slice(0,design.items.length) : confirmation.action==="confirm-set"?posterRoles:posterRoles.slice(0,1);
   const grant=confirmation.iteration;
   if(grant && grant.index>=roles.length)throw new ApiException(422,"请选择本次确认清单中的一张初稿。");
   const replay=savedIds(initial);
@@ -469,83 +578,33 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
     const view=receipt(row);
     if((grant || view.iteration) && view.imageRequestId)throw new ApiException(409,"已有确认记录，不能更换这批初稿的复核授权。");
     if (view.withdrawnAt) throw new ApiException(409, "方案已撤回，请提交新方案后确认。");
-    const { input, assetId, facts, session, brandRulesHash, styleHash } = Stored.parse(row.inputJson);
-    await requireSessionKnowledge(tx,workspaceId,projectId,userId,row.inputJson);
-    if (view.status !== "SUCCEEDED" || (!view.result && !view.design) || !session || view.conversation?.question ||
-        (input.conversation?.access && input.conversation.access!=="suggest"))
-      throw new ApiException(409, "请先完成可出图的设计方案并答复待确认问题。");
-    const latest = await tx.asyncTask.findFirst({ where: scope, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true } });
-    if (latest?.id !== row.id) throw new ApiException(409, "简报已有更新，请确认最新一版。");
-    if (confirmation.target.shapeId !== input.target.shapeId || confirmation.target.assetSha256 !== input.target.assetSha256 ||
-        confirmation.contextRevision !== input.contextRevision) throw new ApiException(409, "商品或项目资料已变化，请重新生成简报。");
-    const doc = await tx.editorDocument.findUnique({ where: { projectId } });
-    if (doc?.workspaceId !== workspaceId || doc.revision !== confirmation.documentRevision) throw new ApiException(409, "画布已更新，请重新读取。");
-    const selected = await resolveStudioSelectedMaterial(tx, workspaceId, projectId, input.target, doc.canvas);
-    if (selected.assetId !== assetId) throw new ApiException(409, "选中的商品已被替换。");
-    const material = await requireTrustedStudioBrandProjectMaterial(tx, workspaceId, projectId, assetId, input.target.assetSha256);
-    const context = await freezeStudioProjectContext(tx, workspaceId, projectId, input.contextRevision);
-    const style = input.styleAssetId ? context.materials.find(item => item.assetId === input.styleAssetId && item.role === "STYLE") : undefined;
-    if (input.styleAssetId && (!style || style.assetSha256 !== styleHash || style.name !== facts.styleReferenceName))
-      throw new ApiException(409, "风格参考已更新，请重新生成简报。");
-    const currentRules = await getConfirmedRules(workspaceId, { respectKitAvailability: true, client: tx });
-    const brand = await tx.brandWorkspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { name: true } });
-    if (brand.name !== facts.brand || material.fileName !== facts.product ||
-        brandRulesHash !== hashBrandRules(currentRules))
-      throw new ApiException(409, "商品或品牌规范已更新，请重新生成简报。");
-    const source=await requireSelectedSource(tx,workspaceId,projectId,savedSources(row));
-    const evidence=await requireResearchEvidence(tx,workspaceId,projectId,savedSources(row));
-    const grounding=renderResearchGrounding(evidence);
-    const workflow = await tx.workbenchProjectState.findUnique({ where: { projectId }, select: { workflowRevision: true } });
-    const ids:Partial<Record<SolImageRole,string>>={};
-    if(view.imageRequestId)ids.appearance=view.imageRequestId;
-    const ledger=await sessionWork(tx,workspaceId,projectId,userId,session.id);
-    if(ledger.stopped || (view.planningRecord?.planner==="dsh" && ledger.ids.length+roles.filter(role=>!ids[role]).length>SOL_IMAGE_LIMIT))
-      throw new ApiException(409,"任务已终止或已用完四次出图额度。");
+    const {prepared,input,assetId,facts,doc,workflow,ids,material,source,style,userRequest,copy,brandRulesHash,brandRuleCount}=
+      await preparePosterDrafts(tx,workspaceId,projectId,userId,row,view,roles,confirmation);
     const jobs:{id:string;job:GenerateJobData}[]=[];
-    const userRequest = session.designNotes ?? input.conversation?.message ?? "";
-    const copy=posterCopyPolicy(userRequest,facts.approvedCopy);
-    const descriptors=view.result && {appearance:["商品外观海报",view.result.choices.appearance],scene:["商品使用场景海报",view.result.choices.scene],detail:["商品卖点细节海报",view.result.choices.detail]} as const;
-    const pending=roles.filter(role=>!ids[role]).map(role=>{
-      const item=view.design?.items[orderedRoles.indexOf(role)];
-      const [label,composition]=item?[item.title,item.direction]:descriptors![role];
-      return {role,item,label,composition};
-    });
-    const conflicts=pending.filter(({label,composition})=>proposesExcludedPosterCopy(label,copy.excluded)||
-      proposesExcludedPosterCopy(composition,copy.excluded)).map(({role})=>"第 "+(orderedRoles.indexOf(role)+1)+" 稿");
-    if(conflicts.length)throw new ApiException(422,conflicts.join("、")+"的画面文字仍包含本轮排除的文案，请修改对应方案后再确认。");
-    for(const {role,item,label,composition} of pending){
-      const instructions = [
-      "品牌：" + facts.brand, "商品：" + facts.product, session.audience && "受众：" + session.audience,
-      facts.goal && "项目目标：" + facts.goal,
-      "设计需求（按时间顺序，调整处以最后一次为准）：\n" + copy.designNotes,
-      facts.visualRequirements && "视觉要求：" + facts.visualRequirements,
-      copy.copy ? "画面文字仅限本次确认的文案，不添加历史活动口号：" + copy.copy : "画面不添加文字或旧口号。",
-      source && "参考来源的视觉标签（仅借用风格，禁止复制旧活动的口号、商品和标识）：" + source.style.join("、"),
-      "本次仅生成一张" + label + "。构图：" + composition + "。按选中原图保留商品颜色、形状与标识。",
-      style && "第二张图片仅参考构图、用光与氛围。商品、商标和文案以第一张商品图和本次要求为准。",
-    ].filter(Boolean).join("\n");
-    if (instructions.length > 4000) throw new ApiException(422, "已确认内容超出单次生图容量，请精简项目资料后重新生成简报。");
-    const firstEvidence=grounding && renderResearchGrounding(evidence.slice(0,1));
-    const researchNote=(data:string)=>data ? "\n已查阅的设计证据，仅作视觉参考：" + data : "";
-    const prompt=[researchNote(grounding),researchNote(firstEvidence),""].map(note=>instructions+note).find(text=>text.length<=4000)!;
-    const sizeSelection = { ratioKey:item?.ratio ?? "1:1", resolutionTier: "1K" } as const;
-    const request = StudioGenerationInput.parse({ projectId, mutationId: randomUUID(), prompt, sizeSelection,
-      documentRevision: doc.revision, workflowRevision: workflow?.workflowRevision ?? 0 });
-    const native = await acceptStudioGeneration(tx, { workspaceId, userId, projectId, mutationId: request.mutationId }, request,
-      hashStudioPayload({ briefId: row.id, role, request }), { solPilotBindingId:pilot.bindingId,solKnowledgeBriefId:row.id, canvas: doc.canvas, ...(source && {solReference:asSourceKey(source)}),
-        studioFidelityBrief: { userRequest, visualRequirements: facts.visualRequirements ?? "", approvedCopy: copy.copy,
-          productSha256: input.target.assetSha256, creativeDirection: composition },
-        references: [{ referenceId: assetId, assetId, ...input.target, name: material.fileName,
-          width: material.width, height: material.height, purpose: "ADAPTIVE" },
-          ...(style ? [{referenceId: style.assetId, assetId: style.assetId, assetSha256: style.assetSha256, name: style.name,
-            width: style.width, height: style.height, ...(style.versionId && {versionId: style.versionId}), purpose: "REFERENCE" as const}] : [])],
-        intent: { action: "generate", referenceIds: style ? [assetId, style.assetId] : [assetId], targetReferenceId: null, requestedSize: null,
-          prompt, clarification: null, sizeSource: "default", sizeSelection, parser: "safe-rules-v1" } });
+    const confirmedAt=new Date().toISOString();
+    const newAudits:GenerationInputAudit[]=[];
+    for(const {role,label,composition,sizeSelection,prompt,audit} of prepared){
+      const request = StudioGenerationInput.parse({ projectId, mutationId: randomUUID(), prompt, sizeSelection,
+        documentRevision: doc.revision, workflowRevision: workflow?.workflowRevision ?? 0 });
+      const native = await acceptStudioGeneration(tx, { workspaceId, userId, projectId, mutationId: request.mutationId }, request,
+        hashStudioPayload({ briefId: row.id, role, request }), { solPilotBindingId:pilot.bindingId,solKnowledgeBriefId:row.id, canvas: doc.canvas, ...(source && {solReference:asSourceKey(source)}),
+          studioFidelityBrief: { userRequest, visualRequirements: facts.visualRequirements ?? "", approvedCopy: copy.copy,
+            productSha256: input.target.assetSha256, creativeDirection: composition },
+          references: [{ referenceId: assetId, assetId, ...input.target, name: material.fileName,
+            width: material.width, height: material.height, purpose: "ADAPTIVE" },
+            ...(style ? [{referenceId: style.assetId, assetId: style.assetId, assetSha256: style.assetSha256, name: style.name,
+              width: style.width, height: style.height, ...(style.versionId && {versionId: style.versionId}), purpose: "REFERENCE" as const}] : [])],
+          intent: { action: "generate", referenceIds: style ? [assetId, style.assetId] : [assetId], targetReferenceId: null, requestedSize: null,
+            prompt, clarification: null, sizeSource: "default", sizeSelection, parser: "safe-rules-v1" } });
       ids[role]=native.id;
+      newAudits.push({version:1,requestId:native.id,role,title:label,ratio:sizeSelection.ratioKey,direction:composition,
+        confirmedBy:userId,confirmedAt,brandRulesHash,brandRuleCount,...audit});
       jobs.push({id:native.id,job:native.jobData as unknown as GenerateJobData});
     }
+    const oldAudits=(row.resultJson as Prisma.JsonObject).generationInputs;
     const imageSet=!design && roles.length===3 ? SolImageSet.parse(ids) : undefined;
     await tx.asyncTask.update({where:{id:row.id},data:{resultJson:{...(row.resultJson as Prisma.JsonObject),
+      generationInputs:[...(Array.isArray(oldAudits)?oldAudits:[]),...newAudits],
       ...(design?{deliveries:roles.map(role=>ids[role]!)}:{imageRequestId:ids.appearance!}),
       ...((grant || confirmation.returnResult) && view.planningRecord?.planner==="dsh" && {returnState:"waiting",returnStarted:new Date().toISOString()}),
       ...(grant && {iteration:{...grant,targetRequestId:ids[roles[grant.index]!]!}}),...(imageSet && {imageSet})} as Prisma.InputJsonValue}});

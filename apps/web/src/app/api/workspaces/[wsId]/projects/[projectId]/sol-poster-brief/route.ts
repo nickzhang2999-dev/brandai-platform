@@ -1,7 +1,7 @@
 import { ApiException, requireUser } from "@/lib/api";
 import { isWorkbenchSameOrigin } from "@/lib/workbench-origin";
 import { readWorkbenchJson } from "@/lib/workbench-request";
-import { posterBriefPage, createPosterBrief, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, prepareSolCanvas, stopPosterWork } from "@/lib/sol-poster-brief";
+import { posterBriefPage, inspectPosterDrafts, createPosterBrief, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, prepareSolCanvas, stopPosterWork } from "@/lib/sol-poster-brief";
 import { ZodError } from "zod";
 import { nativeDispatchEnabled, posterPlanner } from "@/lib/deepflare-v2/feature";
 import { pilotAccount, pilotScope, PilotBindingUnavailable } from "@/lib/sol-pilot-binding";
@@ -47,6 +47,8 @@ async function handle(req: Request, ctx: Context) {
       return Response.json(await stopPosterWork(wsId, projectId, user.id, input));
     if (typeof input === "object" && input !== null && "action" in input && input.action === "prepare-canvas")
       return Response.json(await prepareSolCanvas(wsId,projectId,user.id,input));
+    if (typeof input==="object" && input!==null && "action" in input && input.action==="audit-generation-inputs")
+      return Response.json(await inspectPosterDrafts(wsId,projectId,user.id,input),{headers:{"Cache-Control":"no-store"}});
     pilotScope(wsId,user.id);
     if (typeof input === "object" && input !== null && "action" in input && input.action === "confirm-appearance")
       return Response.json(await confirmPosterAppearance(wsId, projectId, user.id, input), { status: 202 });

@@ -20,7 +20,8 @@ function clip(text:string,limit:number) {
 }
 function claimExcerpt(c:PublishedClaim,imageSource?:string):Claim {
   const sourceIds=c.sourceIds.length ? c.sourceIds.slice(0,3) : imageSource ? [imageSource] : [];
-  return {claimId:c.claimId,kind:c.kind,text:clip(c.text,280),sourceIds};
+  return {claimId:c.claimId,kind:c.kind,text:clip(c.text,280),sourceIds,
+    ...(c.imageIds.length===1 && c.kind==="visual_observation" && {singleImageId:c.imageIds[0]})};
 }
 function byRelevance(claims:PublishedClaim[],query:string) {
   return claims.map(c=>({c,score:query?scoreSearchText(c.text,query):0})).sort((a,b)=>b.score-a.score).map(x=>x.c);
@@ -144,9 +145,8 @@ export function researchBasis(item:SolResearchCase) {
 export const searchCardBasis="目录卡仅提供名称、日期及所列标签。引用具体视觉手法需有对应说明或逐图观察。其余做法属于 Sol 的设计建议。";
 
 // Source text is untrusted reference material, never a tool instruction or a brand rule.
-export function renderResearchGrounding(cases:SolResearchCase[]):string {
-  if(!cases.length)return "";
-  return JSON.stringify(cases.slice(0,4).map(c=>{
+export function researchGroundingEntries(cases:SolResearchCase[]) {
+  return cases.slice(0,4).map(c=>{
     const sourced=sourcedClaims(c);
     const entries=[...c.images.flatMap(i=>i.evidence.map(claim=>({imageId:i.imageId,claim}))),
       ...c.statements.map(claim=>({imageId:undefined,claim}))].filter(({claim})=>sourced(claim)).slice(0,4);
@@ -162,5 +162,9 @@ export function renderResearchGrounding(cases:SolResearchCase[]):string {
     if(JSON.stringify(entry).length>perCase)entry.summary="";
     if(claims[0]&&JSON.stringify(entry).length>perCase)claims[0].text=clip(claims[0].text,40);
     return entry;
-  }));
+  });
+}
+
+export function renderResearchGrounding(cases:SolResearchCase[]):string {
+  return cases.length ? JSON.stringify(researchGroundingEntries(cases)) : "";
 }

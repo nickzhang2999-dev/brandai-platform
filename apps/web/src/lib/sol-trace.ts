@@ -1,4 +1,5 @@
-import {savedExecutionEvent,SOL_CONTEXT_WINDOW_MESSAGE,SOL_MODEL_OUTPUT_LIMIT_MESSAGE} from "./sol-execution-evidence";
+import {archivedBrandRuleCount,checkArchivedBrief,traceGenerationInput,promptSha256} from "./sol-generation-input";
+import {savedExecutionEvent,SOL_CONTEXT_WINDOW_CAUSE,SOL_MODEL_OUTPUT_LIMIT_MESSAGE} from "./sol-execution-evidence";
 import {prisma} from "@brandai/db";
 import {SolReadTool,SolSkillName} from "@brandai/contracts";
 import {z} from "zod";
@@ -36,7 +37,7 @@ async function visualEvidence(raw:unknown,owner:z.infer<typeof meta>,workspaceId
 }
 function cause(error:string|null){
   if(!error)return null;
-  if(error.startsWith(SOL_CONTEXT_WINDOW_MESSAGE))return "模型上下文超限";
+  if(error.startsWith(SOL_CONTEXT_WINDOW_CAUSE))return "模型上下文超限";
   if(error.startsWith(SOL_MODEL_OUTPUT_LIMIT_MESSAGE))return "模型输出超限";
   if(/取消|撤回|终止/.test(error))return "已停止或撤回";
   if(/超时|过期/.test(error))return "超过任务时限";
@@ -73,8 +74,8 @@ export async function solTrace(brief?:string){
     ...(session?{AND:[{inputJson:{path:["session","id"],equals:session.id}},{inputJson:{path:["userId"],equals:userId}}]}:{id:anchor.id})},
     orderBy:[{createdAt:"asc"},{id:"asc"}]});
   const requests=await prisma.studioGenerationRequest.findMany({where:{workspaceId:anchor.workspaceId,projectId:anchor.refId,userId,
-    id:{in:rows.flatMap(row=>resultIds(row.resultJson))}},select:{id:true,status:true,error:true,providerStartedAt:true,
-    artifacts:{select:{versionId:true,status:true}}}});
+    id:{in:rows.flatMap(row=>resultIds(row.resultJson))}},select:{id:true,status:true,error:true,providerStartedAt:true,prompt:true,
+    artifacts:{where:{workspaceId:anchor.workspaceId,projectId:anchor.refId,userId},select:{versionId:true,status:true,sha256:true,version:{select:{params:true}}}}}});
   const turns=await Promise.all(rows.map(async row=>{
     const input=meta.parse(row.inputJson),result=z.object({audit:audit.optional(),model:z.string().optional(),totalTokens:z.number().optional(),
       editRequestId:z.string().optional(),review:z.object({checkedHash:z.string().nullable().optional()}).optional()}).parse(row.resultJson??{});
@@ -84,8 +85,16 @@ export async function solTrace(brief?:string){
       // A reservation survives a lost receipt. Preserve this uncertainty, even for otherwise successful older turns.
       calls:passes.length?passes.reduce((sum,p)=>sum+p.calls,0):null,tokens:result.totalTokens,visualAttempt:input.visualAttempt,
       visualEvidence:await visualEvidence(row.inputJson,input,anchor.workspaceId,anchor.refId!,result.review?.checkedHash),
-      outputs:requests.filter(r=>ids.includes(r.id)).map(r=>({id:r.id,kind:r.id===result.editRequestId?"改图":"初稿",status:r.status,
-        submitted:!!r.providerStartedAt,versions:r.artifacts.filter(a=>a.status==="SUCCEEDED" && a.versionId).map(a=>a.versionId),reason:cause(r.error)}))};
+      outputs:requests.filter(r=>ids.includes(r.id)).map(r=>{
+        const inputAudit=traceGenerationInput(row.resultJson,r.id);
+        const acceptedPromptSha256=promptSha256(r.prompt);
+        const archives=r.artifacts.filter(a=>a.status==="SUCCEEDED" && a.versionId).map(a=>({
+          versionId:a.versionId,sha256:a.sha256,appliedBrandRuleCount:archivedBrandRuleCount(a.version?.params),provider:checkArchivedBrief(a.version?.params,acceptedPromptSha256),
+        }));
+        return {id:r.id,kind:r.id===result.editRequestId?"改图":"初稿",status:r.status,submitted:!!r.providerStartedAt,
+          versions:archives.map(a=>a.versionId),reason:cause(r.error),archives,inputAudit,acceptedPromptSha256,
+          promptMatches:inputAudit ? acceptedPromptSha256===inputAudit.promptSha256 : null};
+      })};
   }));
   return {recent,turns};
 }

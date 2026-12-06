@@ -32,6 +32,7 @@ from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponen
 from ..config import settings
 from ..ai_failure import ImageResponseError
 from ..ssrf import SSRFError, safe_get
+from .prompt_receipt import record_image_response_prompt
 from .retry_policy import PilotProviderPostNotSent, should_retry_provider
 from .base import (
     ImageProvider,
@@ -538,6 +539,7 @@ class HttpImageProvider(ImageProvider):
                 refs = _extract_image_refs(data)
                 if not refs:
                     raise ValueError("provider returned no image refs")
+                record_image_response_prompt(body["prompt"])
                 return refs
         except Exception as exc:  # noqa: BLE001 — logged then re-raised
             error = type(exc).__name__
@@ -663,6 +665,7 @@ class HttpImageProvider(ImageProvider):
                 out = _extract_image_refs(data)
                 if not out:
                     raise ValueError("provider returned no image refs")
+                record_image_response_prompt(prompt)
                 return out
         except Exception as exc:  # noqa: BLE001 — logged then re-raised
             error = type(exc).__name__
@@ -721,12 +724,13 @@ class HttpImageProvider(ImageProvider):
                             "image/png",
                         )
                     failure_stage = "provider"
+                    sent_prompt = _edit_prompt(op, payload)
                     r = await c.post(
                         f"{self.base_url}/images/edits",
                         headers={"Authorization": f"Bearer {self.api_key}"},
                         files=files,
                         data={
-                            "prompt": _edit_prompt(op, payload),
+                            "prompt": sent_prompt,
                             "model": self.model or "gpt-image-2.6-sunburst",
                             "size": size,
                             "n": "1",
@@ -736,6 +740,7 @@ class HttpImageProvider(ImageProvider):
                     )
                 else:
                     # OpenAI 兼容网关:保留 JSON 体(img2img-capable 网关自解析)。
+                    sent_prompt = payload.get("prompt")
                     failure_stage = "provider"
                     r = await c.post(
                         f"{self.base_url}/images/edits",
@@ -748,6 +753,8 @@ class HttpImageProvider(ImageProvider):
                 refs = _extract_image_refs(r.json())
                 if not refs:
                     raise ValueError("provider returned no image refs")
+                if isinstance(sent_prompt, str):
+                    record_image_response_prompt(sent_prompt)
                 return refs[0]
         except Exception as exc:  # noqa: BLE001 — logged then re-raised
             error = type(exc).__name__

@@ -426,6 +426,40 @@ describe("frozen-corpus comparison",()=>{
     expect(result.rerankCoverage.emptyShortlist).toBe(1);
     expect(()=>compareLabeledQueries(study,cases,new Map(),undefined,new Map())).toThrow("MISSING_TEXT_CATALOG_CANDIDATES");
   });
+  it("scores the sixth and eleventh reranked cases without truncating the provider order",()=>{
+    const pool=Array.from({length:12},(_,i)=>({...raw,caseId:"card-"+String(i+1).padStart(2,"0")}));
+    const order=pool.map(c=>c.caseId);
+    const q={id:"q",query:"阶梯色块",relevant:[order[5]!,order[10]!]};
+    const run=compareLabeledQueries({...study,queries:[q],reranker:{providerRunId:"fixture",usage:{latencyMs:15},
+      queries:{q:{input:order,scores:Object.fromEntries(order.map((id,i)=>[id,12-i]))}}}},pool,new Map());
+    const rerank=run.runs[0]!.measures.find(m=>m.method==="rerank");
+    expect(rerank).toMatchObject({basis:"recorded_scores",hitAt5:0,recallAt5:0,recallAt10:0.5,mrrAt5:0,mrr:1/6,imageTop5:null});
+    expect(rerank!.ndcgAt10).toBeCloseTo((1/Math.log2(7))/(1+1/Math.log2(3)));
+    expect(run.providerReceipts.reranker).toEqual({latencyMs:15,totalCost:null,currency:null});
+    expect(run.perMethod.find(m=>m.method==="vector")).toMatchObject({ndcgAt10:null,recallAt10:null,mrr:null,imageTop5:null});
+  });
+
+  it("scores only explicitly matched photos, retaining unknowns and freezing labels independently of case relevance",()=>{
+    const pool=[raw,{...raw,caseId:"two"},{...raw,caseId:"three"}];
+    const image={caseId:"one",imageId:"a"}, q={id:"images",query:"",image,relevant:["two"]};
+    const pixels={width:32,height:32,palette:["#666666"],lightness:Array(9).fill(40)};
+    const measured=new Map(pool.map(c=>[c.caseId,new Map([["a",pixels],["b",pixels]])]));
+    const labels=[{caseId:"two",imageId:"b",relevant:true},{caseId:"two",imageId:"a",relevant:false}];
+    const evaluate=(imageJudgments:typeof labels,judgmentsSha256?:string)=>compareLabeledQueries(
+      {...study,judgmentsSha256,queries:[{...q,imageJudgments}]},pool,measured);
+    const checked=evaluate(labels);
+    const found=checked.perMethod.find(m=>m.method==="imageText");
+    expect(found).toMatchObject({hitAt5:1,imageTop5:{labeledQueries:1,knownHitQueries:0,hitRate:null,relevant:0,irrelevant:1,
+      unknown:1,irrelevantRateAmongJudged:1}});
+    const result=checked.runs[0]!.measures.find(m=>m.method==="imageText")!;
+    expect(result.imageTop5?.positions.every(p=>p.imageHandle?.length===64)).toBe(true);
+    const covered=evaluate([...labels,{caseId:"three",imageId:"a",relevant:true}]);
+    expect(covered.perMethod.find(m=>m.method==="imageText")?.imageTop5).toMatchObject({hitRate:1,irrelevant:1,unknown:0});
+    expect(()=>evaluate([...labels].reverse(),checked.judgmentsSha256)).not.toThrow();
+    expect(()=>evaluate([{...labels[0]!,relevant:false}],checked.judgmentsSha256)).toThrow("JUDGMENTS_CHANGED");
+    expect(()=>evaluate([...labels,labels[0]!])).toThrow("DUPLICATE_IMAGE_JUDGMENT");
+    expect(()=>evaluate([{caseId:"two",imageId:"unseen",relevant:false}])).toThrow("JUDGMENT_OUTSIDE_CORPUS");
+  });
   it("replays a separately recorded vector and matching rerank shortlist on the same labeled task",()=>{
     const inputs={...study,embeddings:{providerRunId:"fixture",space:"fixture",dimensions:2,cases:{one:[1,0],two:[0,1]},queries:{direction:[1,0]}},
       reranker:{providerRunId:"fixture",queries:{direction:{input:["one"],scores:{one:0.9}}}}};

@@ -1,3 +1,4 @@
+import { SOL_CONTEXT_RESUME_MESSAGE } from "../src/lib/sol-execution-evidence";
 import { bindTestPilot } from "./sol-pilot-fixture";
 import { createHash,randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -263,7 +264,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     await expect(cancel("appearance")).resolves.toHaveProperty("id",briefId);
     await expect(cancel("scene")).rejects.toMatchObject({status:409});
   });
-  it.skipIf(!process.env.SOL_DSH_EXECUTABLE)("keeps a clarification and selective text revision in the same authorized session without image jobs",async()=>{
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["connection interruption","context limit"])(
+    "keeps a clarification and selective text revision in the same authorized session after %s without image jobs",async(failureMode)=>{
     const {p,scope}=await designProject();
     const ruleId=id();
     const testRoot=await mkdtemp(join(tmpdir(),"sol-text-directions-"));
@@ -289,7 +291,11 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       const {prompt,tools}=currentDesignerTurn(messages);
       incoming.push(prompt);
       if(prompt.includes("本轮设计需求（仅作设计参考）：补充一个橱窗光线方向。")){
-        res.destroy();
+        if(failureMode==="context limit"){
+          res.writeHead(400,{"Content-Type":"application/json"}).end(JSON.stringify({
+            error:{code:"context_length_exceeded",message:"Invalid parameters"},
+          }));
+        }else res.destroy();
         return;
       }
       const revising=prompt.includes("本轮设计需求（仅作设计参考）：只改第二个方向");
@@ -354,7 +360,15 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       const interrupted={...scope,mutationId:randomUUID(),conversation:{message:"补充一个橱窗光线方向。",parentId:second.id}};
       const failure=await createPosterBrief(ws,p.id,owner,interrupted);
       await runPosterBrief(failure.id);
-      expect((await listPosterBriefs(ws,p.id,owner))[0]).toMatchObject({id:failure.id,status:"FAILED",conversation:{resumed:true}});
+      const failedTurn=(await listPosterBriefs(ws,p.id,owner))[0]!;
+      expect(failedTurn).toMatchObject({id:failure.id,status:"FAILED",conversation:{resumed:true}});
+      if(failureMode==="context limit"){
+        expect(failedTurn.error).toContain(SOL_CONTEXT_RESUME_MESSAGE);
+        const failedRecord=await prisma.asyncTask.findUniqueOrThrow({where:{id:failure.id}});
+        expect(failedRecord.inputJson).toMatchObject({executionEvidence:expect.arrayContaining([
+          expect.objectContaining({event:expect.objectContaining({kind:"model_response",status:400})}),
+        ])});
+      }
       expect(incoming).toHaveLength(priorPosts+1);
       const held=await ledger();
       expect(held).toEqual([{operation:"text",used:priorPosts+8}]);
@@ -717,6 +731,23 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(0);
       if(produced){
         expect(row.design?.items.map(item=>item.ratio)).toEqual(["4:5","16:9"]);
+        const inspectInCanvas=async(mode:"planned"|"accepted")=>{
+          if(!process.env.TEST_CHROME || skill!=="product-detail")return;
+          const {GET,POST}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+          const handler=(r:Request)=>(r.method==="POST"?POST:GET)(r,{params:Promise.resolve({wsId:ws,projectId:p.id})});
+          await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope,
+            endpoint:"/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief",handler,
+            exercise:async(page:import("playwright").Page,requests:unknown[])=>{
+              await page.getByText(mode==="planned"?"预览逐稿生成输入（不调用模型）":"核对归档稿生成输入",{exact:true}).click();
+              await page.getByRole("heading",{name:"第 2 稿 · 第二项"}).waitFor();
+              const detail=page.locator("section").filter({has:page.getByRole("heading",{name:"第 2 稿 · 第二项"})}).last();
+              await detail.getByText(mode==="planned"?"待确认生成输入全文":"当时受理的生成输入全文",{exact:true}).click();
+              expect(await detail.locator("pre").textContent()).toContain("细节特写");
+              if(mode==="accepted")expect(await detail.textContent()).toContain("图片 SHA-256 "+"b".repeat(64));
+              expect(requests).toEqual([expect.objectContaining({action:"audit-generation-inputs",mode})]);
+            }});
+        };
+        await inspectInCanvas("planned");
         const cmd={...scope,briefId:row.id,action:"confirm-set",returnResult:skill==="brand-campaign"};
         const first=await confirmPosterSet(ws,p.id,owner,cmd), again=await confirmPosterSet(ws,p.id,owner,cmd);
         expect(first.requests.map(r=>r.requestId)).toEqual(again.requests.map(r=>r.requestId));
@@ -756,6 +787,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
               const closed=await post(assemble);
               expect(closed.status).toBe(200);
               expect(await closed.json()).toEqual(before);
+              await inspectInCanvas("accepted");
               const caps=await header();
               expect(caps.get("X-Sol-Pilot")).toBe("0");
               expect(caps.get("X-Sol-Detail-Layout")).toBe("1");
@@ -801,8 +833,26 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
             if(process.env.TEST_CHROME){
               const {GET,POST}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
               const handler=(r:Request)=>(r.method==="POST"?POST:GET)(r,{params:Promise.resolve({wsId:ws,projectId:p.id})});
-              await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope,detail:true,
-                endpoint:"/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief",handler});
+              const settings=await import("../src/lib/settings");
+              const config=await settings.getEffectiveStorage();
+              const storage=vi.spyOn(settings,"getEffectiveStorage");
+              const browser={workspaceId:ws,projectId:p.id,userId:owner,scope,
+                endpoint:"/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief",handler};
+              try {
+                storage.mockResolvedValue({...config,configured:false});
+                expect(JSON.parse((await header()).get("X-Sol-Pilot-Budget")!).edit.state).toBe("requires_storage");
+                await require("./sol-panel-browser.cjs")({...browser,exercise:async(page:import("playwright").Page,requests:unknown[])=>{
+                  await page.getByText(/改图暂不可用/).first().waitFor();
+                  expect(await page.getByRole("button",{name:"修改这张图",exact:true}).count()).toBe(0);
+                  expect(requests).toHaveLength(0);
+                }});
+                // These two images are archived fixtures; exercise edit selection with the required storage capability.
+                storage.mockResolvedValue({...config,configured:true});
+                expect(JSON.parse((await header()).get("X-Sol-Pilot-Budget")!).edit.state).toBe("available");
+                await require("./sol-panel-browser.cjs")({...browser,detail:true});
+              } finally {
+                storage.mockRestore();
+              }
             }
           }else{
             expect(row.references?.selected?.title).toBe(term);

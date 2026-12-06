@@ -1,7 +1,9 @@
 import { SolReadTool, SolReferenceLookupIssue, SolSkillName } from "@brandai/contracts";
 import { z } from "zod";
 
-export const SOL_CONTEXT_WINDOW_MESSAGE = "本轮对话超出模型上下文上限。请选择「从新需求开始」，提交精简后的要求";
+export const SOL_CONTEXT_WINDOW_CAUSE = "本轮对话超出模型上下文上限。";
+export const SOL_CONTEXT_WINDOW_MESSAGE = SOL_CONTEXT_WINDOW_CAUSE + "请选择「从新需求开始」，提交精简后的要求";
+export const SOL_CONTEXT_RESUME_MESSAGE = SOL_CONTEXT_WINDOW_CAUSE + "可精简本次要求后在原任务继续。系统会重新核对上次成功保存的方案和资料";
 export const SOL_MODEL_OUTPUT_LIMIT_MESSAGE = "模型答复达到长度上限，未交付完整方案";
 
 const call = z.number().int().min(1).max(8);
