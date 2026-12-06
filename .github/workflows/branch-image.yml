@@ -17,7 +17,7 @@ on:
       - '.github/workflows/branch-image.yml'
       - '.github/workflows/novart-integration.yml'
       - 'apps/**'
-      - 'tools/sol-brief-eval/session-protocol.py'
+      - 'tools/sol-brief-eval/session*.py'
       - 'packages/**'
       - 'deploy/novart/**'
       - 'package.json'

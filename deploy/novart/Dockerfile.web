@@ -35,7 +35,7 @@ COPY apps/sol-session/tests/luna-tool-request.test.mjs ./tests/
 RUN node --test tests/luna-tool-request.test.mjs && rm tests/luna-tool-request.test.mjs
 COPY apps/sol-session/skills ./skills
 COPY --from=sol-native /build/target/release/sol-session ./
-COPY tools/sol-brief-eval/session-protocol.py /tmp/session-protocol.py
+COPY tools/sol-brief-eval/session-protocol.py tools/sol-brief-eval/session_pressure.py /tmp/
 RUN apt-get update && apt-get install -y --no-install-recommends python3 \
     && SOL_DSH_EXECUTABLE=/opt/sol/sol-session SOL_DSH_SIDECAR=/opt/sol/sidecar.mjs \
        SOL_DSH_NODE=/usr/local/bin/node SOL_DSH_MODULE_ROOT=/opt/sol python3 /tmp/session-protocol.py

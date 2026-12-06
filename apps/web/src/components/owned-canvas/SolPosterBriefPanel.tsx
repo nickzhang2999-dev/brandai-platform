@@ -44,7 +44,19 @@ function workIds(row:SolPosterReceipt) {
     row.iteration?.targetRequestId,row.iteration?.editRequestId].filter((id):id is string=>!!id))];
 }
 function stale(row:SolPosterReceipt) { return !!(row.references?.stale || row.memoryStale); }
-function canCompareEdit(row:SolPosterReceipt) { return row.status==="SUCCEEDED" && !row.layerEdit && !row.withdrawnAt && !stale(row) && !!row.editRequestId; }
+function comparisonSource(row:SolPosterReceipt):{requestId:string;versionId?:string}|undefined {
+  if(row.status!=="SUCCEEDED" || row.layerEdit || row.withdrawnAt || row.sessionStopped || stale(row))return;
+  if(row.iteration) {
+    const {reviewBriefId,versionId,editRequestId,editedVersionId}=row.iteration;
+    if(!reviewBriefId || !versionId || !editRequestId || !editedVersionId || (row.editAssessment && row.editAssessment.status!=="pending"))return;
+    return {requestId:editRequestId,versionId:editedVersionId};
+  }
+  if(row.editRequestId)return {requestId:row.editRequestId};
+}
+function matchesComparison(row:SolPosterReceipt,requestId:string,versionId?:string) {
+  const source=comparisonSource(row);
+  return source?.requestId===requestId && (!source.versionId || source.versionId===versionId);
+}
 const comparisonRequest="对照本次实际采用的原稿和归档修改稿，核对要求的变化与应保留内容，并指出仍需人工核对的地方。";
 function SolEditComparisonResult({row}:{row:SolPosterReceipt}) {
   const comparison=row.review?.comparison;
@@ -144,7 +156,7 @@ export function SolPosterBriefPanel(props: Props) {
     editTarget.assetId===props.selectionAssetId && editTarget.assetSha256===props.selectionHash;
   const comparisonSelected=compareTarget && compareTarget.shapeId===props.selectionId &&
     compareTarget.assetId===props.selectionAssetId && compareTarget.assetSha256===props.selectionHash;
-  const comparisonCurrent=compareTarget && visibleRows.some(row=>row.id===compareTarget.briefId && canCompareEdit(row) && row.editRequestId===compareTarget.requestId);
+  const comparisonCurrent=compareTarget && visibleRows.some(row=>row.id===compareTarget.briefId && matchesComparison(row,compareTarget.requestId,compareTarget.versionId));
   const comparisonReady=!!(sessionMode && agentMode && canInspect && comparisonSelected && comparisonCurrent);
   const requestedDelivery = !props.layerSelection && sessionMode && access!=="review" && !pending && !startFresh && (latest?.design || (agentMode && !latest?.imageSet))
     ? designDeliveryEdit(message,latest?.design?.items ?? [],latest?.deliveries ?? []) : null;
@@ -257,7 +269,7 @@ export function SolPosterBriefPanel(props: Props) {
   }
   async function stageSolWork(row:SolPosterReceipt, requestId: string, {instruction,versionId,compare=false}:{instruction?:string;versionId?:string;compare?:boolean}={}) {
     if (!agentMode || !pilotReady || !ready || pending || props.readOnly || row.layerEdit || !workIds(row).includes(requestId)) throw new Error("当前无法在 Sol 中准备改稿。");
-    if (compare && (!canInspect || !canCompareEdit(row) || row.editRequestId!==requestId || locked.current))
+    if (compare && (!canInspect || !matchesComparison(row,requestId,versionId) || locked.current))
       throw new Error("当前无法准备这份改稿的视觉对照。");
     if(!compare)requireWholeImageEdit();
     const scope = lifetime.current;
@@ -304,12 +316,15 @@ export function SolPosterBriefPanel(props: Props) {
       onClick={()=>void stageSolWork(row,id,{instruction,versionId:version}).catch(error=>setError(errorText(error)))}>
       {versions.length>1?"修改版本 "+(i+1)+" · "+version:"修改这张图"}</button>);
   }
-  function compareButtons(row:SolPosterReceipt,id:string) {
-    if(props.readOnly || !ready || !pilotReady || !sessionMode || !agentMode || !canInspect || pending || !canCompareEdit(row))return null;
-    const versions=archivedVersions(id);
+  function compareButtons(row:SolPosterReceipt) {
+    const source=comparisonSource(row);
+    if(!source || props.readOnly || !ready || !pilotReady || !sessionMode || !agentMode || !canInspect || pending)return null;
+    const id=source.requestId;
+    const versions=source.versionId?[source.versionId]:archivedVersions(id);
+    const label=source.versionId?"准备复核这张改稿":"核对修改前后";
     return versions.map(version=><button key={version??id} type="button" className="ml-2 underline" disabled={busy || resolvingEdit}
       onClick={()=>void stageSolWork(row,id,{versionId:version,compare:true}).catch(error=>setError(errorText(error)))}>
-      {versions.length>1?"核对修改前后 · 版本 "+version:"核对修改前后"}</button>);
+      {label}{versions.length>1 && " · 版本 "+version}</button>);
   }
   async function submit() {
     const scope = lifetime.current;
@@ -679,7 +694,10 @@ export function SolPosterBriefPanel(props: Props) {
           {row.iteration.versionId && " · 归档版本 "+row.iteration.versionId}</p>}
         {row.iteration?.editedVersionId && <p>修改完成的归档版本 · {row.iteration.editedVersionId}</p>}
         {row.iteration?.editRequestId && <button type="button" className="underline" onClick={()=>props.onOpenTask(row.iteration!.editRequestId!)}>查看定向修改结果</button>}
-        {row.iteration?.editRequestId && row.iteration.editedVersionId && <SolIterationComparison grant={row.iteration} tasks={props.generations} onRead={props.onReadTasks}/>}
+        {row.iteration?.editRequestId && row.iteration.editedVersionId && <>
+          <SolIterationComparison grant={row.iteration} tasks={props.generations} onRead={props.onReadTasks}/>
+          {compareButtons(row)}
+        </>}
         {row.withdrawnAt ? <p>方案已撤回</p> : !props.readOnly && (active(row) || row.result || row.design) &&
           <button type="button" disabled={busy} className="underline" onClick={()=>void stop({action:"withdraw-brief",briefId:row.id})}>撤回方案并取消排队项</button>}
         {row.references?.selected && <p>风格依据 · <a className="text-primary underline" target="_blank" rel="noreferrer" href={row.references.selected.url}>{row.references.selected.title}</a>
@@ -729,7 +747,7 @@ export function SolPosterBriefPanel(props: Props) {
             {c.thumbnail && <img src={c.thumbnail} alt={c.title} loading="lazy"/>}{c.title}<p>{c.style.join("、")}</p></a>)}</div>}
           {row.review.layerChange && <button type="button" disabled={!canConfirm(row) || row.id!==rows[0]?.id} onClick={()=>void applyCanvas(row,"layer")}>确认{row.review.layerChange.kind==="opacity"?"设置不透明度 "+Math.round(row.review.layerChange.value*100)+"%":(row.review.layerChange.value?"开启":"关闭")+"水平翻转"}</button>}
           {row.review.editInstruction && <p>拟修改 · {row.review.editInstruction}</p>}
-           {row.editRequestId ? (row.layerEdit ? layerArchiveControls(row) : <><button className="underline" onClick={()=>props.onOpenTask(row.editRequestId!)}>打开改稿任务</button>{editButtons(row,row.editRequestId)}{compareButtons(row,row.editRequestId)}</>) :
+           {row.editRequestId ? (row.layerEdit ? layerArchiveControls(row) : <><button className="underline" onClick={()=>props.onOpenTask(row.editRequestId!)}>打开改稿任务</button>{editButtons(row,row.editRequestId)}{compareButtons(row)}</>) :
             row.review.editInstruction && row.id===rows[0]?.id && (row.layerEdit ? (
               submittedLayers.includes(row.id) ? <p>本次改图提交状态待确认，可刷新记录查看。</p> :
               canPrepareLayer && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void approveEdit(row)}>确认只改此图层一次</button>

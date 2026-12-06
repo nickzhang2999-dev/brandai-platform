@@ -23,9 +23,10 @@ export default async function SolTracePage({searchParams}:{searchParams:Promise<
       {turn.textRequests && <p>收到 HTTP 回应 {turn.textRequests.responded} 次 · 待核对发送记录 {turn.textRequests.missingResponse} 条</p>}
       {!!turn.evidence.length && <details><summary>查看执行记录</summary>
         <ol>{turn.evidence.map(({at,event,repair},j)=><li key={j}>{at} · {repair?"文字纠错":"规划"} · {
-          event.kind==="model_dispatch" ? <>准备发送第 {event.call} 次文字请求{event.clientRequestId && <> · 客户端请求号 {event.clientRequestId}</>}</> :
-          event.kind==="model_response" ? <>第 {event.call} 次请求收到 HTTP {event.status}{event.clientRequestId && <> · 客户端请求号 {event.clientRequestId}</>}
+          event.kind==="model_dispatch" ? <>准备发送第 {event.call} 次文字请求{event.purpose==="compaction" && "（历史摘要）"}{event.clientRequestId && <> · 客户端请求号 {event.clientRequestId}</>}</> :
+          event.kind==="model_response" ? <>第 {event.call} 次请求{event.purpose==="compaction" && "（历史摘要）"}收到 HTTP {event.status}{event.clientRequestId && <> · 客户端请求号 {event.clientRequestId}</>}
             {event.providerRequestId && <> · 网关回执号 {event.providerRequestId}</>}</> :
+          event.kind==="context_compaction" ? ({pruned:"已为模型裁短工具历史",started:"开始整理对话历史",summarized:"已生成历史摘要",completed:"历史摘要已保存到会话",failed:"本次历史摘要未完成"}[event.phase]) :
           event.kind==="tool_result" ? "工具 "+event.tool+(event.skill?" / "+event.skill:"")+(event.outcome?" · "+event.outcome:event.error===null?" 已返回":event.error?" 失败":" 已完成") :
           event.kind==="invalid_output" ? "答复校验失败 · "+event.detail :
           "收到文字答复 · "+event.bytes+" 字节"

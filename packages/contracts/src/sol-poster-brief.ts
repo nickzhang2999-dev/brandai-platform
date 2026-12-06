@@ -166,6 +166,7 @@ export const SolPosterReceipt = z.object({
   }).optional(),
   returnState:z.enum(["waiting","waiting_canvas","queued","reviewing","editing","complete","attention"]).optional(),
   returnNote:z.string().max(240).optional(), iteration:SolIterationReceipt.optional(),
+  editAssessment:z.object({status:z.enum(["pending","pass","fail","unknown"]),comparisonBriefId:briefId.optional()}).optional(),
   review: SolReview.optional(), editRequestId:imageId.optional(), sessionStopped:z.boolean().optional(),
   design:SolDesignPlan.optional(),deliveries:z.array(imageId).min(1).max(3).optional(),
   imageRequestId: imageId.optional(), imageSet: SolImageSet.optional(),

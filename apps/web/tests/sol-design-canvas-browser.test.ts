@@ -573,6 +573,38 @@ withBrowser("generates without an iteration grant by default and locates both re
   ]});
 },30_000);
 
+withBrowser("reviews the pinned iteration revision from its parent only after separate visual approval",async()=>{
+  const sourceRequest="sgr_"+"4".repeat(32);
+  const editedVersion="version-second";
+  const grant={index:0,change:"修改墙色",preserve:"保留桌面",maxVision:1,maxEdits:1,
+    targetRequestId:sourceRequest,versionId:"source-version",reviewBriefId:old,
+    editRequestId:archived,editedVersionId:editedVersion} as const;
+  const parent=receipt({imageRequestId:sourceRequest,iteration:grant,returnState:"attention"});
+  await panel([parent],async(page,requests,view)=>{
+    const prepare=page.getByRole("button",{name:"准备复核这张改稿",exact:true});
+    const confirm=page.getByRole("button",{name:"确认使用 1 次视觉检查",exact:true});
+    await prepare.click();
+    await confirm.waitFor();
+    expect(await page.evaluate(()=>(window as any).attemptedVersion)).toBe(editedVersion);
+    expect(requests).toHaveLength(0);
+    await page.getByRole("button",{name:"取消视觉对照",exact:true}).click();
+    expect(requests).toHaveLength(0);
+    await prepare.click();
+    await confirm.click();
+    await page.waitForFunction(()=>!document.querySelector('[aria-label="确认视觉对照"]'));
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({target:{shapeId:"shape:second",assetSha256:"b".repeat(64)},
+      conversation:{access:"review",inspectImage:true,compareEditFor:parent.id}});
+    view.rows=[{...parent,editAssessment:{status:"fail",comparisonBriefId:old},returnNote:"保护区域有变化，待返工。"}];
+    await page.reload();
+    await page.locator("summary").first().click();
+    await page.getByText("保护区域有变化，待返工。",{exact:true}).waitFor();
+    expect(await prepare.count()).toBe(0);
+    expect(requests).toHaveLength(1);
+  },{generations:[{requestId:sourceRequest,status:"SUCCEEDED",results:[{versionId:grant.versionId}]},
+    {requestId:archived,status:"SUCCEEDED",results:[{versionId:"unrelated-version"},{versionId:editedVersion}]}]});
+},30_000);
+
 withBrowser("rejects a changed archived version and never submits the prior product as the edit target",async()=>{
   await panel([receipt({imageRequestId:archived})],async(page,requests)=>{
     await page.getByRole("button",{name:"修改版本 1 · archive-before"}).click();

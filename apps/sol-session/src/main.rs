@@ -172,12 +172,26 @@ impl Runtime {
             return Err("session event limit".into());
         }
         self.events.push(json!({"seq":seq,"kind":kind}));
+        let compaction_phase = match kind {
+            "compaction/prune" => Some("pruned"),
+            "compaction/start" => Some("started"),
+            "compaction/summary" => Some("summarized"),
+            "compaction/end" if e["data"].get("error").is_some() => Some("failed"),
+            "compaction/end" => Some("completed"),
+            _ => None,
+        };
+        if let Some(phase) = compaction_phase {
+            // The encrypted DSH log retains the surface. Only metadata belongs in the journal.
+            self.evidence(json!({"kind":"context_compaction","phase":phase,"seq":seq}))?;
+        }
         if kind == "tool/call" {
             if let (Some(id), Some(name)) = (e["data"]["callId"].as_str(), e["data"]["name"].as_str()) {
                 if TOOLS.contains(&name) { self.tool_names.insert(id.into(), name.into()); }
             }
         }
-        if kind == "tool/result" {
+        // DSH re-emits a previously executed result when the pruner replaces its text.
+        // A history rewrite cannot count as a new execution or grant skill access.
+        if kind == "tool/result" && e.pointer("/surfaceOp/op").and_then(Value::as_str) != Some("replace") {
             let msg = &e["data"]["message"];
             let name = msg["toolCallId"].as_str().and_then(|id| self.tool_names.remove(id)).unwrap_or_else(|| "unknown".into());
             let skill = msg["toolCallId"].as_str().and_then(|id| self.skill_calls.get(id));

@@ -110,6 +110,12 @@ async function previousDirections(workspaceId:string,projectId:string,userId:str
   }
 }
 
+const archivedEditNote="修改稿已归档，等待与原稿对照。可在画布核对，或另行授权一次双图视觉审阅。";
+const assessedEditNotes={
+  pass:"两版视觉对照显示修改要求与保留项通过机器检查，等待设计师验收。",
+  fail:"两版视觉对照发现不符项，修改稿待返工。请查看对照，再决定下一次修改。",
+  unknown:"两版视觉对照证据不足，请查看原稿和修改稿后决定。",
+};
 const missingEditInstructionNote="视觉复核发现选定初稿需要修改，但未收到可执行的改图建议。请在画布上核对原稿。";
 
 function productCopyEvidence(matched:boolean|undefined,revision:number,original:string,allowed:string):NonNullable<SolPosterReceipt["productCopyEvidence"]> {
@@ -126,7 +132,7 @@ function receipt(row: Row) {
   const reviewed=row.status==="SUCCEEDED" ? ReviewResult.safeParse(row.resultJson) : null;
   const review=reviewed?.success ? reviewed.data : null;
   const saved = row.status==="SUCCEEDED" && !review ? SolPosterModelReply.partial({choices:true}).extend({
-    generationInputs:z.array(z.unknown()).optional(),
+    generationInputs:z.array(z.unknown()).optional(),editAssessment:z.object({status:z.literal("pending")}).optional(),
     design:SolDesignPlan.optional(),deliveries:SolPosterReceipt.shape.deliveries,
     returnState:SolPosterReceipt.shape.returnState,returnNote:SolPosterReceipt.shape.returnNote,iteration:SolPosterReceipt.shape.iteration,returnStarted:z.string().datetime().optional(),
     imageRequestId: SolPosterReceipt.shape.imageRequestId, imageSet: SolPosterReceipt.shape.imageSet, sources:PosterSources.optional(),
@@ -158,10 +164,15 @@ function receipt(row: Row) {
   // This exact former completion note was only written after a confirmed needs_change with no edit instruction.
   const oldUnmadeEdit=saved?.returnState==="complete" && saved.returnNote==="已核对选定初稿，本轮未提出定向改动。" &&
     saved.iteration?.reviewBriefId && !saved.iteration.editRequestId && !saved.iteration.editedVersionId;
+  // A completed legacy edit has an archive. Its quality still requires a verified pair.
+  const archivedEdit=!!saved?.iteration?.editedVersionId && !!saved.iteration.editRequestId &&
+    (saved.returnState==="complete" || (saved.returnState==="attention" && saved.editAssessment?.status==="pending"));
   const resultJson=row.resultJson as Prisma.JsonObject|null;
   return SolPosterReceipt.parse({ goalStatus,deliveryCount,memoryEvidence,id: row.id, withdrawnAt, mutationId: input.mutationId, target: input.target,
     ...(layerTarget && {layerEdit:publicSolLayerTarget(layerTarget)}),
-    returnState:oldUnmadeEdit?"attention":resultJson?.returnState,returnNote:oldUnmadeEdit?missingEditInstructionNote:resultJson?.returnNote,
+    returnState:oldUnmadeEdit || archivedEdit?"attention":resultJson?.returnState,
+    returnNote:oldUnmadeEdit?missingEditInstructionNote:archivedEdit?archivedEditNote:resultJson?.returnNote,
+    editAssessment:archivedEdit && !withdrawnAt && !sessionStopped ? {status:"pending"} : undefined,
     iteration:resultJson?.iteration,review:pair && !withdrawnAt ? comparisonReview(pair,review?.review,row.status) : review?.review,editRequestId:review?.editRequestId,sessionStopped,
     design:saved?.design,deliveries:saved?.deliveries,
     planningRecord: loaded && planner ? { skill:loaded,libraryRevision:(review?.audit??saved?.audit)?.libraryRevision,skills:(review?.audit??saved?.audit)?.skills, planner, parentId: sessionParentId ?? input.conversation?.parentId ?? null,
@@ -194,6 +205,50 @@ function historicalAdvice(view: ReturnType<typeof receipt>) {
   return ["外观图 · " + appearance, "场景图 · " + scene, "卖点图 · " + detail];
 }
 
+type IterationPair={parentId:string;reviewBriefId:string;versionId:string;editedVersionId:string};
+
+function comparisonOrigins(pair:IterationPair,request?:SolPosterInput) {
+  return [pair.parentId,pair.reviewBriefId].map(origin=>({inputJson:request
+    ? {path:["input","conversation"],equals:{...request.conversation,compareEditFor:origin}}
+    : {path:["input","conversation","compareEditFor"],equals:origin}}));
+}
+
+/** Only the independently authorized, still readable pair can establish the outcome of an archived edit. */
+async function currentIterationReview(tx:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,pair:IterationPair,request?:SolPosterInput) {
+  const row=await tx.asyncTask.findFirst({where:{kind,workspaceId,refId:projectId,AND:[
+    {inputJson:{path:["userId"],equals:userId}},
+    {OR:comparisonOrigins(pair,request)},
+    {inputJson:{path:["visualAttempt"],equals:"confirmed"}},
+    {inputJson:{path:["confirmedComparison","comparison","sourceVersionId"],equals:pair.versionId}},
+    {inputJson:{path:["confirmedComparison","comparison","outputVersionId"],equals:pair.editedVersionId}},
+  ]},orderBy:[{createdAt:"desc"},{id:"desc"}]});
+  if(!row)return;
+  const turn=Stored.parse(row.inputJson);
+  const comparison=turn.confirmedComparison?.comparison;
+  if(!comparison || turn.sessionStopped || turn.withdrawnAt || !turn.input.conversation?.inspectImage ||
+      turn.input.conversation.access!=="review")return;
+  try {
+    // A later batch may explicitly authorize this review. Recheck its own binding, both archive hashes,
+    // the frozen requirements and continued access to the sources before reusing the result.
+    await requireSessionKnowledge(tx,workspaceId,projectId,userId,turn);
+    await requireSelectedSource(tx,workspaceId,projectId,savedSources(row) ?? turn.inheritedSources);
+  } catch(error) {
+    if(error instanceof ApiException && [403,404,409,422].includes(error.status))return;
+    throw error;
+  }
+  return {row,status:comparison.outcome};
+}
+
+async function archivedEditAssessment(view:SolPosterReceipt,workspaceId:string,projectId:string,userId:string) {
+  const grant=view.iteration;
+  if(!view.editAssessment || !grant?.versionId || !grant.editedVersionId || !grant.reviewBriefId)return {};
+  const pair={parentId:view.id,versionId:grant.versionId,editedVersionId:grant.editedVersionId,reviewBriefId:grant.reviewBriefId};
+  const saved=await prisma.$transaction(tx=>currentIterationReview(tx,workspaceId,projectId,userId,pair),{isolationLevel:"RepeatableRead"});
+  if(!saved)return {};
+  return {editAssessment:{status:saved.status,comparisonBriefId:saved.row.id},
+    returnState:saved.status==="pass" ? "complete" as const : "attention" as const,returnNote:assessedEditNotes[saved.status]};
+}
+
 async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:string,scope?:Awaited<ReturnType<typeof readDesignMemoryScope>>){
   const r=receipt(row), sources=savedSources(row), stored=Stored.parse(row.inputJson);
   const {memoryScopeVersion,seenReferences}=stored;
@@ -217,7 +272,7 @@ async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:st
   if(memoryScopeVersion && !scope)scope=await readDesignMemoryScope(prisma,workspaceId,projectId,userId);
   const memoryStale=!!memoryScopeVersion && memoryScopeVersion!==scope?.version;
   const sourceStale=references?.stale || !await referencesCurrent(prisma,workspaceId,projectId,seenReferences);
-  if(!memoryStale && !sourceStale)return {...r,references};
+  if(!memoryStale && !sourceStale)return {...r,references,...await archivedEditAssessment(r,workspaceId,projectId,userId)};
   const advice=memoryStale && !sourceStale && !r.withdrawnAt && row.status==="SUCCEEDED" && scope &&
     scope.matchesEarlierVersion(memoryScopeVersion,stored.brandRulesHash===hashBrandRules(scope.rules)) ? historicalAdvice(r) : [];
   return {...r,references:references && {...references,stale:sourceStale,selected:null,research:undefined},memoryStale,
@@ -289,7 +344,19 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     const {assetId}=layerTarget ?? await resolveStudioSelectedMaterial(tx, workspaceId, projectId, input.target, doc.canvas);
     const material=layerTarget ? solLayerMaterial(layerTarget) : await requireTrustedStudioBrandProjectMaterial(tx, workspaceId, projectId, assetId, input.target.assetSha256);
     if (input.conversation?.compareEditFor) {
-      await requireSolEditComparison(tx, pilot, projectId, input.conversation.compareEditFor, assetId, input.target.assetSha256);
+      const evidence=await requireSolEditComparison(tx,pilot,projectId,input.conversation.compareEditFor,assetId,input.target.assetSha256);
+      if(evidence.iterationPair && !input.styleAssetId){
+        // Another tab may have completed this exact parent-card action while confirmation was open.
+        const prior=await currentIterationReview(tx,workspaceId,projectId,userId,evidence.iterationPair,input);
+        if(prior && !Stored.parse(prior.row.inputJson).input.styleAssetId)return prior.row;
+        const unsettled=await tx.asyncTask.findFirst({where:{kind,workspaceId,refId:projectId,AND:[
+          {inputJson:{path:["userId"],equals:userId}},
+          {OR:comparisonOrigins(evidence.iterationPair,input)},
+          {inputJson:{path:["assetId"],equals:assetId}},
+          {inputJson:{path:["visualAttempt"],equals:"requested"}},
+        ]},select:{id:true}});
+        if(unsettled)throw new ApiException(409,"这份改稿已有双图视觉请求在等回执，请先核对原任务。");
+      }
     }
     const context = await freezeStudioProjectContext(tx, workspaceId, projectId, input.contextRevision);
     const style = input.styleAssetId ? context.materials.find(item => item.role === "STYLE" && item.assetId === input.styleAssetId) : undefined;
@@ -844,19 +911,21 @@ export async function returnSolResults(){
         await finish("attention","这项授权已结束，请查看原任务。");continue;
       }
       const {userId,input,session}=saved,workspaceId=row.workspaceId;
-      const scope={workspaceId,projectId,userId},pilot=pilotScope(workspaceId,userId);
-      if(!isDeepFlareV2Enabled(workspaceId) || posterPlanner(workspaceId)!=="dsh" || saved.pilotBindingId!==pilot.bindingId)
-        throw new ApiException(409,"试点权限或模型绑定已变更，已暂停这次回读。");
-      await requireStudioMaterialProject(workspaceId,userId,projectId,true);
+      const scope={workspaceId,projectId,userId},grant=view.iteration;
+      const archivedEditRequest=view.returnState==="editing" && grant?.editRequestId;
+      await requireStudioMaterialProject(workspaceId,userId,projectId,!archivedEditRequest);
       await requireSessionKnowledge(prisma,workspaceId,projectId,userId,row.inputJson);
       await requireSelectedSource(prisma,workspaceId,projectId,savedSources(row));
-      const grant=view.iteration;
-      if(view.returnState==="editing" && grant?.editRequestId){
-        const edited=await readDelivery(prisma,scope,[grant.editRequestId]);
+      if(archivedEditRequest){
+        // A paid request can finish after the original model binding has closed.
+        const edited=await readDelivery(prisma,scope,[archivedEditRequest]);
         if(edited.state==="waiting"){await touch();continue;}
         if(edited.state==="attention"){await finish("attention","没有取得修改稿的明确归档回执，请查看原任务，期间不会重复提交。");continue;}
-        await finish("complete","修改稿已归档，可与原版对照核验保留项。",{iteration:{...grant,editedVersionId:edited.versionId}});continue;
+        await finish("attention",archivedEditNote,{iteration:{...grant,editedVersionId:edited.versionId},editAssessment:{status:"pending"}});continue;
       }
+      const pilot=pilotScope(workspaceId,userId);
+      if(!isDeepFlareV2Enabled(workspaceId) || posterPlanner(workspaceId)!=="dsh" || saved.pilotBindingId!==pilot.bindingId)
+        throw new ApiException(409,"试点权限或模型绑定已变更，已暂停这次回读。");
       if(view.returnState==="reviewing" && grant?.reviewBriefId){
         const child=await prisma.asyncTask.findFirst({where:{id:grant.reviewBriefId,kind,workspaceId,refId:projectId,
           inputJson:{path:["userId"],equals:userId}}});

@@ -91,7 +91,10 @@ export async function resolveSolEditComparison(db:Db,pilot:PilotScope,projectId:
   const inputSha256=createHash("sha256").update(JSON.stringify([workspaceId,projectId,userId,child.id,requestId,
     outputAssetId,outputVersionId,outputSha256,snapshot.inputSha256])).digest("hex");
   const plan={...snapshot.plan,inputSha256};
-  return {source,plan,brandRules:scopeRow.brandRules,snapshot:{...snapshot,plan,inputSha256},width:archive.width,height:archive.height,mimeType:archive.mimeType};
+  const iterationPair=parent && grant?.versionId && parent.id===origin.id ? {
+    parentId:parent.id,reviewBriefId:child.id,versionId:grant.versionId,editedVersionId:outputVersionId,
+  } : undefined;
+  return {source,plan,iterationPair,brandRules:scopeRow.brandRules,snapshot:{...snapshot,plan,inputSha256},width:archive.width,height:archive.height,mimeType:archive.mimeType};
 }
 
 export async function requireSolEditComparison(db:Db,pilot:PilotScope,projectId:string,briefId:string,outputAssetId:string,outputSha256:string) {

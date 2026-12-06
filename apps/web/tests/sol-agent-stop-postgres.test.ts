@@ -16,9 +16,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { listPosterBriefs, stopPosterWork, createPosterBrief, runPosterBrief, returnSolResults, confirmSolEdit, confirmPosterSet, prepareSolCanvas } from "../src/lib/sol-poster-brief";
 
 // The service entry receives an authenticated user ID. Membership and all writes use PostgreSQL.
-vi.mock("@/lib/api", () => ({
+vi.mock("@/lib/api", async () => ({
   requireUser:async()=>({id:owner}),
-  ApiException: class extends Error { constructor(public status: number, message: string) { super(message); } },
+  ApiException: (await import("../src/lib/api-exception")).ApiException,
 }));
 // External generation stays disconnected. The original PostgreSQL intake and quota run in full.
 vi.mock("../src/lib/studio-generation-policy",async load=>({...await load<object>(),requireStudioGenerationServices:vi.fn()}));
@@ -264,10 +264,11 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     await expect(cancel("appearance")).resolves.toHaveProperty("id",briefId);
     await expect(cancel("scene")).rejects.toMatchObject({status:409});
   });
-  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["connection interruption","context limit"])(
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["connection interruption","context limit","compacted checkpoint"])(
     "keeps a clarification and selective text revision in the same authorized session after %s without image jobs",async(failureMode)=>{
     const {p,scope}=await designProject();
     const ruleId=id();
+    const compacting=failureMode==="compacted checkpoint";
     const testRoot=await mkdtemp(join(tmpdir(),"sol-text-directions-"));
     const home=join(testRoot,"worker-home");
     await mkdir(home);
@@ -282,14 +283,26 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       {title:"时间切片",idea:"用不同时间的窗影串联同一商品"},
     ];
     const updated={title:"红绸间奏",idea:"用三段悬空红绸和留白表现缓急"};
+    const retitled={...updated,title:"风中红绸"};
     const historicalAnswer="旧助手答复里的独立标记 "+id().slice(0,8);
     const incoming:string[]=[];
     const restoredHistory:boolean[]=[];
+    const checkpointMarker="COMPACTED_AUTHORIZED_REFERENCE_V1";
+    let overflowSent=false;
+    let summarySeenByColdWorker=false;
     const server=createServer(async(req,res)=>{
       const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
       const messages=JSON.parse(Buffer.concat(chunks).toString()).messages as {role:string;content:unknown}[];
       const {prompt,tools}=currentDesignerTurn(messages);
       incoming.push(prompt);
+      const summary=compacting && JSON.stringify(messages.at(-1)?.content).includes("acting as a compaction engine");
+      const cached=JSON.stringify(messages).includes(checkpointMarker);
+      if(compacting && prompt.includes("本轮设计需求（仅作设计参考）：只改第二个方向") && !overflowSent){
+        overflowSent=true;
+        res.writeHead(400,{"content-type":"application/json"}).end(JSON.stringify({error:{code:"context_length_exceeded",message:"maximum context length exceeded"}}));
+        return;
+      }
+      if(compacting && prompt.includes("重开画布继续核对标题"))summarySeenByColdWorker=cached;
       if(prompt.includes("本轮设计需求（仅作设计参考）：补充一个橱窗光线方向。")){
         if(failureMode==="context limit"){
           res.writeHead(400,{"Content-Type":"application/json"}).end(JSON.stringify({
@@ -306,11 +319,12 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         ? {primarySkill:"product-imagery",question}
         : {primarySkill:"product-imagery",recommendation:revising?"按场景给出方向。":historicalAnswer,directions:{
           items:revising
-            ? [{title:"意外重写一",idea:"不应代替第一稿"},updated,{title:"意外重写三",idea:"不应代替第三稿"}] : original}};
-      const delta=needsSkill?{role:"assistant",tool_calls:[{index:0,id:"tool_skill",type:"function",function:{name:"skill",arguments:JSON.stringify({name:"product-imagery"})}}]}:
-        {role:"assistant",content:JSON.stringify(result)};
+            ? [{title:"意外重写一",idea:"不应代替第一稿"},prompt.includes("重开画布继续核对标题")?retitled:updated,{title:"意外重写三",idea:"不应代替第三稿"}] : original}};
+      const skillCall=needsSkill && !summary;
+      const delta=skillCall?{role:"assistant",tool_calls:[{index:0,id:"tool_skill",type:"function",function:{name:"skill",arguments:JSON.stringify({name:"product-imagery"})}}]}:
+        {role:"assistant",content:summary?checkpointMarker:JSON.stringify(result)};
       res.writeHead(200,{"Content-Type":"text/event-stream"});
-      for(const choice of [{delta,finish_reason:null},{delta:{},finish_reason:needsSkill?"tool_calls":"stop"}])
+      for(const choice of [{delta,finish_reason:null},{delta:{},finish_reason:skillCall?"tool_calls":"stop"}])
         res.write("data: "+JSON.stringify({id:"fixture",model:"protocol",object:"chat.completion.chunk",created:1,choices:[{index:0,...choice}]})+"\n\n");
       res.end("data: [DONE]\n\n");
     });
@@ -322,7 +336,14 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       if(!address || typeof address==="string")throw new Error("missing test port");
       const gateway="http://127.0.0.1:"+address.port+"/v1";
       vi.stubEnv("SOL_DSH_HOME",home);vi.stubEnv("SOL_DSH_ENABLED","1");vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","1");
-      bindTestPilot(owner,gateway,owner);vi.stubEnv("SOL_DSH_MODEL_URL",gateway);vi.stubEnv("SOL_DSH_MODEL","protocol");
+      const bindOwner=()=>{
+        bindTestPilot(owner,gateway,owner);
+        if(compacting){
+          const binding=JSON.parse(process.env.SOL_PILOT_TEXT_BINDING!);
+          vi.stubEnv("SOL_PILOT_TEXT_BINDING",JSON.stringify({...binding,model:"deepseek-v4.1-flash"}));
+        }
+      };
+      bindOwner();vi.stubEnv("SOL_DSH_MODEL_URL",gateway);vi.stubEnv("SOL_DSH_MODEL","protocol");
       await prisma.brandRule.create({data:{id:ruleId,workspaceId:ws,type:"color",status:"CONFIRMED",strength:"WEAK",summary:"背景偏好暖灰",value:{}}});
       const submit=async(message:string,parentId?:string)=>{
         const brief=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message,parentId}});
@@ -353,10 +374,44 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           message:"继续刚才的工作",parentId:second.id}})).rejects.toMatchObject({status:409});
         expect(await prisma.solPilotUsage.count({where:{bindingId:otherBinding}})).toBe(0);
       } finally {
-        bindTestPilot(owner,gateway,owner);
+        bindOwner();
       }
       expect(incoming).toHaveLength(priorPosts);
       expect(await prisma.asyncTask.count({where:{workspaceId:ws,refId:p.id,kind:"SOL_POSTER_BRIEF_V1"}})).toBe(2);
+      if(compacting){
+        const revised=await submit("只改第二个方向，把风换成断续的红绸。其他两个方向不要改。",second.id);
+        expect(revised,revised.error??"compacted turn").toMatchObject({goalStatus:"delivered",conversation:{resumed:true},
+          review:{directions:{items:[original[0],updated,original[2]]}}});
+        expect(overflowSent).toBe(true);
+        expect(incoming).toHaveLength(priorPosts+3);
+        expect(await ledger()).toEqual([{operation:"text",used:priorPosts+3}]);
+        const journal=await prisma.asyncTask.findUniqueOrThrow({where:{id:revised.id}});
+        expect(journal.inputJson).toMatchObject({executionEvidence:expect.arrayContaining([
+          expect.objectContaining({event:expect.objectContaining({kind:"model_response",status:400})}),
+          expect.objectContaining({event:expect.objectContaining({kind:"model_dispatch",purpose:"compaction"})}),
+          expect.objectContaining({event:expect.objectContaining({kind:"context_compaction",phase:"summarized"})})])});
+        const sealed=await prisma.solSessionCheckpoint.findUniqueOrThrow({where:{sessionId:previous.sessionId}});
+        expect(sealed.taskId).toBe(revised.id);
+        expect(Buffer.from(sealed.ciphertext).includes(Buffer.from(checkpointMarker))).toBe(false);
+        await replaceWorkerHome("before-compacted-restore");
+        const cold=await submit("只改第二个方向，重开画布继续核对标题。其他方向保留。",revised.id);
+        expect(cold,cold.error??"cold worker restored compacted parent").toMatchObject({goalStatus:"delivered",
+          conversation:{resumed:true},review:{directions:{items:[original[0],retitled,original[2]]}}});
+        expect(summarySeenByColdWorker).toBe(true);
+        expect(incoming).toHaveLength(priorPosts+4);
+        const intact=await prisma.solSessionCheckpoint.findUniqueOrThrow({where:{sessionId:previous.sessionId}});
+        expect(intact.taskId).toBe(cold.id);
+        const damaged=Uint8Array.from(intact.ciphertext);
+        damaged[damaged.length-1]=damaged[damaged.length-1]!^1;
+        await prisma.solSessionCheckpoint.update({where:{sessionId:previous.sessionId},data:{ciphertext:damaged}});
+        await replaceWorkerHome("before-damaged-compacted-restore");
+        const rejected=await submit("继续核对刚才的设计。",cold.id);
+        expect(rejected.status).toBe("FAILED");
+        expect(incoming).toHaveLength(priorPosts+4);
+        expect(await ledger()).toEqual([{operation:"text",used:priorPosts+4}]);
+        expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(0);
+        return;
+      }
       const interrupted={...scope,mutationId:randomUUID(),conversation:{message:"补充一个橱窗光线方向。",parentId:second.id}};
       const failure=await createPosterBrief(ws,p.id,owner,interrupted);
       await runPosterBrief(failure.id);
@@ -970,13 +1025,15 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));await rm(home,{recursive:true,force:true});
     }
   },60000);
-  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["manual","unknown","finished","independent-session","same-session-advanced","target-replaced","withdrawn","claimed-withdrawal","satisfied","uncertain-scope","missing-vision-receipt","missing-edit-instruction"] as const)("resumes three posters and edits the correct archive; bounded iteration %s",async(mode)=>{
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["manual","unknown","finished","independent-session","verified-pair","inconclusive-pair","lost-pair","same-session-advanced","target-replaced","withdrawn","claimed-withdrawal","satisfied","uncertain-scope","missing-vision-receipt","missing-edit-instruction"] as const)("resumes three posters and edits the correct archive; bounded iteration %s",async(mode)=>{
     const auto=mode!=="manual";
     const bytes=await sharp({create:{width:100,height:100,channels:3,background:"#769682"}}).png().toBuffer();
     const outputBytes=await sharp({create:{width:100,height:100,channels:3,background:"#a34c40"}}).png().toBuffer();
     const dataImage=(image:Buffer)=>"data:image/png;base64,"+image.toString("base64");
     const storedObjects=new Map<string,Buffer>();
     const received={vision:0,edits:0};
+    const pairOutcome=mode==="finished"?"fail":mode==="inconclusive-pair"?"unknown":"pass";
+    const reviewBatch=id();
     const textTurns:string[]=[];
     let saveCanvasDuringVision: (()=>Promise<unknown>)|undefined;
     const server=createServer(async(req,res)=>{
@@ -985,6 +1042,20 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       if(req.url==="/v1/compliance/check"){
         const visual=!!body.imageUrl;
         if(visual)received.vision++;
+        if(visual && body.fidelitySourceImages?.length){
+          const original=body.fidelitySourceImages[0],plan=body.visualFidelityPlan;
+          if(original.url!==dataImage(bytes) || body.imageUrl!==dataImage(outputBytes)){
+            res.writeHead(422).end();return;
+          }
+          if(mode==="lost-pair"){res.destroy();return;}
+          const checks=plan.constraints.map((c:{id:string},index:number)=>({id:c.id,status:index===0?pairOutcome:"pass",
+            objectRegion:"上方墙面与桌面边界",observation:"对照两张图片的相同区域",evidence:"原稿与修改稿像素可比较"}));
+          res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({results:[],visualCheckPerformed:true,
+            report:{overall:"PASS",checkedAt:new Date().toISOString(),visualResults:[]},
+            visualFidelityReport:{revision:plan.revision,inputSha256:plan.inputSha256,outputSha256:body.outputSha256,
+              checkPerformed:true,overall:pairOutcome,warnings:[],checks}}));
+          return;
+        }
         if(visual && body.imageUrl!==dataImage(bytes)){res.writeHead(422).end();return;}
         const plan=body.visualFidelityPlan;
         if(visual && (!plan || plan.constraints[0].expected!=="墙面改为砖红色" ||
@@ -1229,7 +1300,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           expect(received).toEqual({edits:0,vision:1});
           return;
         }
-        if(mode==="finished" || mode==="independent-session"){
+        if(mode==="finished" || mode==="independent-session" || mode==="verified-pair" || mode==="inconclusive-pair" || mode==="lost-pair"){
           const {runGenerateJob}=await import("../src/lib/workers/generate.worker");
           const {runStudioGenerationArtifactJob}=await import("../src/lib/workers/studio-generation-artifacts.worker");
           const delivery=()=>({data:{generationId:job.generationId},updateProgress:async()=>{}} as Parameters<typeof runGenerateJob>[0]);
@@ -1245,9 +1316,15 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           const archiveJob={data:{outputId:artifact.outputId,epoch:artifact.expiresAt.getTime()},opts:{attempts:1},attemptsMade:0} as Parameters<typeof runStudioGenerationArtifactJob>[0];
           await runStudioGenerationArtifactJob(archiveJob);
           await runStudioGenerationArtifactJob(archiveJob);
+          // The original paid binding may close while an accepted edit is archiving.
+          if(mode==="verified-pair")bindTestPilot(owner,base+"/v1",reviewBatch);
           await Promise.all([returnSolResults(),returnSolResults()]);
           const finished=(await history()).find(item=>item.id===next.id)!;
-          expect(finished.returnState,finished.returnNote).toBe("complete");
+          expect(finished).toMatchObject({returnState:"attention",editAssessment:{status:"pending"}});
+          // Already deployed archives may carry the old optimistic status.
+          await prisma.$executeRaw`UPDATE "AsyncTask" SET "resultJson"=("resultJson"-'editAssessment') ||
+            jsonb_build_object('returnState','complete','returnNote','修改稿已归档，可与原版对照核验保留项。') WHERE id=${next.id}`;
+          expect((await history()).find(item=>item.id===next.id)).toMatchObject({returnState:"attention",editAssessment:{status:"pending"}});
           const out=await prisma.studioGeneratedMaterial.findUniqueOrThrow({where:{outputId:artifact.outputId}});
           expect(out).toMatchObject({status:"SUCCEEDED",versionId:finished.iteration!.editedVersionId});
           expect(out.versionId).not.toBe(versionId);
@@ -1260,6 +1337,50 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(4);
           expect(originalVersions).toHaveLength(mode==="finished"?3:1);
           expect(await initialVersions()).toEqual(originalVersions);
+          if(mode==="independent-session")return;
+
+          // The first grant is exhausted. Only an explicitly requested, independently
+          // bound paired review may settle this exact archived edit.
+          const editedTarget=await mountArchive(p.id,editId,"shape:edited-result");
+          const independentApproval={...editedTarget,mutationId:randomUUID(),conversation:{access:"review",inspectImage:true,
+            compareEditFor:mode==="verified-pair"?review.id:next.id,message:"对照这两张已归档图片，核对原修改要求。"}};
+          bindTestPilot(owner,base+"/v1",reviewBatch);
+          const pairTask=await createPosterBrief(ws,p.id,owner,independentApproval);
+          await runPosterBrief(pairTask.id);
+          await runPosterBrief(pairTask.id);
+          const receipts=await history(),pair=receipts.find(item=>item.id===pairTask.id)!;
+          if(mode==="lost-pair"){
+            expect(pair.status).toBe("FAILED");
+            expect(receipts.find(item=>item.id===next.id)).toMatchObject({returnState:"attention",editAssessment:{status:"pending"}});
+            await expect(createPosterBrief(ws,p.id,owner,{...independentApproval,mutationId:randomUUID()}))
+              .rejects.toMatchObject({status:409});
+            expect(received).toEqual({vision:2,edits:1});
+            return;
+          }
+          expect(pair.review?.comparison,pair.error??"paired review").toMatchObject({
+            outcome:pairOutcome,sourceVersionId:versionId,outputVersionId:out.versionId,
+            sourceSha256:sha,outputSha256:out.sha256});
+          expect(receipts.find(item=>item.id===next.id)).toMatchObject({
+            returnState:pairOutcome==="pass"?"complete":"attention",editAssessment:{status:pairOutcome,comparisonBriefId:pairTask.id}});
+          const batchUsage=()=>prisma.$queryRaw<{operation:string;used:number}[]>`SELECT operation,used FROM "SolPilotUsage" WHERE "bindingId"=${reviewBatch} ORDER BY operation`;
+          const usageBeforeReopen=await batchUsage();
+          const reopened=await createPosterBrief(ws,p.id,owner,{...independentApproval,mutationId:randomUUID(),
+            conversation:{...independentApproval.conversation,compareEditFor:next.id}});
+          expect(reopened.id).toBe(pairTask.id);
+          await runPosterBrief(reopened.id);
+          await returnSolResults();
+          expect(received).toEqual({vision:2,edits:1});
+          expect(await batchUsage()).toEqual(usageBeforeReopen);
+          expect(usageBeforeReopen).toContainEqual({operation:"vision",used:1});
+          expect(await initialVersions()).toEqual(originalVersions);
+          if(mode==="finished"){
+            // A mismatched approved plan cannot determine the parent outcome.
+            await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{confirmedComparison,planHash}',to_jsonb(${"f".repeat(64)}::text)) WHERE id=${pairTask.id}`;
+          }else{
+            await prisma.asset.update({where:{id:imageAsset},data:{availableForGeneration:false}});
+          }
+          expect((await history()).find(item=>item.id===next.id)).toMatchObject({returnState:"attention",editAssessment:{status:"pending"}});
+          expect(received).toEqual({vision:2,edits:1});
           return;
         }
         await prisma.studioGenerationRequest.update({where:{id:editId},data:{status:"FAILED",error:"fixture unknown receipt",providerStartedAt:new Date()}});
@@ -1300,6 +1421,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect((await history())[0]).toMatchObject({sessionStopped:true,editRequestId:task.requestId});
       await expect(createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{parentId:edit.id,message:"继续"}})).rejects.toMatchObject({status:409});
     } finally {
+      await prisma.$executeRaw`DELETE FROM "SolPilotUsage" WHERE "bindingId"=${reviewBatch}`;
       vi.restoreAllMocks();
       server.closeAllConnections(); await new Promise<void>(resolve=>server.close(()=>resolve()));
       if(dirname(resolve(home))===resolve(tmpdir())) await rm(home,{recursive:true,force:true});
