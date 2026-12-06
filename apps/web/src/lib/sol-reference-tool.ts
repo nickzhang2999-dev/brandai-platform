@@ -198,17 +198,19 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
           if(!match.observationId && (!image || referenceOnly || requiredPhotoDetails))continue;
           const handle=referenceHandle(match.key);
           if(!result.candidates.some(candidate=>referenceHandle(candidate)===handle))continue;
-          matchedImages.set(handle,match);
           imageMatches.set(handle,match);
         }
         const miss=!result.candidates.length;
         const current=miss && image && latest===empty && !target && previous?.selected ? previous : latest;
         const consulted=mergeSelections(current.consulted??(target?[]:previous?.consulted??[]),inspected);
         if(!consulted)return {status:"limit"};
+        // A new set of required details invalidates earlier pins, even on an empty search.
+        if (requiredPhotoDetails) matchedImages.clear();
+        for (const [handle, match] of imageMatches) matchedImages.set(handle, match);
         // Keep the earlier selection or lookup issue when another search yields no new case.
         const keepEarlier=(miss && (current.candidates.length || (current.lookupIssue && current.search.kind!==query.kind))) ||
           (current.selected && !direct);
-        if(!keepEarlier || requiredPhotoDetails)for(const candidate of result.candidates){
+        if(!keepEarlier && !requiredPhotoDetails)for(const candidate of result.candidates){
           const handle=referenceHandle(candidate);
           if(!imageMatches.has(handle))matchedImages.delete(handle);
         }
@@ -216,7 +218,7 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         const unproven=!!requiredPhotoDetails && !imageMatches.size;
         return {status:unproven?"photo_details_unproven":result.selected?"selected":result.candidates.length?"choose":"empty",
           ...(alternative && {alternative:true}),
-          ...(requiredPhotoDetails && {photoEvidence:unproven?"required_terms_missing":"observation_terms_present"}),
+          ...(requiredPhotoDetails && {photoEvidence:unproven?"required_details_unverified":"observation_terms_present"}),
           ...(found.cards.length>0 && {basis:searchCardBasis}),
           ...(image&&{comparison:referenceOnly?"text_with_reference_only":"palette_and_lightness_with_text"}),
           cards:found.cards.map((c,i)=>{

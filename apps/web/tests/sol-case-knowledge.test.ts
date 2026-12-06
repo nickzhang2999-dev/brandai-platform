@@ -26,6 +26,9 @@ const raw:InspirationCaseCard={libraryId:"studio",caseId:"one",revision:1,title:
   claims:[{claimId:"area",kind:"visual_observation",text:"阶梯色块形成纵深",sourceIds:[],imageIds:["c"]},
     {claimId:"editor",kind:"media_statement",text:"设计师采访",sourceIds:["a"],imageIds:[]},
     {claimId:"interpret",kind:"analysis_inference",text:"可能在传达递进关系",sourceIds:["b"],imageIds:["b"]}]};
+const observation=(claimId:string,imageId:string,text:string)=>({
+  claimId,kind:"visual_observation" as const,text,sourceIds:[imageId],imageIds:[imageId],
+});
 describe("image-level design evidence",()=>{
   it("locates the source-backed observation on one image, rather than mixing clues from several images",()=>{
     const search="木纹 圆形";
@@ -52,9 +55,6 @@ describe("image-level design evidence",()=>{
 
   it("requires every requested photo detail on the same image and retains all supporting observations",()=>{
     const query="鸵鸟 火柴盒";
-    const observation=(claimId:string,imageId:string,text:string)=>({
-      claimId,kind:"visual_observation" as const,text,sourceIds:[imageId],imageIds:[imageId],
-    });
     const closed={...raw,claims:[
       observation("closed","a","鸵鸟印花的火柴盒闭合，端盖朝外。"),
       observation("grooves","b","画面露出盒体内槽。"),
@@ -76,6 +76,53 @@ describe("image-level design evidence",()=>{
       .toEqual(["extra-view","match-heads"]);
     expect(readCaseKnowledge(closed,link,first,match)).toBeNull();
     expect(rankTextDesignCases([{...opened,analysisAllowed:false}],query,query,6,undefined,details)).toEqual([]);
+  });
+
+  it.each([
+    ["海报有底框。",true],
+    ["海报没有底框。",false],
+    ["下缘被遮挡，看不清是否有底框。",false],
+    ["标题清晰，底框不可见。",false],
+    ["海报上底框未能确认。",false],
+    ["海报并非有底框。",false],
+    ["海报有底框，仅属推测。",false],
+    ["海报有底框吗？",false],
+    ["海报只有标题。",false],
+    ["没有标题，海报有底框。",true],
+    ["海报没有标题，海报有底框。",true],
+    ["这张海报建议加底框。",false],
+  ] as const)("uses only affirming observations as photo evidence: %s",(text,supportsDetail)=>{
+    const card={...raw,title:"海报",claims:[observation("frame","a",text)]};
+    const query="海报 底框";
+    for(const detail of ["有底框","底框"]){
+      const [result]=rankTextDesignCases([card],query,query,6,undefined,[detail]);
+      expect(result?.caseId).toBe(first.id);
+      expect(result?.matchedImageId).toBe(supportsDetail ? "a" : undefined);
+    }
+    const [ordinary]=rankTextDesignCases([card],query,query,6);
+    expect(ordinary?.caseId).toBe(first.id);
+    expect(ordinary?.matchedImageId).toBe(supportsDetail ? "a" : undefined);
+    expect(readCaseKnowledge(card,link,first,{imageId:"a"})?.images[0]?.evidence[0]?.text).toBe(text);
+  });
+
+  it("does not borrow affirmative evidence from a contradictory photo when a different photo supports the detail",()=>{
+    const contradictory=[observation("first","a","海报有底框。"),observation("second","a","海报没有底框。")];
+    const card={...raw,title:"海报",claims:contradictory};
+    const query="海报 底框";
+    const rank=(claims:InspirationCaseCard["claims"])=>
+      rankTextDesignCases([{...card,claims}],query,query,6,undefined,["底框"])[0];
+    expect(rank(contradictory)?.matchedImageId).toBeUndefined();
+    expect(rank([...contradictory,observation("confirmed","b","海报有底框。")]))
+      .toMatchObject({matchedImageId:"b",matchedObservationId:"confirmed"});
+  });
+
+  it("can find a stated absence and leaves a double negative unverified",()=>{
+    const rank=(text:string)=>rankTextDesignCases(
+      [{...raw,title:"海报",claims:[observation("caption","a",text)]}],
+      "海报","海报",6,undefined,["没有底框"],
+    )[0]?.matchedImageId;
+    expect(rank("海报没有底框。")).toBe("a");
+    expect(rank("海报并不是没有底框。")).toBeUndefined();
   });
 
   it("requires details in the excerpt returned to the Agent",()=>{

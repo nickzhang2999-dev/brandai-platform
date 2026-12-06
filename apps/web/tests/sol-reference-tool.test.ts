@@ -226,24 +226,29 @@ it("passes a text-linked image and observation to the read tool and drops a prio
   expect(nextTurn.sources?.imageMatches).toBeUndefined();
 });
 
-it("returns related cases without carrying an earlier photo pin when required details are unproven",async()=>{
+it.each([true,false])("clears an earlier photo pin on a stricter search (case still returned: %s)",async(hasCase)=>{
   const key:SolReferenceKey={...card,kind:"inspiration",libraryId:"library"};
   const base=exactMatch(query,key,"鸵鸟火柴盒");
   const prior={...base.sources,imageMatches:[{key,imageId:"closed",observationId:"closed-note"}]};
   const lookup=vi.fn(async(_q:SolReferenceSearch,_image?:SolImageQuery,details?:readonly string[])=>({
-    ...base,sources:details ? base.sources : prior,
+    ...(details && !hasCase ? empty(_q) : {...base,sources:details ? base.sources : prior}),
   }));
   const read=vi.fn(async()=>[researchCase(key,"鸵鸟火柴盒")]);
   const tool=createReferenceTool(async()=>{},lookup,"",{read,previous:prior});
   const input={...query,query:"鸵鸟火柴盒"};
   expect(await tool.search(input)).toMatchObject({cards:[{matchedImageId:"closed"}]});
-  expect(await tool.search({...input,requiredPhotoDetails:["内槽","红头火柴"]})).toMatchObject({
-    status:"photo_details_unproven",photoEvidence:"required_terms_missing",cards:[{title:"鸵鸟火柴盒",ref:referenceHandle(key)}],
+  const stricter=await tool.search({...input,requiredPhotoDetails:["内槽","红头火柴"]});
+  expect(stricter).toMatchObject({
+    status:"photo_details_unproven",photoEvidence:"required_details_unverified",cards:hasCase?[{title:"鸵鸟火柴盒",ref:referenceHandle(key)}]:[],
   });
+  expect(stricter).not.toHaveProperty("cards.0.matchedImageId");
   expect(lookup).toHaveBeenLastCalledWith(expect.objectContaining({query:input.query}),undefined,["内槽","红头火柴"]);
   expect(tool.sources?.imageMatches).toBeUndefined();
   await tool.read({ref:referenceHandle(key)});
   expect(read).toHaveBeenCalledWith([key],undefined,undefined,undefined);
+  const restored=createReferenceTool(async()=>{},lookup,"",{read,previous:tool.sources});
+  await restored.read({ref:referenceHandle(key)});
+  expect(read).toHaveBeenLastCalledWith([key],undefined,undefined,undefined);
 });
 
 it.each(["current","inherited"] as const)("keeps the %s selection and the verified seed when image search returns no match",async(selection)=>{
@@ -347,7 +352,7 @@ it("checks required details in the same measured photo and treats a pixel-only m
   await tool.read({ref:referenceHandle(result)});
   expect(read).toHaveBeenLastCalledWith([result],undefined,undefined,undefined,{imageMatches:[evidence]});
   const emptyDetails=await tool.search({...base,requiredPhotoDetails:["未收录的细节"]});
-  expect(emptyDetails).toMatchObject({status:"photo_details_unproven",photoEvidence:"required_terms_missing"});
+  expect(emptyDetails).toMatchObject({status:"photo_details_unproven",photoEvidence:"required_details_unverified"});
   expect(emptyDetails).not.toHaveProperty("cards.0.matchedImageId");
   expect(tool.sources?.imageMatches).toBeUndefined();
 });
