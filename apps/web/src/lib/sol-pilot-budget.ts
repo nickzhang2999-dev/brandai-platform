@@ -11,7 +11,7 @@ export async function readPilotBudget(scope:PilotScope) {
   const dsh=posterPlanner(scope.workspaceId)==="dsh";
   function quota(operation:PilotOperation, enabled:boolean) {
     const used=rows.find(row=>row.operation===operation)?.used??0;
-    let limit: number;
+    let limit: number | null;
     try {
       pilotModel(scope,operation);
       limit=pilotCallLimit(scope,operation);
@@ -20,17 +20,20 @@ export async function readPilotBudget(scope:PilotScope) {
       return {limit:0,used,remaining:0,state:"unconfigured" as const};
     }
     if(!enabled)return {limit:0,used,remaining:0,state:"disabled" as const};
+    if(limit===null)return {limit,used,remaining:null,state:"available" as const};
     return {limit,used,remaining:Math.max(0,limit-used),state:used>=limit?"exhausted" as const:"available" as const};
   }
   const active=process.env.DEEPFLARE_V2_NATIVE_DISPATCH!=="paused";
   const text=quota("text",active), generate=quota("generate",native), edit=quota("edit",dsh && native), vision=quota("vision",active && dsh);
   // Each image Worker runs a paid text precheck. Vision is requested within a text turn.
-  const needsStorage=text.remaining>0 && (generate.remaining>0 || edit.remaining>0);
+  const needsStorage=text.state==="available" && (generate.state==="available" || edit.state==="available");
   const storageReady=!needsStorage || (await getEffectiveStorage()).configured;
   function availableMedia(media:ReturnType<typeof quota>,requiresStorage:boolean) {
     if(media.state!=="available")return media;
-    if(text.remaining===0)return {...media,remaining:0,state:"requires_text" as const};
+    if(text.state!=="available")return {...media,remaining:0,state:"requires_text" as const};
     if(requiresStorage && !storageReady)return {...media,remaining:0,state:"requires_storage" as const};
+    if(media.remaining===null)return {...media,remaining:text.remaining};
+    if(text.remaining===null)return media;
     return {...media,remaining:Math.min(text.remaining,media.remaining)};
   }
   return {text,generate:availableMedia(generate,true),edit:availableMedia(edit,true),vision:availableMedia(vision,false)};
@@ -44,7 +47,7 @@ export async function reservePilotCalls(tx: Prisma.TransactionClient, scope:Pilo
     ON CONFLICT DO NOTHING`;
   const [row]=await tx.$queryRaw<{used:number}[]>`SELECT used FROM "SolPilotUsage" WHERE "bindingId"=${scope.bindingId}
     AND operation=${operation} FOR UPDATE`;
-  const count=Math.min(wanted,limit-row!.used);
+  const count=limit===null ? wanted : Math.min(wanted,limit-row!.used);
   if(!Number.isInteger(count) || count<1) throw new ApiException(429,"本轮试点的专用调用额度已用完。");
   await tx.$executeRaw`UPDATE "SolPilotUsage" SET used=used+${count} WHERE "bindingId"=${scope.bindingId} AND operation=${operation}`;
   return count;

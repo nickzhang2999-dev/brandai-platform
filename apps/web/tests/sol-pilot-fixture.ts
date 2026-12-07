@@ -60,3 +60,17 @@ export function bindTestMediaWindow(options: {
   }))vi.stubEnv(name,value);
   return {scope:{userId,workspaceId,bindingId},expiresAt,grant:{expiresAt,proof,textLimit,generateLimit}};
 }
+
+export function bindTestContinuous(bindingId="sol-continuous-isolated", userId="pilot", workspaceId="workspace") {
+  const scope={bindingId,userId,workspaceId};
+  const text={...scope,model:"deepseek-v4.1-flash",baseUrl:"https://test.invalid/v1",apiKey:"test-only"};
+  const image={...text,model:"gpt-image-2.6-sunburst"};
+  for(const [name,value] of Object.entries({
+    VITE_GIT_BRANCH:"df-2-sol",NOVART_DATA_SCOPE:"novart_preview_df_2_sol",
+    DEEPFLARE_V2_ENABLED:"1",DEEPFLARE_V2_WORKSPACE_IDS:workspaceId,SOL_PILOT_USER_ID:userId,
+    SOL_DSH_ENABLED:"1",DEEPFLARE_V2_NATIVE_DISPATCH:"1",SOL_PILOT_TRIAL_MODE:"continuous",
+    SOL_PILOT_BINDING_ID:bindingId,SOL_PILOT_TEXT_BINDING:JSON.stringify(text),
+    SOL_PILOT_TEXT_REUSE_GRANT:"",SOL_PILOT_GENERATE_BINDING:JSON.stringify(image),SOL_PILOT_EDIT_BINDING:"",SOL_PILOT_VISION_BINDING:"",
+  }))vi.stubEnv(name,value);
+  return {scope,text,image};
+}

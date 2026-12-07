@@ -134,7 +134,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   const dispatchWindow=pilot?.dispatchWindow;
   if(dispatchWindow){
     if(!journal)throw new PilotMediaPostNotSent();
-    env.SOL_PILOT_MEDIA_EXPIRES_AT=String(dispatchWindow.expiresAt);
+    if(dispatchWindow.expiresAt !== undefined) env.SOL_PILOT_MEDIA_EXPIRES_AT=String(dispatchWindow.expiresAt);
   }
   const deadline=Date.now()+timeout;
   const invoke=async (repairPrompt?:string)=>{

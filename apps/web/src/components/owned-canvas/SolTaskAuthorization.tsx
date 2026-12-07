@@ -5,9 +5,13 @@ import { z } from "zod";
 import type { SolPosterReceipt, StudioGenerationView } from "@brandai/contracts";
 import { posterRoles, posterRoleLabels } from "./sol-poster-work";
 
-const quota=z.object({limit:z.number().int().nonnegative(),used:z.number().int().nonnegative(),
-  remaining:z.number().int().nonnegative().optional(),
-  state:z.enum(["available","exhausted","disabled","unconfigured","requires_text","requires_storage"]).optional()});
+const count=z.number().int().nonnegative();
+const blockedStates=z.enum(["disabled","unconfigured","requires_text","requires_storage"]);
+const quota=z.union([
+  z.object({limit:count,used:count,remaining:count.optional(),state:z.union([z.enum(["available","exhausted"]),blockedStates]).optional()}),
+  z.object({limit:z.null(),used:count,remaining:z.null(),state:z.literal("available")}),
+  z.object({limit:z.null(),used:count,remaining:z.literal(0),state:blockedStates}),
+]);
 const budget=z.object({text:quota,generate:quota,edit:quota,vision:quota});
 const unavailableQuotaLabels={unconfigured:"未配置",disabled:"未启用",requires_text:"需可用文字额度",
   requires_storage:"需配置图片存储",exhausted:"已用完"};
@@ -27,13 +31,17 @@ function quotaLabel({state,used,limit,remaining}:z.infer<typeof quota>) {
   if(state && state!=="available" && state!=="exhausted"){
     return unavailableQuotaLabels[state]+(used?" · 已占用 "+used:"");
   }
+  if(limit===null)return "累计不限 · 已占用 "+used;
   if(!state)return "已占用 "+used+" / "+limit+" · 可用状态未知";
   return (used>=limit?"已用完":"剩余 "+(remaining??limit-used))+" · 已占用 "+used+" / "+limit;
 }
-export function pilotActionAvailable(budget:SolCanvasBudget|null,operation:keyof SolCanvasBudget,legacyReady=false) {
+export function pilotActionAvailable(budget:SolCanvasBudget|null,operation:keyof SolCanvasBudget,legacyReady=false,required=1) {
   const allowance=budget?.[operation];
-  if(allowance?.state)return allowance.state==="available" && (allowance.remaining??allowance.limit-allowance.used)>0;
-  return legacyReady && (!allowance || allowance.used<allowance.limit);
+  if(!allowance)return legacyReady;
+  const enabled=allowance.state===undefined ? legacyReady : allowance.state==="available";
+  if(!enabled)return false;
+  if(allowance.limit===null)return allowance.remaining===null;
+  return (allowance.remaining??Math.max(0,allowance.limit-allowance.used))>=required;
 }
 export function pilotActionUnavailableReason(budget:SolCanvasBudget|null,operation:keyof SolCanvasBudget) {
   const state=budget?.[operation].state;

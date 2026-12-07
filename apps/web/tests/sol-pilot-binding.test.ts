@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { pilotScope, pilotHeaders, pilotModel, pilotCallLimit, pilotTextLimit, PilotMediaPostNotSent } from "../src/lib/sol-pilot-binding";
-import { bindTestPilot, bindTestFlashReuse as installGrant, bindTestMediaWindow, flashTestSource as original } from "./sol-pilot-fixture";
+import { bindTestContinuous, bindTestPilot, bindTestFlashReuse as installGrant, bindTestMediaWindow, flashTestSource as original } from "./sol-pilot-fixture";
 
 beforeEach(() => {
   vi.stubEnv("DEEPFLARE_V2_ENABLED","1");
@@ -151,3 +151,81 @@ it.each([{bindingId:"another-round"},{model:"incompatible"},{apiKey:"redacted"}]
     expect(()=>pilotScope(scope.workspaceId,scope.userId)).toThrow();
   },
 );
+
+it("keeps continuous limits independent by operation and rechecks rotation before dispatch",()=>{
+  const {text:grant}=bindTestContinuous();
+  const scope=pilotScope(grant.workspaceId,grant.userId);
+  expect(pilotCallLimit(scope,"text")).toBeNull();
+  expect(()=>pilotModel(scope,"edit")).toThrow();
+  const image={...grant,model:"gpt-image-2.6-sunburst"};
+  const text=pilotModel(scope,"text").dispatchWindow!;
+  const prepared=pilotModel(scope,"generate").dispatchWindow!;
+  text.verifyBeforeDispatch();
+  prepared.verifyBeforeDispatch();
+  expect(pilotCallLimit(scope,"generate")).toBeNull();
+  const headers=pilotHeaders(scope,"/v1/generate",false);
+  expect(headers["X-DF-Sol-Binding"]).toBe("Image");
+  expect(headers).not.toHaveProperty("X-DF-Sol-Window-Expires");
+  vi.stubEnv("SOL_PILOT_GENERATE_BINDING",JSON.stringify({...image,apiKey:"test-rotated"}));
+  expect(()=>prepared.verifyBeforeDispatch()).toThrow(PilotMediaPostNotSent);
+  text.verifyBeforeDispatch();
+  vi.stubEnv("SOL_PILOT_TRIAL_MODE","");
+  expect(()=>text.verifyBeforeDispatch()).toThrow(PilotMediaPostNotSent);
+  expect(()=>pilotCallLimit(scope,"text")).toThrow();
+});
+
+it("keeps paid vision out of the dedicated generation pool",()=>{
+  const {scope,text}=bindTestContinuous();
+  vi.stubEnv("SOL_PILOT_VISION_BINDING",JSON.stringify({...text,model:"gpt-6-luna"}));
+  const before=pilotModel(scope,"vision").dispatchWindow!;
+  vi.stubEnv("DF_WORKER_ROLE","generate");
+  expect(()=>before.verifyBeforeDispatch()).toThrow(PilotMediaPostNotSent);
+  expect(()=>pilotModel(scope,"vision")).toThrow();
+  expect(pilotModel(scope,"generate").model).toBe("gpt-image-2.6-sunburst");
+});
+
+it.each([
+  ["VITE_GIT_BRANCH","main"],["NOVART_DATA_SCOPE","production"],
+  ["SOL_PILOT_BINDING_ID","old-round"],["SOL_PILOT_BINDING_ID","sol-product-20261205-media-round"],
+  ["SOL_PILOT_TEXT_REUSE_GRANT","previous-grant"],["SOL_DSH_ENABLED","0"],
+  ["DEEPFLARE_V2_WORKSPACE_IDS","workspace,other"],["SOL_PILOT_USER_ID","another-user"],
+] as const)("rejects a continuous trial if its %s does not match", (name,value)=>{
+  const {text:grant}=bindTestContinuous();
+  const pending=pilotModel(pilotScope(grant.workspaceId,grant.userId),"text").dispatchWindow!;
+  vi.stubEnv(name,value);
+  expect(()=>pilotScope(grant.workspaceId,grant.userId)).toThrow();
+  expect(()=>pending.verifyBeforeDispatch()).toThrow(PilotMediaPostNotSent);
+});
+
+it.each([
+  {bindingId:"closed-round"}, {workspaceId:"another-brand"}, {userId:"another-user"},
+  {model:"other-model"}, {baseUrl:"http://127.0.0.1/v1"}, {apiKey:"*****"},
+])("requires a matching dedicated source for a continuous operation",change=>{
+  const {text:grant}=bindTestContinuous();
+  const scope=pilotScope(grant.workspaceId,grant.userId);
+  vi.stubEnv("SOL_PILOT_TEXT_BINDING",JSON.stringify({...grant,...change}));
+  expect(()=>pilotCallLimit(scope,"text")).toThrow();
+});
+
+it.each(["0","1","paused"])("blocks both current and queued paid work when DSH closes with native=%s",native=>{
+  const {scope}=bindTestContinuous();
+  const text=pilotModel(scope,"text").dispatchWindow!;
+  const image=pilotModel(scope,"generate").dispatchWindow!;
+  vi.stubEnv("SOL_DSH_ENABLED","0");
+  vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH",native);
+  expect(()=>pilotScope(scope.workspaceId,scope.userId)).toThrow();
+  expect(()=>pilotCallLimit(scope,"text")).toThrow();
+  expect(()=>text.verifyBeforeDispatch()).toThrow(PilotMediaPostNotSent);
+  expect(()=>image.verifyBeforeDispatch()).toThrow(PilotMediaPostNotSent);
+});
+
+it("keeps a DSH text-only trial usable when native dispatch closes and stops text on a full pause",()=>{
+  const {scope}=bindTestContinuous();
+  const text=pilotModel(scope,"text").dispatchWindow!;
+  const image=pilotModel(scope,"generate").dispatchWindow!;
+  vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","0");
+  text.verifyBeforeDispatch();
+  expect(()=>image.verifyBeforeDispatch()).toThrow(PilotMediaPostNotSent);
+  vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","paused");
+  expect(()=>text.verifyBeforeDispatch()).toThrow(PilotMediaPostNotSent);
+});

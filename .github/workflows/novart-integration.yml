@@ -495,6 +495,7 @@ jobs:
           export DATABASE_URL="${DATABASE_URL%/*}/sol_agent_test"
           export SOL_AGENT_TEST_DB="$DATABASE_URL"
           pnpm -F @brandai/db exec prisma migrate deploy
+          pnpm -F web exec vitest run tests/sol-pilot-budget-postgres.test.ts tests/sol-continuous-pilot-postgres.test.ts
           docker run --rm --network host --entrypoint pnpm \
             -e DATABASE_URL -e SOL_AGENT_TEST_DB -e AUTH_SECRET "$WEB_IMAGE" \
             -F web exec vitest run tests/sol-agent-stop-postgres.test.ts \

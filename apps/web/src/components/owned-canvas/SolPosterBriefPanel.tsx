@@ -138,8 +138,7 @@ export function SolPosterBriefPanel(props: Props) {
   const pendingTargetMatches=!!pending && pending.target.shapeId===props.selectionId && pending.target.assetSha256===props.selectionHash;
   const canInspect=canText && pilotActionAvailable(budget,"vision");
   const canIterate=canInspect && canEdit && canGenerate;
-  const textRemaining=budget?Math.max(0,budget.text.limit-budget.text.used):undefined;
-  const canReturnAfterImage=canText && (textRemaining===undefined || textRemaining>=2);
+  const canReturnAfterImage=pilotActionAvailable(budget,"text",pilotReady,2);
   const [styleChoice, setStyleChoice] = useState<string | null>(null);
   const [sourceChoice,setSourceChoice]=useState<NonNullable<SolPosterInput["conversation"]>["reference"]>();
   const selectedSourceKey=sourceChoice==="current-only" ? sourceChoice : sourceChoice?.id;
@@ -517,9 +516,9 @@ export function SolPosterBriefPanel(props: Props) {
     const count=set?(row.design?.items.length??3):1;
     const alreadyQueued=row.deliveries?.length??(row.imageSet?3:row.imageRequestId?1:0);
     const newImages=count-alreadyQueued;
-    if(budget && (budget.generate.remaining??budget.generate.limit-budget.generate.used)<newImages)return false;
+    if(!pilotActionAvailable(budget,"generate",appearanceReady,newImages))return false;
     const extraText=iteration?.briefId===row.id?2:returnFor===row.id?1:0;
-    if(budget && budget.text.limit-budget.text.used<newImages+extraText)return false;
+    if(!pilotActionAvailable(budget,"text",pilotReady,newImages+extraText))return false;
     if(iteration?.briefId!==row.id)return true;
     return canIterate && !!iteration.change.trim() && !!iteration.preserve.trim() && iteration.index<count;
   }

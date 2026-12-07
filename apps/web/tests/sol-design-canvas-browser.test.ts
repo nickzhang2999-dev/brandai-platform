@@ -549,6 +549,38 @@ withBrowser("shows only known account budgets and sends an optional scoped itera
   });
 },30_000);
 
+withBrowser("keeps cumulative-unlimited trial usage readable and requires the selected image operation to be available",async()=>{
+  await panel([receipt()],async(page,requests,view)=>{
+    const open={limit:null,used:35,remaining:null,state:"available"};
+    const routes={text:open,generate:{...open,used:7},edit:{limit:0,used:1,remaining:0,state:"unconfigured"},vision:open};
+    view.budget=JSON.stringify(routes);
+    const refresh=page.getByRole("button",{name:"刷新记录"});
+    await refresh.click();
+    await page.getByText("查看试点额度",{exact:true}).click();
+    await page.getByText("累计不限 · 已占用 7",{exact:true}).waitFor();
+    await page.getByText("未配置 · 已占用 1",{exact:true}).waitFor();
+    const single=page.getByRole("button",{name:"确认简报，生成一张外观图（1:1）"});
+    const group=page.getByRole("button",{name:"确认生成一组三张（外观、场景、卖点）"});
+    expect(await group.isEnabled()).toBe(true);
+    const review=page.getByLabel("确认出图时，让 Sol 在结果返回后再审阅一轮",{exact:false});
+    expect(await review.isChecked()).toBe(false);
+    await review.check();
+    expect(await single.isEnabled()).toBe(true);
+    view.budget=JSON.stringify({...routes,generate:{...routes.generate,remaining:0,state:"requires_storage"}});
+    await refresh.click();
+    await page.getByText("需配置图片存储 · 已占用 7",{exact:true}).waitFor();
+    expect(await group.count()).toBe(0);
+    expect(requests).toHaveLength(0);
+    view.budget=JSON.stringify(routes);
+    await refresh.click();
+    await single.click();
+    await page.waitForFunction(()=>!!(window as any).accepted);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({action:"confirm-appearance",returnResult:true});
+    expect(requests[0].iteration).toBeUndefined();
+  });
+},30_000);
+
 withBrowser("generates without an iteration grant by default and locates both resulting archived versions on reopen",async()=>{
   const revised="sgr_"+"d".repeat(32);
   await panel([receipt()],async(page,requests,view)=>{
