@@ -561,17 +561,23 @@ async function preparePosterDrafts(tx:Prisma.TransactionClient,workspaceId:strin
     proposesExcludedPosterCopy(composition,copy.excluded)).map(({role})=>"第 "+(posterRoles.indexOf(role)+1)+" 稿");
   if(conflicts.length)throw new ApiException(422,conflicts.join("、")+"的画面文字仍包含本轮排除的文案，请修改对应方案后再确认。");
   const prepared=pending.map(({role,item,label,composition})=>{
+    const sizeSelection = { ratioKey:item?.ratio ?? "1:1", resolutionTier:"1K" } as const;
+    const perDelivery = (view.design?.items.length ?? 0) > 1;
     const instructions = [
-      "品牌：" + facts.brand, "商品：" + facts.product, session.audience && "受众：" + session.audience,
+      perDelivery && "本次交付单幅 " + sizeSelection.ratioKey + " 成品「" + label + "」。整张图用于这一稿。只用本稿构图，其他稿件或画幅不要画进来；本稿明确要求的拼贴允许保留。",
+      perDelivery && "本稿构图：" + composition,
+      "品牌背景，仅供理解：" + facts.brand, "商品：" + facts.product, session.audience && "受众：" + session.audience,
       facts.goal && "项目目标：" + facts.goal,
-      "设计需求（按时间顺序，调整处以最后一次为准）：\n" + copy.designNotes,
+      perDelivery ? "整个项目的需求原文，仅用于提取本稿适用的共同限制。忽略其他稿件的构图、画幅和版面：" + JSON.stringify(copy.designNotes)
+        : "设计需求（按时间顺序，调整处以最后一次为准）：\n" + copy.designNotes,
       facts.visualRequirements && "视觉要求：" + facts.visualRequirements,
-      copy.copy ? "画面文字仅限本次确认的文案，不添加历史活动口号：" + copy.copy : "画面不添加文字或旧口号。",
-      source && "参考来源的视觉标签（仅借用风格，禁止复制旧活动的口号、商品和标识）：" + source.style.join("、"),
-      "本次仅生成一张" + label + "。构图：" + composition + "。按选中原图保留商品颜色、形状与标识。",
+      copy.copy ? "画面文字仅限本次确认的文案。品牌背景、案例名称和参考里的文字不属于本稿文案：" + copy.copy : "画面不添加文字。",
+      (source || evidence.length > 0) && "借鉴参考资料的构图、用光和排版方法，保留当前商品的原有标识。参考里的公司名、标志和文案不用于本稿。",
+      source && "参考来源的视觉标签：" + source.style.join("、"),
+      !perDelivery && "本次仅生成一张" + label + "。构图：" + composition + "。",
+      "按选中原图保留商品颜色、形状与标识。",
       style && "第二张图片仅参考构图、用光与氛围。商品、商标和文案以第一张商品图和本次要求为准。",
     ].filter(Boolean).join("\n");
-    const sizeSelection = { ratioKey:item?.ratio ?? "1:1", resolutionTier:"1K" } as const;
     return {role,label,composition,sizeSelection,...prepareSolGenerationPrompt(instructions,composition,evidence,item?.techniques)};
   });
   return {prepared,input,assetId,facts,doc,workflow,ids,material,source,style,userRequest,copy,brandRuleCount:currentRules.length,brandRulesHash:hashBrandRules(currentRules)};

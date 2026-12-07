@@ -64,6 +64,16 @@ it("still requires the original tool evidence after repairing the output shape",
   expect(frames).toHaveLength(2);
 });
 
+it("preserves a substantive creative direction longer than 400 characters", async () => {
+  const longIdea = "用逐层折叠的窗影表现气流方向，保留商品轮廓。".repeat(25);
+  expect(longIdea.length).toBeGreaterThan(400);
+  const answer = { ...corrected, directions: { items: [{ ...items[0], idea: longIdea }, ...items.slice(1)] } };
+  const { result, frames, claimRepair } = run([answer]);
+  await expect(result).resolves.toMatchObject({ kind: "review", review: answer });
+  expect(frames).toHaveLength(1);
+  expect(claimRepair).not.toHaveBeenCalled();
+});
+
 it("keeps undeclared skill names outside the output repair path", async () => {
   const { result, claimRepair } = run([{ primarySkill: "not-a-skill", ...corrected }]);
   await expect(result).rejects.toThrow("主技能标识无效");

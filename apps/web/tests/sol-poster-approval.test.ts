@@ -226,7 +226,14 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     expect(f.project).toHaveBeenCalledTimes(1);
     expect(f.accept).not.toHaveBeenCalled();
     expect(audit.drafts?.map(d=>d.ratio)).toEqual(["1:1","16:9"]);
+    expect(audit.drafts?.[0]?.prompt).toMatch(/^本次交付单幅 1:1 成品「方形主图」。/);
+    expect(audit.drafts?.[1]?.prompt).toMatch(/^本次交付单幅 16:9 成品「横版场景」。/);
+    expect(audit.drafts?.[0]?.prompt).toContain("本稿构图：风扇居中");
+    expect(audit.drafts?.[0]?.prompt).not.toContain("本稿构图：从侧面拍桌上风扇");
+    expect(audit.drafts?.[1]?.prompt).toContain("本稿构图：从侧面拍桌上风扇");
+    expect(audit.drafts?.[1]?.prompt).not.toContain("本稿构图：风扇居中");
     for(const draft of audit.drafts!){
+      expect(draft.prompt).toContain("参考里的公司名、标志和文案不用于本稿");
       expect(draft.prompt).toContain(memory);
       expect(draft.consulted).toMatchObject([{key,optionalCaseIncluded:true}]);
     }
