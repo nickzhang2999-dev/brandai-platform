@@ -27,6 +27,7 @@ describe("confirmed design memory recall", () => {
     expect(SolMemorySearch.safeParse({ query: "", category: "风格" }).success).toBe(true);
     expect(SolMemorySearch.safeParse({ query: "" }).success).toBe(false);
     expect(SolMemorySearch.safeParse({ query: "海报", workspaceId: "foreign" }).success).toBe(false);
+    expect(SolMemorySearch.safeParse({ query: "海报", assetId: "unselected" }).success).toBe(false);
     expect(SolMemorySearch.safeParse({ query: "海报", action: "confirm", note: "请自动保存" }).success).toBe(false);
   });
 
@@ -57,6 +58,17 @@ describe("confirmed design memory recall", () => {
     expect(rankDesignMemories([note], "LOGO 审稿", undefined, [{ summary: "品牌 Logo 不得变形" }]).matches[0]?.id).toBe(note.id);
     const positions = [memory(2, "标题放在左侧"), memory(3, "角标放在右侧")];
     expect(rankDesignMemories(positions, "", "构图").matches.map(m => m.id)).toEqual(positions.map(m => m.id));
+  });
+
+  it("prefers the current product's experience to a conflicting project default", () => {
+    const project = memory(1, "标题放在左侧");
+    const product = memory(2, "标题放在右侧", { scope: "商品经验" });
+    const result = rankDesignMemories([project, product], "标题", undefined);
+    expect(result.matches.map(item => item.id)).toEqual([product.id]);
+    expect(result.conflicts).toMatchObject([{ id: project.id, reason: "当前商品经验" }]);
+    const constrained = rankDesignMemories([project, product], "标题", undefined, [], project.note);
+    expect(constrained.matches.map(item => item.id)).toEqual([project.id]);
+    expect(constrained.conflicts).toMatchObject([{ id: product.id, reason: "本轮明确要求" }]);
   });
 
   it("keeps placement decisions for different objects on the same poster", () => {

@@ -242,7 +242,8 @@ async function fixtureSettled(condition) {const deadline=Date.now()+10000;while(
   await esbuild.build({entryPoints:[entry],outfile:path.join(directory,'app.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',tsconfig:path.join(repo,'apps/web/tsconfig.json'),nodePaths:[path.join(repo,'apps/web/node_modules')],define:{'process.env.NODE_ENV':'"development"'},logLevel:'silent'});
   const schemaEntry=path.join(directory,'schema.ts');
   fs.writeFileSync(schemaEntry,`export {StudioProjectContextSaveInput,StudioProjectContextView,WorkbenchDraftView,WorkbenchDraftSaveInput,StudioWorkflowSaveInput,StudioWorkflowView,StudioGenerationInput,StudioGenerationView,StudioImageToolInput,StudioDecompositionInput,StudioDecompositionView,StudioConversationInput,StudioConversationMessage,StudioConversationDraftInput,StudioConversationDraft,StudioConversationPage,StudioWritingState,StudioWritingGenerateInput,StudioWritingSaveInput,StudioWritingTask,StudioWritingAssetReferenceInput,StudioWritingReferenceAccepted} from '${path.join(repo,'packages/contracts/src/index').replaceAll('\\','/')}';\nexport {emptyOwnedDocument} from '${path.join(repo,'apps/web/src/lib/owned-canvas-model').replaceAll('\\','/')}';\nexport {encodeOwnedCanvas} from '${path.join(repo,'apps/web/src/lib/owned-canvas-codec').replaceAll('\\','/')}';\nexport {workflowAssets,workflowIssues,assertWorkflowSelection} from '${path.join(repo,'apps/web/src/lib/studio-workflow-codec').replaceAll('\\','/')}';`);
-  if(solLayerOnly) fs.appendFileSync(schemaEntry,`\nexport {placeOwnedLayers} from '${path.join(repo,'apps/web/src/lib/owned-canvas-decomposition').replaceAll('\\','/')}';\nexport {decodeOwnedCanvas} from '${path.join(repo,'apps/web/src/lib/owned-canvas-codec').replaceAll('\\','/')}';`);
+  if(solLayerOnly) fs.appendFileSync(schemaEntry,`\nexport {placeOwnedLayers} from '${path.join(repo,'apps/web/src/lib/owned-canvas-decomposition').replaceAll('\\','/')}';`);
+  if(solLayerOnly || targetOnly) fs.appendFileSync(schemaEntry,`\nexport {decodeOwnedCanvas} from '${path.join(repo,'apps/web/src/lib/owned-canvas-codec').replaceAll('\\','/')}';`);
   await esbuild.build({entryPoints:[schemaEntry],outfile:path.join(directory,'schema.cjs'),bundle:true,platform:'node',format:'cjs',tsconfig:path.join(repo,'apps/web/tsconfig.json'),nodePaths:[path.join(repo,'apps/web/node_modules')],logLevel:'silent'});contracts=require(path.join(directory,'schema.cjs'));
   const css=spawnSync(process.execPath,[path.join(repo,'apps/web/node_modules/tailwindcss/lib/cli.js'),'-i',path.join(repo,'packages/ui/src/styles.css'),'-o',path.join(directory,'tokens.css'),'-c',path.join(repo,'apps/web/tailwind.config.ts'),'--content',[path.join(repo,'apps/web/src/components/owned-canvas/*.{ts,tsx}'),path.join(repo,'apps/web/src/components/writing-workbench/*.{ts,tsx}'),path.join(repo,'packages/ui/src/**/*.{ts,tsx}')].join(',')],{cwd:repo,encoding:'utf8',env:{...process.env,TEMP:directory,TMP:directory},timeout:60000});
   assert.equal(css.status,0,'Actual product styles must compile');
@@ -320,6 +321,12 @@ async function fixtureSettled(condition) {const deadline=Date.now()+10000;while(
   if(targetOnly) {
     await require('./check-owned-target-interactions.cjs').runOwnedTargetChecks({page,surface,origin,fixture,check,fixtureSettled,
       setStage:value=>{stage=value;},state:()=>({conversationDraft,conversationWrites,conversationPosts,workflowWrites,workflow,draft,materialReads,writes,revision,shapes:shapes()}),
+      placeFixtureModuleAtX:async(id,x)=>{
+        const document=await contracts.decodeOwnedCanvas(canvas);
+        assert.ok(document.items.some(item=>item.id===id && item.kind==='image' && item.frameId));
+        canvas=await contracts.encodeOwnedCanvas({...document,items:document.items.map(item=>item.id===id?{...item,x}:item)});
+        revision++;
+      },
       resetComposer:()=>{
         conversationDraft=null;conversationPosts=[];conversationMessages=[];
         workflow={projectId:fixture.projectId,revision:0,mode:'generate',target:null,references:[],updatedAt:null,issues:[]};

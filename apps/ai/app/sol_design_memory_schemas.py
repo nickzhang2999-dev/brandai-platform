@@ -11,6 +11,12 @@ MemoryNote = Annotated[str, StringConstraints(strict=True, strip_whitespace=True
 Revision = Annotated[int, Field(strict=True, gt=0)]
 
 
+class SolMemoryProduct(BaseModel):
+    model_config = {"extra": "forbid"}
+    assetId: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_-]+$")]
+    assetSha256: MemoryId
+
+
 class _MemoryChange(BaseModel):
     model_config = {"extra": "forbid"}
     category: SolMemoryCategory
@@ -20,7 +26,7 @@ class _MemoryChange(BaseModel):
 
 class SolMemoryConfirm(_MemoryChange):
     action: Literal["confirm"]
-    scope: Literal["personal", "project"]
+    scope: Literal["personal", "project", "product"]
 
 
 class SolMemoryRevise(_MemoryChange):
@@ -61,7 +67,7 @@ class SolMemoryEntry(BaseModel):
     id: MemoryId
     version: Revision
     previousId: MemoryId | None
-    scope: Literal["项目经验", "个人偏好"]
+    scope: Literal["项目经验", "个人偏好", "商品经验"]
     mine: Annotated[bool, Field(strict=True)]
     category: SolMemoryCategory
     note: MemoryNote

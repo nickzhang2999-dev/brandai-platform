@@ -520,6 +520,8 @@ model SolDesignMemory {
   workspaceId String
   authorId String
   projectId String?
+  productAssetId String?
+  productAssetSha256 String?
   workspace BrandWorkspace @relation(fields:[workspaceId], references:[id], onDelete:Cascade)
   author User @relation(fields:[authorId], references:[id], onDelete:Cascade)
   project Project? @relation(fields:[projectId], references:[id], onDelete:Cascade)
@@ -532,6 +534,7 @@ model SolDesignMemory {
   createdAt DateTime @default(now())
   withdrawnAt DateTime?
   @@index([workspaceId, projectId, authorId])
+  @@index([workspaceId, projectId, productAssetId])
 }
 
 model ProjectCanvas {

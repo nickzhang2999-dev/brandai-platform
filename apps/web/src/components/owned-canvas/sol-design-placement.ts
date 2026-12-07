@@ -14,10 +14,72 @@ export function solDetailFrameId(briefId: string) {
   return "shape:sol_detail_" + briefId;
 }
 
-export function hasSolDetailPage(doc: OwnedCanvasDocument | null, briefId: string) {
-  const placed = doc?.source.novartSolDetailPages;
-  return Array.isArray(placed) && placed.includes(briefId) &&
-    !!doc?.items.some(item => item.kind === "frame" && item.id === solDetailFrameId(briefId) && !item.hidden);
+function isPlaced(doc: OwnedCanvasDocument, briefId: string) {
+  const placed = doc.source.novartSolDetailPages;
+  return Array.isArray(placed) && placed.includes(briefId);
+}
+
+function detailPartId(frameId: string, part: "title" | "image", index: number) {
+  return `${frameId}_${part}_${index}`;
+}
+
+/** The PNG renderer clips at the rotated frame, with both origins at the top left. */
+function intersectsFrame(item: OwnedCanvasItem, frame: OwnedCanvasItem) {
+  const frameCos = Math.cos(frame.rotation), frameSin = Math.sin(frame.rotation);
+  const turn = item.rotation - frame.rotation;
+  const cos = Math.cos(turn), sin = Math.sin(turn);
+  const dx = item.x - frame.x, dy = item.y - frame.y;
+  const fw = frame.w / 2, fh = frame.h / 2, iw = item.w / 2, ih = item.h / 2;
+  const x = dx * frameCos + dy * frameSin + iw * cos - ih * sin - fw;
+  const y = -dx * frameSin + dy * frameCos + iw * sin + ih * cos - fh;
+  const absCos = Math.abs(cos), absSin = Math.abs(sin);
+  // The projections must overlap on both rectangles' axes. A shared edge
+  // contributes no visible area, even when its coordinates have rounding noise.
+  const epsilon = 1e-7;
+  return Math.abs(x) < fw + iw * absCos + ih * absSin - epsilon &&
+    Math.abs(y) < fh + iw * absSin + ih * absCos - epsilon &&
+    Math.abs(x * cos + y * sin) < iw + fw * absCos + fh * absSin - epsilon &&
+    Math.abs(-x * sin + y * cos) < ih + fw * absSin + fh * absCos - epsilon;
+}
+
+export type SolDetailPageCheck = { missing: string[]; blocked: string[] };
+
+/** Use the confirmed module count, including the last module if its objects were deleted. */
+export function checkSolDetailPage(doc: OwnedCanvasDocument | null, briefId: string, moduleCount: number): SolDetailPageCheck | null {
+  if (!doc || !isPlaced(doc, briefId)) return null;
+  const frameId = solDetailFrameId(briefId);
+  const items = new Map(doc.items.map(item => [item.id, item]));
+  const flags = getSceneFlags(doc.items);
+  const frame = items.get(frameId);
+  const visibleFrame = frame?.kind === "frame" && !flags.get(frameId)?.hidden ? frame : undefined;
+  const missing: string[] = [], blocked: string[] = [];
+  if (!frame) missing.push("详情页画框");
+  else if (!visibleFrame) blocked.push(frame.kind === "frame" ? "详情页画框已隐藏" : "详情页画框被其他对象占用");
+
+  for (let index = 0; index < moduleCount; index++) {
+    for (const part of ["title", "image"] as const) {
+      const label = `第 ${index + 1} 个模块${part === "title" ? "标题" : "图片"}`;
+      const item = items.get(detailPartId(frameId, part, index));
+      if (!item) {
+        missing.push(label);
+      } else if (item.kind !== (part === "title" ? "text" : "image")) {
+        blocked.push(`${label}被其他对象占用`);
+      } else if (visibleFrame) {
+        if (flags.get(item.id)?.hidden || item.opacity === 0) {
+          blocked.push(`${label}已隐藏`);
+          continue;
+        }
+        let ancestor = item.frameId;
+        while (ancestor && ancestor !== frameId) ancestor = items.get(ancestor)?.frameId;
+        if (ancestor !== frameId || !intersectsFrame(item, visibleFrame)) blocked.push(`${label}在详情页画框外`);
+      }
+    }
+  }
+  return { missing, blocked };
+}
+
+export function solDetailPageIssueText(check: SolDetailPageCheck) {
+  return [...check.missing.map(name => `缺少${name}`), ...check.blocked].join("、");
 }
 
 export function placeSolDesign(doc:OwnedCanvasDocument, workspaceId:string, row:Pick<SolPosterReceipt,"id"|"target">, command:z.infer<typeof SolCanvasCommand>) {
@@ -32,26 +94,46 @@ export function placeSolDesign(doc:OwnedCanvasDocument, workspaceId:string, row:
     validateOwnedCanvasItems(items);
     return {...doc,items};
   }
-  const frameId=solDetailFrameId(row.id);
-  const previous=doc.source.novartSolDetailPages;
-  if(Array.isArray(previous) && previous.includes(row.id))return doc;
-  const width=720, padding=24;
-  const left=doc.items.reduce((x,i)=>Math.max(x,i.x+i.w),0)+80;
-  let top=padding;
-  const base={rotation:0,opacity:1,parentId:doc.pageId,frameId};
-  const blocks:OwnedCanvasItem[]=[];
-  command.modules.forEach(({title,image},index)=>{
-    if(image.url!=="/api/workspaces/"+encodeURIComponent(workspaceId)+"/assets/"+encodeURIComponent(image.assetId)+"/raw")
+  const frameId = solDetailFrameId(row.id);
+  const existing = doc.items.find(item => item.id === frameId);
+  if (existing && existing.kind !== "frame") throw new Error("详情页画框已被其他对象占用。");
+  const width = 720, padding = 24, frameWidth = width + padding * 2;
+  let top = padding;
+  const base = { rotation: 0, opacity: 1, parentId: doc.pageId, frameId };
+  const blocks: OwnedCanvasItem[] = [];
+  command.modules.forEach(({ title, image }, index) => {
+    if (image.url !== "/api/workspaces/" + encodeURIComponent(workspaceId) + "/assets/" + encodeURIComponent(image.assetId) + "/raw")
       throw new Error("模块图片与当前品牌不匹配。");
-    blocks.push({...base,kind:"text",id:frameId+"_title_"+index,x:left+padding,y:top,w:width,h:60,fontSize:26,text:title,fill:"#171717"});
-    top+=68;
-    const height=width*image.height/image.width;
-    blocks.push({...base,kind:"image",id:frameId+"_image_"+index,x:left+padding,y:top,w:width,h:height,url:image.url,
-      assetId:image.assetId,assetSha256:image.assetSha256,versionId:image.versionId});
-    top+=height+padding;
+    blocks.push({ ...base, kind: "text", id: detailPartId(frameId, "title", index), x: padding, y: top, w: width, h: 60, fontSize: 26, text: title, fill: "#171717" });
+    top += 68;
+    const height = width * image.height / image.width;
+    blocks.push({ ...base, kind: "image", id: detailPartId(frameId, "image", index), x: padding, y: top, w: width, h: height,
+      url: image.url, assetId: image.assetId, assetSha256: image.assetSha256, versionId: image.versionId });
+    top += height + padding;
   });
-  const frame:OwnedCanvasItem={...base,kind:"frame",id:frameId,frameId:undefined,x:left,y:0,w:width+padding*2,h:top,text:"商品详情页",fill:"#ffffff"};
-  const items=[...doc.items,frame,...blocks];
+  const ids = new Set(doc.items.map(item => item.id));
+  const absent = blocks.filter(block => !ids.has(block.id));
+  const placed = isPlaced(doc, row.id);
+  if (existing && absent.length === 0 && placed) return doc;
+  if (existing && absent.length && getSceneFlags(doc.items).get(frameId)?.locked) throw new Error("请先解锁详情页画框，再补回模块。");
+  const frame: OwnedCanvasItem = existing ?? {
+    ...base, kind: "frame", id: frameId, frameId: undefined,
+    x: doc.items.reduce((x, item) => Math.max(x, item.x + item.w), 0) + 80, y: 0,
+    w: frameWidth, h: top, text: "商品详情页", fill: "#ffffff",
+  };
+  const scale = Math.min(1, frame.w / frameWidth, frame.h / top);
+  const cos = Math.cos(frame.rotation), sin = Math.sin(frame.rotation);
+  const restored = absent.map(block => ({
+    ...block,
+    x: frame.x + scale * (block.x * cos - block.y * sin),
+    y: frame.y + scale * (block.x * sin + block.y * cos),
+    w: block.w * scale, h: block.h * scale, rotation: frame.rotation,
+    ...(block.fontSize && { fontSize: Math.max(1, block.fontSize * scale) }),
+  }));
+  const frameIndex = existing ? doc.items.indexOf(existing) + 1 : doc.items.length;
+  const items = [...doc.items.slice(0, frameIndex), ...(existing ? [] : [frame]), ...restored, ...doc.items.slice(frameIndex)];
   validateOwnedCanvasItems(items);
-  return {...doc,items,source:{...doc.source,novartSolDetailPages:[...(Array.isArray(previous)?previous:[]),row.id]}};
+  const previous = doc.source.novartSolDetailPages;
+  const source = placed ? doc.source : { ...doc.source, novartSolDetailPages: [...(Array.isArray(previous) ? previous : []), row.id] };
+  return { ...doc, items, source };
 }

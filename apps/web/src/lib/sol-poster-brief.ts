@@ -7,7 +7,7 @@ import { referencesCurrent, requireSessionKnowledge, sessionKnowledge, sessionKn
 import { iterationInstruction, iterationOrigin, locateDelivery, matchGrant, readDelivery, requireIteration, type IterationOrigin } from "./sol-iteration";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
-import { SolDesignPlan, SolSkillName, SolSkillVersion, SolImageSet, type SolImageRole, SolPosterConfirm, SolPosterInput, SolPosterModelInput, SolPosterModelReply, SolPosterReceipt, StudioGenerationInput, StudioGenerationView } from "@brandai/contracts";
+import { SolDesignPlan, SolSkillName, SolSkillVersion, SolImageSet, type SolImageRole, type SolMemoryProduct, SolPosterConfirm, SolPosterInput, SolPosterModelInput, SolPosterModelReply, SolPosterReceipt, StudioGenerationInput, StudioGenerationView } from "@brandai/contracts";
 import { acceptStudioGeneration, readStudioGeneration, expireStudioGenerations, runStudioGenerationIntake } from "./studio-generation";
 import { hashStudioPayload, requireStudioGenerationServices } from "./studio-generation-policy";
 import { lockStudioIntake } from "./studio-intake-lock";
@@ -129,7 +129,7 @@ function productCopyEvidence(matched:boolean|undefined,revision:number,original:
 }
 
 function receipt(row: Row) {
-  const { input, facts, session, sessionParentId, sessionStopped,withdrawnAt, skill, planner,memoryEvidence,productCopyMatched,confirmedComparison:pair,layerTarget } = Stored.parse(row.inputJson);
+  const { input, facts, session, sessionParentId, sessionStopped,withdrawnAt, skill, planner,memoryEvidence,memoryProduct,productCopyMatched,confirmedComparison:pair,layerTarget } = Stored.parse(row.inputJson);
   const reviewed=row.status==="SUCCEEDED" ? ReviewResult.safeParse(row.resultJson) : null;
   const review=reviewed?.success ? reviewed.data : null;
   const saved = row.status==="SUCCEEDED" && !review ? SolPosterModelReply.partial({choices:true}).extend({
@@ -169,7 +169,8 @@ function receipt(row: Row) {
   const archivedEdit=!!saved?.iteration?.editedVersionId && !!saved.iteration.editRequestId &&
     (saved.returnState==="complete" || (saved.returnState==="attention" && saved.editAssessment?.status==="pending"));
   const resultJson=row.resultJson as Prisma.JsonObject|null;
-  return SolPosterReceipt.parse({ goalStatus,deliveryCount,memoryEvidence,id: row.id, withdrawnAt, mutationId: input.mutationId, target: input.target,
+  return SolPosterReceipt.parse({ goalStatus,deliveryCount,memoryEvidence,memoryProduct:memoryEvidence?.length ? memoryProduct : undefined,
+    id: row.id, withdrawnAt, mutationId: input.mutationId, target: input.target,
     reworkReview: input.reworkReview,
     ...(layerTarget && {layerEdit:publicSolLayerTarget(layerTarget)}),
     returnState:oldUnmadeEdit || archivedEdit?"attention":resultJson?.returnState,
@@ -251,7 +252,9 @@ async function archivedEditAssessment(view:SolPosterReceipt,workspaceId:string,p
     returnState:saved.status==="pass" ? "complete" as const : "attention" as const,returnNote:assessedEditNotes[saved.status]};
 }
 
-async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:string,scope?:Awaited<ReturnType<typeof readDesignMemoryScope>>){
+type ReadMemoryScope = (product?: SolMemoryProduct) => ReturnType<typeof readDesignMemoryScope>;
+
+async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:string,readScope?:ReadMemoryScope){
   const r=receipt(row), sources=savedSources(row), stored=Stored.parse(row.inputJson);
   const {memoryScopeVersion,seenReferences}=stored;
   if (stored.seenLayers?.length && !await sessionLayerSourcesCurrent(prisma,workspaceId,projectId,userId,stored.seenLayers)) {
@@ -271,7 +274,8 @@ async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:st
     }
   }
   const references=sources ? await sourceView(prisma,workspaceId,projectId,sources) : undefined;
-  if(memoryScopeVersion && !scope)scope=await readDesignMemoryScope(prisma,workspaceId,projectId,userId);
+  const scope = memoryScopeVersion ? await (readScope ? readScope(stored.memoryProduct) :
+    readDesignMemoryScope(prisma,workspaceId,projectId,userId,stored.memoryProduct)) : undefined;
   const memoryStale=!!memoryScopeVersion && memoryScopeVersion!==scope?.version;
   const sourceStale=references?.stale || !await referencesCurrent(prisma,workspaceId,projectId,seenReferences);
   if(!memoryStale && !sourceStale)return {...r,references,...await archivedEditAssessment(r,workspaceId,projectId,userId)};
@@ -301,9 +305,14 @@ export async function posterBriefPage(workspaceId: string, projectId: string, us
     cutoff = { OR: [{createdAt:{lt:anchor.createdAt}},{createdAt:anchor.createdAt,id:{lt:id}}] };
   }
   const rows=await prisma.asyncTask.findMany({ where: {...where,...cutoff}, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 20 });
-  const scope=rows.some(row=>Stored.parse(row.inputJson).memoryScopeVersion) ?
-    await readDesignMemoryScope(prisma,workspaceId,projectId,userId) : undefined;
-  return {rows:await Promise.all(rows.map(row=>liveReceipt(row,workspaceId,projectId,userId,scope))),
+  const scopes = new Map<string, ReturnType<ReadMemoryScope>>();
+  const readScope: ReadMemoryScope = product => {
+    const key = product ? JSON.stringify([product.assetId, product.assetSha256]) : "";
+    const pending = scopes.get(key) ?? readDesignMemoryScope(prisma, workspaceId, projectId, userId, product);
+    scopes.set(key, pending);
+    return pending;
+  };
+  return {rows:await Promise.all(rows.map(row=>liveReceipt(row,workspaceId,projectId,userId,readScope))),
     canArrangeDetail:pilotAccount(workspaceId,userId) && access.canWrite};
 }
 
@@ -350,11 +359,13 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     if (await tx.asyncTask.count({ where: { kind, workspaceId, createdAt: { gt: new Date(+now - 60000) } } }) >= 5)
       throw new ApiException(429, "本分钟简报已达上限，请稍后再试。");
     const doc = await tx.editorDocument.findUnique({ where: { projectId }, select: { canvas: true, workspaceId: true, revision: true } });
-    // A server-created iteration is tied to one archived draft. Revalidate that
-    // draft in the latest canvas, where a sibling may already have arrived.
-    if (doc?.workspaceId !== workspaceId || (!origin && doc.revision !== input.documentRevision))
+    // A server-created review or iteration can overlap the canvas projecting its results.
+    // Resolve the same target in the latest saved document before accepting it.
+    const returning = requiredSession && input.conversation?.access === "review" && !input.conversation.inspectImage;
+    const resolveCurrent = origin || returning;
+    if (doc?.workspaceId !== workspaceId || (!resolveCurrent && doc.revision !== input.documentRevision))
       throw new ApiException(409, "画布已更新，请保存后再选商品。");
-    const acceptedInput = origin ? {...input,documentRevision:doc.revision} : input;
+    const acceptedInput = resolveCurrent ? {...input,documentRevision:doc.revision} : input;
     const layerTarget=await selectedSolLayer(tx,{workspaceId,projectId,userId},input,doc.canvas);
     const {assetId}=layerTarget ?? await resolveStudioSelectedMaterial(tx, workspaceId, projectId, input.target, doc.canvas);
     const reworkSession = input.reworkReview ? await resolveReworkSession(tx, { workspaceId, projectId, userId }, input, assetId) : undefined;
@@ -398,7 +409,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     let sessionParentId: string | undefined;
     let inheritedSources: PosterSources | undefined;
     let inheritedComparisons: string[] | undefined;
-    let memory:z.infer<typeof sessionKnowledge>={};
+    let memory:z.infer<typeof sessionKnowledge>=layerTarget ? {} : { memoryProduct: { assetId, assetSha256: input.target.assetSha256 } };
     const planner = posterPlanner(workspaceId);
     if((input.conversation?.access || input.conversation?.inspectImage) && planner!=="dsh")throw new ApiException(409,"当前规划器未开放作品审阅。");
     if (input.conversation) {
@@ -972,7 +983,8 @@ export async function returnSolResults(){
       const file=await readDelivery(prisma,scope,grant ? [grant.targetRequestId] : ids);
       if(file.state==="waiting"){await touch();continue;}
       if(file.state==="attention"){await finish("attention",file.note);continue;}
-      const canvas=await locateDelivery(prisma,scope,file);
+      const reviewSource = grant ? undefined : { assetId: saved.assetId, target: input.target };
+      const canvas = await locateDelivery(prisma,scope,file,reviewSource);
       if(!canvas){
         await finish("waiting_canvas","成品已归档。请把对应版本显示在画布上并保存，Sol 将自动继续。");continue;
       }
@@ -1067,7 +1079,8 @@ export async function runPosterBrief(id: string) {
           if(chain.stopped || chain.withdrawn)throw new ApiException(409,"原对话含已撤回的方案，请开始新需求。");
         }
         const doc=await prisma.editorDocument.findUnique({where:{projectId},select:{workspaceId:true,revision:true,canvas:true}});
-        if(!doc || doc.workspaceId!==row.workspaceId || (!origin && !compareEditFor && doc.revision!==input.documentRevision) ||
+        const returning = returnedRequests?.length && input.conversation?.access === "review" && !input.conversation.inspectImage;
+        if(!doc || doc.workspaceId!==row.workspaceId || (!origin && !compareEditFor && !returning && doc.revision!==input.documentRevision) ||
           ((layerTarget && await selectedSolLayer(prisma,{workspaceId:row.workspaceId,projectId,userId},input,doc.canvas,layerTarget))
             ?? await resolveStudioSelectedMaterial(prisma,row.workspaceId,projectId,input.target,doc.canvas)).assetId!==assetId)
           throw new ApiException(409,"画布或所选作品已变化，请重新读取。");

@@ -85,16 +85,31 @@ export async function readDelivery(db:Prisma.TransactionClient,scope:WorkScope,i
   return {state:"ready" as const,requestId:chosen.id,versionId:file.versionId,assetId:file.assetId,sha256:file.sha256};
 }
 
-export async function locateDelivery(db:Prisma.TransactionClient,scope:WorkScope,file:{assetId:string;sha256:string}){
+export async function locateDelivery(
+  db: Prisma.TransactionClient,
+  scope: WorkScope,
+  file: { assetId: string; sha256: string },
+  reviewSource?: { assetId: string; target: Target },
+) {
   const doc=await db.editorDocument.findFirst({where:{workspaceId:scope.workspaceId,projectId:scope.projectId},select:{canvas:true,revision:true}});
   if(!doc)return;
   const materials=await listStudioProjectMaterials(db,scope.workspaceId,scope.projectId,undefined,file.sha256);
   const shapes=workflowAssets(scope.projectId,doc.canvas,materials.filter(m=>m.assetId===file.assetId)).assets
     .filter(shape=>shape.valid && shape.assetSha256===file.sha256);
-  if(shapes.length!==1 || !shapes[0]?.shapeId)return;
-  const target={shapeId:shapes[0].shapeId,assetSha256:file.sha256};
-  const selected=await resolveStudioSelectedMaterial(db,scope.workspaceId,scope.projectId,target,doc.canvas);
-  if(selected.assetId===file.assetId)return {target,documentRevision:doc.revision};
+  if (shapes.length === 1 && shapes[0]?.shapeId) {
+    const target = { shapeId: shapes[0].shapeId, assetSha256: file.sha256 };
+    const selected = await resolveStudioSelectedMaterial(db,scope.workspaceId,scope.projectId,target,doc.canvas);
+    if (selected.assetId === file.assetId) return { target, documentRevision: doc.revision };
+  }
+
+  // A read-only continuation can discuss archived work before the browser projects
+  // it into the canvas. Keep it on the exact source of the parent session.
+  if (!reviewSource) return;
+  const { assetId, target } = reviewSource;
+  const sourceMaterials = await listStudioProjectMaterials(db,scope.workspaceId,scope.projectId,undefined,target.assetSha256);
+  const sourceShapes = workflowAssets(scope.projectId,doc.canvas,sourceMaterials.filter(material => material.assetId === assetId)).assets;
+  if (sourceShapes.some(shape => shape.valid && shape.shapeId === target.shapeId && shape.assetSha256 === target.assetSha256))
+    return { target, documentRevision: doc.revision };
 }
 
 export function iterationInstruction(grant:IterationGrant) {

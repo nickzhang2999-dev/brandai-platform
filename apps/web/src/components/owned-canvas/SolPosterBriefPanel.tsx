@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
-import { SolCanvasCommand } from "./sol-design-placement";
+import { SolCanvasCommand, solDetailPageIssueText, type SolDetailPageCheck } from "./sol-design-placement";
 import { SolDesignMemory, SolMemoryEvidence } from "./SolDesignMemory";
 import { SolGenerationInputAudit } from "./SolGenerationInputAudit";
 import { SolResearchEvidence } from "./SolResearchEvidence";
@@ -25,9 +25,9 @@ type Props = {
   onGeneration: (task: z.infer<typeof StudioGenerationView>) => void;
   generations: z.infer<typeof StudioGenerationView>[];
   onApplyCanvas:(row:SolPosterReceipt,command:z.infer<typeof SolCanvasCommand>,revision:number)=>Promise<void>;
-  hasDetailPage: (briefId: string) => boolean;
+  checkDetailPage: (briefId: string, moduleCount: number) => SolDetailPageCheck | null;
   canDownloadDetailPage: boolean;
-  onDownloadDetailPage: (briefId: string) => Promise<void>;
+  onDownloadDetailPage: (briefId: string, moduleCount: number) => Promise<void>;
   rework?: ReworkReceipt | null;
   onCloseRework?: () => void;
   layerSelection?: "layer" | "group";
@@ -507,6 +507,23 @@ export function SolPosterBriefPanel(props: Props) {
       row.status==="SUCCEEDED" && row.planningRecord?.skill==="product-detail/v1" &&
       !!row.design && row.deliveries?.length===row.design.items.length;
   }
+  function detailPageControls(row: SolPosterReceipt) {
+    if (row.planningRecord?.skill !== "product-detail/v1" || row.withdrawnAt || !row.design) return null;
+    const moduleCount = row.design.items.length;
+    const page = props.checkDetailPage(row.id, moduleCount);
+    const problems = page ? solDetailPageIssueText(page) : "";
+    return <>
+      {page && <button type="button" className="mr-2 underline" disabled={!!problems || !props.canDownloadDetailPage}
+        onClick={() => void props.onDownloadDetailPage(row.id, moduleCount).catch(e => setError(errorText(e)))}>导出这份详情页 PNG</button>}
+      {problems && <p role="status">详情页暂不能导出 · {problems}。{!!page?.blocked.length && "请检查这些对象的显示状态和位置。"}</p>}
+      {row.deliveries && detailLayoutReady && !props.readOnly && <>
+        <button type="button" className="ml-2 underline" disabled={!canPlaceDetail(row)} onClick={() => void applyCanvas(row, "detail")}>
+          {page?.missing.length ? "从本单归档补回缺件" : "将已归档模块排成可编辑详情页"}
+        </button>
+        <p>模块标题可以直接编辑。每张模块图可移动或替换，图内文字随图片一起更换。</p>
+      </>}
+    </>;
+  }
   async function applyCanvas(row:SolPosterReceipt, kind:"detail"|"layer") {
     const scope=lifetime.current;
     const allowed=kind==="detail" ? canPlaceDetail(row) : row.id===latest?.id && canConfirm(row);
@@ -652,6 +669,7 @@ export function SolPosterBriefPanel(props: Props) {
           onChange={e=>setMessage(e.target.value)} placeholder="描述只改这一层的内容，例如把这层配色改暖。"/>
       </label> : !props.layerSelection && (sessionMode ? <>
         <SolDesignMemory key={journal} endpoint={memoryEndpoint} userId={props.userId} readOnly={props.readOnly}
+          product={props.selectionAssetId && props.selectionHash ? {assetId:props.selectionAssetId, assetSha256:props.selectionHash} : undefined}
           onChanged={()=>setRefresh(v=>v+1)}
           proposal={lastForProduct && !lastForProduct.withdrawnAt && !stale(lastForProduct) ? lastForProduct.review?.recommendation ?? lastForProduct.result?.choices.appearance : undefined}
           onUse={note=>{
@@ -753,7 +771,8 @@ export function SolPosterBriefPanel(props: Props) {
         {row.references?.selected && <p>风格依据 · <a className="text-primary underline" target="_blank" rel="noreferrer" href={row.references.selected.url}>{row.references.selected.title}</a>
           {row.references.selected.style.length ? " · "+row.references.selected.style.join("、") : ""}。文案沿用当前项目。</p>}
         {row.styleReference && <p>风格参考 · {row.styleReference.name}</p>}
-        {!!row.memoryEvidence?.length && <SolMemoryEvidence key={journal+"/"+refresh} entries={row.memoryEvidence} endpoint={memoryEndpoint} userId={props.userId}/>}
+        {!!row.memoryEvidence?.length && <SolMemoryEvidence key={journal+"/"+refresh} entries={row.memoryEvidence}
+          endpoint={memoryEndpoint} userId={props.userId} product={row.memoryProduct}/>}
         {!row.withdrawnAt && row.references && !row.references.stale && (row.references.selected || !!row.references.research?.length) &&
           <SolResearchEvidence cases={row.references.research??[]} selected={row.references.selected}/>}
         {row.conversation?.designNotes && row.conversation.designNotes !== row.conversation.message &&
@@ -783,12 +802,8 @@ export function SolPosterBriefPanel(props: Props) {
             {!props.readOnly && task?.status==="PENDING" && <button type="button" className="ml-2 underline" disabled={busy}
               onClick={()=>void stop({action:"cancel-queued-image",briefId:row.id,role:posterRoles[i]!})}>取消排队</button>}</>}</li>;
           })}</ol>
-          {row.planningRecord?.skill === "product-detail/v1" && !row.withdrawnAt && props.hasDetailPage(row.id) &&
-            <button type="button" className="mr-2 underline" disabled={!props.canDownloadDetailPage}
-              onClick={() => void props.onDownloadDetailPage(row.id).catch(e => setError(errorText(e)))}>导出这份详情页 PNG</button>}
-          {row.deliveries ? <><button type="button" className="underline" onClick={()=>void props.onReadTasks(row.deliveries!).catch(e=>setError(errorText(e)))}>读取作品进度</button>
-            {detailLayoutReady && row.planningRecord?.skill==="product-detail/v1" && !props.readOnly && !row.withdrawnAt && <><button type="button" className="ml-2 underline" disabled={!canPlaceDetail(row)} onClick={()=>void applyCanvas(row,"detail")}>将已归档模块排成可编辑详情页</button>
-              <p>模块标题可以直接编辑。每张模块图可移动或替换，图内文字随图片一起更换。</p></>}</>
+          {detailPageControls(row)}
+          {row.deliveries ? <button type="button" className="underline" onClick={()=>void props.onReadTasks(row.deliveries!).catch(e=>setError(errorText(e)))}>读取作品进度</button>
             : canGenerate && row.id===rows[0]?.id && productionReady(row) && <button type="button" className="underline" disabled={!canProduce(row,true)} onClick={()=>void confirmAppearance(row,true)}>确认生成这 {row.design.items.length} 张图</button>}
            </div> : row.review && (!row.review.comparison || (!active(row) && !row.withdrawnAt)) ? <div><p>{row.planningRecord?.skill==="brand-guidance/v1"?"品牌规范":row.planningRecord?.skill==="design-research/v1"?"创意研究":"作品审阅"}{row.review.versionId ? " · 归档版本 "+row.review.versionId : " · "+row.product}</p>
            <SolEditComparisonResult row={row}/>

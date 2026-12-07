@@ -22,7 +22,7 @@ import { OwnedConversationPanel, type OwnedConversationHandle } from "./OwnedCon
 import { ownedConversationSelectedIds } from "./owned-conversation-decisions";
 import { selectedOwnedConversationReferences } from "./owned-conversation-references";
 import { OwnedBrandMaterialsDrawer } from "./OwnedBrandMaterialsDrawer";
-import { hasSolDetailPage, placeSolDesign, solDetailFrameId } from "./sol-design-placement";
+import { checkSolDetailPage, placeSolDesign, solDetailFrameId, solDetailPageIssueText } from "./sol-design-placement";
 import { SolPosterBriefPanel } from "./SolPosterBriefPanel";
 import { locateArchivedWork } from "./sol-poster-work";
 import { isSolImageLayer, matchesSolImageLayer, solLayerArchive } from "./sol-layer-edit";
@@ -1182,13 +1182,16 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
             onPaintEdit={(row,instruction,submit) => openImageMask(row.target.shapeId, {briefId:row.id,target:row.target,instruction,submit})}
             layerSelection={solLayerSelected ? "layer" : solLayerGroupSelected ? "group" : undefined}
             onReplaceLayer={replaceSolLayer}
-            hasDetailPage={briefId => hasSolDetailPage(document, briefId)}
+            checkDetailPage={(briefId, moduleCount) => checkSolDetailPage(document, briefId, moduleCount)}
             canDownloadDetailPage={saveState === "saved" && !document?.warnings.length}
-            onDownloadDetailPage={async briefId => {
-              if (!hasSolDetailPage(docRef.current, briefId) || sequence.current !== savedSequence.current ||
+            onDownloadDetailPage={async (briefId, moduleCount) => {
+              const page = checkSolDetailPage(docRef.current, briefId, moduleCount);
+              if (!page || sequence.current !== savedSequence.current ||
                   saveBusy.current || saveBlocked.current || pendingSave.current) {
                 throw new Error("请等待详情页保存后再导出。");
               }
+              const problems = solDetailPageIssueText(page);
+              if (problems) throw new Error("详情页暂不能导出 · " + problems + "。");
               await exportDocument("png", { frameId: solDetailFrameId(briefId) }, "-detail-" + briefId);
             }}
             onApplyCanvas={async (row,command,expectedRevision)=>{

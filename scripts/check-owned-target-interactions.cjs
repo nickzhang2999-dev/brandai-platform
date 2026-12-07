@@ -4,7 +4,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,setStage,state,delays,seed,fixture,resetComposer})=>{
+exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,setStage,state,delays,seed,fixture,resetComposer,placeFixtureModuleAtX})=>{
   const input=()=>page.getByRole('textbox',{name:'对话设计需求',exact:true});
   const image=id=>page.locator('[data-owned-id="shape:target-'+id+'"]');
   const ready=async()=>{await page.waitForFunction(()=>document.querySelector('[data-testid="owned-conversation"]')?.dataset.conversationReady==='true');};
@@ -16,7 +16,7 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   if(process.env.NOVART_OWNED_TARGET_ONLY==='rework')return reworkCheck();
   if(process.env.NOVART_OWNED_TARGET_ONLY==='detail') {
     setStage('archived-detail-page-export');
-    return checkClosedDetailPlacement({page,surface,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp,target,input});
+    return checkClosedDetailPlacement({page,surface,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp,target,input,placeFixtureModuleAtX});
   }
   await ready();await seed();await page.reload();await image('b').waitFor();await ready();
   setStage('target-click-and-resolving-lock');
@@ -251,7 +251,7 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   setStage('sol-closed-detail-placement');
   await page.evaluate(()=>{localStorage.clear();sessionStorage.clear();});
   resetComposer();
-  await checkClosedDetailPlacement({page,surface,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp,target,input});
+  await checkClosedDetailPlacement({page,surface,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp,target,input,placeFixtureModuleAtX});
   setStage('sol-closed-layer-change');
   resetComposer();
   await checkClosedLayerChange({page,fixture,check,fixtureSettled,state,seed,ready,opener,image,target});
@@ -370,7 +370,7 @@ async function checkEditComparison({page,fixture,check,fixtureSettled,state,seed
   }
 }
 
-async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp,target,input}){
+async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp,target,input,placeFixtureModuleAtX}){
   await seed(true);await page.reload();await image('b').waitFor();await ready();
   const shape=id=>state().shapes.find(value=>value.id===id);
   const source={shapeId:'shape:target-a',assetSha256:shape('shape:target-a').meta.novartAssetSha256};
@@ -389,14 +389,19 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
       url:`/api/workspaces/${fixture.workspaceId}/assets/${assetId}/raw`,versionId:'archive-version-'+suffix,
       width:192,height:128,mimeType:'image/png'}};
   })};
-  const frameId='shape:sol_detail_'+id, titleId=frameId+'_title_0', imageId=frameId+'_image_1';
+  const frameId='shape:sol_detail_'+id, titleId=frameId+'_title_0', firstImageId=frameId+'_image_0', imageId=frameId+'_image_1';
   const plan=()=>page.getByRole('button',{name:'将已归档模块排成可编辑详情页',exact:true});
+  const repair=()=>page.getByRole('button',{name:'从本单归档补回缺件',exact:true});
   const notice=page.getByText('详情页已保存，可分别编辑标题、移动或替换模块图。',{exact:true});
   const downloadButton=page.getByRole('button',{name:'导出这份详情页 PNG',exact:true});
+  const exportBlocked=message=>page.getByRole('status').filter({hasText:message});
+  const canvasSaved=()=>page.getByTestId('owned-editor').and(page.locator('[data-save-state="saved"]')).waitFor();
+  async function reopenDetail() {
+    await page.reload();await ready();await opener.click();await downloadButton.waitFor();await canvasSaved();
+  }
   async function downloadDetailPage() {
-    const pending=page.waitForEvent('download');
-    await downloadButton.click();
-    const file=await pending;
+    assert.equal(await downloadButton.isDisabled(),false);
+    const [file]=await Promise.all([page.waitForEvent('download'),downloadButton.click()]);
     assert.equal(await file.failure(),null);
     assert.equal(file.suggestedFilename(),'DeepFlare-'+fixture.projectId+'-detail-'+id+'.png');
     const bytes=fs.readFileSync(await file.path());
@@ -430,7 +435,7 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     assert.equal(await page.getByRole('button',{name:'修改这张图',exact:true}).count(),0);
     assert.equal(await page.getByRole('button',{name:'确认生成这 2 张图',exact:true}).count(),0);
     assert.equal(await downloadButton.count(),0);
-    await page.getByTestId('owned-editor').and(page.locator('[data-save-state="saved"]')).waitFor();
+    await canvasSaved();
     const {writes:startWrites,revision:startRevision}=state();
     await plan().click();await notice.waitFor();
     assert.deepEqual(posts,[{action:'prepare-canvas',briefId:id,target:source,documentRevision:startRevision,contextRevision:0}]);
@@ -449,6 +454,17 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     const text=page.getByRole('textbox',{name:'编辑画布文字',exact:true});
     await text.fill('设计师已修订标题');await text.press('Escape');
     await fixtureSettled(()=>shape(titleId)?.props.text==='设计师已修订标题');
+    const firstImage=page.locator(`[data-owned-id="${firstImageId}"]`);
+    await firstImage.click();await firstImage.and(page.locator('[data-selected="true"]')).waitFor();
+    await page.getByRole('button',{name:'更多图片操作',exact:true}).click();
+    const [chooser]=await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByRole('menuitem',{name:'替换图片',exact:true}).click(),
+    ]);
+    const replacement=await page.request.get(new URL(detail.modules[0].image.url,page.url()).href);
+    assert.equal(replacement.ok(),true);
+    await chooser.setFiles({name:'designer-replacement.png',mimeType:'image/png',buffer:await replacement.body()});
+    await fixtureSettled(()=>shape(firstImageId)?.meta.novartAssetId==='fixture-asset');
     const x=shape(imageId).x, moduleImage=page.locator(`[data-owned-id="${imageId}"]`);
     await moduleImage.click();await moduleImage.and(page.locator('[data-selected="true"]')).waitFor();
     await surface.focus();await page.keyboard.press('ArrowRight');
@@ -466,21 +482,55 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     assert.deepEqual(posts[1],{...posts[0],documentRevision:replayRevision});
     assert.equal(posts.length,2);assert.equal(state().conversationPosts.length,0);
 
+    await moduleImage.click();await moduleImage.and(page.locator('[data-selected="true"]')).waitFor();
+    await surface.focus();await page.keyboard.press('Delete');
+    await fixtureSettled(()=>!shape(imageId));await canvasSaved();
+    await page.reload();await ready();await opener.click();
+    await exportBlocked('缺少第 2 个模块图片').waitFor();
+    assert.equal(await downloadButton.isDisabled(),true);
+    const retained=state().shapes.map(({index,...item})=>item);
+    const {writes:beforeRepair,revision:repairRevision}=state();
+    await repair().click();await notice.waitFor();await canvasSaved();
+    assert.equal(state().writes,beforeRepair+1);
+    assert.deepEqual(state().shapes.filter(item=>item.id!==imageId).map(({index,...item})=>item),retained);
+    assert.equal(shape(firstImageId).meta.novartAssetId,'fixture-asset');
+    assert.equal(shape(titleId).props.text,'设计师已修订标题');
+    assert.equal(shape(imageId).meta.novartVersionId,detail.modules[1].image.versionId);
+    assert.equal(shape(imageId).meta.novartAssetSha256,detail.modules[1].image.assetSha256);
+    assert.deepEqual(posts[2],{...posts[0],documentRevision:repairRevision});
+    const repairedDownload=await downloadDetailPage();
+    await reopenDetail();
+    assert.deepEqual(await downloadDetailPage(),repairedDownload);
+    check('sol-detail-repairs-only-missing-module-from-its-archive-and-reopens-the-same-png');
+
+    const restoredX=shape(imageId).x;
+    // Dragging across the border detaches the object. Load the saved geometry
+    // of an attached object to exercise the PNG renderer's actual clip.
+    await placeFixtureModuleAtX(imageId,restoredX+30);await reopenDetail();
+    assert.notDeepEqual(await downloadDetailPage(),repairedDownload);
+    await placeFixtureModuleAtX(imageId,shape(frameId).x+shape(frameId).props.w);await reopenDetail();
+    await exportBlocked('第 2 个模块图片在详情页画框外').waitFor();
+    assert.equal(await downloadButton.isDisabled(),true);
+    assert.equal(await repair().count(),0);
+    await placeFixtureModuleAtX(imageId,restoredX);await reopenDetail();
+    check('sol-detail-png-permits-partial-crop-and-blocks-a-completely-clipped-module');
+
+    const {writes:completeWrites}=state();
     currentReceipt={...receipt,sessionStopped:true};
     await page.getByRole('button',{name:'刷新记录',exact:true}).click();
     await plan().and(page.locator(':disabled')).waitFor();
     mayLayout=false;currentReceipt=receipt;
     await page.getByRole('button',{name:'刷新记录',exact:true}).click();
     await plan().waitFor({state:'hidden'});
-    assert.deepEqual(await downloadDetailPage(),editedDownload);
+    assert.deepEqual(await downloadDetailPage(),repairedDownload);
     assert.deepEqual([shape('shape:target-a'),shape('shape:target-b')],otherImages);
-    assert.equal(state().writes,beforeReplay);
+    assert.equal(state().writes,completeWrites);
     assert.equal(state().conversationPosts.length,0);
     currentReceipt={...receipt,withdrawnAt:now};
     await page.getByRole('button',{name:'刷新记录',exact:true}).click();
     await downloadButton.waitFor({state:'hidden'});
     check('sol-receipt-exports-only-its-edited-detail-frame-after-reload-without-model-access');
-    assert.equal(posts.length,2);
+    assert.equal(posts.length,3);
     check('sol-closed-detail-layout-saves-editable-archives-without-changing-selection');
   } finally {
     await page.unroute(endpoint);

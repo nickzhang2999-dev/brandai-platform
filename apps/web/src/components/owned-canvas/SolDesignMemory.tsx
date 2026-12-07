@@ -1,8 +1,12 @@
 "use client";
 
 import {useEffect,useRef,useState} from "react";
-import { SolMemoryCategory, SolMemoryEntry, type SolPosterReceipt } from "@brandai/contracts";
+import { SolMemoryCategory, SolMemoryEntry, type SolMemoryProduct, type SolPosterReceipt } from "@brandai/contracts";
 type Lookup = NonNullable<SolPosterReceipt["memoryEvidence"]>[number];
+
+function scopedMemoryUrl(endpoint:string, product?:SolMemoryProduct) {
+  return product ? endpoint + "?" + new URLSearchParams(product) : endpoint;
+}
 
 function MemorySource({endpoint,userId,entry}:{endpoint:string;userId:string;entry:Lookup}) {
   const [text,setText]=useState("正在核对这版经验…");
@@ -43,7 +47,7 @@ function MemorySource({endpoint,userId,entry}:{endpoint:string;userId:string;ent
   return <p role="status" className="whitespace-pre-wrap">{text}</p>;
 }
 
-export function SolMemoryEvidence({entries,endpoint,userId}:{entries:Lookup[];endpoint:string;userId:string}) {
+export function SolMemoryEvidence({entries,endpoint,userId,product}:{entries:Lookup[];endpoint:string;userId:string;product?:SolMemoryProduct}) {
   const [selected,setSelected]=useState<string|null>(null);
   return <details onToggle={event=>{if(!event.currentTarget.open)setSelected(null);}}>
     <summary>本轮查到的设计经验</summary>
@@ -53,17 +57,18 @@ export function SolMemoryEvidence({entries,endpoint,userId}:{entries:Lookup[];en
         {entry.category} · {entry.source} · 第 {entry.version} 版 · <time dateTime={entry.confirmedAt}>{new Date(entry.confirmedAt).toLocaleDateString("zh-CN")}</time>{" "}
         <button type="button" className="underline" aria-expanded={open} onClick={()=>setSelected(open?null:key)}>
           {open?"收起":"查看"}第 {index+1} 条经验原文</button>
-        {open && <MemorySource endpoint={endpoint} userId={userId} entry={entry}/>}
+        {open && <MemorySource endpoint={scopedMemoryUrl(endpoint,product)} userId={userId} entry={entry}/>}
       </li>;
     })}</ol>
   </details>;
 }
 
-type Props={endpoint:string;userId:string;readOnly:boolean;proposal?:string;onUse:(note:string)=>void;onChanged:()=>void};
+type Props={endpoint:string;userId:string;readOnly:boolean;proposal?:string;product?:SolMemoryProduct;onUse:(note:string)=>void;onChanged:()=>void};
 export function SolDesignMemory(props:Props){
-  return <ScopedDesignMemory key={JSON.stringify([props.endpoint,props.userId])} {...props}/>;
+  const endpoint=scopedMemoryUrl(props.endpoint,props.product);
+  return <ScopedDesignMemory key={JSON.stringify([endpoint,props.userId])} {...props} endpoint={endpoint}/>;
 }
-function ScopedDesignMemory({endpoint,userId,readOnly,proposal,onUse,onChanged}:Props){
+function ScopedDesignMemory({endpoint,userId,readOnly,proposal,product,onUse,onChanged}:Props){
   const [rows,setRows]=useState<SolMemoryEntry[]>([]),[note,setNote]=useState(""),[scope,setScope]=useState("personal");
   const [category,setCategory]=useState<SolMemoryCategory>("构图"),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
   const [editing,setEditing]=useState<Pick<SolMemoryEntry,"id"|"version">|null>(null);
@@ -73,7 +78,7 @@ function ScopedDesignMemory({endpoint,userId,readOnly,proposal,onUse,onChanged}:
   useEffect(()=>()=>{active.current?.abort();},[]);
   function edit(row:SolMemoryEntry){
     setEditing({id:row.id,version:row.version});setCategory(row.category);setNote(row.note);
-    setScope(row.scope==="项目经验"?"project":"personal");setNotice("");
+    setScope(row.scope==="商品经验"?"product":row.scope==="项目经验"?"project":"personal");setNotice("");
   }
   async function run(action:"read"|"confirm"|"withdraw"|"use",id?:string){
     if(active.current || (readOnly && action!=="read"))return;
@@ -110,17 +115,17 @@ function ScopedDesignMemory({endpoint,userId,readOnly,proposal,onUse,onChanged}:
   }
   return <details onToggle={e=>{if(e.target===e.currentTarget && e.currentTarget.open)void run("read");}}>
     <summary>设计记忆</summary>
-    <p>Sol 可为当前任务查找已确认的经验。个人偏好在当前品牌内仅自己可用，项目经验跟随当前项目。品牌规范以品牌中心为准。</p>
+    <p>商品经验跟随选中的商品图，项目经验适用于本项目，个人偏好在本品牌内仅自己可用。</p>
     <button type="button" disabled={busy} onClick={()=>void run("read")}>刷新经验</button>
     <ul>{rows.map(row=><li key={row.id} id={"sol-memory-"+row.id}>
       <strong>{row.category}</strong> · {row.note}
       <small className="block">{row.scope} · {row.source} · 第 {row.version} 版 · <time dateTime={row.confirmedAt}>{new Date(row.confirmedAt).toLocaleDateString("zh-CN")}</time></small>
-      {!readOnly && <button type="button" disabled={busy} onClick={()=>void run("use",row.id)}>引用到本次需求</button>}
+      {!readOnly && row.scope!=="商品经验" && <button type="button" disabled={busy} onClick={()=>void run("use",row.id)}>引用到本次需求</button>}
       {!readOnly && row.mine && <button type="button" disabled={busy||!!editing||!!note.trim()} onClick={()=>edit(row)}>修订经验</button>}
       {!readOnly && row.mine && <button type="button" disabled={busy||editing?.id===row.id} onClick={()=>void run("withdraw",row.id)}>撤回经验</button>}</li>)}</ul>
-    {!readOnly && <fieldset disabled={busy}><label>保存范围<select value={scope} disabled={!!editing} onChange={e=>setScope(e.target.value)}><option value="personal">个人偏好</option><option value="project">项目经验</option></select></label>
+    {!readOnly && <fieldset disabled={busy}><label>保存范围<select value={scope} disabled={!!editing} onChange={e=>setScope(e.target.value)}><option value="personal">个人偏好</option><option value="project">项目经验</option>{product && <option value="product">当前商品图</option>}</select></label>
       <label>经验类别<select value={category} onChange={e=>setCategory(SolMemoryCategory.parse(e.target.value))}>{SolMemoryCategory.options.map(c=><option key={c}>{c}</option>)}</select></label>
-      {proposal && !note && <button type="button" onClick={()=>{setNote(proposal);setNotice("已带入本轮建议。请核对并整理为 240 字以内后确认。");}}>从本轮建议起草</button>}
+      {proposal && !note && <button type="button" onClick={()=>{setNote(proposal);if(product)setScope("product");setNotice("已带入本轮建议。请核对并整理为 240 字以内后确认。");}}>从本轮建议起草</button>}
       <label>经验内容<textarea maxLength={240} value={note} onChange={e=>setNote(e.target.value)}/></label>
       <button type="button" disabled={!note.trim() || note.trim().length>240} onClick={()=>void run("confirm")}>{editing?"确认修订":"确认保存经验"}</button>
       {editing && <button type="button" onClick={()=>{setEditing(null);setNote("");setNotice("");}}>取消修订</button>}</fieldset>}

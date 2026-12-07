@@ -625,16 +625,17 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       scope.contextRevision++;
     }
     const layoutNotes = ["活动海报 Logo 放在左侧。", "活动海报标题放在右侧。"];
-    const layoutAdvice = "沿用两条项目经验，Logo 左置，标题右置。";
+    const layoutAdvice = "沿用两条确认经验，Logo 左置，标题右置。";
     const savedMemories: Awaited<ReturnType<typeof designMemories>> = [];
-    const confirmLayoutMemory=async(note:string)=>{
-      const confirmed=await designMemories(ws,p.id,owner,{action:"confirm",scope:"project",category:"构图",mutationId:randomUUID(),note});
+    const confirmLayoutMemory=async(note:string, memoryScope:"product"|"project"="project")=>{
+      const confirmed=await designMemories(ws,p.id,owner,{action:"confirm",scope:memoryScope,category:"构图",mutationId:randomUUID(),note},
+        memoryScope==="product" ? {assetId,assetSha256} : undefined);
       const entry=confirmed.find(item=>item.note===note);
       if(!entry) throw new Error("Missing confirmed project experience");
       savedMemories.push(entry);
       return entry;
     };
-    if(skill==="design-research")await confirmLayoutMemory(layoutNotes[0]!);
+    if(skill==="design-research")await confirmLayoutMemory(layoutNotes[0]!,"product");
     if(skill==="design-research" || skill==="brand-campaign")await prisma.project.create({data:{workspaceId:ws,name:term,tags:["留白"],startDate:new Date(2025,1)}});
     if(skill==="design-research")await prisma.project.create({data:{workspaceId:ws,name:nextTerm,tags:["留白"],startDate:new Date(2025,2)}});
     const home=await mkdtemp(join(tmpdir(),"sol-library-check-"));
@@ -721,9 +722,10 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         expect(row.references?.research?.[0]?.title).toBe(term);
         expect(row.planningRecord?.toolReads).toEqual(expect.arrayContaining(["search_references","read_reference","search_design_memory"]));
         expect(row.review?.recommendation).toBe(layoutAdvice);
+        expect(row.memoryProduct).toEqual({assetId,assetSha256});
         expect(row.memoryEvidence).toHaveLength(2);
         expect(row.memoryEvidence).toEqual(expect.arrayContaining(savedMemories.map(entry =>
-          expect.objectContaining({id:entry.id,version:1,scope:"项目经验"}))));
+          expect.objectContaining({id:entry.id,version:1,scope:entry.scope}))));
         for (const reference of row.memoryEvidence!) expect(reference).not.toHaveProperty("note");
         const message="请参考历史项目《"+nextTerm+"》，给我构图建议。";
         const {kind:sourceKind,id:sourceId,version}=row.references!.selected!;
@@ -747,6 +749,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         expect(namedRow.status,namedRow.error??"named reference").toBe("SUCCEEDED");
         expect(namedRow.references?.selected?.title).toBe(nextTerm);
         expect(namedRow.references?.research?.map(item=>item.title)).toEqual([nextTerm]);
+        expect(namedRow.memoryProduct).toEqual(row.memoryProduct);
         const [beforeLookup,lookup,read]=namedReferenceReceipts.slice(3,6);
         expect(beforeLookup).toContain("search_required");
         expect(beforeLookup).toContain(nextTerm);
@@ -973,12 +976,11 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           }else{
             expect(row.references?.selected?.title).toBe(term);
             await returnSolResults();
-            expect((await listPosterBriefs(ws,p.id,owner))[0]).toMatchObject({id:row.id,returnState:"waiting_canvas"});
-            const firstTarget=await mountArchive(p.id,current.deliveries![0]!,"shape:first");
-            await returnSolResults();
-            const feedback=(await listPosterBriefs(ws,p.id,owner))[0]!;
+            const readback=await listPosterBriefs(ws,p.id,owner);
+            expect(readback.find(receipt=>receipt.id===row.id)?.returnState).toBe("queued");
+            const feedback=readback[0]!;
             expect(feedback.conversation?.resumed).toBe(true);
-            expect(feedback.target).toEqual(firstTarget.target);
+            expect(feedback.target).toEqual(scope.target);
             await runPosterBrief(feedback.id);
             const reviewed=(await listPosterBriefs(ws,p.id,owner))[0]!;
             expect(reviewed.planningRecord?.skill).toBe("design-critique/v1");
@@ -1086,8 +1088,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));await rm(home,{recursive:true,force:true});
     }
   },60000);
-  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["manual","unknown","finished","independent-session","verified-pair","inconclusive-pair","lost-pair","same-session-advanced","target-replaced","withdrawn","claimed-withdrawal","satisfied","uncertain-scope","missing-vision-receipt","missing-edit-instruction"] as const)("resumes three posters and edits the correct archive; bounded iteration %s",async(mode)=>{
-    const auto=mode!=="manual";
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["manual","background-return","unknown","finished","independent-session","verified-pair","inconclusive-pair","lost-pair","same-session-advanced","target-replaced","withdrawn","claimed-withdrawal","satisfied","uncertain-scope","missing-vision-receipt","missing-edit-instruction"] as const)("resumes three posters and edits the correct archive; bounded iteration %s",async(mode)=>{
+    const auto=mode!=="manual" && mode!=="background-return";
     const bytes=await sharp({create:{width:100,height:100,channels:3,background:"#769682"}}).png().toBuffer();
     const outputBytes=await sharp({create:{width:100,height:100,channels:3,background:"#a34c40"}}).png().toBuffer();
     const dataImage=(image:Buffer)=>"data:image/png;base64,"+image.toString("base64");
@@ -1234,10 +1236,32 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       const initialVersions=()=>prisma.studioGeneratedMaterial.findMany({where:{projectId:p.id,requestId:{in:ids}},orderBy:{requestId:"asc"},
         select:{requestId:true,versionId:true,sha256:true,assetId:true}});
       const originalVersions=await initialVersions();
-      await returnSolResults();
-      await returnSolResults();
-      expect((await history())[0]).toMatchObject({id:next.id,returnState:"waiting_canvas"});
-      expect(textTurns).toHaveLength(8);
+      if(mode==="background-return"){
+        await Promise.all([returnSolResults(),returnSolResults()]);
+        const returned=await history();
+        expect(returned).toHaveLength(3);
+        const follow=returned[0]!;
+        expect(follow.target).toEqual(scope.target);
+        expect(follow.conversation?.resumed).toBe(true);
+        expect(returned.find(item=>item.id===next.id)?.returnState).toBe("queued");
+        expect(textTurns).toHaveLength(8);
+        // A late canvas projection advances the document revision while the review is queued.
+        await mountArchive(p.id,ids[1]!,"shape:late-return");
+        await runPosterBrief(follow.id);
+        const review=(await history())[0]!;
+        expect(review.status,review.error??"background review").toBe("SUCCEEDED");
+        expect(review.review).toMatchObject({checkedHash:null,versionId:null,editInstruction:null});
+        expect(textTurns.slice(8).some(body=>ids.every(id=>body.includes(id)) && body.includes(versionId))).toBe(true);
+        expect(received).toEqual({vision:0,edits:0});
+        expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(3);
+        expect(await initialVersions()).toEqual(originalVersions);
+        return;
+      }
+      if(auto){
+        await Promise.all([returnSolResults(),returnSolResults()]);
+        expect((await history())[0]).toMatchObject({id:next.id,returnState:"waiting_canvas"});
+        expect(textTurns).toHaveLength(8);
+      }
       const selected=await mountArchive(p.id,ids[1]!,"shape:second-poster");
       if(mode==="independent-session"){
         const unrelated=await createPosterBrief(ws,p.id,owner,{...scope,documentRevision:selected.documentRevision,mutationId:randomUUID(),

@@ -1,15 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { SolMemoryProduct } from "@brandai/contracts";
 import { prisma } from "@brandai/db";
 import { expect, it, vi } from "vitest";
 import { GET, POST } from "../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-design-memory/route";
 import { designMemoryScopeVersion, searchConfirmedDesignMemories } from "../src/lib/sol-memory";
+import { requireSessionKnowledge, sessionKnowledge, sessionKnowledgeCurrent, sessionKnowledgeTools } from "../src/lib/sol-session-knowledge";
 
 const { login } = vi.hoisted(() => ({ login: vi.fn() }));
 vi.mock("../src/auth", () => ({ auth: login }));
 const isolated = process.env.SOL_AGENT_TEST_DB;
 const origin = "http://127.0.0.1:28477";
 
-function confirmation(note: string, scope: "project" | "personal" = "project") {
+function confirmation(note: string, scope: "project" | "personal" | "product" = "project") {
   return { action: "confirm", scope, category: "构图", note, mutationId: randomUUID() };
 }
 
@@ -17,15 +19,30 @@ function newScope() {
   const owner = randomUUID(), editor = randomUUID(), viewer = randomUUID();
   const ws = randomUUID(), otherWs = randomUUID();
   const project = randomUUID(), nextProject = randomUUID(), foreignProject = randomUUID();
-  async function call(user: string, command?: object, wsId = ws, projectId = project) {
+  async function call(user: string, command?: object, wsId = ws, projectId = project, product?: SolMemoryProduct) {
     login.mockResolvedValue({ user: { id: user } });
-    const request = new Request(origin + "/api/workspaces/" + wsId + "/projects/" + projectId + "/sol-design-memory", {
+    const endpoint = origin + "/api/workspaces/" + wsId + "/projects/" + projectId + "/sol-design-memory";
+    const request = new Request(product ? endpoint + "?" + new URLSearchParams(product) : endpoint, {
       method: command ? "POST" : "GET", headers: { origin, "X-Novart-User": user, "Content-Type": "application/json" },
       body: command ? JSON.stringify(command) : undefined,
     });
     return (command ? POST : GET)(request, { params: Promise.resolve({ wsId, projectId }) });
   }
   return { owner, editor, viewer, ws, otherWs, project, nextProject, foreignProject, call };
+}
+
+async function productFixture(workspaceId: string, projectId: string, userId: string): Promise<SolMemoryProduct> {
+  const assetId = randomUUID(), assetSha256 = "a".repeat(64);
+  const objectKey = workspaceId + "/studio-uploads/" + assetId;
+  const fileName = assetId + ".png", mimeType = "image/png", sizeBytes = 100;
+  await prisma.asset.create({data:{ id:assetId, workspaceId, category:"PRODUCT", fileName, mimeType, sizeBytes,
+    storageKey:objectKey, url:"/api/workspaces/"+workspaceId+"/assets/"+assetId+"/raw", projectLinks:{create:{ projectId }} }});
+  const task = await prisma.asyncTask.create({data:{ workspaceId, kind:"STUDIO_UPLOAD", status:"SUCCEEDED" }});
+  await prisma.studioMaterialUpload.create({data:{
+    workspaceId, projectId, userId, taskId:task.id, mutationId:randomUUID(), assetId, sha256:assetSha256,
+    width:100, height:100, fileName, mimeType, sizeBytes, objectKey, expiresAt:new Date(Date.now()+60_000),
+  }});
+  return { assetId, assetSha256 };
 }
 
 async function withScope(run: (context: ReturnType<typeof newScope>) => Promise<void>) {
@@ -107,6 +124,59 @@ it.skipIf(!isolated)("replays one revision, keeps one concurrent winner, and rem
     expect((await searchConfirmedDesignMemories(ws, project, owner, query)).status).toBe("empty");
     await expect(searchConfirmedDesignMemories(ws, project, owner, query, { expectedScopeVersion: refreshed.scopeVersion })).rejects.toMatchObject({ status: 409 });
     expect((await prisma.solDesignMemory.findMany({ where: { workspaceId: ws }, select: { note: true } })).every(row => row.note === "")).toBe(true);
+  }), 30_000);
+
+it.skipIf(!isolated)("binds memory recall and resume to the verified product image in the same project", () =>
+  withScope(async ({ owner, editor, ws, project, nextProject, call }) => {
+    // An identical hash on a different asset does not make it the same selected product.
+    const a = await productFixture(ws, project, owner), b = await productFixture(ws, project, owner);
+    const foreign = await productFixture(ws, nextProject, owner);
+    const projectMemory = confirmation("包装摄影强调轮廓");
+    const memoryA = confirmation("包装摄影保留左侧反光", "product");
+    const memoryB = confirmation("包装摄影增加留白", "product");
+    expect((await call(owner, projectMemory)).status).toBe(200);
+    expect((await call(owner, memoryA)).status).toBe(422);
+    expect((await call(owner, memoryB, ws, project, foreign)).status).toBe(409);
+    expect((await call(owner, memoryB, ws, project, {...b,assetSha256:"b".repeat(64)})).status).toBe(409);
+    const savedA = await call(owner, memoryA, ws, project, a);
+    const savedB = await call(owner, memoryB, ws, project, b);
+    expect([savedA.status,savedB.status]).toEqual([200,200]);
+    const readA = await savedA.json(), readB = await savedB.json();
+    expect(readA.map((entry:{note:string})=>entry.note)).toEqual(expect.arrayContaining([memoryA.note,projectMemory.note]));
+    expect(readB.map((entry:{note:string})=>entry.note)).toEqual(expect.arrayContaining([memoryB.note,projectMemory.note]));
+    expect(JSON.stringify(readA)).not.toContain(memoryB.note);
+    expect(JSON.stringify(readB)).not.toContain(memoryA.note);
+    const entryA = readA.find((entry:{note:string})=>entry.note===memoryA.note);
+    const entryB = readB.find((entry:{note:string})=>entry.note===memoryB.note);
+    expect(entryA.scope).toBe("商品经验");
+    expect((await call(owner, memoryA, ws, project, b)).status).toBe(409);
+    expect((await (await call(editor,undefined,ws,project,b)).json()).map((entry:{id:string})=>entry.id)).toContain(entryB.id);
+
+    const task = await prisma.asyncTask.create({data:{ workspaceId:ws, refId:project, kind:"SOL_POSTER_BRIEF_V1",
+      status:"RUNNING", expiresAt:new Date(Date.now()+60_000), inputJson:{ memoryProduct:a } }});
+    const query = { query:"包装摄影" };
+    const tools = sessionKnowledgeTools(task.id, ws, project, owner, task.inputJson, "", async () => {});
+    expect(await tools.recall(query)).toMatchObject({ matches:expect.arrayContaining([{...entryA,matchedTerms:expect.any(Array)}]) });
+    const recall = sessionKnowledge.parse((await prisma.asyncTask.findUniqueOrThrow({where:{id:task.id}})).inputJson);
+    expect(recall.memoryEvidence?.map(entry=>entry.id)).toContain(entryA.id);
+    expect(recall.memoryEvidence?.map(entry=>entry.id)).not.toContain(entryB.id);
+    expect(await sessionKnowledgeCurrent(prisma,ws,project,owner,recall)).toBe(true);
+    await expect(searchConfirmedDesignMemories(ws,project,owner,query,{expectedScopeVersion:recall.memoryScopeVersion},b))
+      .rejects.toMatchObject({status:409});
+    const bState = await searchConfirmedDesignMemories(ws,project,owner,query,{},b);
+    expect(await sessionKnowledgeCurrent(prisma,ws,project,owner,{...recall,memoryProduct:b})).toBe(false);
+    expect(JSON.stringify(await (await call(owner)).json())).not.toContain(memoryA.note);
+
+    expect((await call(editor,{action:"withdraw",id:entryA.id},ws,project,a)).status).toBe(404);
+    expect((await call(owner,{action:"withdraw",id:entryA.id},ws,project,a)).status).toBe(200);
+    expect(await sessionKnowledgeCurrent(prisma,ws,project,owner,recall)).toBe(false);
+    await expect(requireSessionKnowledge(prisma,ws,project,owner,recall)).rejects.toMatchObject({status:409});
+    expect(await designMemoryScopeVersion(prisma,ws,project,owner,b)).toBe(bState.scopeVersion);
+    expect(JSON.stringify(await (await call(owner,undefined,ws,project,a)).json())).not.toContain(memoryA.note);
+
+    await prisma.asset.update({where:{id:b.assetId},data:{availableForGeneration:false}});
+    await expect(searchConfirmedDesignMemories(ws,project,owner,query,{},b)).rejects.toMatchObject({status:409});
+    expect(JSON.stringify(await (await call(owner,undefined,ws,project,b)).json())).not.toContain(memoryB.note);
   }), 30_000);
 
 it.skipIf(!isolated)("checks current brand policy before recalling confirmed preferences and invalidates earlier observations", () =>

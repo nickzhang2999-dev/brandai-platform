@@ -864,7 +864,7 @@ from .inspiration_receipt_schemas import InspirationReceiptPreflightInput, Inspi
 from .inspiration_snapshot_schemas import InspirationSnapshotRecipient, InspirationSnapshotPartDescriptor, InspirationSnapshotObjectDescriptor, InspirationSnapshotRecord, InspirationSnapshotPart, InspirationSnapshotManifest
 
 # DeepFlare 2.0 wire mirror; no new public AI endpoint.
-from .sol_design_memory_schemas import SolMemoryCommand, SolMemorySearch, SolMemoryEntry
+from .sol_design_memory_schemas import SolMemoryCommand, SolMemorySearch, SolMemoryEntry, SolMemoryProduct
 from .deepflare_v2_schemas import (
     DeepFlareV2Scope, DeepFlareV2InspirationRef, DeepFlareV2Brief,
     DeepFlareV2Direction, DeepFlareV2CreateInput, DeepFlareV2CommandInput,

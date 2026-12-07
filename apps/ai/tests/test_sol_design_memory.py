@@ -1,7 +1,7 @@
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from app.schemas import SolMemoryCommand, SolMemoryEntry, SolMemorySearch
+from app.schemas import SolMemoryCommand, SolMemoryEntry, SolMemoryProduct, SolMemorySearch
 
 
 def test_memory_search_and_human_changes_have_separate_contracts():
@@ -12,6 +12,9 @@ def test_memory_search_and_human_changes_have_separate_contracts():
     body = {"action": "revise", "id": "c" * 64, "expectedVersion": 2, "mutationId": "f1658b6f-3e59-4460-ad30-fcf945fe3130", "category": "风格", "note": " 黑白 "}
     adapter = TypeAdapter(SolMemoryCommand)
     assert adapter.validate_python(body).note == "黑白"
+    assert adapter.validate_python({"action": "confirm", "scope": "product", "category": "风格",
+                                    "note": "黑白", "mutationId": body["mutationId"]}).scope == "product"
+    assert SolMemoryProduct.model_validate({"assetId": "selected", "assetSha256": "a" * 64}).assetId == "selected"
     with pytest.raises(ValidationError):
         adapter.validate_python({**body, "expectedVersion": 0})
 

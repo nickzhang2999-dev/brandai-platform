@@ -31,7 +31,7 @@ function receipt(fields:Partial<SolPosterReceipt>={}):SolPosterReceipt{
 }
 async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any[],view:{rows:SolPosterReceipt[];budget:string|null;appearance:boolean;pilot:boolean;reads:number})=>Promise<void>,
   options:{generations?:object[];styleOptions?:{assetId:string;name:string}[];readOnly?:boolean;onStop?:(briefId:string)=>Promise<SolPosterReceipt>;
-    inputAudit?:(mode:string)=>Response;memoryHandler?:(req:Request)=>Promise<Response>;maskSource?:{url:string;width:number;height:number}}={}) {
+    inputAudit?:(mode:string)=>Response;memoryHandler?:(req:Request)=>Promise<Response>;selectionAssetId?:string;maskSource?:{url:string;width:number;height:number}}={}) {
   const view={rows:initial,budget:JSON.stringify(allowance) as string|null,appearance:true,pilot:true,reads:0};
   const handler=async(req:Request)=>{
     const headers=new Headers({"X-Sol-Pilot":view.pilot?"1":"0","X-Sol-Agent":view.pilot?"1":"0","X-Sol-Conversation":"1","X-Sol-Appearance":view.pilot && view.appearance?"1":"0"});
@@ -55,7 +55,8 @@ async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any
       conversation:{...initial[0]!.conversation!,message:body.conversation.message,question:null}});
     view.rows=[submitted,...view.rows];return Response.json(submitted,{headers});
   };
-  return require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:project,userId:owner,scope,endpoint,handler,...options,
+  const initialScope=options.selectionAssetId ? {...scope,target:{...scope.target,assetId:options.selectionAssetId}} : scope;
+  return require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:project,userId:owner,scope:initialScope,endpoint,handler,...options,
     editTargets:{[archived]:{requestId:archived,shapeId:"shape:second",assetId:"asset-second",assetSha256:"b".repeat(64),versionId:"version-second"}},
     exercise:(page:Page,requests:any[])=>exercise(page,requests,view)});
 }
@@ -440,6 +441,38 @@ withBrowser("clears an open memory source when the designer withdraws it in the 
   },{memoryHandler:async req=>{
     if(req.method==="POST")withdrawn=true;
     return Response.json(withdrawn?[]:[source]);
+  }});
+},30_000);
+
+withBrowser("confirms an experience for the selected product and reopens it without inserting it into the composer",async()=>{
+  const assetId="product-a";
+  const entry={id:"a".repeat(64),version:1,source:"你为这张商品图确认",scope:"商品经验" as const,category:"构图" as const,confirmedAt:now};
+  const source={...entry,note:choices.appearance,mine:true,previousId:null};
+  let saved=false;
+  await panel([receipt()],async(page,requests,view)=>{
+    await page.getByText("设计记忆",{exact:true}).click();
+    await page.getByRole("button",{name:"从本轮建议起草"}).click();
+    expect(await page.getByLabel("保存范围").inputValue()).toBe("product");
+    await page.getByRole("button",{name:"确认保存经验"}).click();
+    await page.getByText("已确认保存。",{exact:true}).waitFor();
+    expect(requests).toMatchObject([{action:"confirm",scope:"product",note:source.note}]);
+    view.rows=[receipt({memoryEvidence:[entry],memoryProduct:{assetId,assetSha256:target.assetSha256}})];
+    await page.reload();
+    await page.locator("summary").first().click();
+    await page.getByText("设计记忆",{exact:true}).click();
+    await page.getByText(entry.source,{exact:false}).first().waitFor();
+    expect(await page.getByRole("button",{name:"引用到本次需求"}).count()).toBe(0);
+    await page.getByText("本轮查到的设计经验",{exact:true}).click();
+    await page.getByRole("button",{name:"查看第 1 条经验原文"}).click();
+    await page.locator("article").getByRole("status").filter({hasText:source.note}).waitFor();
+    expect(await page.getByLabel("设计需求",{exact:true}).inputValue()).toBe("");
+    expect(requests).toHaveLength(1);
+  },{selectionAssetId:assetId,memoryHandler:async req=>{
+    const params=new URL(req.url).searchParams;
+    expect(params.get("assetId")).toBe(assetId);
+    expect(params.get("assetSha256")).toBe(target.assetSha256);
+    if(req.method==="POST")saved=true;
+    return Response.json(saved?[source]:[]);
   }});
 },30_000);
 

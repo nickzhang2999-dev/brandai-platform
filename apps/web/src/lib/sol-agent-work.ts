@@ -50,7 +50,7 @@ export async function observeSolWork(workspaceId:string,projectId:string,userId:
         outputs:{where:{workspaceId,projectId},select:{id:true,expiresAt:true}},
         artifacts:{where,select:studioArtifactViewSelect,orderBy:{createdAt:"asc"}}}});
     const project=jobs.length ? await tx.project.findFirst({where:{id:projectId,workspaceId},select:{archivedAt:true}}) : null;
-    const selected=await tx.studioGeneratedMaterial.findFirst({where:{...where,assetId,sha256:canvas.assetSha256,status:"SUCCEEDED"},select:{versionId:true}});
+    const selected=await tx.studioGeneratedMaterial.findFirst({where:{...where,assetId,sha256:canvas.assetSha256,status:"SUCCEEDED"},select:{versionId:true,requestId:true}});
     async function checked(versionId:string|null,sha:string|null):Promise<SolObservation["vision"]>{
       const vision:SolObservation["vision"]={versionId,checkedHash:null,evidence:[]};
       if(!versionId || !sha)return vision;
@@ -86,8 +86,9 @@ export async function observeSolWork(workspaceId:string,projectId:string,userId:
           status:job?.status??"UNAVAILABLE",archive:artifacts.map(a=>a.status),archiveState:published?.resultState??"UNAVAILABLE",versions,files});
       }
     }
-    // Job receipts may describe siblings. Visual evidence describes only the selected canvas version.
-    return {canvas,work,vision:await checked(selected?.versionId??null,canvas.assetSha256)};
+    // On a return turn, a source used to reopen the session is not evidence of the returned drafts.
+    const observedVersion = selected && (!returnedRequests || workIds.includes(selected.requestId)) ? selected.versionId : null;
+    return {canvas,work,vision:await checked(observedVersion,canvas.assetSha256)};
   },{isolationLevel:"RepeatableRead"});
 }
 

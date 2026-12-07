@@ -77,7 +77,8 @@ function incompatible(a: string, b: string, forbidden = false) {
 }
 
 type BrandConstraint = { summary: string; forbidden?: boolean };
-type ConflictReason = "品牌规范" | "本轮明确要求" | "本项目经验" | "已确认经验存在分歧";
+type ConflictReason = "品牌规范" | "本轮明确要求" | "本项目经验" | "当前商品经验" | "已确认经验存在分歧";
+const scopePriority = { 商品经验: 2, 项目经验: 1, 个人偏好: 0 } satisfies Record<SolMemoryEntry["scope"], number>;
 
 export function rankDesignMemories(entries: SolMemoryEntry[], query: string, category: SolMemoryCategory | undefined,
   brandRules: readonly BrandConstraint[] = [], userRequest = "") {
@@ -95,7 +96,7 @@ export function rankDesignMemories(entries: SolMemoryEntry[], query: string, cat
     ...item,
     score: (item.phrase ? 2 : 0) + item.matchedTerms.reduce((sum, word) =>
       sum + 1 + Math.log((entries.length + 1) / (tokenFrequency.get(word)! + 1)), 0),
-  })).sort((a, b) => b.score - a.score || Number(b.entry.scope === "项目经验") - Number(a.entry.scope === "项目经验")
+  })).sort((a, b) => b.score - a.score || scopePriority[b.entry.scope] - scopePriority[a.entry.scope]
     || b.entry.confirmedAt.localeCompare(a.entry.confirmedAt) || a.entry.id.localeCompare(b.entry.id));
 
   const matches: Array<SolMemoryEntry & { matchedTerms: string[] }> = [];
@@ -103,16 +104,21 @@ export function rankDesignMemories(entries: SolMemoryEntry[], query: string, cat
   const hard = brandRules.flatMap(rule => assertions(rule.summary).map(text => ({ text, forbidden: rule.forbidden })));
   const requested = assertions(userRequest);
   const statements = new Map(entries.map(entry => [entry.id, assertions(entry.note)]));
+  const rejected = new Map<string, ConflictReason>();
+  for (const [id, notes] of statements) {
+    if (notes.some(a => hard.some(rule => incompatible(a, rule.text, rule.forbidden)))) rejected.set(id, "品牌规范");
+    else if (notes.some(a => requested.some(b => incompatible(a, b)))) rejected.set(id, "本轮明确要求");
+  }
   for (const { entry, matchedTerms } of ranked) {
     const notes = statements.get(entry.id)!;
-    let reason: ConflictReason | undefined;
-    if (notes.some(a => hard.some(rule => incompatible(a, rule.text, rule.forbidden)))) reason = "品牌规范";
-    else if (notes.some(a => requested.some(b => incompatible(a, b)))) reason = "本轮明确要求";
-    else {
+    let reason = rejected.get(entry.id);
+    if (!reason) {
       const other = entries.find(peer => peer.id !== entry.id && peer.category === entry.category &&
-        (entry.scope === "个人偏好" || peer.scope === "项目经验") &&
+        !rejected.has(peer.id) &&
+        scopePriority[peer.scope] >= scopePriority[entry.scope] &&
         notes.some(a => statements.get(peer.id)!.some(b => incompatible(a, b))));
-      if (other) reason = other.scope !== entry.scope ? "本项目经验" : "已确认经验存在分歧";
+      if (other) reason = other.scope === entry.scope ? "已确认经验存在分歧" :
+        other.scope === "商品经验" ? "当前商品经验" : "本项目经验";
     }
     if (reason) {
       if (conflicts.length < 6) conflicts.push({ id: entry.id, version: entry.version, source: entry.source, category: entry.category, reason });

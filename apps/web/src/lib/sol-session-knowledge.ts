@@ -1,5 +1,5 @@
 import { prisma, type Prisma } from "@brandai/db";
-import { SolPosterReceipt,SolReferenceKey } from "@brandai/contracts";
+import { SolMemoryProduct,SolPosterReceipt,SolReferenceKey } from "@brandai/contracts";
 import { z } from "zod";
 import { ApiException } from "./api-exception";
 import { designMemoryScopeVersion, requireBriefMemoryScope, searchConfirmedDesignMemories } from "./sol-memory";
@@ -7,6 +7,7 @@ import { liveSourceCards, sameSource } from "./sol-poster-references";
 import { SolDecompositionTarget } from "./sol-decomposition-identity";
 
 export const sessionKnowledge=z.object({
+  memoryProduct:SolMemoryProduct.optional(),
   memoryScopeVersion:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   memoryEvidence:SolPosterReceipt.shape.memoryEvidence,
   seenReferences:z.array(SolReferenceKey).max(160).optional(),
@@ -27,7 +28,7 @@ export async function sessionLayerSourcesCurrent(db:Prisma.TransactionClient,wor
 }
 
 export async function sessionKnowledgeCurrent(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,state:Knowledge) {
-  if(state.memoryScopeVersion && state.memoryScopeVersion!==await designMemoryScopeVersion(db,workspaceId,projectId,userId))return false;
+  if(state.memoryScopeVersion && state.memoryScopeVersion!==await designMemoryScopeVersion(db,workspaceId,projectId,userId,state.memoryProduct))return false;
   return await sessionLayerSourcesCurrent(db,workspaceId,projectId,userId,state.seenLayers) && await referencesCurrent(db,workspaceId,projectId,state.seenReferences);
 }
 
@@ -71,7 +72,8 @@ export function sessionKnowledgeTools(taskId:string,workspaceId:string,projectId
     },
     async recall(args:unknown) {
       await validateTask();
-      const out=await searchConfirmedDesignMemories(workspaceId,projectId,userId,args,{userRequest,expectedScopeVersion:state.memoryScopeVersion});
+      const out=await searchConfirmedDesignMemories(workspaceId,projectId,userId,args,
+        {userRequest,expectedScopeVersion:state.memoryScopeVersion},state.memoryProduct);
       if(!out.matches.length && !out.conflicts.length)return out;
       const refs=new Map((state.memoryEvidence??[]).map(item=>[item.id,item]));
       for(const {id,version,scope,source,category,confirmedAt} of out.matches)refs.set(id,{id,version,scope,source,category,confirmedAt});

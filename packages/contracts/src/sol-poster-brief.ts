@@ -4,6 +4,7 @@ import { StudioReworkReview } from "./studio-edit-review";
 import { StudioImageToolMask } from "./studio-image-tools";
 import { StudioLayerEditTarget } from "./studio-generation";
 import { NativeProjectQueryInput } from "./native-project";
+import { SolMemoryProduct } from "./sol-design-memory";
 import { RuleStrength } from "./enums";
 
 // These are creative descriptions. The three keys also identify existing canvas works.
@@ -159,6 +160,7 @@ export const SolPosterReceipt = z.object({
   memoryStale:z.boolean().optional(),
   memoryHistory:z.array(z.string().min(1)).min(1).max(13).optional(),
   memoryEvidence:z.array(z.object({id:z.string(),version:z.number().int().positive(),scope:z.string(),source:z.string(),category:z.string(),confirmedAt:z.string().datetime()})).max(12).optional(),
+  memoryProduct:SolMemoryProduct.optional(),
   deliveryCount:z.object({requested:z.number().int().positive(),provided:z.number().int().nonnegative()}).optional(),
   goalStatus:z.enum(["delivered","waiting_user","partial"]).optional(),
   withdrawnAt: z.string().datetime().optional(),
