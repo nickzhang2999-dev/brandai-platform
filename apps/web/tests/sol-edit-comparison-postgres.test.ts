@@ -121,8 +121,9 @@ it.skipIf(!db || !aiUrl)("compares both archived versions in one provider POST a
     const sourceShape="shape:source",outputShape="shape:edited";
     const original={shapeId:sourceShape,assetSha256:src.sha256};
     await prisma.editorDocument.create({data:{projectId,workspaceId:wsId,canvas:canvas([{url:src.url,shape:sourceShape}]),checksum:id(),mutationId:randomUUID(),updatedById:userId}});
-    const editInstruction="仅把蓝色背景改成红色，保留画幅。";
-    const prepared=await post({mutationId:randomUUID(),target:original,documentRevision:1,contextRevision:0,conversation:{access:"prepare-edit",message:editInstruction}});
+    const userRequest="仅把蓝色背景改成红色，保留原图画幅和方向。";
+    const editInstruction="将背景改为红色。";
+    const prepared=await post({mutationId:randomUUID(),target:original,documentRevision:1,contextRevision:0,conversation:{access:"prepare-edit",message:userRequest}});
     const proposal=await prepared.json();expect(prepared.status,JSON.stringify(proposal)).toBe(202);
     // Seed the earlier successful text suggestion; the approval that binds it to the production edit below is real.
     await prisma.asyncTask.update({where:{id:proposal.id},data:{status:"SUCCEEDED",resultJson:{model:"fixture",audit:{skill:"targeted-revision/v1"},
@@ -130,6 +131,10 @@ it.skipIf(!db || !aiUrl)("compares both archived versions in one provider POST a
     const confirmed=await post({action:"confirm-edit",briefId:proposal.id,target:original,documentRevision:1,contextRevision:0});
     const change=await confirmed.json();expect(confirmed.status,JSON.stringify(change)).toBe(202);
     const modification=await prisma.studioGenerationRequest.findUniqueOrThrow({where:{id:change.requestId}});
+    expect(modification.prompt).toContain(userRequest);
+    expect(modification.prompt).toContain(editInstruction);
+    const genInput=await prisma.generation.findUniqueOrThrow({where:{id:modification.generationId},select:{sellingPoint:true}});
+    expect(genInput.sellingPoint).toBe(modification.prompt);
     const dest=await archive(modification,"#cc4422","SUBMITTED");
     const doc=await prisma.editorDocument.update({where:{projectId},data:{revision:{increment:1},canvas:canvas([{url:src.url,shape:sourceShape},{url:dest.url,shape:outputShape}])}});
     const archivedRows=()=>prisma.generationVersion.findMany({where:{id:{in:[src.versionId,dest.versionId]}},orderBy:{id:"asc"},

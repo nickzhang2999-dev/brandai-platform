@@ -27,7 +27,11 @@ const reply = z.object({
 
 export type SolObservation = {
   canvas:{shapeId:string;assetSha256:string;name:string;revision:number};
-  work:{requestId:string;status:string;versions:string[]}[];
+  work:{
+    requestId:string;briefId:string;kind:"initial"|"revision";draftNumber:number|null;requestedRatio:string|null;
+    status:string;archive:string[];archiveState:string;versions:string[];
+    files:{versionId:string;sha256:string|null;width:number|null;height:number|null}[];
+  }[];
   vision:Pick<z.infer<typeof SolReview>, "versionId" | "checkedHash" | "evidence" | "comparison">;
 };
 export type SolTextSkill = {name:z.infer<typeof SolSkillName>;libraryRevision:string};

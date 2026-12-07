@@ -499,7 +499,7 @@ jobs:
           docker run --rm --network host --entrypoint pnpm \
             -e DATABASE_URL -e SOL_AGENT_TEST_DB -e AUTH_SECRET "$WEB_IMAGE" \
             -F web exec vitest run tests/sol-agent-stop-postgres.test.ts \
-              -t 'keeps a clarification and selective text revision|bounded iteration (finished|verified-pair|inconclusive-pair|lost-pair)$'
+              -t 'reads per-draft delivery receipts|keeps a clarification and selective text revision|bounded iteration (finished|verified-pair|inconclusive-pair|lost-pair)$'
       - name: Validate Garage storage image and durable permissions
         id: garage_storage_gate
         timeout-minutes: 8

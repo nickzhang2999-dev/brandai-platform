@@ -94,8 +94,9 @@ async function completedBrief(styleAssetId?: string) {
 
 it("pins a painted Sol edit to the approved image and returns its original task on a matching replay", async () => {
   const {row}=await completedBrief();
-  const editInstruction="把墙面改暖，保留桌面。";
-  row.inputJson.input.conversation={message:editInstruction,access:"prepare-edit"};
+  const original="只改横稿墙色，桌面、植物、风扇和标题保持原样。";
+  const editInstruction="将墙面改为暖黄色。";
+  row.inputJson.input.conversation={message:original,access:"prepare-edit"};
   row.resultJson={model:"test",audit:{skill:"targeted-revision/v1"},review:{recommendation:editInstruction,editInstruction,
     versionId:null,checkedHash:null,evidence:[]}};
   f.update.mockImplementation(({data})=>Object.assign(row,data));
@@ -112,9 +113,13 @@ it("pins a painted Sol edit to the approved image and returns its original task 
   await expect(confirmSolEdit("ws","project","author",{...command,target:{...command.target,assetSha256:"d".repeat(64)}})).rejects.toMatchObject({status:409});
   expect(f.accept).not.toHaveBeenCalled();
   await expect(confirmSolEdit("ws","project","author",command)).resolves.toEqual(accepted);
+  const prompt=f.accept.mock.calls[0]![2].prompt;
+  expect(prompt).toContain(original);
+  expect(prompt).toContain(editInstruction);
+  expect(row.resultJson.editPromptSha256).toBe(createHash("sha256").update(prompt).digest("hex"));
   expect(f.accept.mock.calls[0]![4]).toMatchObject({solPilotBindingId:"test-binding",solKnowledgeBriefId:row.id,
     imageTool:{operation:"inpaint",mask},imageToolInputHash:row.resultJson.editMaskHash,
-    intent:{targetReferenceId:"product",requestedSize:{width:100,height:100},prompt:editInstruction}});
+    intent:{targetReferenceId:"product",requestedSize:{width:100,height:100},prompt}});
   await expect(confirmSolEdit("ws","project","author",command)).resolves.toEqual(accepted);
   await expect(confirmSolEdit("ws","project","author",{...command,mask:undefined})).rejects.toMatchObject({status:409});
   expect(f.accept).toHaveBeenCalledTimes(1);

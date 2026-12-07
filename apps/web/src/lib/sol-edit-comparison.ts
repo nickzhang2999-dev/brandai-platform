@@ -5,6 +5,7 @@ import { z } from "zod";
 import { ApiException } from "./api-exception";
 import { authorize, V2AccessError } from "./deepflare-v2/service";
 import { iterationDispatch, iterationInstruction } from "./sol-iteration";
+import { promptSha256 } from "./sol-generation-input";
 import type { PilotScope } from "./sol-pilot-binding";
 import { requireSessionKnowledge } from "./sol-session-knowledge";
 import { loadStudioComplianceSource } from "./studio-generation-compliance";
@@ -15,7 +16,7 @@ type Db=Prisma.TransactionClient;
 const editOrigin=z.object({briefId:z.string(),targetRequestId:z.string(),versionId:z.string()});
 const stored=z.object({userId:z.string(),assetId:z.string(),input:SolPosterInput,session:z.object({id:z.string()}),pilotBindingId:z.string().optional(),
   sessionStopped:z.boolean().optional(),withdrawnAt:z.string().optional(),iterationOrigin:editOrigin.optional()});
-const result=z.object({editRequestId:z.string().optional(),review:SolReview.optional(),iteration:SolIterationReceipt.optional(),
+const result=z.object({editRequestId:z.string().optional(),editPromptSha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),review:SolReview.optional(),iteration:SolIterationReceipt.optional(),
   deliveries:z.array(z.string()).optional(),imageSet:SolImageSet.optional(),imageRequestId:z.string().optional()});
 const mismatch=()=>new ApiException(409,"这次改稿的版本、修改要求或授权已变化，请重新核对原任务。");
 async function savedBrief(db:Db,pilot:PilotScope,projectId:string,id:string) {
@@ -30,6 +31,11 @@ async function savedBrief(db:Db,pilot:PilotScope,projectId:string,id:string) {
   // validates the full list of earlier comparisons in its own session.
   await requireSessionKnowledge(db,pilot.workspaceId,projectId,pilot.userId,row.inputJson,false);
   return {id:row.id,saved:input.data,output:output.data};
+}
+
+/** Keep the designer's original scope even if the suggested edit omits a protected item. */
+export function confirmedSolEditPrompt(userRequest: string, suggestion: string) {
+  return userRequest === suggestion ? suggestion : "原修改要求：" + userRequest + "\n已确认的改图指令：" + suggestion;
 }
 
 /** Resolve only a saved Sol edit and its private archive. No model configuration is needed to reread it. */
@@ -82,10 +88,12 @@ export async function resolveSolEditComparison(db:Db,pilot:PilotScope,projectId:
   if (source.decomposition) await lockStudioEditPublicationSource(db,workspaceId,projectId,source,true,userId);
   else await lockStudioEditPublicationSource(db,workspaceId,projectId,source,true);
   const edit=await db.studioGenerationRequest.findFirst({where:{...scope,id:requestId,status:"SUCCEEDED"},select:{prompt:true}});
-  const approved=grant ? iterationInstruction(grant) : review.editInstruction;
-  if(!edit || edit.prompt!==approved)throw mismatch();
-  // Preserve the user's full brief alongside the confirmed edit, including any item the suggested instruction omitted.
-  const prompt=grant || turn.message===approved ? approved : "原修改要求："+turn.message+"\n已确认的改图指令："+approved;
+  const prompt=grant ? iterationInstruction(grant) : confirmedSolEditPrompt(turn.message,review.editInstruction);
+  const confirmedHash=child.output.editPromptSha256;
+  // Earlier manual edits dispatched only the suggestion. Keep their original
+  // comparison plan and validate the instruction those jobs actually received.
+  const dispatchedPrompt=confirmedHash || grant ? prompt : review.editInstruction;
+  if(!edit || edit.prompt!==dispatchedPrompt || (confirmedHash && promptSha256(prompt)!==confirmedHash))throw mismatch();
   const snapshot=buildStudioVisualFidelitySnapshot({prompt,editSource:source,brandRules:scopeRow.brandRules,referenceAudit:[]});
   if(!snapshot.plan)throw new ApiException(422,"这份改稿的核对要求超出可完整检查的范围。");
   const inputSha256=createHash("sha256").update(JSON.stringify([workspaceId,projectId,userId,child.id,requestId,

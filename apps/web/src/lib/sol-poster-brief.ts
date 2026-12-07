@@ -33,7 +33,7 @@ import { PosterSources, asSourceKey, searchPosterSources, sourceView, readRefere
 import { planSessionBrief, requireSolSessionLog, SessionBinding, SolSessionReplyError } from "./sol-brief-session";
 import { captureSolCheckpoint, requireSolCheckpointKey, restoreSolCheckpoint, type SolCheckpointScope } from "./sol-session-checkpoint";
 import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, sessionWork, resultIds } from "./sol-agent-work";
-import { requireSolEditComparison, assertSolEditComparisonCurrent } from "./sol-edit-comparison";
+import { confirmedSolEditPrompt, requireSolEditComparison, assertSolEditComparisonCurrent } from "./sol-edit-comparison";
 import { comparisonParents, comparisonReview, confirmedComparison, requireComparisonHistory, type ConfirmedComparison } from "./sol-comparison-receipt";
 import { StudioConversationPixels,SolReadTool, SolConfirmEdit, SolPosterStop, SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
 import { assertStudioToolMaskHeader, solMaskedEditAvailable } from "./studio-image-tools";
@@ -757,7 +757,7 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
     const size=StudioConversationPixels.safeParse({width:material.width,height:material.height});
     if(!size.success)throw new ApiException(422,"原图尺寸超出整图修改支持范围，请先调整尺寸。");
     if(cmd.mask)assertStudioToolMaskHeader(cmd.mask,size.data.width,size.data.height);
-    const prompt=iteration ? iterationInstruction(iteration.grant) : view.review.editInstruction;
+    const prompt=iteration ? iterationInstruction(iteration.grant) : confirmedSolEditPrompt(saved.input.conversation.message,view.review.editInstruction);
     const input=StudioGenerationInput.parse({projectId,mutationId:randomUUID(),prompt,documentRevision:doc.revision,workflowRevision:state?.workflowRevision??0,sizeSelection:{ratioKey:"1:1",resolutionTier:"1K"}});
     const request=await acceptStudioGeneration(tx,{workspaceId,projectId,userId,mutationId:input.mutationId},input,hashStudioPayload({briefId:row.id,input}),{
       solPilotBindingId:pilot.bindingId,solKnowledgeBriefId:row.id,
@@ -769,7 +769,7 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
         purpose:"REFERENCE",...(material.generationVersionId && {versionId:material.generationVersionId})}],
       intent:{action:"modify",prompt,targetReferenceId:assetId,referenceIds:[],requestedSize:size.data,sizeSource:"target",
         sizeSelection:input.sizeSelection,parser:"safe-rules-v1",clarification:null}});
-    await tx.asyncTask.update({where:{id:row.id},data:{resultJson:{...(row.resultJson as Prisma.JsonObject),editRequestId:request.id,
+    await tx.asyncTask.update({where:{id:row.id},data:{resultJson:{...(row.resultJson as Prisma.JsonObject),editRequestId:request.id,editPromptSha256:promptSha256(prompt),
       ...(maskHash && {editMaskHash:maskHash}),...(cmd.returnResult && {returnState:"waiting",returnStarted:new Date().toISOString()})}}});
     if(iteration)await tx.asyncTask.update({where:{id:iteration.parent.id},data:{resultJson:{
       ...(iteration.parent.resultJson as Prisma.JsonObject),returnState:"editing",returnNote:"已提交一次定向改图，等待这份修改稿归档。",

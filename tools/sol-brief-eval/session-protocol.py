@@ -42,7 +42,9 @@ class ModelProtocol(BaseHTTPRequestHandler):
         answered = not loop_test and step == len(calls)+1
         if step==6: assert "visual-review" in req["messages"][-1]["content"]
         if step==2: assert '<skill_content name="design-critique">' in req["messages"][-1]["content"]
-        if step==4: assert "archived-second" in req["messages"][-1]["content"]
+        if step==4:
+            receipt = req["messages"][-1]["content"]
+            assert all(value in receipt for value in ("archived-second", "draftNumber", "16:9", "1280", "720"))
         if answered:
             delta={"role":"assistant","content":"READ_OK"}
         else:
@@ -198,7 +200,8 @@ def run():
                    "SOL_DSH_MODEL_URL": f"http://127.0.0.1:{server.server_port}/v1"}
             sid = secrets.token_hex(32)
             def invoke(**overrides):
-                job = {"sessionId": sid, "prompt": "Check brand", "facts": {"brand": "protocol-brand","work":[{"versionId":"archived-second"}]}, **overrides}
+                job = {"sessionId": sid, "prompt": "Check brand", "facts": {"brand": "protocol-brand","work":[{"draftNumber":2,"requestedRatio":"16:9",
+                    "files":[{"versionId":"archived-second","width":1280,"height":720}]}]}, **overrides}
                 return subprocess.run([env["SOL_DSH_EXECUTABLE"]], env=env, input=json.dumps(job), text=True,
                                       capture_output=True, timeout=35, encoding="utf-8")
             first = invoke()

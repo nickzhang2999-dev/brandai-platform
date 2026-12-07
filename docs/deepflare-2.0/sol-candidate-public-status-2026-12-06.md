@@ -86,3 +86,5 @@ Flash 常规会话沿用 DSH 官方长上下文处理。到达压力阈值时先
 | PostgreSQL 与 serde_json | PostgreSQL `16` 持久化任务、回执和检查点。serde_json `1.0.154` 处理 Rust 会话协议。 | [PostgreSQL 许可证](https://www.postgresql.org/about/licence/) · [serde_json 许可证](https://github.com/serde-rs/json#license) |
 
 摘要缩短了下一次发给模型的对话。原始事件与摘要事件都留在会话日志中。Sol 对完整日志设置了 2 MiB 的检查点上限，超过时仍可交付本轮结果，但该轮无法保存供其他 Worker 续聊的检查点。[DSH 会话重放](https://github.com/deepseek-ai/deepseek-harness/blob/687f282e8625c6b8d11ff58211a90524be2e4317/packages/compaction/compaction/README.md#L97) · [Sol 检查点](../../apps/web/src/lib/sol-session-checkpoint.ts)
+
+12 月 7 日功能候选已为长日志增加无损压缩，并将用户原始保护要求带入已确认的改稿请求。[实现与验证范围](logs/2026-12-07-sol-functional-delivery.md)

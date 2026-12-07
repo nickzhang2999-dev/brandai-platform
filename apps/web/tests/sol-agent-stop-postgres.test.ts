@@ -134,6 +134,40 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       resultJson:{imageRequestId:ids.appearance,imageSet:ids,model:"fixture",choices:{appearance:"正面主视",scene:"陈列台",detail:"局部放大"}}}});
     return {briefId,ids,genIds};
   }
+  it("reads per-draft delivery receipts in confirmation order with measured archive dimensions",async()=>{
+    const {observeSolWork}=await import("../src/lib/sol-agent-work");
+    const {briefId,ids,genIds}=await fixture();
+    const sessionId=id(), missing="sgr_"+id();
+    // The original requests' creation order is the reverse of the approved plan.
+    await prisma.asyncTask.update({where:{id:briefId},data:{inputJson:{userId:owner,session:{id:sessionId}},
+      resultJson:{deliveries:[ids.scene,ids.appearance,missing],editRequestId:ids.detail}}});
+    await prisma.studioGenerationRequest.update({where:{id:ids.scene},data:{status:"FAILED",sizeSelection:{ratioKey:"1:1",resolutionTier:"1K"}}});
+    await prisma.studioGenerationRequest.update({where:{id:ids.appearance},data:{status:"SUCCEEDED",sizeSelection:{ratioKey:"16:9",resolutionTier:"1K"}}});
+    const outputId=id(), versionId=id(), sha256="6".repeat(64);
+    await prisma.generationVersion.create({data:{id:versionId,generationId:genIds[0]!,imageUrl:"/test-file"}});
+    const material=await prisma.asset.create({data:{workspaceId:ws,category:"PRODUCT",fileName:"wide.png",url:"/test-file",
+      storageKey:outputId,mimeType:"image/png",sizeBytes:100,generationVersionId:versionId,projectLinks:{create:{projectId:project}}}});
+    await prisma.studioGenerationOutput.create({data:{id:outputId,requestId:ids.appearance,workspaceId:ws,projectId:project,
+      index:0,widthHint:1920,heightHint:1080,params:{},expiresAt}});
+    await prisma.studioGeneratedMaterial.create({data:{outputId,requestId:ids.appearance,workspaceId:ws,projectId:project,userId:owner,
+      status:"SUCCEEDED",objectKey:outputId,assetId:material.id,versionId,sha256,width:1280,height:720,mimeType:"image/png",expiresAt}});
+    const selected={shapeId:"shape:product",assetSha256:"a".repeat(64),name:"商品",revision:1};
+    const read=(userId:string,only?:string[])=>observeSolWork(ws,project,userId,sessionId,"selected",selected,only);
+    const {work}=await read(owner);
+    expect(work).toMatchObject([
+      {briefId,requestId:ids.scene,draftNumber:1,kind:"initial",requestedRatio:"1:1",status:"FAILED",files:[]},
+      {briefId,requestId:ids.appearance,draftNumber:2,kind:"initial",requestedRatio:"16:9",status:"SUCCEEDED",
+        versions:[versionId],files:[{versionId,sha256,width:1280,height:720}]},
+      {briefId,requestId:missing,draftNumber:3,kind:"initial",requestedRatio:null,status:"UNAVAILABLE",files:[]},
+      {briefId,requestId:ids.detail,draftNumber:null,kind:"revision",requestedRatio:null,files:[]},
+    ]);
+    expect((await read(owner,[ids.appearance])).work).toEqual([work[1]]);
+    expect((await read(other,[ids.appearance])).work).toEqual([]);
+    await prisma.asset.update({where:{id:material.id},data:{deprecatedAt:new Date()}});
+    expect((await read(owner,[ids.appearance])).work).toMatchObject([
+      {requestId:ids.appearance,draftNumber:2,status:"SUCCEEDED",archiveState:"FAILED",versions:[versionId],files:[]},
+    ]);
+  });
   async function mountArchive(projectId:string,requestId:string,shapeId:string){
     const artifact=await prisma.studioGeneratedMaterial.findFirstOrThrow({where:{requestId,status:"SUCCEEDED"},include:{asset:true}});
     const doc=await prisma.editorDocument.findUniqueOrThrow({where:{projectId}});

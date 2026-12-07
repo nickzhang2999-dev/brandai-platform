@@ -153,7 +153,7 @@ const tools = {
   prepare_generation: "Inspect whether a design generation proposal is allowed. Final approval and billing occur only in Studio.",
   observe_canvas: "Read the saved canvas selection and revision.",
   read_skill_reference:"Read a named scenario from an already loaded design skill. Use exact skill and scene names.",
-  read_work_result: "Read the status and archived versions of work performed in this conversation.",
+  read_work_result: "Read approved draft order, requested ratios, task states and archived file versions and dimensions. Draft numbers are scoped to each brief.",
   inspect_visual: "Read the verified visual observations for the selected image. An explicitly authorized edit comparison also identifies its original and revised versions. Missing evidence stays unknown.",
   get_selected_product: "Read only the selected product and its verified copy.",
   get_brand_context: "Read the current brand name and approved rules.",

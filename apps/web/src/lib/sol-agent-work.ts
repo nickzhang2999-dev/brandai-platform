@@ -1,6 +1,7 @@
 import { prisma, type Prisma } from "@brandai/db";
-import { ComplianceCheckRequest,ComplianceCheckResponse,SolImageSet, SolSkillVersion,SolReview,VisualFidelityPlan, type SolEditComparison } from "@brandai/contracts";
+import { ComplianceCheckRequest,ComplianceCheckResponse,SolImageSet,StudioGenerationSizeSelection, SolSkillVersion,SolReview,VisualFidelityPlan, type SolEditComparison } from "@brandai/contracts";
 import { createHash } from "node:crypto";
+import { projectStudioGenerationResults, studioArtifactViewSelect } from "./studio-generation-result-view";
 import { z } from "zod";
 import { ApiException } from "./api";
 import { loadStudioComplianceSource, studioComplianceReport, studioComplianceTaskId, studioFidelityReport } from "./studio-generation-compliance";
@@ -23,13 +24,15 @@ const requestId=z.string().regex(/^sgr_[a-f0-9]{32}$/);
 const outputs=z.object({deliveries:z.array(requestId).max(3).optional(),imageRequestId:requestId.optional(), imageSet:SolImageSet.optional(),editRequestId:requestId.optional()});
 export const ReviewResult=z.object({review:SolReview,model:z.string(),audit:z.object({skill:SolSkillVersion}).passthrough(),
   editRequestId:requestId.optional()});
-export function resultIds(value:unknown) {
-  const r=outputs.parse(value??{});
+function confirmedRequestIds(r:z.infer<typeof outputs>) {
   return [...new Set([...(r.deliveries??[]),...(r.imageSet ? Object.values(r.imageSet):[]),r.imageRequestId,r.editRequestId].filter((id):id is string=>!!id))];
+}
+export function resultIds(value:unknown) {
+  return confirmedRequestIds(outputs.parse(value??{}));
 }
 export async function sessionWork(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,id:string){
   const rows=await db.asyncTask.findMany({where:{kind:SOL_TASK_KIND,workspaceId,refId:projectId,AND:[
-    {inputJson:{path:["userId"],equals:userId}},{inputJson:{path:["session","id"],equals:id}}]},select:{id:true,resultJson:true,inputJson:true}});
+    {inputJson:{path:["userId"],equals:userId}},{inputJson:{path:["session","id"],equals:id}}]},orderBy:[{createdAt:"asc"},{id:"asc"}],select:{id:true,resultJson:true,inputJson:true}});
   const ids=[...new Set(rows.flatMap(row=>resultIds(row.resultJson)))];
   const stopped=rows.some(row=>z.object({sessionStopped:z.literal(true)}).safeParse(row.inputJson).success);
   const withdrawn=rows.some(row=>z.object({withdrawnAt:z.string()}).safeParse(row.inputJson).success);
@@ -38,12 +41,15 @@ export async function sessionWork(db:Prisma.TransactionClient,workspaceId:string
 export async function observeSolWork(workspaceId:string,projectId:string,userId:string,sessionId:string,assetId:string,
   canvas:SolObservation["canvas"],returnedRequests?:string[]):Promise<SolObservation>{
   return prisma.$transaction(async tx=>{
-    const {ids,stopped}=await sessionWork(tx,workspaceId,projectId,userId,sessionId);
+    const {ids,stopped,rows}=await sessionWork(tx,workspaceId,projectId,userId,sessionId);
     if(stopped)throw new ApiException(409,"这项设计任务已经终止。");
     const where={workspaceId,projectId,userId};
     const workIds=returnedRequests ? ids.filter(id=>returnedRequests.includes(id)) : ids;
-    const jobs=await tx.studioGenerationRequest.findMany({where:{...where,id:{in:workIds}},orderBy:{createdAt:"asc"},
-      select:{id:true,status:true,artifacts:{where,select:{versionId:true,status:true,sha256:true}}}});
+    const jobs=await tx.studioGenerationRequest.findMany({where:{...where,id:{in:workIds}},
+      select:{id:true,status:true,workspaceId:true,projectId:true,generationId:true,sizeSelection:true,
+        outputs:{where:{workspaceId,projectId},select:{id:true,expiresAt:true}},
+        artifacts:{where,select:studioArtifactViewSelect,orderBy:{createdAt:"asc"}}}});
+    const project=jobs.length ? await tx.project.findFirst({where:{id:projectId,workspaceId},select:{archivedAt:true}}) : null;
     const selected=await tx.studioGeneratedMaterial.findFirst({where:{...where,assetId,sha256:canvas.assetSha256,status:"SUCCEEDED"},select:{versionId:true}});
     async function checked(versionId:string|null,sha:string|null):Promise<SolObservation["vision"]>{
       const vision:SolObservation["vision"]={versionId,checkedHash:null,evidence:[]};
@@ -60,8 +66,26 @@ export async function observeSolWork(workspaceId:string,projectId:string,userId:
       }
       return vision;
     }
-    const work=jobs.map(job=>({requestId:job.id,status:job.status,archive:job.artifacts.map(a=>a.status),
-      versions:job.artifacts.flatMap(a=>a.status==="SUCCEEDED" && a.versionId?[a.versionId]:[])}));
+    // A batch is accepted in one transaction. Request timestamps do not identify the second approved draft.
+    const work:SolObservation["work"]=[];
+    const receipts=new Map(jobs.map(job=>[job.id,job]));
+    const pendingIds=new Set(workIds);
+    for(const row of rows){
+      const saved=outputs.parse(row.resultJson??{});
+      for(const [index,requestId] of confirmedRequestIds(saved).entries()){
+        if(!pendingIds.delete(requestId))continue;
+        const job=receipts.get(requestId);
+        const edit=requestId===saved.editRequestId;
+        const selection=StudioGenerationSizeSelection.safeParse(job?.sizeSelection);
+        const artifacts=job?.artifacts??[];
+        const versions=artifacts.flatMap(a=>a.status==="SUCCEEDED" && a.versionId ? [a.versionId] : []);
+        const published=job && projectStudioGenerationResults(job,{outputs:job.outputs,artifacts,project});
+        const files=published?.results.map(f=>({versionId:f.versionId,sha256:f.assetSha256,width:f.width,height:f.height}))??[];
+        work.push({requestId,briefId:row.id,kind:edit?"revision":"initial",draftNumber:edit?null:index+1,
+          requestedRatio:!edit && selection.success?selection.data.ratioKey:null,
+          status:job?.status??"UNAVAILABLE",archive:artifacts.map(a=>a.status),archiveState:published?.resultState??"UNAVAILABLE",versions,files});
+      }
+    }
     // Job receipts may describe siblings. Visual evidence describes only the selected canvas version.
     return {canvas,work,vision:await checked(selected?.versionId??null,canvas.assetSha256)};
   },{isolationLevel:"RepeatableRead"});

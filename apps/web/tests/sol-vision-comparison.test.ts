@@ -76,6 +76,19 @@ it("compares two distinct files in one pilot POST with saved edit instructions, 
   expect(answer.evidence.length).toBeLessThanOrEqual(8);
 });
 
+it("rejects a scoped edit whose saved job drops the original preservation instruction",async()=>{
+  const row=saved(),prompt="原修改要求："+originalRequest+"\n已确认的改图指令："+instruction;
+  const scoped={...row,resultJson:{...row.resultJson,editPromptSha256:digest(Buffer.from(prompt))}};
+  f.raw.mockImplementation(async(sql:TemplateStringsArray)=>sql.join("").includes('"AsyncTask"')?[scoped]:[{id:"output"}]);
+  const mark=vi.fn(async()=>{});
+  await expect(target(mark)).rejects.toMatchObject({status:409});
+  expect(mark).not.toHaveBeenCalled();expect(f.check).not.toHaveBeenCalled();
+  f.request.mockResolvedValue({prompt});
+  const reviewed=await target(mark);
+  expect(reviewed.comparison?.outcome).toBe("pass");
+  expect(f.check.mock.calls[0]![0].visualFidelityPlan.constraints[0].expected).toBe(prompt);
+});
+
 it.each(["parent","child","withdrawn-parent","wrong-member","wrong-archived-grant"])("resolves automatic edit %s using both historical receipts and the authorized member",async mode=>{
   const parentId="spb_"+"e".repeat(64),targetRequestId="sgr_"+"d".repeat(32),sibling="sgr_"+"c".repeat(32);
   const origin={briefId:parentId,versionId:"source-v1",targetRequestId};
