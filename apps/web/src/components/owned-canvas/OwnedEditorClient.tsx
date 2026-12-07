@@ -15,6 +15,7 @@ import writingLayout from "./owned-writing-layout.module.css";
 import { importWritingReferences } from "./owned-writing-bridge";
 import { placeWritingDocument } from "./owned-copywriting-placement";
 import { OwnedWorkflowPanel } from "./OwnedWorkflowPanel";
+import type { ReworkReceipt } from "./OwnedEditReview";
 import { OwnedGenerationCard } from "./OwnedGenerationCard";
 import { OwnedLayerPanel } from "./OwnedLayerPanel";
 import { OwnedConversationPanel, type OwnedConversationHandle } from "./OwnedConversationPanel";
@@ -119,6 +120,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
   const targetSendBlocked = useRef(false);
   const [targetError, setTargetError] = useState("");
   const [placingSolLayer, setPlacingSolLayer] = useState(false);
+  const [rework, setRework] = useState<ReworkReceipt | null>(null);
   const [focusRequest,setFocusRequest] = useState(0);
   const [focusImageId, setFocusImageId] = useState<string>();
   const placementBusy = useRef(false), failedPlacements = useRef(new Set<string>());
@@ -307,6 +309,28 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
     finally { if (alive.current && apiRef.current === api && choice === targetChoice.current) setTargetResolving(false); }
   }, [solBriefEnabled]);
 
+  async function openRework(review: ReworkReceipt) {
+    const api = apiRef.current;
+    if (!api || !writableRef.current) throw new Error("当前无法准备返工。");
+    const choice = ++targetChoice.current;
+    const saved = await api.editReview(review.requestId, review.versionId, review.outputSha256);
+    if (!alive.current || apiRef.current !== api || choice !== targetChoice.current) return;
+    if (!writableRef.current || !saved.source || !saved.resumeBriefId || saved.decision !== "NEEDS_CHANGES" || saved.revision !== review.revision ||
+        saved.originBriefId !== review.originBriefId || saved.reason !== review.reason ||
+        saved.source.assetId !== review.source.assetId || saved.source.sha256 !== review.source.sha256 ||
+        saved.source.shapeId !== review.source.shapeId || saved.source.versionId !== review.source.versionId)
+      throw new Error("退稿记录或底图已变化，请重新读取。");
+    const source = saved.source;
+    const original = docRef.current?.items.find(item => item.id === source.shapeId);
+    if (!original || original.kind !== "image" || isSolImageLayer(original) || original.assetId !== saved.source.assetId ||
+        original.assetSha256 !== saved.source.sha256 || (original.versionId && original.versionId !== saved.source.versionId))
+      throw new Error("当前画布无法确认当时使用的原稿，请恢复对应原稿后再准备返工。");
+    targetSendBlocked.current = false; setTargetResolving(false); setTargetError("");
+    setFocusImageId(original.id); setFocusRequest(n => n + 1);
+    onCanvasSelection([original.id]);
+    setRework({...review,resumeBriefId:saved.resumeBriefId,resumeStyleAssetId:saved.resumeStyleAssetId}); setPanel("generate");
+  }
+
   const addMaterialReference = useCallback((material: Material) => {
     if (!conversationRef.current) throw new Error("对话尚未恢复。");
     conversationRef.current.addReferences([{ referenceId: "brand:" + material.assetId, name: material.fileName,
@@ -448,7 +472,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       return saved.revision;
     } });
     projectContextRef.current = contextSession; const stopContext = contextSession.subscribe(setProjectContextState); setUseProjectContext(null);
-    setGenerations([]); setBriefTask(null); setMaterials([]); setUploads([]); setLayerTasks([]);
+    setRework(null); setGenerations([]); setBriefTask(null); setMaterials([]); setUploads([]); setLayerTasks([]);
     setSaveState("loading"); setSaveError(""); setDocument(null); setView(null); docRef.current = null; viewRef.current = null; sequence.current = 0; savedSequence.current = 0;
     pendingSave.current = null; saveBlocked.current = false;
     placementBusy.current = false; saveBusy.current = false; refreshBusy.current = false; uploadBusy.current = false; generationBusy.current = false; handoffBusy.current = false; taskFocusBusy.current = false;
@@ -1090,7 +1114,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
             {!uploads.length && !generations.length && <p className="py-8 text-center text-xs text-muted-foreground">上传和生成进度会显示在这里。</p>}
             {uploads.map(task => <section className="flex items-center gap-2 border-b border-border py-2" key={task.taskId} data-task-id={task.taskId}><h3 className="truncate text-xs font-semibold">{task.material?.fileName || "图片上传"}</h3><p className="text-xs text-muted-foreground">{task.status === "SUCCEEDED" ? "已存入素材库" : task.status === "FAILED" ? task.error : Date.now() > Date.parse(task.expiresAt) ? "处理时间较长，请刷新确认结果" : `保存中 · ${task.progress}%`}</p>{task.material && !document?.items.some(item => item.assetId === task.material!.assetId && item.assetSha256 === task.material!.assetSha256) && <button className={button} disabled={!canEdit} onClick={() => void insertImage(task.material!).catch(error => setNotice(messageOf(error)))}>加入画布</button>}</section>)}
             </>}
-            {(briefTask ? [briefTask] : generations).map(task => <OwnedGenerationCard compact isImagePlaced={image => !!document?.items.some(item => item.assetId === image.assetId && item.assetSha256 === image.assetSha256)} key={projectId + ":" + task.requestId} task={task} api={apiRef.current} canEdit={canEdit} onNotice={setNotice}
+            {(briefTask ? [briefTask] : generations).map(task => <OwnedGenerationCard onRework={solBriefEnabled ? openRework : undefined} compact isImagePlaced={image => !!document?.items.some(item => item.assetId === image.assetId && item.assetSha256 === image.assetSha256)} key={projectId + ":" + task.requestId} task={task} api={apiRef.current} canEdit={canEdit} onNotice={setNotice}
               onTask={updated => { setBriefTask(current => current?.requestId === updated.requestId ? updated : current); setGenerations(current => mergeTask(current, updated, value => value.requestId)); generationPoll.resume(); setPollPaused(false); }}
               onInsert={image => insertImage(image, undefined, undefined, task.sourceShapeId)} onInsertLayers={insertLayers} />)}
   </>;
@@ -1153,6 +1177,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
               generationPoll.resume(); setPollPaused(false);
             }}
             generations={generations}
+            rework={rework} onCloseRework={() => setRework(null)}
             maskOpen={!!maskingImage?.sol}
             onPaintEdit={(row,instruction,submit) => openImageMask(row.target.shapeId, {briefId:row.id,target:row.target,instruction,submit})}
             layerSelection={solLayerSelected ? "layer" : solLayerGroupSelected ? "group" : undefined}
@@ -1200,7 +1225,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
           {placementFailed && <p role="alert" className="text-xs">图片已生成，放入画布未完成。<button className="ml-2 underline" onClick={() => { failedPlacements.current.clear(); setPlacementFailed(false); setPlacementRetry(value => value + 1); }}>重试放入</button></p>}
           {(pendingGeneration || pendingUpload || pendingImageTool || generationRecoveryBlocked) && <button className="text-left text-xs underline" onClick={() => setPanel("tasks")}>有尚未确认的操作，检查原任务</button>}
           {solBriefEnabled && panel === "generate" && (solLayerSelected || solLayerGroupSelected) && <p className="text-xs text-muted-foreground">{solLayerGroupSelected ? "请从图层列表选中要修改的单个图层。" : "已选中分层图片。请打开 Sol 设计助手，提交这层的修改需求。"}</p>}
-          <fieldset disabled={targetResolving || !!targetError || (solBriefEnabled && (solLayerSelected || solLayerGroupSelected))} aria-busy={targetResolving} hidden={panel === "tasks"} style={{ display: panel === "tasks" ? "none" : "block" }} className="min-h-0 min-w-0 flex-1"><OwnedConversationPanel ref={conversationRef} workspaceId={workspaceId} projectId={projectId} userId={userId} readOnly={!canEdit || pendingGeneration || generationRecoveryBlocked || pendingImageTool} isImagePlaced={image => !!document?.items.some(item => item.assetId === image.assetId && item.assetSha256 === image.assetSha256)} api={apiRef.current} outputFrameId={outputFrameId || undefined} prepare={prepareConversation} projectContext={{ enabled: projectContextEnabled, available: hasProjectContext(projectContextState?.server),
+          <fieldset disabled={targetResolving || !!targetError || (solBriefEnabled && (solLayerSelected || solLayerGroupSelected))} aria-busy={targetResolving} hidden={panel === "tasks"} style={{ display: panel === "tasks" ? "none" : "block" }} className="min-h-0 min-w-0 flex-1"><OwnedConversationPanel onRework={solBriefEnabled ? openRework : undefined} ref={conversationRef} workspaceId={workspaceId} projectId={projectId} userId={userId} readOnly={!canEdit || pendingGeneration || generationRecoveryBlocked || pendingImageTool} isImagePlaced={image => !!document?.items.some(item => item.assetId === image.assetId && item.assetSha256 === image.assetSha256)} api={apiRef.current} outputFrameId={outputFrameId || undefined} prepare={prepareConversation} projectContext={{ enabled: projectContextEnabled, available: hasProjectContext(projectContextState?.server),
             blocked: projectContextEnabled && (projectContextState?.status !== "ready" || !!projectContextState?.busy || !!projectContextState?.dirty || !!projectContextState?.server?.issues.length),
             onChange: setUseProjectContext, onOpen: () => setProjectContentOpen(true), prepare: prepareProjectContext }} selectedReferenceIds={references => ownedConversationSelectedIds(docRef.current, selectedIds, references)} onAddReference={() => setPanel("materials")} onAdvancedSettings={() => { setPanel("settings"); if (!workflowRef.current?.snapshot().dirty) void refreshWorkflow(); }} activity={layerTasks.map(task => <button key={task.requestId} className="flex w-full items-center justify-between rounded-2xl border border-border px-3 py-3 text-xs" onClick={() => setPanel("layers")}><span>图片分层 · {task.layerMode === "AUTO" ? "按内容" : `${task.layerCount} 层`}</span><span>{task.status === "SUCCEEDED" ? "查看图层" : task.status === "FAILED" ? "未完成 · 查看" : "处理中…"}</span></button>)} onNotice={setNotice} onGeneration={task => { setGenerations(current => mergeTask(current, task, value => value.requestId)); generationPoll.resume(); setPollPaused(false); }} onInsert={(image, sourceShapeId) => insertImage(image, undefined, undefined, sourceShapeId)} onInsertLayers={insertLayers} /></fieldset>
           {panel === "tasks" && <section aria-label="项目任务记录" className="min-h-0 flex-1 space-y-3 overflow-y-auto">{taskHistory}</section>}

@@ -460,6 +460,7 @@ export function ProjectDetail({
     });
 
   async function runExport() {
+    const versionIds = [...selected];
     setExporting(true);
     setExportError(null);
     try {
@@ -468,14 +469,25 @@ export function ProjectDetail({
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ versionIds: [...selected] }),
+          body: JSON.stringify({ versionIds, requireComplete: true }),
         },
       );
       if (!res.ok) {
         let msg = `导出失败 (${res.status})`;
         try {
-          const body = (await res.json()) as { error?: string };
+          const body = (await res.json()) as {
+            error?: string;
+            details?: { issues?: { selectionIndex: number; reason: string }[] };
+          };
           if (body?.error) msg = body.error;
+          if (body.details?.issues?.length) {
+            const labels = new Map(generations.flatMap(g => g.versions.map(v => [v.id, `${g.sellingPoint} · v${v.index}`] as const)));
+            const items = body.details.issues.map(({ selectionIndex, reason }) => {
+              const name = labels.get(versionIds[selectionIndex]!);
+              return `第 ${selectionIndex + 1} 件${name ? `「${name}」` : ""}：${reason}`;
+            });
+            msg = ["未生成交付包。", ...items].join("\n");
+          }
         } catch {
           /* ignore */
         }
@@ -520,7 +532,7 @@ export function ProjectDetail({
         </div>
         <div className="flex items-center gap-3">
           {exportError ? (
-            <span className="text-sm text-destructive">
+            <span role="alert" className="whitespace-pre-line text-sm text-destructive">
               {exportError}
             </span>
           ) : null}

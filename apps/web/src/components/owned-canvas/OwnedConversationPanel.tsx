@@ -9,6 +9,7 @@ import { chooseOwnedConversationTarget, mergeOwnedConversationReferences, ownedC
 import { ownedConversationActive as active, ownedConversationDeadline as deadline, ownedConversationGeneration } from "./owned-conversation-state";
 import { ownedConversationChoices, ownedConversationDecisionInput, ownedConversationAcknowledges, type ConversationDecisionKind } from "./owned-conversation-decisions";
 import { BrandRuleStatus } from "./BrandRuleStatus";
+import type { ReworkAction } from "./OwnedEditReview";
 import { OwnedGenerationCard } from "./OwnedGenerationCard";
 import type { createOwnedEditorApi, DecompositionTask, GenerationTask, PersistentImage } from "./owned-editor-api";
 
@@ -20,6 +21,7 @@ type Props = { workspaceId: string; projectId: string; userId: string; readOnly:
   prepare(target?: StudioConversationReference): Promise<{ documentRevision: number; workflowRevision: number; outputFrameId?: string }>;
   projectContext?: { enabled: boolean; available: boolean; blocked: boolean; onChange(value: boolean): void; onOpen(): void; prepare(): Promise<number | undefined> };
   selectedReferenceIds?(references: StudioConversationReference[]): string[];
+  onRework?: ReworkAction;
   isImagePlaced?(image: PersistentImage): boolean; onNotice(message: string): void; onGeneration(task: GenerationTask): void; onInsert(image: PersistentImage, sourceShapeId?: string): Promise<void>;
   onInsertLayers(task: DecompositionTask, source: PersistentImage): Promise<void>; onAddReference?(): void; onAdvancedSettings?(): void; outputFrameId?: string; activity?: ReactNode };
 const button = "rounded-full border border-border px-3 py-2 text-xs disabled:opacity-40";
@@ -311,7 +313,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
             {message.intent?.imagePrompt && <details className="rounded-xl border border-border p-3 text-xs" data-testid="conversation-image-prompt"><summary className="cursor-pointer">实际生成描述</summary><p className="mt-2 text-muted-foreground">生成使用此需求描述，并应用当前品牌和尺寸规则。</p><p className="mt-2 whitespace-pre-wrap break-words leading-6">{message.intent.imagePrompt}</p></details>}
             {message.error && !message.generation && <p role="alert" className="p-2 text-xs leading-6">{message.error}</p>}
             {active(message) && !message.generation && <p className="p-2 text-xs text-muted-foreground">{Date.now() >= deadline(message) ? "等待较久，请读取任务确认；不会重复调用模型。" : "需求已提交，正在核对图片和尺寸…"}</p>}
-            {message.generation && <OwnedGenerationCard compact editInstruction={message.text} isImagePlaced={props.isImagePlaced} activityNotice={active(message) && Date.now() >= deadline(message) ? "等待较久，请读取任务确认；不会重复调用模型。" : undefined} task={message.generation} api={props.api} canEdit={!props.readOnly} recoveryDisabled={locked} onReedit={() => reedit(message)} onTask={task => acceptGeneration(message.messageId, task)} onNotice={props.onNotice} onInsert={image => props.onInsert(image, message.intent?.action === "modify" ? message.references.find(ref => ref.referenceId === message.intent?.targetReferenceId)?.shapeId : undefined)} onInsertLayers={props.onInsertLayers} />}
+            {message.generation && <OwnedGenerationCard onRework={props.onRework} compact editInstruction={message.text} isImagePlaced={props.isImagePlaced} activityNotice={active(message) && Date.now() >= deadline(message) ? "等待较久，请读取任务确认；不会重复调用模型。" : undefined} task={message.generation} api={props.api} canEdit={!props.readOnly} recoveryDisabled={locked} onReedit={() => reedit(message)} onTask={task => acceptGeneration(message.messageId, task)} onNotice={props.onNotice} onInsert={image => props.onInsert(image, message.intent?.action === "modify" ? message.references.find(ref => ref.referenceId === message.intent?.targetReferenceId)?.shapeId : undefined)} onInsertLayers={props.onInsertLayers} />}
             {ownedConversationChoices(message, "correction").length > 0 && <details className="rounded-xl border border-border p-3 text-xs" data-testid="conversation-correction-options"><summary className="cursor-pointer">判断错了</summary><p className="my-2 leading-6 text-muted-foreground">选择下面的处理方式会重新生成并消耗额度，原图和当前输入都会保留。</p><div className="flex flex-wrap gap-2">{ownedConversationChoices(message, "correction").map(option => <button key={option.id} type="button" className={button} disabled={locked} onClick={() => void send(undefined, { messageId: message.messageId, optionId: option.id, kind: "correction" }).catch(() => undefined)}>{option.label}</button>)}</div></details>}
           </div>
         </div>

@@ -68,7 +68,7 @@ suite("archived edit review", () => {
       await prisma.user.deleteMany({ where: { id: { in: [owner, viewer] } } });
     }
   });
-  function call(body?: typeof input, scope = projectId, origin = "http://localhost") {
+  function call(body?: typeof input & {reason?:string;sourceVersionId?:string|null}, scope = projectId, origin = "http://localhost") {
     const req = new Request("http://localhost/review", { method: body ? "PUT" : "GET",
       headers: { origin, "Content-Type": "application/json", "X-Novart-User": auth.user },
       ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -110,13 +110,23 @@ suite("archived edit review", () => {
     expect((await call({ ...input, outputSha256: sourceSha256 })).status).toBe(409);
     const pair = await Promise.all([call(input), call(input)]);
     expect(pair.map(r => r.status).sort()).toEqual([200, 409]);
-    expect(await (await call()).json()).toMatchObject({ decision: "NEEDS_CHANGES", revision: 1 });
+    // Older versions stored the unwrapped input with no source version or reason.
+    await prisma.studioGeneratedMaterial.update({ where: { versionId }, data: { editReview: input } });
+    expect(await (await call()).json()).toMatchObject({ decision: "NEEDS_CHANGES", reason: null, revision: 1,
+      source: { versionId: null, requestId: null, shapeId } });
+    const note = { ...input, revision: 1, reason: "只改墙色；请保护桌面。" };
+    expect((await call({ ...note, sourceVersionId: versionId })).status).toBe(409);
+    expect((await call({ ...note, reason: "  " })).status).toBe(422);
+    expect((await call({ ...note, decision: "ACCEPTED" })).status).toBe(422);
+    expect(await (await call({ ...note, sourceVersionId: null })).json()).toMatchObject({ decision: "NEEDS_CHANGES", reason: note.reason, revision: 2 });
+    expect((await call(note)).status).toBe(409);
+    expect(await (await call({ ...input, revision: 2 })).json()).toMatchObject({ reason: note.reason, revision: 2 });
     auth.user = viewer;
     expect((await call()).status).toBe(404);
     expect((await call(input)).status).toBe(403);
     auth.user = owner;
     await prisma.asset.update({ where: { id: sourceAssetId }, data: { deprecatedAt: new Date() } });
-    expect(await (await call()).json()).toMatchObject({ source: null, decision: null });
+    expect(await (await call()).json()).toMatchObject({ source: null, decision: null, reason: null });
     expect((await call({ ...input, revision: 1 })).status).toBe(409);
     expect(await prisma.generation.count({ where: { workspaceId: wsId } })).toBe(1);
   });

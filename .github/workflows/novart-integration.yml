@@ -168,6 +168,9 @@ jobs:
               'sol-ordinal-text-direction-continues-as-a-text-turn',
               'sol-ordinal-edit-rejects-changed-scope-after-version-selection',
               'sol-ordinal-edit-pins-the-second-archive-before-sending-an-edit-plan',
+              'saved-rework-reason-survives-reopen-on-legacy-rejected-edit',
+              'stale-rejection-cannot-start-a-rework-handoff-after-acceptance',
+              'rework-handoff-pins-actual-source-and-parent-without-automatic-model-submission',
               'sol-edit-comparison-discards-archived-response-after-selection-changed',
               'sol-edit-comparison-preparation-is-read-only-and-blocks-wrong-selected-asset',
               'sol-single-image-review-keeps-existing-authorization',
@@ -329,6 +332,8 @@ jobs:
         run: |
           pnpm db:generate
           pnpm -F @brandai/db exec prisma migrate deploy
+      - name: Verify complete project delivery ZIPs against PostgreSQL
+        run: SOL_AGENT_TEST_DB="$DATABASE_URL" pnpm -F web exec vitest run tests/project-delivery-integrity-postgres.test.ts
       - name: Compare both archived edits through PostgreSQL and the Python visual adapter
         shell: bash
         run: |

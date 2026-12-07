@@ -66,6 +66,8 @@ exports.run = async ({ page, fixture, check, seed }) => {
   await review.getByText('图片已生成 · 修改效果待人工核对',{exact:true}).waitFor();
   assert.equal(await review.getByText('人工核对：符合修改要求',{exact:true}).count(),0);
   check('archived-wrong-output-awaits-human-review-with-actual-source-and-result');
+  const reason='退回这份修改稿，按原始底图重新核对。';
+  await review.getByRole('textbox',{name:'返工原因'}).fill(reason);
   await review.getByRole('button',{name:'需要返工',exact:true}).click();
   await review.getByText('人工核对：需要返工',{exact:true}).waitFor();
   await reopen();
@@ -73,6 +75,6 @@ exports.run = async ({ page, fixture, check, seed }) => {
   if (process.env.NOVART_OWNED_SCREENSHOT) await review.screenshot({path:process.env.NOVART_OWNED_SCREENSHOT});
   assert.equal(decisions.length,1);
   assert.deepEqual(decisions[0],{requestId,revision:0,outputSha256:output.assetSha256,
-    sourceAssetId:source.assetId,sourceSha256:source.assetSha256,decision:'NEEDS_CHANGES'});
+    sourceAssetId:source.assetId,sourceSha256:source.assetSha256,sourceVersionId:null,decision:'NEEDS_CHANGES',reason});
   check('reopened-review-retains-rejection-and-all-four-archive-hashes');
 };

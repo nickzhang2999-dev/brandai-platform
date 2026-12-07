@@ -121,6 +121,15 @@ export async function assertStudioGenerationReady(request: StudioRequest, signal
       }
       const {requireSessionKnowledge}=await import("./sol-session-knowledge");
       await requireSessionKnowledge(tx,current.workspaceId,current.projectId,current.userId,brief.inputJson);
+      const stored = brief.inputJson as Prisma.JsonObject;
+      if (stored.input && typeof stored.input === "object" && "reworkReview" in stored.input) {
+        const { SolPosterInput } = await import("@brandai/contracts");
+        const { requireCurrentRework } = await import("./studio-edit-review");
+        const session = stored.session as Prisma.JsonObject | null;
+        if (typeof stored.assetId !== "string" || typeof session?.id !== "string")
+          throw new ApiException(409, "返工记录缺少原会话或原稿。");
+        await requireCurrentRework(tx, current, SolPosterInput.parse(stored.input), stored.assetId, session.id);
+      }
       const {PosterSources,requireSelectedSource}=await import("./sol-poster-references");
       if(brief.resultJson && typeof brief.resultJson==="object" && "sources" in brief.resultJson)
         await requireSelectedSource(tx,current.workspaceId,current.projectId,PosterSources.parse(brief.resultJson.sources));

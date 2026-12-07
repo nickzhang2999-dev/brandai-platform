@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { StudioWorkflowTarget } from "./studio-workflow";
+import { StudioReworkReview } from "./studio-edit-review";
 import { StudioImageToolMask } from "./studio-image-tools";
 import { StudioLayerEditTarget } from "./studio-generation";
 import { NativeProjectQueryInput } from "./native-project";
@@ -110,6 +111,7 @@ export const SolPosterInput = z.object({
   mutationId: z.string().uuid(), target: StudioWorkflowTarget,
   documentRevision: z.number().int().nonnegative(), contextRevision: z.number().int().nonnegative(),
   conversation: SolSessionTurn.optional(),
+  reworkReview: StudioReworkReview.optional(),
   styleAssetId: NativeProjectQueryInput.shape.projectId.optional(),
 }).strict();
 export type SolPosterInput = z.infer<typeof SolPosterInput>;
@@ -153,6 +155,7 @@ export const SolPosterModelReply = z.object({
 }).strict();
 export const SolPosterReceipt = z.object({
   layerEdit:StudioLayerEditTarget.optional(),
+  reworkReview:StudioReworkReview.optional(),
   memoryStale:z.boolean().optional(),
   memoryHistory:z.array(z.string().min(1)).min(1).max(13).optional(),
   memoryEvidence:z.array(z.object({id:z.string(),version:z.number().int().positive(),scope:z.string(),source:z.string(),category:z.string(),confirmedAt:z.string().datetime()})).max(12).optional(),

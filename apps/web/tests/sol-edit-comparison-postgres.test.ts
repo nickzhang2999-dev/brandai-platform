@@ -197,3 +197,87 @@ it.skipIf(!db || !aiUrl)("compares both archived versions in one provider POST a
     actor=userId;vi.restoreAllMocks();vi.unstubAllEnvs();
   }
 },30_000);
+
+it.skipIf(!db)("reopens the designer's exact pair, deduplicates its rework turn and checks the decision again before dispatch", async () => {
+  const database = new URL(db!);
+  if (db !== process.env.DATABASE_URL || database.hostname !== "127.0.0.1" || !["/sol_agent_test","/novart_integration_test"].includes(database.pathname))
+    throw Error("Requires a disposable local Sol database");
+  const { studioEditReview } = await import("../src/lib/studio-edit-review");
+  const { createPosterBrief, confirmSolEdit, runPosterBrief } = await import("../src/lib/sol-poster-brief");
+  const { assertStudioGenerationReady } = await import("../src/lib/studio-generation-lifecycle");
+  const planner = vi.spyOn(await import("../src/lib/sol-brief-session"), "planSessionBrief");
+  const s3 = await import("../src/lib/s3");
+  vi.spyOn(s3, "getObjectStream").mockImplementation(async key => {
+    const content = objects.get(key);
+    if (!content) throw Error("unknown fixture artifact");
+    return { body: Readable.from([content]), contentLength: content.length, contentType: "image/png" };
+  });
+  bindTestPilot(userId, "http://127.0.0.1:1/v1", userId);
+  for (const [key, value] of Object.entries({ DEEPFLARE_V2_ENABLED: "1", DEEPFLARE_V2_WORKSPACE_IDS: wsId,
+    SOL_DSH_ENABLED: "1", DEEPFLARE_V2_NATIVE_DISPATCH: "1" })) vi.stubEnv(key, value);
+  const markReady = async (briefId: string, versionId: string, sha: string) => {
+    await prisma.asyncTask.update({ where: { id: briefId }, data: { status: "SUCCEEDED", resultJson: { model: "fixture",
+      audit: { skill: "targeted-revision/v1" }, review: { recommendation: "保护桌面", editInstruction: "只改墙色", evidence: [],
+        versionId, checkedHash: sha } } } });
+  };
+  try {
+    await prisma.user.createMany({ data: [userId, otherUserId].map(id => ({ id, email: id + "@example.test" })) });
+    await prisma.brandWorkspace.create({ data: { id: wsId, ownerId: userId, name: "Review fixture" } });
+    await prisma.project.create({ data: { id: projectId, workspaceId: wsId, name: "Rework" } });
+    const gen = await prisma.generation.create({ data: { workspaceId: wsId, projectId, status: "SUCCEEDED", sceneType: "SCENE", scene: "fixture", sellingPoint: "test" } });
+    const raw = await prisma.studioGenerationRequest.create({ data: { id: "sgr_" + id(), workspaceId: wsId, projectId, userId, generationId: gen.id,
+      prompt: "original", mutationId: randomUUID(), payloadHash: id(), documentRevision: 1, workflowRevision: 0, contextHash: id(), status: "SUCCEEDED", jobData: {}, sizeSelection: {}, expiresAt } });
+    const source = await archive(raw, "#2255cc", "APPROVED");
+    const target = { shapeId: "shape:original", assetSha256: source.sha256 };
+    await prisma.editorDocument.create({ data: { projectId, workspaceId: wsId, canvas: canvas([{ url: source.url, shape: target.shapeId }]),
+      checksum: id(), mutationId: randomUUID(), updatedById: userId } });
+    const scope = { documentRevision: 1, contextRevision: 0, target };
+    const proposal = await createPosterBrief(wsId, projectId, userId, { ...scope, mutationId: randomUUID(), conversation: { access: "prepare-edit", message: "只改墙色" } });
+    await markReady(proposal.id, source.versionId, source.sha256);
+    const confirmation = { ...scope, action: "confirm-edit", briefId: proposal.id };
+    const first = await confirmSolEdit(wsId, projectId, userId, confirmation);
+    const rejected = await archive(await prisma.studioGenerationRequest.findUniqueOrThrow({ where: { id: first.requestId } }), "#dcaa66", "SUBMITTED");
+    const record = { requestId: first.requestId, outputSha256: rejected.sha256, sourceAssetId: source.assetId, sourceSha256: source.sha256 };
+    const review = (update?: unknown) => studioEditReview(wsId, projectId, userId, rejected.versionId, update);
+    const modelCount = () => prisma.studioGenerationRequest.count({ where: { projectId } });
+    const reason = "桌面也被改暖了。";
+    const view = await review({ ...record, sourceVersionId: source.versionId, revision: 0, decision: "NEEDS_CHANGES", reason });
+    const unrelated = await createPosterBrief(wsId, projectId, userId, { ...scope, mutationId: randomUUID(), conversation: { message: "单独一份新简报" } });
+    await markReady(unrelated.id, source.versionId, source.sha256);
+    expect(await review()).toMatchObject({ reason, revision: 1, originBriefId: proposal.id, resumeBriefId: proposal.id, resumeStyleAssetId: null,
+      source: { assetId: source.assetId, versionId: source.versionId, requestId: raw.id, shapeId: target.shapeId } });
+    expect(await modelCount()).toBe(2);
+    const link = { requestId: first.requestId, versionId: rejected.versionId, outputSha256: rejected.sha256, revision: view.revision };
+    const continuation = { ...scope, reworkReview: link, mutationId: randomUUID(), conversation: { parentId: proposal.id, access: "prepare-edit", message: reason } };
+    const submit = (data: unknown) => createPosterBrief(wsId, projectId, userId, data);
+    await expect(submit({ ...continuation, conversation: { ...continuation.conversation, parentId: unrelated.id } })).rejects.toMatchObject({ status: 409 });
+    await expect(submit({ ...continuation, reworkReview: { ...link, revision: 2 } })).rejects.toMatchObject({ status: 409 });
+    await expect(submit({ ...continuation, reworkReview: { ...link, outputSha256: source.sha256 } })).rejects.toMatchObject({ status: 409 });
+    await expect(submit({ ...continuation, conversation: { ...continuation.conversation, message: "改成蓝色" } })).rejects.toMatchObject({ status: 409 });
+    await expect(studioEditReview(wsId, projectId, otherUserId, rejected.versionId)).rejects.toMatchObject({ status: 404 });
+    const [a, b] = await Promise.all([submit(continuation), submit({ ...continuation, mutationId: randomUUID() })]);
+    expect(a.id).toBe(b.id);
+    expect(a.reworkReview).toEqual(link);
+    expect(a.conversation?.resumed).toBe(true);
+    await markReady(a.id, source.versionId, source.sha256);
+    const nextConfirmation = { ...confirmation, briefId: a.id };
+    const redo = await confirmSolEdit(wsId, projectId, userId, nextConfirmation);
+    expect((await confirmSolEdit(wsId, projectId, userId, nextConfirmation)).requestId).toBe(redo.requestId);
+    expect(await modelCount()).toBe(3);
+    const started = await prisma.studioGenerationRequest.update({ where: { id: redo.requestId }, data: { status: "RUNNING", providerStartedAt: new Date() } });
+    await expect(assertStudioGenerationReady(started)).resolves.toBeUndefined();
+    await review({ ...record, revision: 1, decision: "ACCEPTED" });
+    await expect(assertStudioGenerationReady(started)).rejects.toMatchObject({ status: 409 });
+    expect(await review()).toMatchObject({ decision: "ACCEPTED", reason: null, revision: 2 });
+    await prisma.asyncTask.update({ where: { id: a.id }, data: { status: "PENDING" } });
+    await runPosterBrief(a.id);
+    expect((await prisma.asyncTask.findUniqueOrThrow({ where: { id: a.id } })).status).toBe("FAILED");
+    expect(planner).not.toHaveBeenCalled();
+  } finally {
+    await prisma.$executeRaw`DELETE FROM "SolPilotUsage" WHERE "bindingId"=${userId}`;
+    await prisma.brandWorkspace.deleteMany({ where: { id: wsId } });
+    await prisma.user.deleteMany({ where: { id: { in: [userId,otherUserId] } } });
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  }
+}, 30_000);

@@ -18,7 +18,7 @@ const layerQueueRecovery = process.env.NOVART_OWNED_LAYERS_QUEUE_RECOVERY === '1
 const experienceOnly = process.env.NOVART_OWNED_EXPERIENCE_ONLY === '1';
 const brandOnly = process.env.NOVART_OWNED_BRAND_ONLY === '1';
 const copywritingOnly = process.env.NOVART_OWNED_COPYWRITING_ONLY === '1';
-const targetOnly = ['1', 'detail'].includes(process.env.NOVART_OWNED_TARGET_ONLY);
+const targetOnly = ['1', 'detail', 'rework'].includes(process.env.NOVART_OWNED_TARGET_ONLY);
 const solLayerOnly = process.env.NOVART_OWNED_SOL_LAYER_ONLY === '1';
 const layerRepairOnly = process.env.NOVART_OWNED_LAYER_REPAIR_ONLY === '1';
 const projectContextOnly = process.env.NOVART_OWNED_PROJECT_CONTEXT_ONLY === '1';

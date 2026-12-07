@@ -34,6 +34,7 @@ import { planSessionBrief, requireSolSessionLog, SessionBinding, SolSessionReply
 import { captureSolCheckpoint, requireSolCheckpointKey, restoreSolCheckpoint, type SolCheckpointScope } from "./sol-session-checkpoint";
 import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, sessionWork, resultIds } from "./sol-agent-work";
 import { confirmedSolEditPrompt, requireSolEditComparison, assertSolEditComparisonCurrent } from "./sol-edit-comparison";
+import { requireCurrentRework, resolveReworkSession } from "./studio-edit-review";
 import { comparisonParents, comparisonReview, confirmedComparison, requireComparisonHistory, type ConfirmedComparison } from "./sol-comparison-receipt";
 import { StudioConversationPixels,SolReadTool, SolConfirmEdit, SolPosterStop, SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
 import { assertStudioToolMaskHeader, solMaskedEditAvailable } from "./studio-image-tools";
@@ -169,6 +170,7 @@ function receipt(row: Row) {
     (saved.returnState==="complete" || (saved.returnState==="attention" && saved.editAssessment?.status==="pending"));
   const resultJson=row.resultJson as Prisma.JsonObject|null;
   return SolPosterReceipt.parse({ goalStatus,deliveryCount,memoryEvidence,id: row.id, withdrawnAt, mutationId: input.mutationId, target: input.target,
+    reworkReview: input.reworkReview,
     ...(layerTarget && {layerEdit:publicSolLayerTarget(layerTarget)}),
     returnState:oldUnmadeEdit || archivedEdit?"attention":resultJson?.returnState,
     returnNote:oldUnmadeEdit?missingEditInstructionNote:archivedEdit?archivedEditNote:resultJson?.returnNote,
@@ -328,6 +330,19 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     }
     if(input.conversation?.reference && userReferenceIntent(input.conversation.message).target)
       throw new ApiException(422,referenceConflict);
+    if (input.reworkReview) {
+      const priorTurn = await tx.asyncTask.findFirst({ where: { kind, workspaceId, refId: projectId, AND: [
+        { inputJson: { path: ["userId"], equals: userId } },
+        { inputJson: { path: ["input","reworkReview","versionId"], equals: input.reworkReview.versionId } },
+        { inputJson: { path: ["input","reworkReview","revision"], equals: input.reworkReview.revision } },
+      ] } });
+      if (priorTurn) {
+        const priorInput = Stored.parse(priorTurn.inputJson).input;
+        if (JSON.stringify({ ...priorInput, mutationId: input.mutationId }) !== JSON.stringify(input))
+          throw new ApiException(409, "本次返工已有工单，请从原工单查看。");
+        return priorTurn;
+      }
+    }
     const now = new Date();
     const pending = await tx.asyncTask.count({ where: { kind, workspaceId, refId: projectId,
       inputJson: { path: ["userId"], equals: userId }, status: { in: [...active] }, expiresAt: { gt: now } } });
@@ -342,6 +357,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     const acceptedInput = origin ? {...input,documentRevision:doc.revision} : input;
     const layerTarget=await selectedSolLayer(tx,{workspaceId,projectId,userId},input,doc.canvas);
     const {assetId}=layerTarget ?? await resolveStudioSelectedMaterial(tx, workspaceId, projectId, input.target, doc.canvas);
+    const reworkSession = input.reworkReview ? await resolveReworkSession(tx, { workspaceId, projectId, userId }, input, assetId) : undefined;
     const material=layerTarget ? solLayerMaterial(layerTarget) : await requireTrustedStudioBrandProjectMaterial(tx, workspaceId, projectId, assetId, input.target.assetSha256);
     if (input.conversation?.compareEditFor) {
       const evidence=await requireSolEditComparison(tx,pilot,projectId,input.conversation.compareEditFor,assetId,input.target.assetSha256);
@@ -387,9 +403,9 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     if((input.conversation?.access || input.conversation?.inspectImage) && planner!=="dsh")throw new ApiException(409,"当前规划器未开放作品审阅。");
     if (input.conversation) {
       if (!planner) throw new ApiException(503, "当前环境未启用 Sol 连续对话。");
-      // Only the authorized server return can continue an older independent session.
+      // A server return or an authenticated human rework can continue its own older session.
       const last = await tx.asyncTask.findFirst({where:{kind,workspaceId,refId:projectId,
-        ...ownedBriefFilter(userId,requiredSession)},orderBy:[{createdAt:"desc"},{id:"desc"}]});
+        ...ownedBriefFilter(userId,requiredSession ?? reworkSession)},orderBy:[{createdAt:"desc"},{id:"desc"}]});
       const latest=last && input.conversation.parentId ? Stored.parse(last.inputJson) : undefined;
       if (latest && latest.pilotBindingId!==pilot.bindingId) throw new ApiException(409,"原会话的绑定已变更，请开始新需求。");
       if (input.conversation.parentId && input.conversation.parentId!==last?.id)
@@ -476,6 +492,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       session = {id:resume ? previousSession!.id : id.slice(4),affinity,resume,designNotes,...(planner==="dsh" && {rootAffinity:resume ? previousSession!.rootAffinity??previousSession!.affinity : affinity,turnNumber:resume ? chain!.rows.length+1 : 1}),
         audience:input.conversation.audience || (resume ? previousSession?.audience : "") || parsed.data.audience};
     }
+    if (reworkSession && (!session?.resume || session.id !== reworkSession)) throw new ApiException(409, "原返工会话或资料已经变化，请重新核对。");
     if (layerTarget && !memory.seenLayers?.some(layer=>layer.fileVersion===layerTarget.fileVersion)) {
       memory.seenLayers=[...(memory.seenLayers??[]),layerTarget];
       if (memory.seenLayers.length>8) throw new ApiException(409,"本轮已引用八个图层版本，请开始新任务。");
@@ -730,7 +747,9 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
     if(!saved.session || (requiredSession && !saved.iterationOrigin) || saved.planner!=="dsh" ||
       saved.input.conversation?.access!=="prepare-edit" || !view.review?.editInstruction || view.withdrawnAt)
       throw new ApiException(409,"本轮没有可确认的修改建议。");
-    const latest=await tx.asyncTask.findFirst({where:scope,orderBy:[{createdAt:"desc"},{id:"desc"}],select:{id:true}});
+    if (saved.input.reworkReview) await requireCurrentRework(tx, { workspaceId, projectId, userId }, saved.input, saved.assetId, saved.session.id);
+    const editScope = saved.input.reworkReview ? { ...scope, ...ownedBriefFilter(userId, saved.session.id) } : scope;
+    const latest=await tx.asyncTask.findFirst({where:editScope,orderBy:[{createdAt:"desc"},{id:"desc"}],select:{id:true}});
     if(latest?.id!==row.id)throw new ApiException(409,"请确认最新版本的建议。");
     const chain=await sessionWork(tx,workspaceId,projectId,userId,saved.session.id);
     if(chain.stopped || chain.ids.length>=SOL_IMAGE_LIMIT)throw new ApiException(409,"任务已终止或已用完四次出图额度。");
@@ -1034,6 +1053,7 @@ export async function runPosterBrief(id: string) {
       if (!(await prisma.user.findUnique({ where: { id: userId }, select: { isActive: true } }))?.isActive)
         throw new ApiException(403, "账号已停用。");
       await requireStudioMaterialProject(row.workspaceId, userId, projectId, true);
+      if (input.reworkReview) await prisma.$transaction(tx => requireCurrentRework(tx, { workspaceId: row.workspaceId, projectId, userId }, input, assetId, session?.id));
       await knowledge.check();
       if(!layerTarget) await requireTrustedStudioBrandProjectMaterial(prisma, row.workspaceId, projectId, assetId, input.target.assetSha256);
       if (parentPairs?.length || observedPair) await prisma.$transaction(async tx => {

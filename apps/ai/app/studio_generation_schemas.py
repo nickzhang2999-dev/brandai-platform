@@ -87,6 +87,21 @@ class StudioEditReviewInput(StrictModel):
     outputSha256: Sha256
     revision: int = Field(ge=0)
     decision: Literal["ACCEPTED", "NEEDS_CHANGES"]
+    reason: Annotated[str, Field(min_length=1, max_length=500)] | None = None
+    sourceVersionId: ProjectId | None = None
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def normalize_reason(cls, value):
+        if not isinstance(value, str):
+            raise ValueError("Expected rework reason")
+        return value.strip()
+
+    @model_validator(mode="after")
+    def reason_requires_rework(self):
+        if self.reason and self.decision != "NEEDS_CHANGES":
+            raise ValueError("Only a rework decision can include a reason")
+        return self
 
 
 class StudioEditReviewSource(StrictModel):
@@ -94,6 +109,16 @@ class StudioEditReviewSource(StrictModel):
     sha256: Sha256
     width: int = Field(gt=0)
     height: int = Field(gt=0)
+    shapeId: ShapeId | None = None
+    versionId: ProjectId | None = None
+    requestId: ProjectId | None = None
+
+
+class StudioReworkReview(StrictModel):
+    requestId: ProjectId
+    versionId: ProjectId
+    outputSha256: Sha256
+    revision: int = Field(gt=0)
 
 
 class StudioEditReviewView(StrictModel):
@@ -103,6 +128,10 @@ class StudioEditReviewView(StrictModel):
     revision: int = Field(ge=0)
     source: StudioEditReviewSource | None
     decision: Literal["ACCEPTED", "NEEDS_CHANGES"] | None
+    reason: Annotated[str, Field(min_length=1, max_length=500)] | None = None
+    originBriefId: Annotated[str, Field(pattern=r"^spb_[a-f0-9]{64}\z")] | None = None
+    resumeBriefId: Annotated[str, Field(pattern=r"^spb_[a-f0-9]{64}\z")] | None = None
+    resumeStyleAssetId: ProjectId | None = None
 
 class StudioGenerationResult(StrictModel):
     versionId: ProjectId

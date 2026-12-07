@@ -12,6 +12,8 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   const target=async id=>{await fixtureSettled(()=>state().conversationDraft?.quickEditTargetId==='shape:target-'+id);await saved();};
   const opener=page.getByText('Sol 设计助手',{exact:true});
   const followUp=page.getByRole('textbox',{name:'设计需求',exact:true});
+  const reworkCheck=()=>require('./check-owned-rework.cjs').run({page,fixture,check,state,seed,ready,image});
+  if(process.env.NOVART_OWNED_TARGET_ONLY==='rework')return reworkCheck();
   if(process.env.NOVART_OWNED_TARGET_ONLY==='detail') {
     setStage('archived-detail-page-export');
     return checkClosedDetailPlacement({page,surface,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp,target,input});
@@ -254,6 +256,7 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   resetComposer();
   await checkClosedLayerChange({page,fixture,check,fixtureSettled,state,seed,ready,opener,image,target});
   void origin;
+  await reworkCheck();
 };
 
 async function checkEditComparison({page,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp}) {
