@@ -177,6 +177,8 @@ jobs:
               'sol-explicit-two-image-review-submits-one-archived-edit-identity',
               'sol-edit-comparison-reopens-paired-evidence-after-text-failure-with-human-signoff-separate',
               'sol-edit-comparison-does-not-display-an-incomplete-or-withdrawn-pair-as-passed',
+              'sol-detail-repairs-only-missing-module-from-its-archive-and-reopens-the-same-png',
+              'sol-detail-png-permits-partial-crop-and-blocks-a-completely-clipped-module',
               'sol-closed-detail-layout-saves-editable-archives-without-changing-selection',
               'sol-receipt-exports-only-its-edited-detail-frame-after-reload-without-model-access',
               'sol-closed-layer-change-saves-and-reopens-the-same-shape',
