@@ -14,6 +14,20 @@ describe("Sol poster follow-up", () => {
     expect(designDeliveryEdit("只改横版",formats,[])).toEqual({kind:"choose-delivery"});
     expect(designDeliveryEdit("先看看横版有什么能改",formats,ids)).toBeNull();
   });
+  it("resolves the named format across edit and preserve clauses",()=>{
+    const formats=[{ratio:"1:1"},{ratio:"16:9"},{ratio:"4:5"}], ids=["square","landscape","portrait"];
+    for (const [request,expected] of [
+      ["方稿别动，只改横稿墙色","landscape"],["只改横图墙色，竖稿保持原样","landscape"],
+      ["方稿和竖图都别动，只改横稿","landscape"],["只改横稿墙色，其他图都别动","landscape"],
+      ["只改方稿","square"],["只改方图的文案","square"],["请只修改竖稿标题","portrait"],["只改竖图","portrait"],
+    ] as const) expect(designDeliveryEdit(request,formats,ids)).toEqual({kind:"edit-delivery",requestId:expected});
+    for (const request of ["只改横稿和方稿","方稿标题改短，只改横图墙色","只改横稿墙色，横版别动",
+      "只改横图墙色，另一张加字","只改横稿和这张","只改横稿墙色，再把标题换掉"]) {
+      expect(designDeliveryEdit(request,formats,ids)).toEqual({kind:"choose-delivery"});
+    }
+    expect(designDeliveryEdit("只改横稿",[{ratio:"16:9"},{ratio:"4:3"}],ids.slice(0,2))).toEqual({kind:"choose-delivery"});
+    for (const request of ["只改横向渐变","只改标题横排","只改横幅装饰"]) expect(designDeliveryEdit(request,formats,ids)).toBeNull();
+  });
   const drafts=[{ratio:"1:1"},{ratio:"1:1"}], deliveries=["first","second"];
   it.each([
     "这两张里改第二张，把背景改暖",

@@ -19,6 +19,9 @@ export function locateArchivedWork(task:Pick<GenerationTask,"requestId"|"results
 }
 
 const imageOrdinal = /第\s*([零一二三四五六七八九十]+|\d+)\s*(?:张|幅)(?:图片?)?/g;
+const deliveryFormat = /[横竖方][版稿图]/g;
+const explicitFormatEdit = /^(?:请\s*)?只(?:修改|改动|改)\s*([横竖方])[版稿图]/;
+const otherImage = /[这那另]一?[张幅版](?:图片?)?|其[他余](?:几张|所有|的)?(?:图片?|稿件?|版本)/;
 const imageChange = /改|换|调|加深|变浅|变亮|变暗|变暖|变冷/;
 const keepImage = /^(?:请\s*)?(?:保留|保持|维持|不变|(?:我\s*)?(?:不(?:要|用|必|能|可|许|得|想|愿)?|别|禁止)(?:把|将)?(?:修改|改|动|换|调))/;
 const asksForAdvice = /(?:怎么|怎样|如何|哪[里儿]|哪些|什么地方|要不要|是否需要|需不需要)\s*(?:还\s*)?(?:需要|应该|可以|值得)?\s*(?:修改|改|调整)/;
@@ -27,22 +30,40 @@ const namedOrdinals = new Map([["一",1],["二",2],["三",3]]);
 // Use the delivery order in the approved plan, regardless of which archive finished first.
 export function designDeliveryEdit(text: string, items: readonly {ratio:string}[], requests: readonly string[]) {
   const value = text.trim().normalize("NFKC");
-  const format = /^(?:请)?只(?:修改|改动|改)(横版|竖版|方图)/.exec(value);
   const clarify = {kind:"choose-delivery" as const};
-  if (format) {
-    const suffix = value.slice(format[0].length);
-    if (/横版|竖版|方图|第.{1,3}[张幅项]/.test(suffix) || items.length !== requests.length) return clarify;
+  if (!imageChange.test(value) || asksForAdvice.test(value) || /简报|构图方案|修改方案|改方案|下一组/.test(value)) return null;
+  const clauses = value.split(/[,，。；;！!\n]/).map(clause => clause.trim()).filter(Boolean);
+  const formatIndex = clauses.findIndex(clause => explicitFormatEdit.test(clause));
+  if (formatIndex >= 0) {
+    const formatClause = clauses[formatIndex]!;
+    const [prefix, orientation] = explicitFormatEdit.exec(formatClause)!;
+    // One format owns the edit. Other formats may be mentioned as protected.
+    const remainder = formatClause.slice(prefix.length);
+    if (remainder.match(deliveryFormat) || otherImage.test(remainder) || value.match(imageOrdinal) || items.length !== requests.length) return clarify;
+    let hasDetail = Boolean(remainder);
+    for (const [index, clause] of clauses.entries()) {
+      if (index === formatIndex) continue;
+      const formats = clause.match(deliveryFormat) ?? [];
+      if (formats.length) {
+        const action = clause.replaceAll(deliveryFormat, "").replace(/^[\s都也和及与、]+/, "");
+        if (!keepImage.test(action) || formats.some(name => name[0] === orientation)) return clarify;
+      } else if (otherImage.test(clause)) {
+        if (!keepImage.test(clause.replace(otherImage, "").replace(/^[\s都也]+/, ""))) return clarify;
+      } else if (imageChange.test(clause) && !keepImage.test(clause)) {
+        if (hasDetail) return clarify;
+        hasDetail = true;
+      }
+    }
     const ids = items.flatMap(({ratio},index) => {
       const [w,h] = ratio.split(":").map(Number);
       if (!w || !h) return [];
-      return (w>h?"横版":w<h?"竖版":"方图") === format[1] ? [requests[index]!] : [];
+      return (w>h?"横":w<h?"竖":"方") === orientation ? [requests[index]!] : [];
     });
     return ids.length === 1 ? {kind:"edit-delivery" as const,requestId:ids[0]!} : clarify;
   }
-  if (!imageChange.test(value) || asksForAdvice.test(value) || /简报|构图方案|修改方案|改方案|下一组/.test(value)) return null;
   const wanted = new Set<number>(), protectedSlots = new Set<number>();
   let change = false;
-  for (const clause of value.split(/[,，。；;！!\n]/)) {
+  for (const clause of clauses) {
     const action = clause.replaceAll(imageOrdinal, "").replace(/^(?:\s|都|也|和|及|与|、|则)*/, "");
     const keep = keepImage.test(action);
     if (!keep && imageChange.test(clause)) change = true;
@@ -54,7 +75,7 @@ export function designDeliveryEdit(text: string, items: readonly {ratio:string}[
     const textDirection = /第\s*(?:[一二三四五六七八九十]+|\d+)\s*(?:个\s*)?(?:创意|设计)?方向/.test(value);
     return protectedSlots.size && !textDirection ? clarify : null;
   }
-  if (!change || wanted.size !== 1 || items.length !== requests.length || /横版|竖版|方图/.test(value)) return clarify;
+  if (!change || wanted.size !== 1 || items.length !== requests.length || value.match(deliveryFormat)) return clarify;
   const [position] = wanted;
   const requestId = position && !protectedSlots.has(position) ? requests[position - 1] : undefined;
   return requestId ? {kind:"edit-delivery" as const,requestId} : clarify;
