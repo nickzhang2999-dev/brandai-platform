@@ -10,6 +10,12 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   const ready=async()=>{await page.waitForFunction(()=>document.querySelector('[data-testid="owned-conversation"]')?.dataset.conversationReady==='true');};
   const saved=async()=>{await page.waitForFunction(()=>document.querySelector('[data-testid="conversation-draft-status"]')?.dataset.saved==='true');};
   const target=async id=>{await fixtureSettled(()=>state().conversationDraft?.quickEditTargetId==='shape:target-'+id);await saved();};
+  const opener=page.getByText('Sol 设计助手',{exact:true});
+  const followUp=page.getByRole('textbox',{name:'设计需求',exact:true});
+  if(process.env.NOVART_OWNED_TARGET_ONLY==='detail') {
+    setStage('archived-detail-page-export');
+    return checkClosedDetailPlacement({page,surface,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp,target,input});
+  }
   await ready();await seed();await page.reload();await image('b').waitFor();await ready();
   setStage('target-click-and-resolving-lock');
   await input().fill('测试夹具：保留草稿，不调用模型');await saved();
@@ -60,7 +66,6 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
     if(route.request().method()!=='GET') briefPosts++;
     return route.fulfill({headers:{'X-Sol-Conversation':'1','X-Sol-Pilot':'1','X-Sol-Agent':'1','X-Sol-Appearance':'1'},json:[brief]});
   });
-  const opener=page.getByText('Sol 设计助手',{exact:true});
   await opener.click();
   let release;
   const hold = new Promise(resolve => {release=resolve;});
@@ -87,7 +92,6 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   assert.equal(state().conversationPosts.length,0);
   await image('a').click(); await target('a');
   await page.getByLabel('从新需求开始').uncheck();
-  const followUp=page.getByRole('textbox',{name:'设计需求',exact:true});
   const instruction='把第二张的墙色改暖，保留商品、桌面和文字';
   await followUp.fill(instruction); await page.getByRole('button',{name:'准备修改这张图'}).click();
   await selectedScene.waitFor();
@@ -385,6 +389,23 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
   const frameId='shape:sol_detail_'+id, titleId=frameId+'_title_0', imageId=frameId+'_image_1';
   const plan=()=>page.getByRole('button',{name:'将已归档模块排成可编辑详情页',exact:true});
   const notice=page.getByText('详情页已保存，可分别编辑标题、移动或替换模块图。',{exact:true});
+  const downloadButton=page.getByRole('button',{name:'导出这份详情页 PNG',exact:true});
+  async function downloadDetailPage() {
+    const pending=page.waitForEvent('download');
+    await downloadButton.click();
+    const file=await pending;
+    assert.equal(await file.failure(),null);
+    assert.equal(file.suggestedFilename(),'DeepFlare-'+fixture.projectId+'-detail-'+id+'.png');
+    const bytes=fs.readFileSync(await file.path());
+    const size=await page.evaluate(async base64=>{
+      const image=await createImageBitmap(await (await fetch('data:image/png;base64,'+base64)).blob());
+      const dimensions=[image.width,image.height];
+      image.close();
+      return dimensions;
+    },bytes.toString('base64'));
+    assert.deepEqual(size,[768,1168]);
+    return bytes;
+  }
   const closed=page.getByText('文字规划尚未启用，可以查看已有方案。',{exact:true});
   const posts=[];
   let mayLayout=true, currentReceipt=receipt;
@@ -397,13 +418,16 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     return route.fulfill({json:detail});
   });
   try {
-    await input().fill('已有草稿，排版时保留');await saved();
+    await input().fill('已有草稿，排版时保留');
+    await fixtureSettled(()=>state().conversationDraft?.text==='已有草稿，排版时保留');await saved();
     await image('b').click();await target('b');
     await opener.click();await closed.waitFor();await plan().waitFor();
     await followUp.fill('还在编辑的 Sol 草稿');
     assert.equal(await page.getByRole('button',{name:'生成海报简报',exact:true}).isDisabled(),true);
     assert.equal(await page.getByRole('button',{name:'修改这张图',exact:true}).count(),0);
     assert.equal(await page.getByRole('button',{name:'确认生成这 2 张图',exact:true}).count(),0);
+    assert.equal(await downloadButton.count(),0);
+    await page.getByTestId('owned-editor').and(page.locator('[data-save-state="saved"]')).waitFor();
     const {writes:startWrites,revision:startRevision}=state();
     await plan().click();await notice.waitFor();
     assert.deepEqual(posts,[{action:'prepare-canvas',briefId:id,target:source,documentRevision:startRevision,contextRevision:0}]);
@@ -414,6 +438,8 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     assert.equal(await followUp.inputValue(),'还在编辑的 Sol 草稿');
     assert.equal(await input().inputValue(),'已有草稿，排版时保留');
 
+    const otherImages=[shape('shape:target-a'),shape('shape:target-b')];
+    const initialDownload=await downloadDetailPage();
     await page.getByRole('button',{name:'适合画布',exact:true}).click();
     const title=page.locator(`[data-owned-id="${titleId}"]`);
     await title.dblclick();
@@ -424,6 +450,8 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     await moduleImage.click();await moduleImage.and(page.locator('[data-selected="true"]')).waitFor();
     await surface.focus();await page.keyboard.press('ArrowRight');
     await fixtureSettled(()=>shape(imageId)?.x===x+1);
+    const editedDownload=await downloadDetailPage();
+    assert.notDeepEqual(editedDownload,initialDownload);
 
     await page.reload();await ready();await opener.click();await plan().waitFor();
     await page.getByText('设计师已修订标题',{exact:true}).waitFor();
@@ -441,6 +469,14 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     mayLayout=false;currentReceipt=receipt;
     await page.getByRole('button',{name:'刷新记录',exact:true}).click();
     await plan().waitFor({state:'hidden'});
+    assert.deepEqual(await downloadDetailPage(),editedDownload);
+    assert.deepEqual([shape('shape:target-a'),shape('shape:target-b')],otherImages);
+    assert.equal(state().writes,beforeReplay);
+    assert.equal(state().conversationPosts.length,0);
+    currentReceipt={...receipt,withdrawnAt:now};
+    await page.getByRole('button',{name:'刷新记录',exact:true}).click();
+    await downloadButton.waitFor({state:'hidden'});
+    check('sol-receipt-exports-only-its-edited-detail-frame-after-reload-without-model-access');
     assert.equal(posts.length,2);
     check('sol-closed-detail-layout-saves-editable-archives-without-changing-selection');
   } finally {

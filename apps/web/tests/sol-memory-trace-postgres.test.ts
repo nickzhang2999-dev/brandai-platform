@@ -55,6 +55,22 @@ it.skipIf(!db)("scopes confirmed memory and replays a full Sol trace only for ad
     const data={kind:"SOL_POSTER_BRIEF_V1",workspaceId:ws,refId:p};
     await prisma.asyncTask.create({data:{...data,id:brief,status:"SUCCEEDED",inputJson:{userId:owner,session:{id:session},modelSteps:6,
       tracePasses:[{calls:2,skills:["design-research"],tools:["get_project_context"],model:"fixture"},{calls:4,skills:["brand-campaign"],tools:["prepare_generation"],model:"fixture"}]}}});
+    // A worker lease is acquired before preflight and before the image service is called.
+    const accepted=new Date("2026-01-02T10:00:00.000Z");
+    const claimed=new Date(accepted.getTime()+1500), saved=new Date(claimed.getTime()+4000);
+    const expiresAt=new Date(saved.getTime()+60_000);
+    const imageIds:string[]=[];
+    for(const status of ["PENDING","RUNNING","SUCCEEDED"] as const){
+      const id="sgr_"+randomUUID().replaceAll("-","");
+      const generation=await prisma.generation.create({data:{workspaceId:ws,projectId:p,status,sceneType:"SCENE",scene:"trace",sellingPoint:"trace"}});
+      await prisma.studioGenerationRequest.create({data:{id,workspaceId:ws,projectId:p,userId:owner,generationId:generation.id,
+        mutationId:randomUUID(),payloadHash:"trace",contextHash:"trace",prompt:"trace",jobData:{},sizeSelection:{},
+        workflowRevision:0,documentRevision:1,status,createdAt:accepted,providerStartedAt:status==="PENDING"?null:claimed,expiresAt}});
+      if(status==="SUCCEEDED")await prisma.studioGenerationOutput.create({data:{id:id+"-0",workspaceId:ws,projectId:p,
+        requestId:id,index:0,widthHint:1024,heightHint:1024,params:{},createdAt:saved,expiresAt}});
+      imageIds.push(id);
+    }
+    await prisma.asyncTask.update({where:{id:brief},data:{resultJson:{deliveries:imageIds}}});
     const at=new Date().toISOString();
     const clientRequestId=randomUUID(), missingClientRequestId=randomUUID(), providerRequestId="req_"+"b".repeat(24);
     const malformedReceipt="fixture header / not a request ID";
@@ -77,6 +93,13 @@ it.skipIf(!db)("scopes confirmed memory and replays a full Sol trace only for ad
       stop:"会话回执校验未通过",textRequests:{responded:2,missingResponse:1}});
     vi.stubGlobal("React",React);
     const page=renderToStaticMarkup(await SolTracePage({searchParams:Promise.resolve({brief})}));
+    const imageTrace=trace.turns.find(turn=>turn.id===brief)!.outputs;
+    expect(imageTrace.find(output=>output.id===imageIds[0])).toMatchObject({timing:{queueMs:null,claimToOutputMs:null}});
+    expect(imageTrace.find(output=>output.id===imageIds[1])).toMatchObject({timing:{queueMs:1500,claimToOutputMs:null}});
+    expect(imageTrace.find(output=>output.id===imageIds[2])).toMatchObject({timing:{queueMs:1500,claimToOutputMs:4000}});
+    expect(page).toContain("受理到领取 1500 ms");
+    expect(page).toContain("领取到结果入库 4000 ms");
+    expect(page).not.toContain("有提交起始记录");
     expect(page).toContain("收到 HTTP 回应 2 次");
     expect(page).toContain("待核对发送记录 1 条");
     expect(page).toContain("文字预算占用 8");

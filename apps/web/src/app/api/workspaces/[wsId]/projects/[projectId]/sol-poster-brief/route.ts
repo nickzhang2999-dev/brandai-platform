@@ -18,17 +18,22 @@ async function handle(req: Request, ctx: Context) {
       const {rows,canArrangeDetail}=await posterBriefPage(wsId, projectId, user.id, new URL(req.url).searchParams.get("before"));
       let budget;
       let maskedEdit = false;
+      let bindingUnavailable = false;
       if(pilotAccount(wsId,user.id)) {
         try {
           const scope = pilotScope(wsId,user.id);
           budget = await readPilotBudget(scope);
           maskedEdit = budget.edit.state === "available" && solMaskedEditAvailable(scope);
         }
-        catch(error) {if(!(error instanceof PilotBindingUnavailable))throw error;}
+        catch (error) {
+          if (!(error instanceof PilotBindingUnavailable)) throw error;
+          bindingUnavailable = true;
+        }
       }
       const ready=budget?.text.state==="available" || budget?.text.state==="exhausted";
       return Response.json(rows, { headers: {
       ...(budget && {"X-Sol-Pilot-Budget":JSON.stringify(budget)}),
+      ...(bindingUnavailable && {"X-Sol-Pilot-Binding":"unavailable"}),
       "Cache-Control": "no-store", "X-Sol-Pilot":ready ? "1" : "0", "X-Sol-Conversation":posterPlanner(wsId) ? "1" : "0",
       "X-Sol-Agent":ready && posterPlanner(wsId)==="dsh" ? "1":"0",
       "X-Sol-Detail-Layout":canArrangeDetail ? "1":"0",

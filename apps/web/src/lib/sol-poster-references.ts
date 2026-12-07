@@ -194,12 +194,16 @@ export async function requireResearchEvidence(db:Db,ws:string,projectId:string,s
   if(!s || s.currentOnly || !s.consulted?.length)return [];
   return readReferenceEvidence(db,ws,projectId,s.consulted.map(c=>c.key),"",undefined,0,s.consulted,{imageMatches:s.imageMatches});
 }
-export async function requireSelectedSource(db:Db,ws:string,p:string,s:PosterSources|undefined) {
-  if(!s||s.currentOnly)return null;
+export async function requireSelectedResearch(db:Db,ws:string,p:string,s:PosterSources|undefined) {
+  if(!s||s.currentOnly)return {source:null,evidence:[]};
   const key=s.selected;
   if(!key)throw new ApiException(409,"请选择参考，或选择仅用当前项目资料。");
   const [card]=await liveSourceCards(db,ws,p,[key],s.imageMatches);
   if(!card)throw new ApiException(409,"参考来源已更新或撤回，请重新选择参考。");
-  await requireResearchEvidence(db,ws,p,s);
-  return card;
+  const evidence=await requireResearchEvidence(db,ws,p,s);
+  return {source:card,evidence};
+}
+
+export async function requireSelectedSource(db:Db,ws:string,p:string,s:PosterSources|undefined) {
+  return (await requireSelectedResearch(db,ws,p,s)).source;
 }

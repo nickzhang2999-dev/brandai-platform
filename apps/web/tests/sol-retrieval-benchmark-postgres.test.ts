@@ -102,6 +102,15 @@ it.skipIf(!database)("measures a cold, authorized image study through the real C
     const evaluation=await benchmark();
     expect(evaluation).toMatchObject({inventory:{cases:201,casesWithPixelMeasurements:1},preparedQueries:0,rerankCoverage:{missingShortlist:1}});
 
+    const referenceOnly={...base.queries[0],query:"合成契约案例",imageUse:"reference_only",requiredPhotoDetails:["色块"]};
+    await writeFile(inputPath,JSON.stringify({...base,queries:[referenceOnly]}));
+    const composition=await benchmark("--measure-pixels");
+    expect(composition).toMatchObject({textQueriesFromCatalog:1,preparedQueries:0,
+      pixelPreparation:{attempted:0,measuredInMemory:0,unavailable:0},
+      perMethod:expect.arrayContaining([expect.objectContaining({method:"imageText",judged:1})])});
+    expect(await saved()).toEqual(before);
+    await writeFile(inputPath,JSON.stringify(base));
+
     const measured=await benchmark("--measure-pixels","--prepare-rerank","shortlist.private.json");
     expect(measured).toMatchObject({inventory:{cases:201,casesWithPixelMeasurements:201},preparedQueries:1,
       pixelPreparation:{attempted:200,measuredInMemory:200,unavailable:0},rerankCoverage:{missingShortlist:0,missingReceipt:1}});

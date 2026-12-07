@@ -11,11 +11,12 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolPosterBriefPanel} from "./src/components/owned-canvas/SolPosterBriefPanel";',
     'import {OwnedImageMask} from "./src/components/owned-canvas/OwnedImageMask";',
-    'import {placeSolDesign} from "./src/components/owned-canvas/sol-design-placement";',
+    'import {hasSolDetailPage,placeSolDesign} from "./src/components/owned-canvas/sol-design-placement";',
     'import {emptyOwnedDocument,parseOwnedDocument,serializeOwnedDocument} from "./src/lib/owned-canvas-model";',
     'const config='+JSON.stringify({workspaceId,projectId,userId,scope,editTargets,generations,styleOptions,readOnly,maskSource})+';',
     'config.onOpenProjectMaterials=()=>{window.openedProjectMaterials=true;};',
-    'async function applyCanvas(row,command){const doc=localStorage.detail?parseOwnedDocument(JSON.parse(localStorage.detail)):emptyOwnedDocument();if(!doc.items.length)doc.items.push({id:row.target.shapeId,assetSha256:row.target.assetSha256,kind:"image",url:"/source",parentId:doc.pageId,x:0,y:0,w:100,h:100,rotation:0,opacity:1});localStorage.detail=JSON.stringify(serializeOwnedDocument(placeSolDesign(doc,config.workspaceId,row,command)));window.headings=parseOwnedDocument(JSON.parse(localStorage.detail)).items.filter(i=>i.kind==="text").map(i=>i.text);}',
+    'function readCanvas(){return localStorage.detail?parseOwnedDocument(JSON.parse(localStorage.detail)):emptyOwnedDocument();}',
+    'async function applyCanvas(row,command){const doc=readCanvas();if(!doc.items.length)doc.items.push({id:row.target.shapeId,assetSha256:row.target.assetSha256,kind:"image",url:"/source",parentId:doc.pageId,x:0,y:0,w:100,h:100,rotation:0,opacity:1});localStorage.detail=JSON.stringify(serializeOwnedDocument(placeSolDesign(doc,config.workspaceId,row,command)));window.headings=parseOwnedDocument(JSON.parse(localStorage.detail)).items.filter(i=>i.kind==="text").map(i=>i.text);}',
     'function Fixture(){',
     'const [selected,setSelected]=React.useState(config.scope.target);',
     'const [paint,setPaint]=React.useState(null);',
@@ -23,6 +24,7 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     'maskOpen={!!paint} onPaintEdit={config.maskSource && (async (row,instruction,submit)=>setPaint({row,instruction,submit}))}',
     'prepare={async archiveTarget=>{await window.beforeSolPrepare?.();return {...config.scope,target:archiveTarget??{shapeId:selected.shapeId,assetSha256:selected.assetSha256}};}}',
     'onReadTasks={async ids=>{window.readTasks=ids;}} onEditTask={async (id,version)=>{const target=config.editTargets[id]??{...config.scope.target,assetId:"archived",versionId:"v1",requestId:id};window.editTarget=id;window.attemptedVersion=version;setSelected(target);return target;}}',
+    'hasDetailPage={id=>hasSolDetailPage(readCanvas(),id)} canDownloadDetailPage={true} onDownloadDetailPage={async id=>{window.downloadedBriefId=id;}}',
     'onApplyCanvas={applyCanvas} onGeneration={t=>window.accepted=t.requestId} onOpenTask={id=>window.opened=id}/>',
     '{paint && <OwnedImageMask source={config.maskSource} name="测试作品" readOnly={config.readOnly} title="涂抹要修改的区域" initialInstruction={paint.instruction} fixedInstruction confirmLabel="确认局部改图一次" onSubmit={paint.submit} onClose={()=>setPaint(null)} />}</>;',
     '}',
@@ -31,8 +33,10 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
   const bundle=await fromVite("esbuild").build({stdin:{contents:entry,resolveDir:web,loader:"tsx"},bundle:true,write:false,jsx:"automatic",
     define:{"process.env.NODE_ENV":JSON.stringify("production")},logLevel:"silent",platform:"browser"});
   const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROME});
+  const pageErrors=[];
   try{
     const page=await browser.newPage();
+    page.on("pageerror",error=>pageErrors.push(error));
     page.setDefaultTimeout(8000);
     const base="http://127.0.0.1:26490";
     const requests=[];
@@ -83,7 +87,9 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     if(detail){
       const place=()=>page.getByRole("button",{name:"将已归档模块排成可编辑详情页"}).click();
       const briefs=await handler(new Request(base+endpoint,{headers:{"X-Novart-User":userId}}));
-      const {deliveries}= (await briefs.json()).find(row=>row.design && row.deliveries);
+      const {id:briefId,deliveries}= (await briefs.json()).find(row=>row.design && row.deliveries);
+      const download=page.getByRole("button",{name:"导出这份详情页 PNG",exact:true});
+      assert.equal(await download.count(),0);
       await page.getByRole("button",{name:"修改这张图",exact:true}).first().click();
       assert.equal(await page.evaluate(()=>window.editTarget),deliveries[0]);
       await page.reload();await page.locator("summary").first().click();
@@ -93,6 +99,8 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
       await page.reload();await page.locator("summary").first().click();
       await place();
       await page.waitForFunction(()=>window.headings?.length===2);
+      await download.click();
+      assert.equal(await page.evaluate(()=>window.downloadedBriefId),briefId);
       assert.deepEqual(requests.map(r=>r.action),["prepare-canvas","prepare-canvas"]);
       const instruction="只改横版，把标题颜色调暖";
       await page.getByRole("textbox",{name:"设计需求",exact:true}).fill(instruction);
@@ -113,5 +121,8 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     assert.equal(await page.evaluate(()=>window.opened),accepted);
     assert.equal(requests.length,1);
     return accepted;
-  }finally{await browser.close();}
+  }finally{
+    await browser.close();
+    assert.deepEqual(pageErrors.map(error=>error.message),[],"The Sol panel raised a browser error");
+  }
 };

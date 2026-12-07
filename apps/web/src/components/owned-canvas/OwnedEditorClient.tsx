@@ -21,7 +21,7 @@ import { OwnedConversationPanel, type OwnedConversationHandle } from "./OwnedCon
 import { ownedConversationSelectedIds } from "./owned-conversation-decisions";
 import { selectedOwnedConversationReferences } from "./owned-conversation-references";
 import { OwnedBrandMaterialsDrawer } from "./OwnedBrandMaterialsDrawer";
-import { placeSolDesign } from "./sol-design-placement";
+import { hasSolDetailPage, placeSolDesign, solDetailFrameId } from "./sol-design-placement";
 import { SolPosterBriefPanel } from "./SolPosterBriefPanel";
 import { locateArchivedWork } from "./sol-poster-work";
 import { isSolImageLayer, matchesSolImageLayer, solLayerArchive } from "./sol-layer-edit";
@@ -1054,13 +1054,13 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
     setOutputFrameId(id); setNotice("已按当前输出比例创建新画框，原画框和图片保持不变。保存后可提交严格保留创作。");
   }
 
-  async function exportDocument(format: "png" | "svg" | "json", scope: Pick<OwnedExportOptions, "itemIds" | "frameId"> = {}) {
+  async function exportDocument(format: "png" | "svg" | "json", scope: Pick<OwnedExportOptions, "itemIds" | "frameId"> = {}, fileSuffix?: string) {
     const current = docRef.current;
     if (!current || current.warnings.length) { const error = new Error("旧内容尚未完整兼容，已停止导出以免遗漏。"); setNotice(error.message); throw error; }
     try {
       const blob = format === "png" ? await exportOwnedPng(current, { ...scope, pngResolution }) : format === "svg" ? new Blob([await exportOwnedSvg(current, scope)], { type: "image/svg+xml" }) : new Blob([JSON.stringify(serializeOwnedDocument(current), null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob), link = window.document.createElement("a");
-      link.href = url; link.download = "DeepFlare-" + projectId + (scope.frameId ? "-frame" : scope.itemIds ? "-selection" : "") + "." + format; link.click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+      link.href = url; link.download = "DeepFlare-" + projectId + (fileSuffix ?? (scope.frameId ? "-frame" : scope.itemIds ? "-selection" : "")) + "." + format; link.click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
       setNotice(scope.frameId ? "已导出选中画框。" : scope.itemIds ? "已导出选中内容。" : "已导出当前画布。");
     } catch (error) { setNotice(messageOf(error)); throw error; }
   }
@@ -1157,6 +1157,15 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
             onPaintEdit={(row,instruction,submit) => openImageMask(row.target.shapeId, {briefId:row.id,target:row.target,instruction,submit})}
             layerSelection={solLayerSelected ? "layer" : solLayerGroupSelected ? "group" : undefined}
             onReplaceLayer={replaceSolLayer}
+            hasDetailPage={briefId => hasSolDetailPage(document, briefId)}
+            canDownloadDetailPage={saveState === "saved" && !document?.warnings.length}
+            onDownloadDetailPage={async briefId => {
+              if (!hasSolDetailPage(docRef.current, briefId) || sequence.current !== savedSequence.current ||
+                  saveBusy.current || saveBlocked.current || pendingSave.current) {
+                throw new Error("请等待详情页保存后再导出。");
+              }
+              await exportDocument("png", { frameId: solDetailFrameId(briefId) }, "-detail-" + briefId);
+            }}
             onApplyCanvas={async (row,command,expectedRevision)=>{
               const doc=docRef.current;
               if(!doc || !alive.current || !writableRef.current || saveBlocked.current || saveBusy.current || pendingSave.current ||

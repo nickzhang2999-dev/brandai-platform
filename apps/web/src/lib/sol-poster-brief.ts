@@ -29,7 +29,7 @@ import { recordUsage } from "./usage";
 import { z } from "zod";
 import { archivedBrandRuleCount,checkArchivedBrief,prepareSolGenerationPrompt,promptSha256,readGenerationInputAudit,type GenerationInputAudit } from "./sol-generation-input";
 import { posterCopyPolicy, proposesExcludedPosterCopy } from "./sol-poster-copy";
-import { PosterSources, asSourceKey, searchPosterSources, sourceView, readReferenceEvidence, requireResearchEvidence, requireSelectedSource, sameSource } from "./sol-poster-references";
+import { PosterSources, asSourceKey, searchPosterSources, sourceView, readReferenceEvidence, requireSelectedResearch, requireSelectedSource, sameSource } from "./sol-poster-references";
 import { planSessionBrief, requireSolSessionLog, SessionBinding, SolSessionReplyError } from "./sol-brief-session";
 import { captureSolCheckpoint, requireSolCheckpointKey, restoreSolCheckpoint, type SolCheckpointScope } from "./sol-session-checkpoint";
 import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, sessionWork, resultIds } from "./sol-agent-work";
@@ -514,8 +514,7 @@ async function preparePosterDrafts(tx:Prisma.TransactionClient,workspaceId:strin
   if (brand.name !== facts.brand || material.fileName !== facts.product ||
       brandRulesHash !== hashBrandRules(currentRules))
     throw new ApiException(409, "商品或品牌规范已更新，请重新生成简报。");
-  const source=await requireSelectedSource(tx,workspaceId,projectId,savedSources(row));
-  const evidence=await requireResearchEvidence(tx,workspaceId,projectId,savedSources(row));
+  const {source,evidence}=await requireSelectedResearch(tx,workspaceId,projectId,savedSources(row));
   const workflow = await tx.workbenchProjectState.findUnique({ where: { projectId }, select: { workflowRevision: true } });
   const ids:Partial<Record<SolImageRole,string>>={};
   if(view.imageRequestId)ids.appearance=view.imageRequestId;

@@ -10,6 +10,16 @@ export const SolCanvasCommand = z.discriminatedUnion("kind", [
   }).strict()).min(1).max(3)}).strict(),
 ]);
 
+export function solDetailFrameId(briefId: string) {
+  return "shape:sol_detail_" + briefId;
+}
+
+export function hasSolDetailPage(doc: OwnedCanvasDocument | null, briefId: string) {
+  const placed = doc?.source.novartSolDetailPages;
+  return Array.isArray(placed) && placed.includes(briefId) &&
+    !!doc?.items.some(item => item.kind === "frame" && item.id === solDetailFrameId(briefId) && !item.hidden);
+}
+
 export function placeSolDesign(doc:OwnedCanvasDocument, workspaceId:string, row:Pick<SolPosterReceipt,"id"|"target">, command:z.infer<typeof SolCanvasCommand>) {
   assertOwnedDocumentWritable(doc);
   const target=doc.items.find(item=>item.id===row.target.shapeId);
@@ -22,7 +32,7 @@ export function placeSolDesign(doc:OwnedCanvasDocument, workspaceId:string, row:
     validateOwnedCanvasItems(items);
     return {...doc,items};
   }
-  const frameId="shape:sol_detail_"+row.id;
+  const frameId=solDetailFrameId(row.id);
   const previous=doc.source.novartSolDetailPages;
   if(Array.isArray(previous) && previous.includes(row.id))return doc;
   const width=720, padding=24;

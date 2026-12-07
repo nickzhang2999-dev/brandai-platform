@@ -4,6 +4,8 @@ import type { InspirationCaseCard, SolImageMeasurements } from "@brandai/contrac
 import { z } from "zod";
 import { caseEmbeddingText,catalogKeywordScore } from "./catalog";
 import { embeddingCacheProfile,embeddingSpace,rankEmbeddings,validVector,type CachedEmbedding } from "./semantic";
+import { SOL_IMAGE_EVIDENCE_LIMIT } from "./sol-case-knowledge";
+import { rankObservedImages } from "./sol-image-observations";
 import { readRetainedVectors } from "./sol-retained-vectors";
 import { rankTextDesignCases,rankVisualMatches,referenceSearchTerms,sourceBackedImages } from "./sol-retrieval";
 
@@ -15,7 +17,11 @@ const methodNames=["keyword","vector","imageText","rerank"] as const;
 type Method=typeof methodNames[number];
 const imageJudgment=z.object({caseId:id,imageId:id,relevant:z.boolean()}).strict();
 const query=z.object({id,query:z.string().max(256),image:z.object({caseId:id,imageId:id}).optional(),relevant:z.array(id).min(1).max(500),
-  imageJudgments:z.array(imageJudgment).max(1000).optional()});
+  imageUse:z.enum(["appearance","reference_only"]).optional(),
+  requiredPhotoDetails:z.array(z.string().trim().min(1).max(60).regex(/[\p{L}\p{N}]/u)).min(1).max(SOL_IMAGE_EVIDENCE_LIMIT).optional(),
+  imageJudgments:z.array(imageJudgment).max(1000).optional()})
+  .refine(q=>!q.imageUse || !!q.image)
+  .refine(q=>q.imageUse!=="reference_only" || /[\p{L}\p{N}]/u.test(q.query));
 const usage=z.object({latencyMs:z.number().finite().nonnegative().optional(),totalCost:z.number().finite().nonnegative().optional(),
   currency:z.string().regex(/^[A-Z]{3}$/).optional()}).refine(
     value=>(value.totalCost===undefined)===(value.currency===undefined) && (value.latencyMs!==undefined || value.totalCost!==undefined)
@@ -31,12 +37,23 @@ export const RetrievalExperiment=z.object({
     queries:z.record(z.object({queryHandle:id.optional(),input:z.array(id).max(20),inputSha256:sha256.optional(),scores:z.record(score)}))}).optional(),
 }).strict();
 export type RetrievalExperiment=z.infer<typeof RetrievalExperiment>;
+type ResearchQuery=RetrievalExperiment["queries"][number];
+export function appearanceSeed(query:ResearchQuery) {
+  return query.imageUse==="reference_only" ? undefined : query.image;
+}
+export function requiredAppearanceEvidence(query:ResearchQuery,candidates:InspirationCaseCard[]) {
+  if(!appearanceSeed(query) || !query.requiredPhotoDetails)return undefined;
+  return rankObservedImages(candidates,query.query.trim(),query.requiredPhotoDetails);
+}
 type Measurements=Map<string,Map<string,SolImageMeasurements>>;
 type TextCandidateIds=ReadonlyMap<string,ReadonlySet<string>>;
 export type PrivateRerankShortlist={queryHandle:string;input:string[];inputSha256:string};
 const digest=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export function researchQueryHandle(args:Pick<RetrievalExperiment,"workspaceId"|"projectId"|"userId">,corpus:string,q:RetrievalExperiment["queries"][number]){
-  return digest(["sol-rerank-v1",corpus,args.workspaceId,args.projectId,args.userId,q.id,q.query,q.image?.caseId??null,q.image?.imageId??null]);
+  const input:unknown[]=["sol-rerank-v1",corpus,args.workspaceId,args.projectId,args.userId,q.id,q.query,q.image?.caseId??null,q.image?.imageId??null];
+  // Preserve existing appearance receipts; different evidence requirements must never reuse them.
+  if(q.imageUse==="reference_only" || q.requiredPhotoDetails?.length)input.push(q.imageUse??"appearance",q.requiredPhotoDetails??[]);
+  return digest(input);
 }
 export function researchJudgmentsFingerprint(args:Pick<RetrievalExperiment,"workspaceId"|"projectId"|"userId"|"queries">,corpus:string){
   const labeledQueries=args.queries.map(q=>{
@@ -155,17 +172,20 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
       images.set(label.imageId,label.relevant);
       labels.set(label.caseId,images);
     }
-    const catalogIds=q.image?undefined:textCandidateIds?.get(q.id);
-    if(!q.image && textCandidateIds && !catalogIds)throw new Error("MISSING_TEXT_CATALOG_CANDIDATES");
+    const seed=appearanceSeed(q);
+    const catalogIds=seed?undefined:textCandidateIds?.get(q.id);
+    if(!seed && textCandidateIds && !catalogIds)throw new Error("MISSING_TEXT_CATALOG_CANDIDATES");
     const designCandidates=catalogIds?candidates.filter(c=>catalogIds.has(c.caseId)):candidates;
     const designQuery=referenceSearchTerms(q.query.trim()).join(" ");
     const queryHandle=researchQueryHandle(args,corpusBinding,q);
     const boundVector=!args.corpusSha256||vectorData?.queryHandles?.[q.id]===queryHandle;
     const qVector=vectorData?.queries[q.id], queryEmbedding=boundVector&&vectorData&&validVector(qVector,vectorData.dimensions)?
       {space:vectorData.space,dimensions:vectorData.dimensions,vector:qVector}:null;
-    const pixelQuery=q.image?measurements.get(q.image.caseId)?.get(q.image.imageId):undefined;
+    const pixelQuery=seed?measurements.get(seed.caseId)?.get(seed.imageId):undefined;
+    const requiredEvidence=requiredAppearanceEvidence(q,candidates);
     const vectorReady=!!queryEmbedding && candidates.every(c=>vectors.has(c.caseId));
-    const pixelsReady=!q.image || (!!pixelQuery && candidates.every(c=>pixels.get(c.caseId)!.size>0));
+    const pixelsReady=!seed || (!!pixelQuery && candidates.every(c=>pixels.get(c.caseId)!.size>0)
+      && (requiredEvidence??[]).every(({card,imageId})=>pixels.get(card.caseId)?.has(imageId)));
     let shortlist:string[]=[];
     const matchedImages=new Map<string,string>();
     function timed(method:Method,run:()=>string[],unavailable?:string){
@@ -182,8 +202,8 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
         vectorReady?undefined:"missing_approved_vectors"),
       timed("imageText",()=> {
         const ranked=pixelQuery
-        ? rankVisualMatches(candidates,designQuery,pixelQuery,pixels,20)
-        : rankTextDesignCases(designCandidates,q.query,designQuery,20);
+        ? rankVisualMatches(candidates,designQuery,pixelQuery,pixels,20,requiredEvidence)
+        : rankTextDesignCases(designCandidates,q.query,designQuery,20,undefined,q.requiredPhotoDetails);
         for(const row of ranked)if(row.matchedImageId)matchedImages.set(row.caseId,row.matchedImageId);
         return ranked.map(row=>row.caseId);
       },

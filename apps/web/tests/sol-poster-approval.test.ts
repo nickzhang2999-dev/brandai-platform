@@ -5,7 +5,7 @@ import sharp from "sharp";
 
 const f = vi.hoisted(() => ({
   transaction: vi.fn(), find: vi.fn(), create: vi.fn(), update: vi.fn(), rules: vi.fn(),
-  accept: vi.fn(), read: vi.fn(), history:vi.fn(), enqueue: vi.fn(), context: vi.fn(),
+  project: vi.fn(), campaigns: vi.fn(), accept: vi.fn(), read: vi.fn(), history:vi.fn(), enqueue: vi.fn(), context: vi.fn(),
 }));
 vi.mock("@brandai/db", async load => ({ ...await load<object>(),
   prisma: { $transaction: f.transaction, asyncTask: { findFirst: f.find } },
@@ -24,7 +24,8 @@ vi.mock("../src/lib/rules", () => ({ getConfirmedRules: f.rules }));
 vi.mock("../src/lib/studio-generation-queue", () => ({ enqueueStudioGeneration: f.enqueue }));
 vi.mock("../src/lib/studio-copywriting-queue", () => ({ enqueueStudioCopywriting: vi.fn() }));
 
-import { confirmPosterAppearance, confirmPosterSet, confirmSolEdit, createPosterBrief } from "../src/lib/sol-poster-brief";
+import { hashStudioPayload } from "../src/lib/studio-generation-policy";
+import { inspectPosterDrafts, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, createPosterBrief } from "../src/lib/sol-poster-brief";
 const input = { mutationId: "11111111-1111-4111-8111-111111111111", documentRevision: 1, contextRevision: 1,
   target: { shapeId: "shape:shirt", assetSha256: "a".repeat(64) }, conversation: { message: "夏季海报" } };
 const rules = [{ id: "logo", strength:"STRONG", summary: "固定品牌标志", evidence: [{ assetId: "logo-v1" }] },
@@ -40,7 +41,7 @@ beforeEach(() => {
   vi.stubEnv("SOL_DSH_ENABLED", "1");
   f.context.mockResolvedValue({ materials: [], facts: { goal: "", audience: "students" } });
   const document = async () => ({ workspaceId: "ws", revision: 1, canvas: "canvas" });
-  const tx = { $queryRaw: vi.fn(), studioGenerationRequest:{findMany:f.history}, asyncTask: { findMany:async()=>[], count: async () => 0, findUnique: vi.fn(), findFirst: f.find, findFirstOrThrow: f.find, create: f.create, update: f.update },
+  const tx = { project:{findFirst:f.project,findMany:f.campaigns}, $queryRaw: vi.fn(), studioGenerationRequest:{findMany:f.history}, asyncTask: { findMany:async()=>[], count: async () => 0, findUnique: vi.fn(), findFirst: f.find, findFirstOrThrow: f.find, create: f.create, update: f.update },
     editorDocument: { findUnique: document, findUniqueOrThrow: document },
     workbenchProjectState: { findUnique: async () => null }, brandWorkspace: { findUniqueOrThrow: async () => ({ name: "brand" }) } };
   f.transaction.mockImplementation(callback => callback(tx));
@@ -82,8 +83,8 @@ it("checks the owner's historical canvas receipt after model closure while gener
   expect(f.enqueue).not.toHaveBeenCalled();
 });
 
-async function completedBrief(styleAssetId?: string) {
-  const brief = await createPosterBrief("ws", "project", "author", {...input, styleAssetId});
+async function completedBrief(styleAssetId?: string, message = input.conversation.message) {
+  const brief = await createPosterBrief("ws", "project", "author", {...input, styleAssetId, conversation:{message}});
   const row = await f.create.mock.results[0]!.value;
   row.status = "SUCCEEDED";
   row.resultJson = { model: "test", choices: { appearance: "正面主视", scene: "陈列台", detail: "引线标注" } };
@@ -207,6 +208,32 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     row.resultJson.deliveries=saved;
     await confirmPosterSet("ws","project","author",command);
     expect(f.read.mock.calls.map(c=>c[2].requestId)).toEqual(saved);expect(f.accept).not.toHaveBeenCalled();
+  });
+  it("reads consulted evidence once per audit or confirmation and retains the cited project requirement in both formats",async()=>{
+    const memory="项目经验（审稿经验，第 1 版） 局部改墙色时，把桌面单列为保护区域，审稿时与原图对照桌面色温";
+    const {row}=await completedBrief(undefined,"设计方稿和横稿。\n"+memory);
+    const campaign={id:"spring",name:"春季桌面",campaign:"春季场景",startDate:null,endDate:null,tags:["自然光"],assetLinks:[]};
+    const key={id:campaign.id,kind:"campaign",version:hashStudioPayload(campaign)};
+    f.project.mockResolvedValue({id:"project"});
+    f.campaigns.mockResolvedValue([campaign]);
+    row.resultJson={model:"fixture",design:{items:[
+      {title:"方形主图",direction:"风扇居中",ratio:"1:1"},
+      {title:"横版场景",direction:"从侧面拍桌上风扇",ratio:"16:9"}]},
+      sources:{search:{kind:"campaign",query:"春季",year:null},candidates:[key],selected:key,currentOnly:false,
+        consulted:[{key,imageIds:[],claimIds:[]}]}};
+    const command={briefId:row.id,target:input.target,contextRevision:1,documentRevision:1};
+    const audit=await inspectPosterDrafts("ws","project","author",{...command,action:"audit-generation-inputs",mode:"planned"});
+    expect(f.project).toHaveBeenCalledTimes(1);
+    expect(f.accept).not.toHaveBeenCalled();
+    expect(audit.drafts?.map(d=>d.ratio)).toEqual(["1:1","16:9"]);
+    for(const draft of audit.drafts!){
+      expect(draft.prompt).toContain(memory);
+      expect(draft.consulted).toMatchObject([{key,optionalCaseIncluded:true}]);
+    }
+    f.project.mockClear();
+    await confirmPosterSet("ws","project","author",{...command,action:"confirm-set"});
+    expect(f.project).toHaveBeenCalledTimes(1);
+    expect(f.accept.mock.calls.map(call=>call[2].prompt)).toEqual(audit.drafts!.map(d=>d.prompt));
   });
   it("preserves light and composition vocabulary and explicit negative instructions",async()=>{
     const {row,confirm}=await completedBrief();

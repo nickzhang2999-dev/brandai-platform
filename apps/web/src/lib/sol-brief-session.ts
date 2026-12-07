@@ -229,6 +229,9 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     const json=r.text.trim().replace(/^\x60\x60\x60(?:json)?\s*/i,"").replace(/\s*\x60\x60\x60$/,"");
     let parsed: unknown;
     try { parsed=JSON.parse(json); } catch { throw new RepairableOutputError("最终答复无法解析为 JSON"); }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new RepairableOutputError("最终答复应为一个 JSON 对象，请把已有内容放入所选技能规定的字段", inherited ?? r.skills.at(-1));
+    }
     const declared=z.object({primarySkill:SolSkillName.optional()}).safeParse(parsed);
     if(!declared.success)throw new SolSessionReplyError("答复格式或主技能标识无效");
     const primary=declared.data.primarySkill;

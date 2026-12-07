@@ -36,7 +36,8 @@ export default async function SolTracePage({searchParams}:{searchParams:Promise<
       {turn.stop && <p>停止或失败原因 · {turn.stop}</p>}
       {turn.visualEvidence && <p>审阅记录含对应版本的视觉证据。</p>}
       {turn.visualAttempt && <p>本轮新视觉检查 · {turn.visualAttempt==="confirmed"?"收到一次有效回执":"已进入提交阶段，实际用量待对账"}</p>}
-      <ul>{turn.outputs.map(out=><li key={out.id}>{out.kind} · {out.id} · {out.status} · {out.submitted?"有提交起始记录":"无提交起始记录"} · 已归档 {out.versions.length} 版 {out.versions.join("，")} {out.reason}
+      <ul>{turn.outputs.map(out=><li key={out.id}>{out.kind} · {out.id} · {out.status} · 已归档 {out.versions.length} 版 {out.versions.join("，")} {out.reason}
+        <p>受理到领取 {out.timing.queueMs===null?"待核实":out.timing.queueMs+" ms"} · 领取到结果入库 {out.timing.claimToOutputMs===null?"待核实":out.timing.claimToOutputMs+" ms"}</p>
         {out.kind==="初稿" && <details><summary>逐稿生成输入与归档</summary>
           <p>受理输入 SHA-256 · {out.acceptedPromptSha256??"未知"}</p>
           {out.inputAudit ? <><p>{out.inputAudit.role} · {out.inputAudit.ratio} · {out.inputAudit.confirmedAt} · 受理输入与确认摘要{out.promptMatches?"一致":"不一致"}</p>

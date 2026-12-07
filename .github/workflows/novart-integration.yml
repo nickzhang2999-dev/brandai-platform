@@ -175,6 +175,7 @@ jobs:
               'sol-edit-comparison-reopens-paired-evidence-after-text-failure-with-human-signoff-separate',
               'sol-edit-comparison-does-not-display-an-incomplete-or-withdrawn-pair-as-passed',
               'sol-closed-detail-layout-saves-editable-archives-without-changing-selection',
+              'sol-receipt-exports-only-its-edited-detail-frame-after-reload-without-model-access',
               'sol-closed-layer-change-saves-and-reopens-the-same-shape',
           }
           sol_layer_edit_checks = {

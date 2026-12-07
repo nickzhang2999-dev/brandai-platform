@@ -24,6 +24,9 @@ type Props = {
   onGeneration: (task: z.infer<typeof StudioGenerationView>) => void;
   generations: z.infer<typeof StudioGenerationView>[];
   onApplyCanvas:(row:SolPosterReceipt,command:z.infer<typeof SolCanvasCommand>,revision:number)=>Promise<void>;
+  hasDetailPage: (briefId: string) => boolean;
+  canDownloadDetailPage: boolean;
+  onDownloadDetailPage: (briefId: string) => Promise<void>;
   layerSelection?: "layer" | "group";
   onReplaceLayer: (row: SolPosterReceipt, versionId: string, assetSha256: string) => Promise<void>;
   onReadTasks: (ids: string[]) => Promise<void>;
@@ -119,6 +122,7 @@ export function SolPosterBriefPanel(props: Props) {
   const [detailLayoutReady,setDetailLayoutReady]=useState(false);
   const [submittedLayers,setSubmittedLayers]=useState<string[]>([]);
   const [pilotReady,setPilotReady]=useState(false);
+  const [bindingUnavailable,setBindingUnavailable]=useState(false);
   const [agentMode,setAgentMode]=useState(false);
   const [editTarget,setEditTarget]=useState<(ArchivedTarget & {parentId?:string;title:string}) | null>(null);
   const [compareTarget,setCompareTarget]=useState<CompareTarget|null>(null);
@@ -202,6 +206,7 @@ export function SolPosterBriefPanel(props: Props) {
     const textReady=res.headers.get("X-Sol-Pilot")==="1";
     const nextBudget=readCanvasBudget(res.headers.get("X-Sol-Pilot-Budget"));
     setPilotReady(textReady);
+    setBindingUnavailable(res.headers.get("X-Sol-Pilot-Binding")==="unavailable");
     latestBudget.current=nextBudget;
     setBudget(nextBudget);
     setAgentMode(res.headers.get("X-Sol-Agent")==="1");
@@ -595,7 +600,9 @@ export function SolPosterBriefPanel(props: Props) {
     <summary className="cursor-pointer font-medium">Sol 设计助手</summary>
     {open && <div className="space-y-2 pt-2">
       <p>{props.layerSelection==="group" ? "请在图层列表点选一个图层。" : props.name ? (props.layerSelection ? "选中图层 · " : "当前选中 · ")+props.name : "在画布上选一张已保存的商品图。"}</p>
-      {ready && !pilotReady && <p>文字规划尚未启用，可以查看已有方案。</p>}
+      {ready && !pilotReady && <p>{bindingUnavailable
+        ? "试点模型绑定暂不可用。请联系试点管理员核对配置，然后点「刷新记录」查看文字规划、初稿生成、定向改图和视觉检查的可用状态。已有方案仍可查看。"
+        : "文字规划尚未启用，可以查看已有方案。"}</p>}
       {(budget || pilotReady) && <SolBudgetSummary value={budget}/>}
       {props.layerSelection==="layer" ? <label className="block">设计需求
         {ready && !canPrepareLayer && <p>图层改图当前不可用，已有改稿仍可查看。</p>}
@@ -732,6 +739,9 @@ export function SolPosterBriefPanel(props: Props) {
             {!props.readOnly && task?.status==="PENDING" && <button type="button" className="ml-2 underline" disabled={busy}
               onClick={()=>void stop({action:"cancel-queued-image",briefId:row.id,role:posterRoles[i]!})}>取消排队</button>}</>}</li>;
           })}</ol>
+          {row.planningRecord?.skill === "product-detail/v1" && !row.withdrawnAt && props.hasDetailPage(row.id) &&
+            <button type="button" className="mr-2 underline" disabled={!props.canDownloadDetailPage}
+              onClick={() => void props.onDownloadDetailPage(row.id).catch(e => setError(errorText(e)))}>导出这份详情页 PNG</button>}
           {row.deliveries ? <><button type="button" className="underline" onClick={()=>void props.onReadTasks(row.deliveries!).catch(e=>setError(errorText(e)))}>读取作品进度</button>
             {detailLayoutReady && row.planningRecord?.skill==="product-detail/v1" && !props.readOnly && !row.withdrawnAt && <><button type="button" className="ml-2 underline" disabled={!canPlaceDetail(row)} onClick={()=>void applyCanvas(row,"detail")}>将已归档模块排成可编辑详情页</button>
               <p>模块标题可以直接编辑。每张模块图可移动或替换，图内文字随图片一起更换。</p></>}</>

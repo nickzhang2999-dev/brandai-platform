@@ -61,6 +61,11 @@ function textRequestEvidence(evidence:z.infer<typeof savedExecutionEvent>[]){
   if(!prepared.size && !responded.size)return null;
   return {responded:responded.size,missingResponse:[...prepared].filter(key=>!responded.has(key)).length};
 }
+function elapsedMs(start:Date|null,end:Date|null){
+  if(!start || !end || end < start)return null;
+  return end.getTime()-start.getTime();
+}
+
 export async function solTrace(brief?:string){
   await requireAdmin();
   const recent=await prisma.asyncTask.findMany({where:{kind:SOL_TASK_KIND},orderBy:[{createdAt:"desc"},{id:"desc"}],take:30,
@@ -74,7 +79,8 @@ export async function solTrace(brief?:string){
     ...(session?{AND:[{inputJson:{path:["session","id"],equals:session.id}},{inputJson:{path:["userId"],equals:userId}}]}:{id:anchor.id})},
     orderBy:[{createdAt:"asc"},{id:"asc"}]});
   const requests=await prisma.studioGenerationRequest.findMany({where:{workspaceId:anchor.workspaceId,projectId:anchor.refId,userId,
-    id:{in:rows.flatMap(row=>resultIds(row.resultJson))}},select:{id:true,status:true,error:true,providerStartedAt:true,prompt:true,
+    id:{in:rows.flatMap(row=>resultIds(row.resultJson))}},select:{id:true,status:true,error:true,createdAt:true,providerStartedAt:true,prompt:true,
+    outputs:{where:{workspaceId:anchor.workspaceId,projectId:anchor.refId,index:0},select:{createdAt:true}},
     artifacts:{where:{workspaceId:anchor.workspaceId,projectId:anchor.refId,userId},select:{versionId:true,status:true,sha256:true,version:{select:{params:true}}}}}});
   const turns=await Promise.all(rows.map(async row=>{
     const input=meta.parse(row.inputJson),result=z.object({audit:audit.optional(),model:z.string().optional(),totalTokens:z.number().optional(),
@@ -91,7 +97,8 @@ export async function solTrace(brief?:string){
         const archives=r.artifacts.filter(a=>a.status==="SUCCEEDED" && a.versionId).map(a=>({
           versionId:a.versionId,sha256:a.sha256,appliedBrandRuleCount:archivedBrandRuleCount(a.version?.params),provider:checkArchivedBrief(a.version?.params,acceptedPromptSha256),
         }));
-        return {id:r.id,kind:r.id===result.editRequestId?"改图":"初稿",status:r.status,submitted:!!r.providerStartedAt,
+        return {id:r.id,kind:r.id===result.editRequestId?"改图":"初稿",status:r.status,
+          timing:{queueMs:elapsedMs(r.createdAt,r.providerStartedAt),claimToOutputMs:elapsedMs(r.providerStartedAt,r.outputs[0]?.createdAt??null)},
           versions:archives.map(a=>a.versionId),reason:cause(r.error),archives,inputAudit,acceptedPromptSha256,
           promptMatches:inputAudit ? acceptedPromptSha256===inputAudit.promptSha256 : null};
       })};

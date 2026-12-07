@@ -426,6 +426,42 @@ describe("frozen-corpus comparison",()=>{
     expect(result.rerankCoverage.emptyShortlist).toBe(1);
     expect(()=>compareLabeledQueries(study,cases,new Map(),undefined,new Map())).toThrow("MISSING_TEXT_CATALOG_CANDIDATES");
   });
+  it("replays a composition reference from the text catalog without using its palette",()=>{
+    const image={caseId:"one",imageId:"a"};
+    const card={...raw,caseId:"two",claims:[observation("grid","b","标题在右侧。")]};
+    const base={id:"layout",query:"标题位置",image,relevant:["two"],
+      imageJudgments:[{caseId:"two",imageId:"b",relevant:true}]};
+    const q={...base,imageUse:"reference_only" as const,requiredPhotoDetails:["标题在右侧"]};
+    const parsed=RetrievalExperiment.parse({...study,queries:[q]});
+    expect(parsed.queries[0]).toEqual(q);
+    const pool=[raw,card,{...card,caseId:"outside-catalog"}];
+    const catalog=new Map([[q.id,new Set(["one","two"])]]);
+    const result=compareLabeledQueries(parsed,pool,new Map(),undefined,catalog);
+    const report=result.runs[0]!.measures.find(row=>row.method==="imageText");
+    expect(report).toMatchObject({hitAt5:1,imageTop5:{positions:[{rank:1,judgment:"relevant"}]}});
+    expect(compareLabeledQueries({...study,queries:[base]},pool,new Map()).runs[0]!.measures)
+      .toContainEqual({method:"imageText",unavailable:"missing_measured_images"});
+    const handle=(query:RetrievalExperiment["queries"][number])=>researchQueryHandle(study,"corpus",query);
+    expect(handle(base)).toBe(handle({...base,imageUse:"appearance"}));
+    expect(new Set([handle(base),handle({...base,imageUse:"reference_only"}),handle(q),
+      handle({...q,requiredPhotoDetails:["标题在左侧"]})]).size).toBe(4);
+    for(const invalid of [{...q,image:undefined},{...q,query:" ? "},{...q,requiredPhotoDetails:["?"]}]){
+      expect(RetrievalExperiment.safeParse({...study,queries:[invalid]}).success).toBe(false);
+    }
+  });
+
+  it("uses the measured photo that supports every requested detail when comparing appearances",()=>{
+    const card={...raw,caseId:"two",claims:[observation("on-b","b","画面有浅色边框。")]};
+    const q={id:"details",query:"相近外观",image:{caseId:"one",imageId:"a"},relevant:["two"],
+      requiredPhotoDetails:["浅色边框"],imageJudgments:[{caseId:"two",imageId:"b",relevant:true}]};
+    const pixels={width:32,height:32,palette:["#666666"],lightness:Array(9).fill(40)};
+    const other=new Map([["a",pixels]]);
+    const measurements=new Map([["one",new Map([["a",pixels]])],["two",other]]);
+    const checked=()=>compareLabeledQueries({...study,queries:[q]},[raw,card],measurements).runs[0]!.measures;
+    expect(checked()).toContainEqual({method:"imageText",unavailable:"missing_measured_images"});
+    other.set("b",{...pixels,palette:["#eeeeee"]});
+    expect(checked().find(row=>row.method==="imageText")).toMatchObject({imageTop5:{positions:[{judgment:"relevant"}]}});
+  });
   it("scores the sixth and eleventh reranked cases without truncating the provider order",()=>{
     const pool=Array.from({length:12},(_,i)=>({...raw,caseId:"card-"+String(i+1).padStart(2,"0")}));
     const order=pool.map(c=>c.caseId);
