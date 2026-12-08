@@ -60,5 +60,7 @@ export async function resolveSolEditLocation(source:z.infer<typeof locationSourc
     if(rendered)return SolLocatedEdit.parse({...source,region:parsed.data,summary:rendered.summary,maskSha256:rendered.maskSha256});
   }
   return SolEditLocation.parse({...source,summary:{status:"uncertain",
-    reason:parsed.success && parsed.data.status==="uncertain" ? parsed.data.reason : "没有与此版本对应的有效选区，请在原稿上标出修改范围。"}});
+    reason:!parsed.success ? "没有收到与当前原稿对应的有效选区。"
+      : parsed.data.status==="uncertain" ? parsed.data.reason
+      : "模型返回的边界未能生成有效蒙版，请核对修改区域和保护区域。"}});
 }

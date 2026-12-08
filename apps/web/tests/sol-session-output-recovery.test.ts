@@ -1,6 +1,6 @@
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
-import { planSessionBrief, type SolTextSkill } from "../src/lib/sol-brief-session";
+import { planSessionBrief, type SolObservation, type SolTextSkill } from "../src/lib/sol-brief-session";
 import type { ExecutionJournal } from "../src/lib/sol-execution-evidence";
 
 const native = vi.hoisted(() => vi.fn());
@@ -10,11 +10,13 @@ afterEach(() => { vi.unstubAllEnvs(); native.mockReset(); });
 const items = ["投影", "对角线", "负空间"].map(title => ({ title, idea: "保留原风扇轮廓" }));
 const corrected = { recommendation: "围绕风扇轮廓展开", directions: { items } };
 function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
-  scenario?:{skill?:SolTextSkill; currentSkill?:"product-imagery"; inspect?:boolean; access?:"suggest"|"review"|"prepare-edit"}) {
+  scenario?:{skill?:SolTextSkill; currentSkill?:"product-imagery"|"targeted-revision"; inspect?:boolean;
+    access?:"suggest"|"review"|"prepare-edit"; vision?:SolObservation["vision"]}) {
   vi.stubEnv("SOL_DSH_EXECUTABLE", "test-session");
   const record = vi.fn<ExecutionJournal["record"]>().mockResolvedValue(undefined);
   const claimRepair = vi.fn<ExecutionJournal["claimRepair"]>().mockResolvedValue(true);
-  const frames: { sessionId: string; repairOnly?: boolean; callBudget: number; prompt:string }[] = [];
+  const frames: { sessionId: string; repairOnly?: boolean; callBudget: number; prompt:string;
+    facts:{vision:SolObservation["vision"]} }[] = [];
   native.mockImplementation((_file, _args, _options, done) => {
     const stdout = new PassThrough();
     const stdin = new Writable({ write(chunk, _encoding, next) {
@@ -46,7 +48,7 @@ function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
       ...(scenario?.inspect && {inspectImage:true}) },
     { id: "a".repeat(64), affinity: "test", resume: Boolean(scenario?.skill), audience: "" }, 5000,
     { canvas: { shapeId: "fan", assetSha256: "c".repeat(64), name: "风扇", revision: 1 },
-      work: [], vision: { versionId: null, checkedHash: null, evidence: [] } },
+      work: [], vision: scenario?.vision ?? { versionId: null, checkedHash: null, evidence: [] } },
     budget, new AbortController().signal, undefined, undefined, { record, claimRepair },false,
     scenario?.skill && {previousTextSkill:scenario.skill});
   return { result, frames, record, claimRepair };
@@ -119,6 +121,22 @@ it("recovers the two-format plan if its one correction leaves a composition fiel
 });
 
 const history:SolTextSkill={briefId:"spb_"+"d".repeat(64),name:"targeted-revision",libraryRevision:"b".repeat(64),scope:"review"};
+it("shows Sol why the visual location is uncertain and keeps instructions available for manual marking", async () => {
+  const vision={versionId:"wall-v1",checkedHash:"c".repeat(64),evidence:["已查看原稿"],
+    editRegion:{status:"uncertain" as const,reason:"木桌与墙面边界不清楚"}};
+  const reply={primarySkill:"targeted-revision",recommendation:"请在木桌上沿标出墙面的边界。",
+    editInstruction:"仅将标出的墙面改为暖黄色。"};
+  const {result,frames}=run([reply],["observe_canvas","inspect_visual","prepare_edit"],2,
+    {currentSkill:"targeted-revision",access:"prepare-edit",inspect:true,vision});
+  expect(frames).toHaveLength(1);
+  expect(frames[0]?.facts.vision).toEqual(vision);
+  expect(frames[0]?.prompt).toContain("只有状态为 located 时，才说明选区已准备");
+  const outcome=await result;
+  expect(outcome).toMatchObject({kind:"review",review:{recommendation:reply.recommendation,
+    editInstruction:reply.editInstruction,versionId:vision.versionId,checkedHash:vision.checkedHash}});
+  expect(outcome).not.toHaveProperty("review.editRegion");
+});
+
 it("continues a text checklist while recording its source separately from current skills and reads", async () => {
   const reply={primarySkill:"targeted-revision",recommendation:"核对改色和要保留的三个物件。",editInstruction:null};
   const {result,frames}=run([reply],[],2,{skill:history});

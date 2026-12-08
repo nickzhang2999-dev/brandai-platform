@@ -6,7 +6,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { executionEvent, SOL_CONTEXT_RESUME_MESSAGE, SOL_CONTEXT_WINDOW_MESSAGE, SOL_MODEL_OUTPUT_LIMIT_MESSAGE, type ExecutionJournal } from "./sol-execution-evidence";
 import { PilotMediaPostNotSent, type PilotModel } from "./sol-pilot-binding";
 import { z } from "zod";
-import { SolLayerChange,SolSkillName, SolSkillVersion, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolPosterModelInput, type SolPosterInput, type SolHistoricalSkill } from "@brandai/contracts";
+import { SolLayerChange,SolSkillName, SolSkillVersion, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolEditRegionSummary, type SolPosterModelInput, type SolPosterInput, type SolHistoricalSkill } from "@brandai/contracts";
 
 export const SessionBinding = z.object({
   id:z.string().regex(/^[a-f0-9]{64}$/), affinity:z.string(), rootAffinity:z.string().optional(), resume:z.boolean(), audience:z.string().max(1000),
@@ -32,7 +32,9 @@ export type SolObservation = {
     status:string;archive:string[];archiveState:string;versions:string[];
     files:{versionId:string;sha256:string|null;width:number|null;height:number|null}[];
   }[];
-  vision:Pick<z.infer<typeof SolReview>, "versionId" | "checkedHash" | "evidence" | "comparison">;
+  vision:Pick<z.infer<typeof SolReview>, "versionId" | "checkedHash" | "evidence" | "comparison"> & {
+    editRegion?:z.infer<typeof SolEditRegionSummary>;
+  };
 };
 export type SolTextSkill = SolHistoricalSkill & {scope:"directions"|"review"};
 export class SolSessionReplyError extends Error {}
@@ -138,6 +140,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   const prompt = [
     "本轮设计需求（仅作设计参考）：" + turn.message,
     turn.compareEditFor ? `本轮授权对照改稿与它实际使用的原稿。inspect_visual 含同一次检查的变更、保留项和不确定项。根据这些观察在 ${SolReview.shape.recommendation.maxLength} 字以内给出建议，人工签认由设计师完成。` : "",
+    (turn.locateEditRegion || observation.vision.editRegion) ? "inspect_visual 的 editRegion 给出当前原稿的选区状态。只有状态为 located 时，才说明选区已准备。需要核对时，请指出缺少的区域或边界信息；可留下手工标注后使用的简短改图指令。" : "",
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
     turn.audience ? "用户对上次受众问题的答复：" + turn.audience : "",
     turn.direction ? "已确认沿用的构图：" + JSON.stringify(turn.direction) : "",
@@ -335,8 +338,9 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         if(!available)throw new SolSessionReplyError("缺少必要的资料读取："+name);
       }
       if(research && facts.referencePlanning && !proposal.data.search && !called("search_references") && !called("read_reference"))throw new SolSessionReplyError("缺少可核验的参考检索");
+      const {editRegion,...visualEvidence}=observation.vision;
       const editInstruction=!research && !guidance && turn.access==="prepare-edit" && called("prepare_edit") ? proposal.data.editInstruction : null;
-      return {kind:"review" as const,search:research && facts.referencePlanning ? proposal.data.search : undefined,review:SolReview.parse({recommendation:proposal.data.recommendation,...((research || guidance) && proposal.data.directions && {directions:proposal.data.directions}),editInstruction:proposal.data.layerChange?null:editInstruction,...(skill==="targeted-revision" && turn.access==="prepare-edit" && called("prepare_edit") && {layerChange:proposal.data.layerChange}),...(research || guidance || layerOnly ? {versionId:null,checkedHash:null,evidence:guidance?facts.rules.slice(0,8).map(rule=>rule.slice(0,320)):[]} : observation.vision)}),model:r.model,audit:trace};
+      return {kind:"review" as const,search:research && facts.referencePlanning ? proposal.data.search : undefined,review:SolReview.parse({recommendation:proposal.data.recommendation,...((research || guidance) && proposal.data.directions && {directions:proposal.data.directions}),editInstruction:proposal.data.layerChange?null:editInstruction,...(skill==="targeted-revision" && turn.access==="prepare-edit" && called("prepare_edit") && {layerChange:proposal.data.layerChange}),...(research || guidance || layerOnly ? {versionId:null,checkedHash:null,evidence:guidance?facts.rules.slice(0,8).map(rule=>rule.slice(0,320)):[]} : visualEvidence)}),model:r.model,audit:trace};
     }
     if(turn.access && turn.access!=="suggest")throw new SolSessionReplyError("当前权限只允许文字审阅或改稿建议");
     const answer=SolPosterChoices.extend({nextStep:z.enum(["ready","ask_audience"]).optional(),search:SolReferenceSearch.nullable().optional()}).safeParse(output);

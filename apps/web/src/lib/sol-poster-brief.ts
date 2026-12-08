@@ -1292,6 +1292,7 @@ export async function runPosterBrief(id: string) {
           if(changed!==1)throw new ApiException(409,"视觉检查已提交或任务已终止，请核对原任务。");
         },pilot,grant,compareEditFor,layerTarget,turn.locateEditRegion ? {change:turn.message,preserve:"保留用户未点名的其他区域及原商品、商标和文案。"} : undefined);
         const finding="finding" in inspected ? inspected.finding : null;
+        const editLocation="editLocation" in inspected ? inspected.editLocation : null;
         if (compareEditFor) {
           if (!("comparison" in inspected) || !("comparisonPlanHash" in inspected))
             throw new ApiException(502,"未取得绑定两版作品的视觉回执。");
@@ -1306,12 +1307,12 @@ export async function runPosterBrief(id: string) {
           });
           observedPair=pair;
         } else {
-          const editLocation="editLocation" in inspected ? inspected.editLocation : null;
           await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"="inputJson" || jsonb_strip_nulls(jsonb_build_object(
             'visualAttempt','confirmed','iterationFinding',${finding}::text,'editLocation',${JSON.stringify(editLocation??null)}::jsonb))
             WHERE id=${id} AND "inputJson"->>'visualAttempt'='requested'`;
         }
         observation.vision={versionId:inspected.versionId,checkedHash:inspected.checkedHash,evidence:inspected.evidence,
+          ...(editLocation && {editRegion:editLocation.summary}),
           ...(observedPair && {comparison:observedPair.comparison})};
         await recordUsage({workspaceId:row.workspaceId,userId,kind:"SOL_IMAGE_INSPECTION",status:"SUCCEEDED"});
       }

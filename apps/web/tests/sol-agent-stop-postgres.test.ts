@@ -1383,6 +1383,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         if(mode==="satisfied" || mode==="uncertain-scope" || mode==="uncertain-location"){
           expect(parent.returnState,parent.returnNote).toBe(mode==="satisfied"?"complete":"attention");
           await expect(confirmSolEdit(ws,p.id,owner,{...selected,action:"confirm-edit",briefId:review.id})).rejects.toMatchObject({status:mode==="uncertain-location"?422:409});
+          if(mode==="uncertain-location")expect(textTurns.some(turn=>turn.includes("无法定位商品和墙面的交界"))).toBe(true);
           expect(parent.iteration!.editRequestId).toBeUndefined();
           expect(received).toEqual({vision:1,edits:0});
           return;
