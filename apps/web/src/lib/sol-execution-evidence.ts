@@ -20,6 +20,9 @@ export const executionEvent = z.discriminatedUnion("kind", [
     outcome:z.enum(["selected","choose","empty",...SolReferenceLookupIssue.options,"disabled","invalid_query","unsupported_filter","duplicate","limit","already_returned","read","compared","found","conflict","stale","invalid_request","image_unavailable","unknown_reference","photo_details_unproven"]).nullish().catch(null),
     skill:SolSkillName.nullable().catch(null), error:z.boolean().nullable(), seq }),
   z.object({ kind:z.literal("answer_received"), bytes:z.number().int().nonnegative(), seq }),
+  z.object({ kind:z.literal("runtime_exit"), reason:z.enum(["transport","protocol","budget","context","output_limit",
+    "incomplete","sequence","tool_scope","cancelled","timeout","io_limit","killed","process"]), exitCode:z.number().int().nonnegative().max(255).nullable(),
+    signal:z.enum(["SIGTERM","SIGKILL","SIGABRT","SIGSEGV"]).nullable() }),
   z.object({ kind:z.literal("invalid_output"), detail:z.string().max(220) }),
 ]);
 export type ExecutionEvent = z.infer<typeof executionEvent>;

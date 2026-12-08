@@ -28,6 +28,11 @@ export default async function SolTracePage({searchParams}:{searchParams:Promise<
             {event.providerRequestId && <> · 网关回执号 {event.providerRequestId}</>}</> :
           event.kind==="context_compaction" ? ({pruned:"已为模型裁短工具历史",started:"开始整理对话历史",summarized:"已生成历史摘要",completed:"历史摘要已保存到会话",failed:"本次历史摘要未完成"}[event.phase]) :
           event.kind==="tool_result" ? "工具 "+event.tool+(event.skill?" / "+event.skill:"")+(event.outcome?" · "+event.outcome:event.error===null?" 已返回":event.error?" 失败":" 已完成") :
+          event.kind==="runtime_exit" ? <>会话退出 · {({transport:"响应传输中断",protocol:"响应流错误",budget:"本轮推理次数耗尽",
+            context:"模型上下文超限",output_limit:"模型输出超限",incomplete:"答复不完整",sequence:"事件顺序异常",
+            tool_scope:"工具范围校验",cancelled:"请求已中止",timeout:"执行超时",io_limit:"进程回执超限",
+            killed:"进程被终止",process:"进程异常"})[event.reason]}
+            {event.exitCode!==null && <> · 退出码 {event.exitCode}</>}{event.signal && <> · {event.signal}</>}</> :
           event.kind==="invalid_output" ? "答复校验失败 · "+event.detail :
           "收到文字答复 · "+event.bytes+" 字节"
         }</li>)}</ol></details>}

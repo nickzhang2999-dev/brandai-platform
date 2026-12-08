@@ -50,6 +50,7 @@ const transportFetch = globalThis.fetch;
 const limit=Number(process.env.SOL_DSH_CALL_BUDGET ?? 8);
 if(!Number.isInteger(limit) || limit<1 || limit>8)throw new Error("Invalid inference budget");
 let remaining = limit;
+let budgetDenied = false;
 const model = process.env.SOL_DSH_MODEL;
 const repairOnly = process.env.SOL_REPAIR_ONLY === "1";
 let summarizing = false;
@@ -70,7 +71,11 @@ const providerRequestIdPattern = /^(?:req_[a-z0-9]{16,64}|[a-f0-9]{8}-[a-f0-9]{4
 globalThis.fetch = async (input, init) => {
   const target = new URL(input instanceof Request ? input.url : input);
   if (summaryRequestFailed) throw new Error("Sol stopped after an incomplete summary request");
-  if (target.origin !== url.origin || remaining === 0) throw new Error("Sol inference scope or turn budget exceeded");
+  if (target.origin !== url.origin) throw new Error("Sol inference scope invalid");
+  if (remaining === 0) {
+    budgetDenied = true;
+    throw new Error("Sol turn budget exceeded");
+  }
   remaining--;
   const request = new Request(input, {...init, redirect:"error"});
   const outbound = lunaEndpoint === target.href ? await lunaToolRequest(request) : request;
@@ -195,7 +200,7 @@ peer.onRequest(async (method, params) => {
     await ctx.root.fiber.dispose();
     setImmediate(async()=>{await peer.flush(); peer.close(); process.stdin.pause(); process.stdin.unref?.();});
   }
-  return method==="shutdown" ? {...result,providerCalls:limit-Math.max(0,remaining)} : result;
+  return method==="shutdown" ? {...result,providerCalls:limit-Math.max(0,remaining),budgetDenied} : result;
 });
 peer.start();
 process.stdin.once("end", () => process.exit(0));

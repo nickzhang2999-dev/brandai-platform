@@ -157,8 +157,10 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
       if(!query.query && !seed && !(query.kind==="campaign" && query.mode==="structured"))return {status:"invalid_query"};
       const key=JSON.stringify({...query,query:query.query.toLowerCase(),imageRef:seed?referenceHandle(seed):undefined,imageId,
         imageUse:seed?imageUse??"appearance":undefined,requiredPhotoDetails});
-      if(seen.has(key))return {status:"duplicate"};
-      if(seen.size>=3)return {status:"limit"};
+      if(seen.size>=3)return {status:"limit",remaining:0,
+        guidance:latest?.selected ? "已有选中案例，请依据已读资料完成答复。" :
+          "本轮查询次数已用完。请交付已有证据支持的内容，或说明需用户确认的资料。"};
+      if(seen.has(key))return {status:"duplicate",remaining:3-seen.size};
       seen.add(key);
       const empty={search:query,candidates:[],selected:null,currentOnly:false};
       latest??=empty;

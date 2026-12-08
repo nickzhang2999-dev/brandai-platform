@@ -11,7 +11,7 @@ const items = ["投影", "对角线", "负空间"].map(title => ({ title, idea: 
 const corrected = { recommendation: "围绕风扇轮廓展开", directions: { items } };
 function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
   scenario?:{skill?:SolTextSkill; currentSkill?:"product-imagery"|"targeted-revision"; inspect?:boolean;
-    access?:"suggest"|"review"|"prepare-edit"; vision?:SolObservation["vision"]}) {
+    access?:"suggest"|"review"|"prepare-edit"; vision?:SolObservation["vision"]; runtimeFailure?:string}) {
   vi.stubEnv("SOL_DSH_EXECUTABLE", "test-session");
   const record = vi.fn<ExecutionJournal["record"]>().mockResolvedValue(undefined);
   const claimRepair = vi.fn<ExecutionJournal["claimRepair"]>().mockResolvedValue(true);
@@ -32,6 +32,11 @@ function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
       for (let call = 1; call <= calls; call++) {
         evidence({ kind: "model_dispatch", call });
         evidence({ kind: "model_response", call, status: 200 });
+      }
+      if(scenario?.runtimeFailure){
+        stdout.end();
+        setImmediate(()=>done(Object.assign(new Error("stub runtime failure"),{code:1}),"",scenario.runtimeFailure+"\n"));
+        return;
       }
       evidence({ kind: "answer_received", bytes: Buffer.byteLength(answer), seq: seq - 1 });
       stdout.end();
@@ -118,6 +123,51 @@ it("recovers the two-format plan if its one correction leaves a composition fiel
   expect(value.design.items[1]?.direction).not.toEqual(landscape.direction);
   expect(frames).toHaveLength(2);
   expect(claimRepair).toHaveBeenCalledTimes(1);
+});
+
+it("accepts creative explanation beside a strictly executable design without a repair call",async()=>{
+  const items=[
+    {title:"方形主图",ratio:"1:1",direction:"保留商品轮廓，使用浅灰背景。"},
+    {title:"横版广告",ratio:"16:9",direction:"横向展开场景，商品置于左侧。"},
+  ];
+  const {result,frames}=run([{design:{items},recommendation:"以明暗节奏串联两张作品。"}],
+    [],3,{currentSkill:"product-imagery",access:"suggest"});
+  await expect(result).resolves.toMatchObject({kind:"design",design:{items}});
+  expect(frames).toHaveLength(1);
+});
+
+it("keeps a valid draft visible but does not offer execution when another ratio is invalid",async()=>{
+  const good={title:"方形主图",ratio:"1:1",direction:"保留商品轮廓，使用浅灰背景。"};
+  const bad={title:"横版广告",ratio:"5:2",direction:"没有获准的尺寸。"};
+  const {result,frames}=run([{design:{items:[good,bad]}}],[],2,
+    {currentSkill:"product-imagery",access:"suggest"});
+  const outcome=await result;
+  expect(outcome).toMatchObject({kind:"review",review:{question:expect.any(String),editInstruction:null,
+    directions:{items:[{title:"方形主图 · 1:1",idea:good.direction}]}}});
+  expect(outcome).not.toHaveProperty("design");
+  expect(frames).toHaveLength(1);
+});
+
+it("falls back to the original valid draft when a recorded correction loses the draft set",async()=>{
+  const good={title:"方形主图",ratio:"1:1",direction:"保持产品本色和边缘。"};
+  const unusable={title:"横版",ratio:"5:2",direction:"构图待确认。"};
+  const {result,frames}=run([{design:{items:[good,unusable]}},{}],[],3,
+    {currentSkill:"product-imagery",access:"suggest"});
+  await expect(result).resolves.toMatchObject({kind:"review",review:{question:expect.any(String),editInstruction:null,
+    directions:{items:[{title:"方形主图 · 1:1",idea:good.direction}]}},audit:{providerCalls:3}});
+  expect(frames).toHaveLength(2);
+});
+
+it.each([
+  ["model response transport failed","transport","模型响应传输中断"],
+  ["model response protocol failed","protocol","模型返回流出错"],
+  ["model turn budget exhausted","budget","本轮达到推理次数上限"],
+] as const)("records a bounded diagnosis for %s without retrying inference",async (runtimeFailure,reason,message)=>{
+  const {result,frames,record,claimRepair}=run([],[],3,{runtimeFailure});
+  await expect(result).rejects.toThrow(message);
+  expect(record).toHaveBeenCalledWith({kind:"runtime_exit",reason,exitCode:1,signal:null},false);
+  expect(frames).toHaveLength(1);
+  expect(claimRepair).not.toHaveBeenCalled();
 });
 
 const history:SolTextSkill={briefId:"spb_"+"d".repeat(64),name:"targeted-revision",libraryRevision:"b".repeat(64),scope:"review"};

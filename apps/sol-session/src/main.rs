@@ -51,6 +51,8 @@ enum TurnEndReason {
     Completed,
     MaxTokens,
     ContextWindowExceeded,
+    ResponseTransport,
+    ResponseProtocol,
     Other,
 }
 
@@ -60,6 +62,8 @@ impl TurnEndReason {
             (Some("completed"), _) => Self::Completed,
             (Some("max-tokens"), _) => Self::MaxTokens,
             (Some("error"), Some("CONTEXT_WINDOW_EXCEEDED")) => Self::ContextWindowExceeded,
+            (Some("error"), Some("TRANSPORT")) => Self::ResponseTransport,
+            (Some("error"), Some("PI_AI_ERROR")) => Self::ResponseProtocol,
             _ => Self::Other,
         }
     }
@@ -414,6 +418,9 @@ fn run() -> Result<Value> {
         Some(TurnEndReason::ContextWindowExceeded) => {
             return Err("model context window exceeded".into());
         }
+        _ if shutdown["budgetDenied"] == true => return Err("model turn budget exhausted".into()),
+        Some(TurnEndReason::ResponseTransport) => return Err("model response transport failed".into()),
+        Some(TurnEndReason::ResponseProtocol) => return Err("model response protocol failed".into()),
         _ => return Err("no completed assistant reply".into()),
     }
     Ok(
@@ -448,7 +455,11 @@ mod tests {
             TurnEndReason::from_event(&json!({"kind":"error","error":{
                 "code":"PI_AI_ERROR","message":"CONTEXT_WINDOW_EXCEEDED"
             }})),
-            TurnEndReason::Other
+            TurnEndReason::ResponseProtocol
+        );
+        assert_eq!(
+            TurnEndReason::from_event(&json!({"kind":"error","error":{"code":"TRANSPORT"}})),
+            TurnEndReason::ResponseTransport
         );
     }
 

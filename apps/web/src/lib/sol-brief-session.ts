@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access, lstat, readdir } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { executionEvent, SOL_CONTEXT_RESUME_MESSAGE, SOL_CONTEXT_WINDOW_MESSAGE, SOL_MODEL_OUTPUT_LIMIT_MESSAGE, type ExecutionJournal } from "./sol-execution-evidence";
+import { executionEvent, SOL_CONTEXT_RESUME_MESSAGE, SOL_CONTEXT_WINDOW_MESSAGE, SOL_MODEL_OUTPUT_LIMIT_MESSAGE, type ExecutionEvent, type ExecutionJournal } from "./sol-execution-evidence";
 import { PilotMediaPostNotSent, type PilotModel } from "./sol-pilot-binding";
 import { z } from "zod";
 import { SolLayerChange,SolSkillName, SolSkillVersion, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolEditRegionSummary, type SolPosterModelInput, type SolPosterInput, type SolHistoricalSkill } from "@brandai/contracts";
@@ -132,6 +132,17 @@ function shortened(field:CreativeField) {
   return (sentenceEnd>=room.length/2 ? room.slice(0,sentenceEnd+1) : room).trimEnd()+"…";
 }
 
+function usableDrafts(value:unknown) {
+  const submitted=z.object({items:z.array(z.unknown()).min(1).max(3)}).safeParse(value);
+  if(!submitted.success)return;
+  const items=submitted.data.items.flatMap(raw=>{
+    const checked=SolDesignPlan.safeParse({items:[raw]});
+    const draft=checked.success ? checked.data.items[0] : undefined;
+    return draft ? [{title:draft.title+" · "+draft.ratio,idea:draft.direction}] : [];
+  });
+  if(items.length)return {items};
+}
+
 export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullable<SolPosterInput["conversation"]>,
   binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:PilotModel, searchReferences?:(args:unknown)=>Promise<unknown>, journal?:ExecutionJournal, reviewingReturnedWork=false,
   liveTools?:{readReference?:(args:unknown)=>Promise<unknown>;searchMemory?:(args:unknown)=>Promise<unknown>;previousTextSkill?:SolTextSkill}) {
@@ -187,15 +198,29 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
           if (!error) return resolve(stdout.trimEnd().split("\n").at(-1) ?? "");
           // Only known runtime diagnoses are safe to show. Provider stderr may contain project data.
           const line = stderr?.trim().split("\n").at(-1);
-          const reason = signal.aborted ? "会话等待已中止" :
-            line === "scene outside the loaded skill" ? "所请求的场景未在当前技能内加载" :
-            line === "read outside the admitted snapshot" ? "工具读取超出本轮资料范围" :
-            line === "model context window exceeded" ? (binding.resume ? SOL_CONTEXT_RESUME_MESSAGE : SOL_CONTEXT_WINDOW_MESSAGE) :
-            line === "model output limit reached" ? SOL_MODEL_OUTPUT_LIMIT_MESSAGE :
-            line === "no completed assistant reply" ? "会话结束时缺少完整答复" :
-            line === "out of order session event" ? "会话事件顺序异常" :
-            error.killed ? "会话进程被终止" : "会话进程未正常结束";
-          reject(new SolSessionReplyError(reason));
+          const reasons:Record<string,readonly [Extract<ExecutionEvent,{kind:"runtime_exit"}>["reason"], string]> = {
+            "scene outside the loaded skill":["tool_scope","所请求的场景未在当前技能内加载"],
+            "read outside the admitted snapshot":["tool_scope","工具读取超出本轮资料范围"],
+            "model context window exceeded":["context",binding.resume ? SOL_CONTEXT_RESUME_MESSAGE : SOL_CONTEXT_WINDOW_MESSAGE],
+            "model output limit reached":["output_limit",SOL_MODEL_OUTPUT_LIMIT_MESSAGE],
+            "model response transport failed":["transport","模型响应传输中断，本轮没有完整答复"],
+            "model response protocol failed":["protocol","模型返回流出错，本轮没有完整答复"],
+            "model turn budget exhausted":["budget","本轮达到推理次数上限，尚未完成答复"],
+            "no completed assistant reply":["incomplete","会话结束时缺少完整答复"],
+            "out of order session event":["sequence","会话事件顺序异常"],
+          };
+          const [reason,message] = signal.aborted ? ["cancelled","会话等待已中止"] as const
+            : (line && Object.hasOwn(reasons,line) ? reasons[line] : undefined)
+              ?? (error.code==="ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? ["io_limit","会话进程回执超过容量限制"] as const
+                : error.killed && Date.now()>=deadline ? ["timeout","本轮超过会话执行时限"] as const
+                : error.killed ? ["killed","会话进程被终止"] as const : ["process","会话进程未正常结束"] as const);
+          const exitCode=typeof error.code==="number" && error.code>=0 && error.code<=255 ? error.code : null;
+          const terminalSignal=error.signal==="SIGTERM" || error.signal==="SIGKILL" || error.signal==="SIGABRT" ||
+            error.signal==="SIGSEGV" ? error.signal : null;
+          const failure=new SolSessionReplyError(message);
+          if(!journal)return reject(failure);
+          void journal.record({kind:"runtime_exit",reason,exitCode,signal:terminalSignal},repair)
+            .then(()=>reject(failure),()=>reject(failure));
         });
       child.stdin?.on("error",()=>{/* Completion callback owns the error. */});
       if((journal || searchReferences || liveTools) && (!child.stdout || !child.stdin)){
@@ -248,7 +273,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       throw new SolSessionReplyError("模型或答复回执不完整，调用保留待核对");
     return r;
   };
-  function validate(r:z.infer<typeof reply>, expectedSkill?:z.infer<typeof SolSkillName>,correction?:CreativeCorrection){
+  function validate(r:z.infer<typeof reply>, expectedSkill?:z.infer<typeof SolSkillName>,correction?:CreativeCorrection,allowPartialDesign=false){
     const previous=liveTools?.previousTextSkill;
     // History supports a text continuation. Only this turn can attest an action or observation.
     const inherited=!r.skills.length && previous?.libraryRevision===r.libraryRevision && binding.resume &&
@@ -304,7 +329,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       search:searchField, editInstruction:z.null().optional(), layerChange:z.null().optional(),
       design:z.null().optional(), action:z.null().optional(),
     }).strip();
-    if((production || skill==="brand-poster") && "recommendation" in output){
+    if((production || skill==="brand-poster") && "recommendation" in output && output.design==null){
       const suggestion=textSuggestion.safeParse(output);
       if(!suggestion.success)throw formatError(skill,"文字设计方向字段不符合交付格式",suggestion.error.issues,parsed);
       const {recommendation,directions,search}=suggestion.data;
@@ -312,10 +337,22 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     }
     const nextStep=(suggested:"ask_audience"|"ready"|undefined)=>suggested==="ask_audience" && !binding.audience ? "ask_audience" as const : "ready" as const;
     if(production || (skill==="brand-poster" && "design" in output)){
-      const checkedPlan=z.object({design:SolDesignPlan,nextStep:z.enum(["ready","ask_audience"]).optional(),search:searchField}).strict().safeParse(output);
-      if(!checkedPlan.success)throw formatError(skill,"作品方案字段不符合交付格式",checkedPlan.error.issues,parsed);
-      const plan=checkedPlan.data;
       if(turn.access && turn.access!=="suggest")throw new SolSessionReplyError("当前授权范围不支持准备作品方案");
+      // Accept a creative explanation, while keeping a separate strict approval payload.
+      const checkedPlan=z.object({design:SolDesignPlan,nextStep:z.enum(["ready","ask_audience"]).optional(),search:searchField,
+        recommendation:z.string().optional()}).strict().safeParse(output);
+      if(!checkedPlan.success){
+        const itemIssues=checkedPlan.error.issues.every(issue=>issue.path[0]==="design" && issue.path[1]==="items" &&
+          typeof issue.path[2]==="number" && issue.code!=="unrecognized_keys");
+        const directions=allowPartialDesign && itemIssues ? usableDrafts(output.design) : undefined;
+        if(directions){
+          const question="已保留可读的构图。出图前还需核对方案的执行信息，是否继续补齐？";
+          return {kind:"review" as const,search:undefined,model:r.model,audit:trace,
+            review:SolReview.parse({...prose(question),question,directions})};
+        }
+        throw formatError(skill,"作品方案字段不符合交付格式",checkedPlan.error.issues,parsed);
+      }
+      const plan=checkedPlan.data;
       return {kind:"design" as const, design:plan.design, search:facts.referencePlanning?plan.search:undefined,model:r.model,audit:{...trace,nextStep:nextStep(plan.nextStep)}};
     }
     if(skill!=="brand-poster"){
@@ -358,15 +395,15 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     const field=error.length;
     const applyLengthFix=(field:CreativeField,receipt:z.infer<typeof reply>,value:string,method:CreativeCorrection["method"])=>{
       field.replace(value);
-      return validate({...receipt,text:JSON.stringify(field.answer)},error.skill,{field:field.field,method});
+      return validate({...receipt,text:JSON.stringify(field.answer)},error.skill,{field:field.field,method},true);
     };
     signal.throwIfAborted();
     if(!journal || first.providerCalls>=callBudget || Date.now()>=deadline || !await journal.claimRepair()){
       if(field)return applyLengthFix(field,first,shortened(field),"shortened");
-      throw error;
+      return validate(first,error.skill,undefined,true);
     }
     const prompt=field ? "上次答复只有 "+field.field+" 超限。保留设计含义，将该字段压缩到 "+field.limit+
-      " 字符以内，只返回 JSON 对象 {\"value\":\"缩短后的文字\"}。其余内容由系统原样保留。勿调用工具。" :
+      " 字符以内，只返回 JSON 对象 {\"value\":\"缩短后的文字\"}。保留已列的逐图用法、商品保留项和品牌约束。其余内容由系统原样保留。勿调用工具。" :
       "上次文字答复的校验问题："+error.message+"。请结合本会话已有需求、已加载技能和已读取资料，自行修正后返回完整 JSON。本次只修正文稿，无工具执行权限。";
     const second=await invoke(prompt);
     if(second.libraryRevision!==first.libraryRevision || second.model!==first.model || second.seq<=first.seq)
@@ -384,7 +421,14 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       if(again instanceof RepairableOutputError){
         await journal.record({kind:"invalid_output",detail:again.message},true);
         signal.throwIfAborted();
-        if(again.length)return applyLengthFix(again.length,receipt,shortened(again.length),"shortened");
+        try {
+          return again.length ? applyLengthFix(again.length,receipt,shortened(again.length),"shortened")
+            : validate(receipt,error.skill,undefined,true);
+        } catch(partialError) {
+          if(!(partialError instanceof RepairableOutputError))throw partialError;
+          // The second turn was fully recorded. Preserve the usable content of the first answer if correction lost it.
+          return validate({...receipt,text:first.text},error.skill,undefined,true);
+        }
       }
       throw again;
     }

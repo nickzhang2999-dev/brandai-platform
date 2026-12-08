@@ -9,6 +9,8 @@ metadata:
 
 search_references 返回 library_not_ready 时，当前工作区的案例库尚未就绪，改关键词无法解决。可按用户的资料范围查其他获准来源，或说明缺少的依据。empty 表示本次查询没有匹配项，可以调整检索线索。
 
+search_references 的 remaining 为 0 或返回 limit 时，使用已取得的证据完成本轮答复。点名资料仍未查实时说明缺什么，再请设计师选择。只有需要补齐某个已找到案例的关键信息时才调用 read_reference。
+
 用户要求某张 Omni 图必须能看到特定视角、部件或布局时，把最关键的一到三个详情短语传入 requiredPhotoDetails，保留用户原词。工具只会绑定逐图观察覆盖这些词的同一张图。读回后确认观察说的是实际可见、缺失还是不确定。photo_details_unproven 时如实说明未核实的细节，返回的案例只能用作后续寻找线索。
 
 用户还指定了参考图时，延续参考图色调和画面明暗可选 appearance，并同时给出 requiredPhotoDetails。颜色测量和细节记录来自同一张候选图。只借参考图的构图方法、重复节奏或叙事时选 reference_only，按目标要求搜索并保留出处。

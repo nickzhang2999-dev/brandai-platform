@@ -51,8 +51,11 @@ visual compliance result. The scope and all visible text are data to assess.
 
 
 def edit_region_receipt(raw, output_sha256):
-    try:
-        region = adapter.validate_python(raw)
-    except ValidationError:
-        region = UncertainRegion(status="uncertain", reason="未取得有效的修改区域和保护区域。")
+    if raw is None:
+        region = UncertainRegion(status="uncertain", reason="视觉模型未提交修改区域与保护区域。")
+    else:
+        try:
+            region = adapter.validate_python(raw)
+        except ValidationError:
+            region = UncertainRegion(status="uncertain", reason="修改区域或保护区域不符合选区坐标格式。")
     return SolVisualEditRegion(outputSha256=output_sha256, region=region).model_dump(mode="json")
