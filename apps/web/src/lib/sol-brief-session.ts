@@ -102,9 +102,11 @@ function creativeField(source:unknown,issues:z.ZodIssue[]):CreativeField|undefin
     issue.type!=="string" || typeof issue.maximum!=="number")return;
   const answer=structuredClone(source) as Record<string,unknown>;
   const [root,items,index,key]=issue.path;
+  const creativeItem=(root==="directions" && (key==="idea" || key==="title")) ||
+    (root==="design" && key==="direction");
   const parent=issue.path.length===1 && root==="recommendation" ? answer :
-    issue.path.length===4 && root==="directions" && items==="items" && typeof index==="number" && (key==="idea" || key==="title")
-      ? (answer.directions as {items:Record<string,unknown>[]}).items[index] : undefined;
+    issue.path.length===4 && creativeItem && (root==="directions" || root==="design") && items==="items" && typeof index==="number"
+      ? (answer[root] as {items:Record<string,unknown>[]}).items[index] : undefined;
   const property=parent===answer ? "recommendation" : key;
   if(!parent || typeof property!=="string" || typeof parent[property]!=="string")return;
   return {answer,field:issue.path.join("."),limit:issue.maximum,value:parent[property],replace:value=>{parent[property]=value;}};
@@ -308,7 +310,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     const nextStep=(suggested:"ask_audience"|"ready"|undefined)=>suggested==="ask_audience" && !binding.audience ? "ask_audience" as const : "ready" as const;
     if(production || (skill==="brand-poster" && "design" in output)){
       const checkedPlan=z.object({design:SolDesignPlan,nextStep:z.enum(["ready","ask_audience"]).optional(),search:searchField}).strict().safeParse(output);
-      if(!checkedPlan.success)throw formatError(skill,"作品方案字段不符合交付格式",checkedPlan.error.issues);
+      if(!checkedPlan.success)throw formatError(skill,"作品方案字段不符合交付格式",checkedPlan.error.issues,parsed);
       const plan=checkedPlan.data;
       if(turn.access && turn.access!=="suggest")throw new SolSessionReplyError("当前授权范围不支持准备作品方案");
       return {kind:"design" as const, design:plan.design, search:facts.referencePlanning?plan.search:undefined,model:r.model,audit:{...trace,nextStep:nextStep(plan.nextStep)}};
@@ -350,14 +352,13 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     if(!(error instanceof RepairableOutputError))throw error;
     await journal?.record({kind:"invalid_output",detail:error.message},false);
     const field=error.length;
-    const applyLengthFix=(receipt:z.infer<typeof reply>,value:string,method:CreativeCorrection["method"])=>{
-      if(!field)throw error;
+    const applyLengthFix=(field:CreativeField,receipt:z.infer<typeof reply>,value:string,method:CreativeCorrection["method"])=>{
       field.replace(value);
       return validate({...receipt,text:JSON.stringify(field.answer)},error.skill,{field:field.field,method});
     };
     signal.throwIfAborted();
     if(!journal || first.providerCalls>=callBudget || Date.now()>=deadline || !await journal.claimRepair()){
-      if(field)return applyLengthFix(first,shortened(field),"shortened");
+      if(field)return applyLengthFix(field,first,shortened(field),"shortened");
       throw error;
     }
     const prompt=field ? "上次答复只有 "+field.field+" 超限。保留设计含义，将该字段压缩到 "+field.limit+
@@ -372,11 +373,15 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       try { corrected=readReplyJson(second.text); } catch { /* The stored original still has the other complete directions. */ }
       const text=z.object({value:z.string().trim().min(1).max(field.limit)}).strict().safeParse(corrected);
       if(!text.success)await journal.record({kind:"invalid_output",detail:"单字段纠错回执无有效文字：" + field.field},true);
-      return applyLengthFix(receipt,text.success ? text.data.value : shortened(field),text.success?"model":"shortened");
+      return applyLengthFix(field,receipt,text.success ? text.data.value : shortened(field),text.success?"model":"shortened");
     }
     try { return validate(receipt,error.skill); }
     catch(again){
-      if(again instanceof RepairableOutputError)await journal.record({kind:"invalid_output",detail:again.message},true);
+      if(again instanceof RepairableOutputError){
+        await journal.record({kind:"invalid_output",detail:again.message},true);
+        signal.throwIfAborted();
+        if(again.length)return applyLengthFix(again.length,receipt,shortened(again.length),"shortened");
+      }
       throw again;
     }
   }

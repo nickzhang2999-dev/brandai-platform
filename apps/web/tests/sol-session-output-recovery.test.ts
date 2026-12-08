@@ -10,7 +10,7 @@ afterEach(() => { vi.unstubAllEnvs(); native.mockReset(); });
 const items = ["投影", "对角线", "负空间"].map(title => ({ title, idea: "保留原风扇轮廓" }));
 const corrected = { recommendation: "围绕风扇轮廓展开", directions: { items } };
 function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
-  scenario?:{skill:SolTextSkill; inspect?:boolean; access?:"suggest"|"review"|"prepare-edit"}) {
+  scenario?:{skill?:SolTextSkill; currentSkill?:"product-imagery"; inspect?:boolean; access?:"suggest"|"review"|"prepare-edit"}) {
   vi.stubEnv("SOL_DSH_EXECUTABLE", "test-session");
   const record = vi.fn<ExecutionJournal["record"]>().mockResolvedValue(undefined);
   const claimRepair = vi.fn<ExecutionJournal["claimRepair"]>().mockResolvedValue(true);
@@ -34,7 +34,7 @@ function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
       evidence({ kind: "answer_received", bytes: Buffer.byteLength(answer), seq: seq - 1 });
       stdout.end();
       const receipt = { sessionId: frame.sessionId, messageId: String(seq), seq, providerCalls: calls,
-        libraryRevision: "b".repeat(64), skills: repair || scenario ? [] : ["design-research"],
+        libraryRevision: "b".repeat(64), skills: repair || scenario?.skill ? [] : [scenario?.currentSkill??"design-research"],
         reads: repair ? [] : reads.map(name => ({ name, source: "agent" })), events: [{ seq, kind: "turn/end" }],
         text: answer, model: "protocol", version: "0.2.1-rc.2" };
       setImmediate(() => done(null, JSON.stringify(receipt), ""));
@@ -44,11 +44,11 @@ function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
   const result = planSessionBrief({ product: "风扇", brand: "试点", goal: "", audience: "", approvedCopy: "",
     visualRequirements: "", rules: [] }, { message: "给我三个创意方向", access: scenario?.access ?? "review",
       ...(scenario?.inspect && {inspectImage:true}) },
-    { id: "a".repeat(64), affinity: "test", resume: Boolean(scenario), audience: "" }, 5000,
+    { id: "a".repeat(64), affinity: "test", resume: Boolean(scenario?.skill), audience: "" }, 5000,
     { canvas: { shapeId: "fan", assetSha256: "c".repeat(64), name: "风扇", revision: 1 },
       work: [], vision: { versionId: null, checkedHash: null, evidence: [] } },
     budget, new AbortController().signal, undefined, undefined, { record, claimRepair },false,
-    scenario && {previousTextSkill:scenario.skill});
+    scenario?.skill && {previousTextSkill:scenario.skill});
   return { result, frames, record, claimRepair };
 }
 
@@ -98,6 +98,24 @@ it("keeps all three directions when the text budget precludes another request", 
   expect(directions?.[2]).toEqual(items[2]);
   expect(directions?.[1]?.idea.length).toBeLessThanOrEqual(800);
   expect(frames).toHaveLength(1);
+});
+
+it("recovers the two-format plan if its one correction leaves a composition field too long",async()=>{
+  const square={title:"方形主图",ratio:"1:1",direction:"保留商品轮廓，使用浅灰背景。"};
+  const landscape={title:"横版广告",ratio:"16:9",direction:"保留木桌与商品原色，商品置左，右侧留白。".repeat(90)};
+  const {result,frames,claimRepair}=run([
+    {design:{items:[square,landscape],unknownExtra:"模型自己的正文字段"}},
+    {design:{items:[square,landscape]}},
+  ],[],3,{currentSkill:"product-imagery",access:"suggest"});
+  const value=await result;
+  expect(value).toMatchObject({kind:"design",audit:{providerCalls:3,
+    creativeCorrection:{field:"design.items.1.direction",method:"shortened"}}});
+  if(value.kind!=="design")throw Error("design plan missing");
+  expect(value.design.items[0]).toEqual(square);
+  expect(value.design.items[1]).toMatchObject({title:landscape.title,ratio:landscape.ratio});
+  expect(value.design.items[1]?.direction).not.toEqual(landscape.direction);
+  expect(frames).toHaveLength(2);
+  expect(claimRepair).toHaveBeenCalledTimes(1);
 });
 
 const history:SolTextSkill={briefId:"spb_"+"d".repeat(64),name:"targeted-revision",libraryRevision:"b".repeat(64),scope:"review"};
