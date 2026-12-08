@@ -38,7 +38,7 @@ import { createOwnedWorkflowSession, workflowSelection, type OwnedWorkflowSessio
 import { createOwnedProjectContextSession, hasProjectContext, type OwnedProjectContextSession, type ProjectContextDraft, type ProjectContextState } from "./owned-project-context-session";
 import { useOwnedDraft } from "./use-owned-draft";
 import { createOwnedGenerationRecovery, OwnedGenerationRecoveryError } from "./owned-generation-recovery";
-import { takeReadyGenerationImages } from "./owned-generation-autoinsert";
+import { generationImageOnCanvas, takeReadyGenerationImages } from "./owned-generation-autoinsert";
 import { nextOwnedImagePosition } from "./owned-image-placement";
 import { createOwnedEditorApi, type Material, type UploadTask, type GenerationTask, type PersistentImage, type GenerationInput, type WorkflowInput, type DecompositionTask } from "./owned-editor-api";
 
@@ -347,13 +347,17 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
     });
   }, []);
 
-  const insertImage = useCallback(async (material: PersistentImage, point?: { x: number; y: number }, identity?: string, sourceShapeId?: string) => {
+  const insertImage = useCallback(async (material: PersistentImage, point?: { x: number; y: number }, identity?: string, sourceShapeId?: string, oncePerAsset = false) => {
     if (!writableRef.current || !docRef.current || !apiRef.current) throw new Error("当前画布只读，无法加入图片。");
     const api = apiRef.current;
     await requireReadableImage(api, material);
     if (!alive.current || apiRef.current !== api) return;
     if (!writableRef.current || !docRef.current) throw new Error("画布已变为只读，素材仍保留，图片尚未加入。");
-    const current = docRef.current, longest = Math.max(material.width, material.height), scale = Math.min(900 / longest, Math.max(1, 100 / longest));
+    const current = docRef.current;
+    // The task card and automatic recovery can both finish reading the same archive.
+    // Recheck the live document after that await, just before appending.
+    if (oncePerAsset && generationImageOnCanvas(current, material)) return;
+    const longest = Math.max(material.width, material.height), scale = Math.min(900 / longest, Math.max(1, 100 / longest));
     const w = material.width * scale, h = material.height * scale;
     const center = point ?? nextOwnedImagePosition(current, w, h, sourceShapeId);
     const id = identity ?? "shape:" + crypto.randomUUID();
@@ -378,8 +382,8 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
         try {
           for (const image of images) {
             if (!alive.current || apiRef.current !== context) return;
-            if (docRef.current?.items.some(item => item.assetId === image.assetId && item.assetSha256 === image.assetSha256)) continue;
-            await insertImage(image, undefined, undefined, task.sourceShapeId); count++;
+            if (generationImageOnCanvas(docRef.current, image)) continue;
+            await insertImage(image, undefined, undefined, task.sourceShapeId, true); count++;
           }
           if (!alive.current || apiRef.current !== context || !docRef.current) return;
           const current = docRef.current;
@@ -1114,9 +1118,9 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
             {!uploads.length && !generations.length && <p className="py-8 text-center text-xs text-muted-foreground">上传和生成进度会显示在这里。</p>}
             {uploads.map(task => <section className="flex items-center gap-2 border-b border-border py-2" key={task.taskId} data-task-id={task.taskId}><h3 className="truncate text-xs font-semibold">{task.material?.fileName || "图片上传"}</h3><p className="text-xs text-muted-foreground">{task.status === "SUCCEEDED" ? "已存入素材库" : task.status === "FAILED" ? task.error : Date.now() > Date.parse(task.expiresAt) ? "处理时间较长，请刷新确认结果" : `保存中 · ${task.progress}%`}</p>{task.material && !document?.items.some(item => item.assetId === task.material!.assetId && item.assetSha256 === task.material!.assetSha256) && <button className={button} disabled={!canEdit} onClick={() => void insertImage(task.material!).catch(error => setNotice(messageOf(error)))}>加入画布</button>}</section>)}
             </>}
-            {(briefTask ? [briefTask] : generations).map(task => <OwnedGenerationCard onRework={solBriefEnabled ? openRework : undefined} compact isImagePlaced={image => !!document?.items.some(item => item.assetId === image.assetId && item.assetSha256 === image.assetSha256)} key={projectId + ":" + task.requestId} task={task} api={apiRef.current} canEdit={canEdit} onNotice={setNotice}
+            {(briefTask ? [briefTask] : generations).map(task => <OwnedGenerationCard onRework={solBriefEnabled ? openRework : undefined} compact isImagePlaced={image => generationImageOnCanvas(document, image)} key={projectId + ":" + task.requestId} task={task} api={apiRef.current} canEdit={canEdit} onNotice={setNotice}
               onTask={updated => { setBriefTask(current => current?.requestId === updated.requestId ? updated : current); setGenerations(current => mergeTask(current, updated, value => value.requestId)); generationPoll.resume(); setPollPaused(false); }}
-              onInsert={image => insertImage(image, undefined, undefined, task.sourceShapeId)} onInsertLayers={insertLayers} />)}
+              onInsert={image => insertImage(image, undefined, undefined, task.sourceShapeId, true)} onInsertLayers={insertLayers} />)}
   </>;
   const pngExportControl = <select aria-label="PNG 导出像素" className={button} value={pngResolution} onChange={event => setPngResolution(event.target.value === "source" ? "source" : Number(event.target.value) as 1 | 2)}><option value="source">原图像素（至少 1×）</option><option value="1">1× 画布像素</option><option value="2">2× 画布像素</option></select>;
   const saveLabel = saveState === "loading" ? "正在打开…" : saveState === "saving" ? "正在保存…" : saveState === "dirty" ? "有未保存修改" : saveState === "conflict" ? "保存冲突" : saveState === "error" ? "保存未确认" : view?.updatedAt ? "已保存 " + new Date(view.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "已打开";
@@ -1228,9 +1232,9 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
           {placementFailed && <p role="alert" className="text-xs">图片已生成，放入画布未完成。<button className="ml-2 underline" onClick={() => { failedPlacements.current.clear(); setPlacementFailed(false); setPlacementRetry(value => value + 1); }}>重试放入</button></p>}
           {(pendingGeneration || pendingUpload || pendingImageTool || generationRecoveryBlocked) && <button className="text-left text-xs underline" onClick={() => setPanel("tasks")}>有尚未确认的操作，检查原任务</button>}
           {solBriefEnabled && panel === "generate" && (solLayerSelected || solLayerGroupSelected) && <p className="text-xs text-muted-foreground">{solLayerGroupSelected ? "请从图层列表选中要修改的单个图层。" : "已选中分层图片。请打开 Sol 设计助手，提交这层的修改需求。"}</p>}
-          <fieldset disabled={targetResolving || !!targetError || (solBriefEnabled && (solLayerSelected || solLayerGroupSelected))} aria-busy={targetResolving} hidden={panel === "tasks"} style={{ display: panel === "tasks" ? "none" : "block" }} className="min-h-0 min-w-0 flex-1"><OwnedConversationPanel onRework={solBriefEnabled ? openRework : undefined} ref={conversationRef} workspaceId={workspaceId} projectId={projectId} userId={userId} readOnly={!canEdit || pendingGeneration || generationRecoveryBlocked || pendingImageTool} isImagePlaced={image => !!document?.items.some(item => item.assetId === image.assetId && item.assetSha256 === image.assetSha256)} api={apiRef.current} outputFrameId={outputFrameId || undefined} prepare={prepareConversation} projectContext={{ enabled: projectContextEnabled, available: hasProjectContext(projectContextState?.server),
+          <fieldset disabled={targetResolving || !!targetError || (solBriefEnabled && (solLayerSelected || solLayerGroupSelected))} aria-busy={targetResolving} hidden={panel === "tasks"} style={{ display: panel === "tasks" ? "none" : "block" }} className="min-h-0 min-w-0 flex-1"><OwnedConversationPanel onRework={solBriefEnabled ? openRework : undefined} ref={conversationRef} workspaceId={workspaceId} projectId={projectId} userId={userId} readOnly={!canEdit || pendingGeneration || generationRecoveryBlocked || pendingImageTool} isImagePlaced={image => generationImageOnCanvas(document, image)} api={apiRef.current} outputFrameId={outputFrameId || undefined} prepare={prepareConversation} projectContext={{ enabled: projectContextEnabled, available: hasProjectContext(projectContextState?.server),
             blocked: projectContextEnabled && (projectContextState?.status !== "ready" || !!projectContextState?.busy || !!projectContextState?.dirty || !!projectContextState?.server?.issues.length),
-            onChange: setUseProjectContext, onOpen: () => setProjectContentOpen(true), prepare: prepareProjectContext }} selectedReferenceIds={references => ownedConversationSelectedIds(docRef.current, selectedIds, references)} onAddReference={() => setPanel("materials")} onAdvancedSettings={() => { setPanel("settings"); if (!workflowRef.current?.snapshot().dirty) void refreshWorkflow(); }} activity={layerTasks.map(task => <button key={task.requestId} className="flex w-full items-center justify-between rounded-2xl border border-border px-3 py-3 text-xs" onClick={() => setPanel("layers")}><span>图片分层 · {task.layerMode === "AUTO" ? "按内容" : `${task.layerCount} 层`}</span><span>{task.status === "SUCCEEDED" ? "查看图层" : task.status === "FAILED" ? "未完成 · 查看" : "处理中…"}</span></button>)} onNotice={setNotice} onGeneration={task => { setGenerations(current => mergeTask(current, task, value => value.requestId)); generationPoll.resume(); setPollPaused(false); }} onInsert={(image, sourceShapeId) => insertImage(image, undefined, undefined, sourceShapeId)} onInsertLayers={insertLayers} /></fieldset>
+            onChange: setUseProjectContext, onOpen: () => setProjectContentOpen(true), prepare: prepareProjectContext }} selectedReferenceIds={references => ownedConversationSelectedIds(docRef.current, selectedIds, references)} onAddReference={() => setPanel("materials")} onAdvancedSettings={() => { setPanel("settings"); if (!workflowRef.current?.snapshot().dirty) void refreshWorkflow(); }} activity={layerTasks.map(task => <button key={task.requestId} className="flex w-full items-center justify-between rounded-2xl border border-border px-3 py-3 text-xs" onClick={() => setPanel("layers")}><span>图片分层 · {task.layerMode === "AUTO" ? "按内容" : `${task.layerCount} 层`}</span><span>{task.status === "SUCCEEDED" ? "查看图层" : task.status === "FAILED" ? "未完成 · 查看" : "处理中…"}</span></button>)} onNotice={setNotice} onGeneration={task => { setGenerations(current => mergeTask(current, task, value => value.requestId)); generationPoll.resume(); setPollPaused(false); }} onInsert={(image, sourceShapeId) => insertImage(image, undefined, undefined, sourceShapeId, true)} onInsertLayers={insertLayers} /></fieldset>
           {panel === "tasks" && <section aria-label="项目任务记录" className="min-h-0 flex-1 space-y-3 overflow-y-auto">{taskHistory}</section>}
         </div>
       </aside>

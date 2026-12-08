@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { takeReadyGenerationImages } from "../src/components/owned-canvas/owned-generation-autoinsert";
+import { generationImageOnCanvas, takeReadyGenerationImages } from "../src/components/owned-canvas/owned-generation-autoinsert";
 import { emptyOwnedDocument } from "../src/lib/owned-canvas-model";
 import type { GenerationTask } from "../src/components/owned-canvas/owned-editor-api";
 
@@ -53,6 +53,17 @@ describe("automatic placement of generated images", () => {
     const document = { ...emptyOwnedDocument(), items: [{ id: "shape:x", kind: "image" as const, x: 0, y: 0, w: 1, h: 1, rotation: 0, opacity: 1, parentId: "page:novart", url: image(1).url, assetId: "a1", assetSha256: image(1).assetSha256 }] };
     const ready = takeReadyGenerationImages([task("r2", "SUCCEEDED", "READY", [image(1), image(2)])], watched, taken, document);
     expect(ready[0]!.images.map(value => value.assetId)).toEqual(["a2"]);
+  });
+
+  it("recognizes a result inserted by the task card after automatic recovery checked the canvas", () => {
+    const document = emptyOwnedDocument();
+    const pending = takeReadyGenerationImages([task("r1", "SUCCEEDED", "READY")], new Set(), new Set(), document)[0]!.images[0]!;
+    expect(generationImageOnCanvas(document, pending)).toBe(false);
+    document.items.push({
+      ...pending, id: "shape:restored", kind: "image", x: 0, y: 0, w: 512, h: 512, rotation: 0, opacity: 1,
+    });
+    expect(generationImageOnCanvas(document, pending)).toBe(true);
+    expect(generationImageOnCanvas(document, { ...pending, assetSha256: image(2).assetSha256 })).toBe(false);
   });
 
   it("does not place or acknowledge a failed task", () => {

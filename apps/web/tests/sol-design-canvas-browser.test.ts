@@ -90,7 +90,7 @@ withBrowser("paints and submits one frozen Sol mask after a separate confirmatio
   const suggestion="把墙面改暖，保留桌面。";
   const edit=receipt({result:null,review:{recommendation:suggestion,editInstruction:suggestion,versionId:null,checkedHash:null,evidence:[]}});
   await panel([edit],async(page,requests)=>{
-    const start=page.getByRole("button",{name:"涂抹后只改选区",exact:true});
+    const start=page.getByRole("button",{name:"手动标记修改区域",exact:true});
     const dialog=page.getByRole("dialog",{name:"涂抹要修改的区域"});
     await start.click();
     await dialog.getByRole("button",{name:"关闭蒙版工具"}).click();

@@ -832,7 +832,10 @@ export function SolPosterBriefPanel(props: Props) {
               canPrepareLayer && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void approveEdit(row)}>确认只改此图层一次</button>
             ) : !props.layerSelection && (canEdit
               ? <div className="flex flex-wrap gap-x-3 gap-y-1">
-                {maskReady && props.onPaintEdit && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void paintEdit(row)}>涂抹后只改选区</button>}
+                {maskReady && props.onPaintEdit && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void paintEdit(row)}>
+                  手动标记修改区域</button>}
+                {row.editRegion?.status==="uncertain" && maskReady && props.onPaintEdit &&
+                  <p className="basis-full text-xs text-muted-foreground">在原稿上涂抹需要修改的部分，再确认提交。</p>}
                 {row.editRegion?.status!=="uncertain" && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void approveEdit(row)}>
                   {row.editRegion?.status==="located"?"确认按 Sol 选区改图一次":"确认对所选作品改图一次"}</button>}
               </div>

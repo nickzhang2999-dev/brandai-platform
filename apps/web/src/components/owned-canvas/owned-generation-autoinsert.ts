@@ -4,6 +4,11 @@ import type { GenerationTask, PersistentImage } from "./owned-editor-api";
 const inFlight = (task: GenerationTask) =>
   ["PENDING", "RUNNING"].includes(task.status) || task.status === "SUCCEEDED" && ["NOT_REQUESTED", "PENDING", "RUNNING"].includes(task.resultState);
 
+export function generationImageOnCanvas(document: OwnedCanvasDocument | null, image: PersistentImage) {
+  return document?.items.some(item =>
+    item.kind === "image" && item.assetId === image.assetId && item.assetSha256 === image.assetSha256) ?? false;
+}
+
 /** The saved document ledger survives refresh and user undo. A candidate is
  * acknowledged only AFTER insertion succeeds, never merely after polling. */
 export function takeReadyGenerationImages(tasks: GenerationTask[], watched: Set<string>, taken: Set<string>, document: OwnedCanvasDocument | null) {
