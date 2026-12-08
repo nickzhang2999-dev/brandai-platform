@@ -92,7 +92,7 @@ export async function withRetainedResearchVectors(args:RetrievalExperiment,libra
   return {experiment:{...args,embeddings},source:"retained_cache" as const};
 }
 // Case judgments are binary. Full MRR uses the entire ranking returned by the method; NDCG is cut at ten.
-function judge(ranking:string[],relevant:Set<string>){
+export function judgeResearchRanking(ranking:string[],relevant:Set<string>){
   const hits=(limit:number)=>ranking.slice(0,limit).filter(id=>relevant.has(id)).length;
   const hitsAt5=hits(5), first=ranking.findIndex(id=>relevant.has(id));
   const discount=(index:number)=>1/Math.log2(index+2);
@@ -193,7 +193,7 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
       const start=performance.now(), ranking=run(), ms=performance.now()-start;
       if(method==="imageText")shortlist=ranking.slice(0,20);
       const shown=method==="imageText"||method==="rerank"?matchedImages:undefined;
-      return {method,...judge(ranking,relevant),imageTop5:scoreShownImages(ranking,shown,labels,queryHandle),localRankMs:rounded(ms)};
+      return {method,...judgeResearchRanking(ranking,relevant),imageTop5:scoreShownImages(ranking,shown,labels,queryHandle),localRankMs:rounded(ms)};
     }
     const measures:Array<ReturnType<typeof timed> & {basis?:"recorded_scores"|"empty_shortlist"}>=[
       timed("keyword",()=>candidates.map(c=>({id:c.caseId,s:catalogKeywordScore(c,q.query)})).filter(row=>row.s>0)
@@ -226,7 +226,7 @@ export function compareLabeledQueries(args:RetrievalExperiment,cases:Inspiration
     }else if(!shortlist.length){
       // Retrieval ran: even a perfect reranker cannot recover a relevant item from an empty input.
       rerankCoverage.emptyShortlist++;
-      measures.push({method:"rerank",basis:"empty_shortlist",...judge([],relevant),imageTop5:scoreShownImages([],matchedImages,labels,queryHandle),localRankMs:0});
+      measures.push({method:"rerank",basis:"empty_shortlist",...judgeResearchRanking([],relevant),imageTop5:scoreShownImages([],matchedImages,labels,queryHandle),localRankMs:0});
     }else if(!complete){
       rerankCoverage.missingReceipt++;
       measures.push({method:"rerank",unavailable:"missing_reranker_receipt_for_this_shortlist"});

@@ -6,6 +6,7 @@ import { StudioLayerEditTarget } from "./studio-generation";
 import { NativeProjectQueryInput } from "./native-project";
 import { SolMemoryProduct } from "./sol-design-memory";
 import { RuleStrength } from "./enums";
+import { SolEditRegionSummary } from "./sol-edit-region";
 
 // These are creative descriptions. The three keys also identify existing canvas works.
 const creativeDirection = z.string().trim().min(1).max(480);
@@ -82,6 +83,8 @@ export const SolReadTool = z.enum(["search_references","read_reference","search_
 export const SolLayerChange=z.discriminatedUnion("kind",[z.object({kind:z.literal("opacity"),value:z.number().min(0.05).max(1)}).strict(),z.object({kind:z.literal("flip-horizontal"),value:z.boolean()}).strict()]);
 const briefId = z.string().regex(/^spb_[0-9a-f]{64}$/);
 const contentHash = z.string().regex(/^[a-f0-9]{64}$/);
+export const SolHistoricalSkill = z.object({briefId, name:SolSkillName, libraryRevision:contentHash}).strict();
+export type SolHistoricalSkill = z.infer<typeof SolHistoricalSkill>;
 export const SolEditComparison = z.object({
   sourceVersionId: evidenceId.nullable(), sourceSha256: contentHash,
   outputVersionId: evidenceId, outputSha256: contentHash,
@@ -99,6 +102,7 @@ export const SolReview = z.object({
 const SolSessionTurn = z.object({
   message: z.string().trim().min(1).max(600),
   inspectImage:z.literal(true).optional(),
+  locateEditRegion:z.literal(true).optional(),
   compareEditFor: briefId.optional(),
   access: z.enum(["suggest","review","prepare-edit"]).optional(),
   parentId: briefId.optional(),
@@ -106,7 +110,9 @@ const SolSessionTurn = z.object({
   reference: z.union([SolReferenceKey,z.literal("current-only")]).optional(),
   audience: z.string().trim().min(1).max(160).optional(),
 }).strict().refine(turn => !turn.compareEditFor || (turn.inspectImage === true && turn.access === "review"),
-  {path: ["compareEditFor"], message: "两版图片对照需要明确授权一次视觉审阅。"});
+  {path: ["compareEditFor"], message: "两版图片对照需要明确授权一次视觉审阅。"}).refine(turn=>
+  !turn.locateEditRegion || (turn.inspectImage===true && turn.access==="prepare-edit"),
+  {path:["locateEditRegion"],message:"准备选区需要明确授权一次视觉审阅。"});
 
 export const SolPosterInput = z.object({
   mutationId: z.string().uuid(), target: StudioWorkflowTarget,
@@ -119,7 +125,7 @@ export type SolPosterInput = z.infer<typeof SolPosterInput>;
 
 export const SolIterationGrant = z.object({
   index:z.number().int().min(0).max(2), change:z.string().trim().min(1).max(240),
-  preserve:z.string().trim().min(1).max(240), maxVision:z.literal(1), maxEdits:z.literal(1),
+  preserve:z.string().trim().min(1).max(240), maxVision:z.union([z.literal(1),z.literal(2)]), maxEdits:z.literal(1),
 }).strict();
 export const SolIterationReceipt = SolIterationGrant.extend({
   targetRequestId:imageId, versionId:z.string().min(1).optional(), reviewBriefId:briefId.optional(),
@@ -166,12 +172,15 @@ export const SolPosterReceipt = z.object({
   withdrawnAt: z.string().datetime().optional(),
   planningRecord: z.object({
     skill:SolSkillVersion,libraryRevision:z.string().regex(/^[a-f0-9]{64}$/).optional(), skills:z.array(SolSkillName).optional(), planner: z.enum(["dsh","company"]),
+    historicalSkill:SolHistoricalSkill.optional(),
     parentId: briefId.nullable(), lastSequence: z.number().int().nonnegative().nullable(),
     toolReads: z.array(SolReadTool),
   }).optional(),
   returnState:z.enum(["waiting","waiting_canvas","queued","reviewing","editing","complete","attention"]).optional(),
   returnNote:z.string().max(240).optional(), iteration:SolIterationReceipt.optional(),
-  editAssessment:z.object({status:z.enum(["pending","pass","fail","unknown"]),comparisonBriefId:briefId.optional()}).optional(),
+  editAssessment:z.object({status:z.enum(["pending","pass","fail","unknown"]),comparisonBriefId:briefId.optional(),
+    automatic:z.object({comparison:SolEditComparison,evidence:SolReview.shape.evidence}).optional()}).optional(),
+  editRegion:SolEditRegionSummary.optional(),
   review: SolReview.optional(), editRequestId:imageId.optional(), sessionStopped:z.boolean().optional(),
   design:SolDesignPlan.optional(),deliveries:z.array(imageId).min(1).max(3).optional(),
   imageRequestId: imageId.optional(), imageSet: SolImageSet.optional(),

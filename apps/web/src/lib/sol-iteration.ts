@@ -23,7 +23,8 @@ const owner=z.object({pilotBindingId:z.string().optional(),withdrawnAt:z.string(
 export function matchGrant(grant:IterationGrant|undefined, previous:unknown) {
   if(!grant)return;
   const saved=origins.parse(previous??{}).iteration;
-  if(!saved || saved.index!==grant.index || saved.change!==grant.change || saved.preserve!==grant.preserve)
+  if(!saved || saved.index!==grant.index || saved.change!==grant.change || saved.preserve!==grant.preserve ||
+    saved.maxVision!==grant.maxVision || saved.maxEdits!==grant.maxEdits)
     throw new ApiException(409,"这批作品已确认，原来的复核授权不能在重复提交中更换。");
 }
 

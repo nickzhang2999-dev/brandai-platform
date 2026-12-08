@@ -89,8 +89,8 @@ export function syncConfig(kind:LibraryKind='WORKSPACE', libraryId?:string):Publ
   return { transport:'http', baseUrl:url.toString().replace(/\/+$/,''), token, keys };
 }
 export function syncConfigured(kind:LibraryKind='WORKSPACE', libraryId?:string) { try { return !!syncConfig(kind,libraryId); } catch { return false; } }
-export async function boundedBody(response: Response, max: number): Promise<Buffer> {
-  if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error(`Upstream unavailable (${response.status})`); }
+export async function boundedBody(response: Response, max: number, options?:{readErrorBody?:boolean}): Promise<Buffer> {
+  if ((!response.ok && !options?.readErrorBody) || !response.body) { await response.body?.cancel(); throw new Error(`Upstream unavailable (${response.status})`); }
   const declared = Number(response.headers.get('content-length') || '0'); if (declared > max) { await response.body.cancel(); throw new Error('Upstream body too large'); }
   const reader=response.body.getReader(), chunks: Uint8Array[]=[]; let size=0;
   try { while(true) { const {done,value}=await reader.read(); if(done) break; size+=value.byteLength; if(size>max) throw new Error('Upstream body too large'); chunks.push(value); } return Buffer.concat(chunks); }

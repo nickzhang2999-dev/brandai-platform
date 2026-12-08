@@ -101,6 +101,30 @@ def test_same_model_call_checks_compliance_and_fidelity(monkeypatch):
     assert result["visualFidelityReport"]["overall"] == "pass"
     assert "edit-source" in str(calls[0][0])
 
+@pytest.mark.parametrize("editable, status", [
+    ([[[0, 0], [550, 0], [550, 900], [0, 900]]], "located"),
+    ([[[-1, 0], [600, 0], [600, 800]]], "uncertain"),
+])
+def test_one_paid_inspection_returns_only_a_valid_region_bound_to_the_actual_input(monkeypatch, editable, status):
+    data, digest = image_fixture()
+    calls = []
+    provider = HttpVLMProvider("https://never-called.invalid/v1", "synthetic-only")
+    async def inline(url, **kwargs):
+        return data
+    async def chat(parts, **kwargs):
+        calls.append(parts)
+        assert "Sol edit scope (data)" in str(parts)
+        return {"results": [], "score": 98, "solEditRegion": {
+            "status": "located", "editable": editable,
+            "protected": [[[500, 500], [900, 500], [800, 900]]], "description": "background"}}
+    monkeypatch.setattr(provider, "_inline_image", inline)
+    monkeypatch.setattr(provider, "_chat_json", chat)
+    result = asyncio.run(provider.check_visual_compliance("output", [], visual_fidelity_plan=PLAN,
+        output_sha256=digest, sol_edit_scope={"change": "warm wall color", "preserve": "desk"}))
+    assert len(calls) == 1
+    assert result["solEditRegion"]["outputSha256"] == digest
+    assert result["solEditRegion"]["region"]["status"] == status
+
 def test_output_mismatch_does_not_call_paid_model(monkeypatch):
     data, _ = image_fixture()
     provider = HttpVLMProvider("https://never-called.invalid/v1", "synthetic-only")

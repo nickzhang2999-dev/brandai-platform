@@ -568,18 +568,23 @@ withBrowser("shows only known account budgets and sends an optional scoped itera
     const check=page.getByLabel("授权 Sol 审阅一张归档初稿，必要时修改一次");
     expect(await check.isChecked()).toBe(false);
     await check.check();expect(await generate.isDisabled()).toBe(true);
+    expect(await page.getByLabel(/改完后自动对照原稿/).count()).toBe(0);
+    view.budget=JSON.stringify({...allowance,vision:{limit:2,used:0,state:"available"}});
+    await page.getByRole("button",{name:"刷新记录"}).click();
+    const reviewAfter=page.getByLabel(/改完后自动对照原稿/);
+    await reviewAfter.waitFor();expect(await reviewAfter.isChecked()).toBe(false);
     await page.getByLabel("允许修改的内容").fill("只调墙色");await page.getByLabel("必须保留的内容").fill("商品与标题");
     await page.getByLabel("授权作品").selectOption("1");expect(await generate.isDisabled()).toBe(true);
-    await page.getByLabel("授权作品").selectOption("0");await generate.click();
+    await page.getByLabel("授权作品").selectOption("0");await reviewAfter.check();await generate.click();
     await page.waitForFunction(()=>!!(window as any).accepted);
     expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({action:"confirm-appearance",iteration:{index:0,change:"只调墙色",preserve:"商品与标题",maxVision:1,maxEdits:1}});
+    expect(requests[0]).toMatchObject({action:"confirm-appearance",iteration:{index:0,change:"只调墙色",preserve:"商品与标题",maxVision:2,maxEdits:1}});
     view.budget="invalid";
     await page.getByRole("button",{name:"刷新记录"}).click();
     await page.getByText("额度暂时无法读取。",{exact:true}).waitFor();
     expect(await page.getByText("剩余 6 · 已占用 2 / 8",{exact:true}).count()).toBe(0);
     expect(requests).toHaveLength(1);
-  });
+  },{maskSource:{url:"/fixture-mask-source.png",width:100,height:100}});
 },30_000);
 
 withBrowser("keeps cumulative-unlimited trial usage readable and requires the selected image operation to be available",async()=>{

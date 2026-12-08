@@ -660,10 +660,12 @@ class TermIn(BaseModel):
 
 
 from .visual_fidelity_schemas import VisualFidelityPlan, VisualFidelityReport, VisualFidelitySourceImage, Sha256
+from .sol_edit_region import SolEditScope, SolVisualEditRegion
 
 
 class ComplianceCheckRequest(BaseModel):
     visualFidelityPlan: VisualFidelityPlan | None = None
+    solEditScope: SolEditScope | None = None
     outputSha256: Sha256 | None = None
     fidelitySourceImages: list[VisualFidelitySourceImage] | None = Field(default=None, max_length=9)
 
@@ -671,11 +673,13 @@ class ComplianceCheckRequest(BaseModel):
     @classmethod
     def fidelity_no_null(cls, value):
         if isinstance(value, dict):
-            for key in ("visualFidelityPlan", "outputSha256", "fidelitySourceImages"):
+            for key in ("visualFidelityPlan", "outputSha256", "fidelitySourceImages", "solEditScope"):
                 if key in value and value[key] is None:
                     raise ValueError(f"{key} must be omitted, not null")
         if isinstance(value, dict) and (bool(value.get("visualFidelityPlan")) != bool(value.get("outputSha256")) or ("fidelitySourceImages" in value and not value.get("visualFidelityPlan"))):
             raise ValueError("Fidelity requires plan and output binding")
+        if isinstance(value, dict) and "solEditScope" in value and not (value.get("visualFidelityPlan") and value.get("imageUrl")):
+            raise ValueError("Sol edit scope requires a fidelity plan and image")
         return value
 
     providerRetryPolicy: Optional[Literal["never"]] = None
@@ -717,6 +721,7 @@ class ComplianceReport(BaseModel):
 
 class ComplianceCheckResponse(BaseModel):
     visualFidelityReport: VisualFidelityReport | None = None
+    solEditRegion: SolVisualEditRegion | None = None
     results: list[ComplianceResult]
     report: ComplianceReport
     # Additive evidence; omit rather than null on old/text-only responses.
@@ -726,7 +731,7 @@ class ComplianceCheckResponse(BaseModel):
     @classmethod
     def no_explicit_visual_check_null(cls, value):
         if isinstance(value, dict):
-            for key in ("visualCheckPerformed", "visualFidelityReport"):
+            for key in ("visualCheckPerformed", "visualFidelityReport", "solEditRegion"):
                 if key in value and value[key] is None:
                     raise ValueError(f"{key} must be omitted, not null")
         return value

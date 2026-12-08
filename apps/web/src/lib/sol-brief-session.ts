@@ -6,7 +6,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { executionEvent, SOL_CONTEXT_RESUME_MESSAGE, SOL_CONTEXT_WINDOW_MESSAGE, SOL_MODEL_OUTPUT_LIMIT_MESSAGE, type ExecutionJournal } from "./sol-execution-evidence";
 import { PilotMediaPostNotSent, type PilotModel } from "./sol-pilot-binding";
 import { z } from "zod";
-import { SolLayerChange,SolSkillName, SolSkillVersion, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolPosterModelInput, type SolPosterInput } from "@brandai/contracts";
+import { SolLayerChange,SolSkillName, SolSkillVersion, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolPosterModelInput, type SolPosterInput, type SolHistoricalSkill } from "@brandai/contracts";
 
 export const SessionBinding = z.object({
   id:z.string().regex(/^[a-f0-9]{64}$/), affinity:z.string(), rootAffinity:z.string().optional(), resume:z.boolean(), audience:z.string().max(1000),
@@ -34,7 +34,7 @@ export type SolObservation = {
   }[];
   vision:Pick<z.infer<typeof SolReview>, "versionId" | "checkedHash" | "evidence" | "comparison">;
 };
-export type SolTextSkill = {name:z.infer<typeof SolSkillName>;libraryRevision:string};
+export type SolTextSkill = SolHistoricalSkill & {scope:"directions"|"review"};
 export class SolSessionReplyError extends Error {}
 
 const unavailableSessionLog=()=>new SolSessionReplyError("原对话记录暂不可用。已保存的方案和作品仍可查看，也可以开始新需求");
@@ -94,15 +94,38 @@ export async function requireSolSessionLog(binding:SessionBinding) {
   }
 }
 
-class RepairableOutputError extends SolSessionReplyError {
-  constructor(message:string, readonly skill?:z.infer<typeof SolSkillName>){super(message);}
+type CreativeField = {answer:Record<string,unknown>; field:string; limit:number; value:string; replace:(value:string)=>void};
+type CreativeCorrection = {field:string; method:"shortened"|"model"};
+function creativeField(source:unknown,issues:z.ZodIssue[]):CreativeField|undefined {
+  const issue=issues[0];
+  if(!source || typeof source!=="object" || issues.length!==1 || issue?.code!=="too_big" ||
+    issue.type!=="string" || typeof issue.maximum!=="number")return;
+  const answer=structuredClone(source) as Record<string,unknown>;
+  const [root,items,index,key]=issue.path;
+  const parent=issue.path.length===1 && root==="recommendation" ? answer :
+    issue.path.length===4 && root==="directions" && items==="items" && typeof index==="number" && (key==="idea" || key==="title")
+      ? (answer.directions as {items:Record<string,unknown>[]}).items[index] : undefined;
+  const property=parent===answer ? "recommendation" : key;
+  if(!parent || typeof property!=="string" || typeof parent[property]!=="string")return;
+  return {answer,field:issue.path.join("."),limit:issue.maximum,value:parent[property],replace:value=>{parent[property]=value;}};
 }
-function formatError(skill:z.infer<typeof SolSkillName>, label:string, issues:z.ZodIssue[]) {
+class RepairableOutputError extends SolSessionReplyError {
+  constructor(message:string, readonly skill?:z.infer<typeof SolSkillName>, readonly length?:CreativeField){super(message);}
+}
+function formatError(skill:z.infer<typeof SolSkillName>, label:string, issues:z.ZodIssue[], source?:unknown) {
   // Only schema-owned field names and error codes enter the journal or correction prompt.
   const issue=issues[0];
   if(!issue)return new RepairableOutputError(label,skill);
   const path=issue.path.filter(key=>typeof key==="number" || /^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(String(key))).join(".");
-  return new RepairableOutputError(label+" ("+(path||"root")+", "+issue.code+")",skill);
+  return new RepairableOutputError(label+" ("+(path||"root")+", "+issue.code+")",skill,creativeField(source,issues));
+}
+function readReplyJson(text:string):unknown {
+  return JSON.parse(text.trim().replace(/^\x60\x60\x60(?:json)?\s*/i,"").replace(/\s*\x60\x60\x60$/,""));
+}
+function shortened(field:CreativeField) {
+  const room=field.value.trim().slice(0,field.limit-1).replace(/[\uD800-\uDBFF]$/u,"");
+  const sentenceEnd=Math.max(...["。","！","？","\n",". ","! ","? "].map(mark=>room.lastIndexOf(mark)));
+  return (sentenceEnd>=room.length/2 ? room.slice(0,sentenceEnd+1) : room).trimEnd()+"…";
 }
 
 export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullable<SolPosterInput["conversation"]>,
@@ -122,6 +145,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     facts.referenceStyle?.length ? "参考资料列出的标签，按标签原义引用："+JSON.stringify(facts.referenceStyle) : "",
     binding.designNotes ? "同一商品的累计要求："+binding.designNotes : "",
     "按目标选择和组合技能。已提供的品牌、商品和项目快照可以直接使用，专业场景资料按需读取。用 primarySkill 标出实际加载的主技能。独立工具可以并行。",
+    "多张图会按逐稿方案独立生成。每项 direction 写清本稿构图、适用的用户要求和实际采用的项目经验，不引用其他稿的布置。title 是交付清单上的名称。工作区名、文件名和参考标题均为资料标识；画面新增文字以已确认文案为准。",
+    liveTools?.previousTextSkill && "可沿用本会话有回执的技能 "+liveTools.previousTextSkill.name+"，仅梳理上一轮建议或修订已有文字方向。新方案、图像观察、引用资料或准备执行时请加载并使用本轮技能。",
     "只要创意时可用 recommendation 和 directions.items（各含 title、idea）直接交付文字，可自由描述构图、视觉叙事和商业表达。每个 idea 建议用 150 至 300 字交代重点，最多 800 个字符，出处可简写。仅当缺失资料妨碍目标时，返回 {question: 一个明确的问题}。已有信息不用再问。只改某个文字方向时保留同组其余项。",
     "本轮权限："+(turn.access==="review"?"只审阅并给建议。":turn.access==="prepare-edit"?"审阅并准备所选作品的改稿方案；用户审核后执行。":"可以提出方案，设计师另行确认。"),
   ].filter(Boolean).join("\n");
@@ -218,37 +243,44 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       throw new SolSessionReplyError("模型或答复回执不完整，调用保留待核对");
     return r;
   };
-  function validate(r:z.infer<typeof reply>, expectedSkill?:z.infer<typeof SolSkillName>){
+  function validate(r:z.infer<typeof reply>, expectedSkill?:z.infer<typeof SolSkillName>,correction?:CreativeCorrection){
     const previous=liveTools?.previousTextSkill;
-    // A text revision can reuse the verified session skill without reloading it.
-    // Image proposals and tool authorization still rely on the current turn.
+    // History supports a text continuation. Only this turn can attest an action or observation.
     const inherited=!r.skills.length && previous?.libraryRevision===r.libraryRevision && binding.resume &&
-      !reviewingReturnedWork && !turn.inspectImage && !turn.reference && (!turn.access || turn.access==="suggest")
-      ? previous.name : undefined;
+      !reviewingReturnedWork && !turn.inspectImage && !turn.compareEditFor && !turn.reference &&
+      (!turn.access || turn.access==="suggest" || turn.access==="review")
+      ? previous : undefined;
     if(!r.skills.length && !inherited)throw new SolSessionReplyError("答复缺少可验证的技能");
-    const json=r.text.trim().replace(/^\x60\x60\x60(?:json)?\s*/i,"").replace(/\s*\x60\x60\x60$/,"");
     let parsed: unknown;
-    try { parsed=JSON.parse(json); } catch { throw new RepairableOutputError("最终答复无法解析为 JSON"); }
+    try { parsed=readReplyJson(r.text); } catch { throw new RepairableOutputError("最终答复无法解析为 JSON"); }
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new RepairableOutputError("最终答复应为一个 JSON 对象，请把已有内容放入所选技能规定的字段", inherited ?? r.skills.at(-1));
+      throw new RepairableOutputError("最终答复应为一个 JSON 对象，请把已有内容放入所选技能规定的字段", inherited?.name ?? r.skills.at(-1));
     }
     const declared=z.object({primarySkill:SolSkillName.optional()}).safeParse(parsed);
     if(!declared.success)throw new SolSessionReplyError("答复格式或主技能标识无效");
     const primary=declared.data.primarySkill;
     const output={...(parsed as Record<string,unknown>)};
     delete output.primarySkill;
-    if(inherited && (!("recommendation" in output) || !("directions" in output) || "question" in output))
-      throw new SolSessionReplyError("沿用的技能只支持修改已保存的文字方向");
-    const skills=inherited ? [inherited] : r.skills;
+    const skills=inherited ? [inherited.name] : r.skills;
     const skill=primary ?? skills.at(-1)!;
     if(expectedSkill && expectedSkill!==skill)throw new SolSessionReplyError("纠错答复更换了原技能");
     if(!skills.includes(skill))throw new SolSessionReplyError("答复指定了本轮未加载的技能");
     const called=(tool:z.infer<typeof SolReadTool>)=>r.reads.some(read=>read.source==="agent" && read.name===tool);
-    const trace={providerCalls:r.providerCalls,libraryRevision:r.libraryRevision,skill:SolSkillVersion.parse(skill+"/v1"),skills:[...new Set(skills)],
-      ...(inherited && {inheritedSkill:inherited}),
+    const trace={providerCalls:r.providerCalls,libraryRevision:r.libraryRevision,skill:SolSkillVersion.parse(skill+"/v1"),skills:[...new Set(r.skills)],
+      ...(inherited && {historicalSkill:{briefId:inherited.briefId,name:inherited.name,libraryRevision:inherited.libraryRevision}}),
+      ...(correction && {creativeCorrection:correction}),
       messageId:r.messageId,seq:r.seq,reads:r.reads,events:r.events,version:r.version};
     if(reviewingReturnedWork && !called("read_work_result"))throw new SolSessionReplyError("缺少本次归档任务的实际读取记录");
     const prose=(recommendation:string)=>({recommendation,editInstruction:null,versionId:null,checkedHash:null,evidence:[]});
+    if(inherited){
+      const historicalAdvice=SolReview.pick({recommendation:true}).extend({editInstruction:z.null().optional()});
+      const scoped=inherited.scope==="directions" ? historicalAdvice.extend({directions:SolReview.shape.directions.unwrap()}) : historicalAdvice;
+      const advice=scoped.strict().safeParse(output);
+      if(!advice.success)throw formatError(skill,"历史技能只支持承接已保存的文字内容",advice.error.issues,parsed);
+      const directions="directions" in advice.data ? advice.data.directions : undefined;
+      return {kind:"review" as const,review:SolReview.parse({...prose(advice.data.recommendation),directions}),
+        search:undefined,model:r.model,audit:trace};
+    }
     if("question" in output){
       const clarification=SolReview.pick({question:true}).required().strict().safeParse(output);
       if(!clarification.success)throw formatError(skill,"待确认问题格式无效",clarification.error.issues);
@@ -269,7 +301,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     }).strip();
     if((production || skill==="brand-poster") && "recommendation" in output){
       const suggestion=textSuggestion.safeParse(output);
-      if(!suggestion.success)throw formatError(skill,"文字设计方向字段不符合交付格式",suggestion.error.issues);
+      if(!suggestion.success)throw formatError(skill,"文字设计方向字段不符合交付格式",suggestion.error.issues,parsed);
       const {recommendation,directions,search}=suggestion.data;
       return {kind:"review" as const,review:SolReview.parse({...prose(recommendation),directions}),search:facts.referencePlanning?search:undefined,model:r.model,audit:trace};
     }
@@ -289,7 +321,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       if(!proposal.success) {
         const field=proposal.error.issues[0]?.path[0];
         const reason=field==="directions" ? "创意方向字段不符合交付格式" : field==="recommendation" ? "缺少有效的文字建议或建议超过长度限制" : "审阅答复字段不符合格式";
-        throw formatError(skill,reason,proposal.error.issues);
+        throw formatError(skill,reason,proposal.error.issues,parsed);
       }
       // The paired inspection already proved which selected canvas output was read above.
       // Other canvas advice still needs the selected object, and pixel advice needs a visual read.
@@ -315,13 +347,34 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   const first=await invoke();
   try { return validate(first); }
   catch(error){
-    if(!(error instanceof RepairableOutputError) || !journal)throw error;
-    await journal.record({kind:"invalid_output",detail:error.message},false);
-    if(first.providerCalls>=callBudget || signal.aborted || Date.now()>=deadline || !await journal.claimRepair())throw error;
-    const second=await invoke("上次文字答复的校验问题："+error.message+"。请结合本会话已有需求、已加载技能和已读取资料，自行修正后返回完整 JSON。本次只修正文稿，无工具执行权限。");
+    if(!(error instanceof RepairableOutputError))throw error;
+    await journal?.record({kind:"invalid_output",detail:error.message},false);
+    const field=error.length;
+    const applyLengthFix=(receipt:z.infer<typeof reply>,value:string,method:CreativeCorrection["method"])=>{
+      if(!field)throw error;
+      field.replace(value);
+      return validate({...receipt,text:JSON.stringify(field.answer)},error.skill,{field:field.field,method});
+    };
+    signal.throwIfAborted();
+    if(!journal || first.providerCalls>=callBudget || Date.now()>=deadline || !await journal.claimRepair()){
+      if(field)return applyLengthFix(first,shortened(field),"shortened");
+      throw error;
+    }
+    const prompt=field ? "上次答复只有 "+field.field+" 超限。保留设计含义，将该字段压缩到 "+field.limit+
+      " 字符以内，只返回 JSON 对象 {\"value\":\"缩短后的文字\"}。其余内容由系统原样保留。勿调用工具。" :
+      "上次文字答复的校验问题："+error.message+"。请结合本会话已有需求、已加载技能和已读取资料，自行修正后返回完整 JSON。本次只修正文稿，无工具执行权限。";
+    const second=await invoke(prompt);
     if(second.libraryRevision!==first.libraryRevision || second.model!==first.model || second.seq<=first.seq)
       throw new SolSessionReplyError("纠错回执与原会话不符");
-    try { return validate({...second,skills:first.skills,reads:first.reads,providerCalls:first.providerCalls+second.providerCalls},error.skill); }
+    const receipt={...second,skills:first.skills,reads:first.reads,providerCalls:first.providerCalls+second.providerCalls};
+    if(field){
+      let corrected:unknown;
+      try { corrected=readReplyJson(second.text); } catch { /* The stored original still has the other complete directions. */ }
+      const text=z.object({value:z.string().trim().min(1).max(field.limit)}).strict().safeParse(corrected);
+      if(!text.success)await journal.record({kind:"invalid_output",detail:"单字段纠错回执无有效文字：" + field.field},true);
+      return applyLengthFix(receipt,text.success ? text.data.value : shortened(field),text.success?"model":"shortened");
+    }
+    try { return validate(receipt,error.skill); }
     catch(again){
       if(again instanceof RepairableOutputError)await journal.record({kind:"invalid_output",detail:again.message},true);
       throw again;

@@ -1,5 +1,5 @@
 import { prisma, type Prisma } from "@brandai/db";
-import { ComplianceCheckRequest,ComplianceCheckResponse,SolImageSet,StudioGenerationSizeSelection, SolSkillVersion,SolReview,VisualFidelityPlan, type SolEditComparison } from "@brandai/contracts";
+import { ComplianceCheckRequest,ComplianceCheckResponse,SolImageSet,StudioGenerationSizeSelection, SolSkillVersion,SolReview,VisualFidelityPlan, type SolEditComparison, type SolEditScope } from "@brandai/contracts";
 import { createHash } from "node:crypto";
 import { projectStudioGenerationResults, studioArtifactViewSelect } from "./studio-generation-result-view";
 import { z } from "zod";
@@ -17,6 +17,7 @@ import type { SolObservation } from "./sol-brief-session";
 import { reviewFidelity } from "./studio-visual-fidelity-review";
 import type { IterationGrant } from "./sol-iteration";
 import type { SolDecompositionTarget } from "./sol-decomposition-identity";
+import { resolveSolEditLocation } from "./sol-edit-mask";
 
 export const SOL_TASK_KIND="SOL_POSTER_BRIEF_V1";
 export const SOL_IMAGE_LIMIT=4;
@@ -93,7 +94,7 @@ export async function observeSolWork(workspaceId:string,projectId:string,userId:
 }
 
 /** Invoked once by the claimed turn, after the user authorized image inspection. */
-export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal,beforeSend:(()=>Promise<void>)|undefined, solPilot:PilotScope, grant?:IterationGrant, compareEditFor?:string,layer?:SolDecompositionTarget){
+export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal,beforeSend:(()=>Promise<void>)|undefined, solPilot:PilotScope, grant?:IterationGrant, compareEditFor?:string,layer?:SolDecompositionTarget,editScope?:SolEditScope){
   pilotModel(solPilot,"vision");
   if(workspaceId!==solPilot.workspaceId || (grant && compareEditFor))throw new ApiException(409,"审阅的项目或阶段与本次授权不一致。");
   if(layer && (layer.assetId!==assetId || layer.assetSha256!==sha))throw new ApiException(409,"当前所选图层与已确认的版本不符。");
@@ -114,13 +115,17 @@ export async function inspectSelectedImage(workspaceId:string,projectId:string,a
     throw new ApiException(409,"改稿实际使用的原图已变化。");
   if(original && meta.sizeBytes+original.sizeBytes>STUDIO_ARTIFACT_MAX_BYTES)throw new ApiException(422,"两张图片合计超过视觉检查上限。");
   const [brandRules,termLib]=await Promise.all([pair?.brandRules ?? getConfirmedRules(workspaceId,{respectKitAvailability:true}),loadTermLib(workspaceId)]);
-  const plan=pair?.plan ?? (grant && VisualFidelityPlan.parse({revision:"visual-fidelity-guard/1",
-    inputSha256:createHash("sha256").update(JSON.stringify([sha,generationVersionId,grant.change,grant.preserve])).digest("hex"),
-    constraints:[{id:"change",target:"指定修改区域",attribute:"目标是否已经满足",expected:grant.change,strength:"hard",source:"user"},
-      {id:"preserve",target:"指定保留内容",attribute:"初稿中可辨识的内容",expected:grant.preserve,strength:"hard",source:"user"}]}));
+  const scope=grant ?? editScope;
+  const locate=scope && !pair && !layer && meta.mimeType==="image/png";
+  const plan=pair?.plan ?? (scope && VisualFidelityPlan.parse({revision:"visual-fidelity-guard/1",
+    inputSha256:createHash("sha256").update(JSON.stringify([sha,generationVersionId,scope.change,scope.preserve])).digest("hex"),
+    constraints:[{id:"change",target:"指定修改区域",attribute:"目标是否已经满足",expected:scope.change,strength:"hard",source:"user"},
+      {id:"preserve",target:"指定保留内容",attribute:"初稿中可辨识的内容",expected:scope.preserve,strength:"hard",source:"user"}]}));
   const request=ComplianceCheckRequest.parse({imageUrl:"data:"+meta.mimeType+";base64,"+bytes.toString("base64"),
     ...(pair && original && {fidelitySourceImages:[{id:pair.source.assetId,role:"edit-source",sourceHint:"UPLOAD",url:original.imageUrl,sha256:original.sha256}]}),
-    ...(plan && {visualFidelityPlan:plan,outputSha256:sha}),brandRules,termLib,referenceImages:[],providerRetryPolicy:"never"});
+    ...(plan && {visualFidelityPlan:plan,outputSha256:sha}),
+    ...(locate && {solEditScope:{change:scope.change,preserve:scope.preserve}}),
+    brandRules,termLib,referenceImages:[],providerRetryPolicy:"never"});
   const comparison:SolEditComparison|null=pair ? {sourceVersionId:pair.source.decomposition?.generationVersionId??pair.source.versionId??null,sourceSha256:pair.source.sha256,
     outputVersionId:generationVersionId!,outputSha256:sha,outcome:"unknown"} : null;
   async function revalidatePair(){
@@ -156,5 +161,8 @@ export async function inspectSelectedImage(workspaceId:string,projectId:string,a
   const finding=status("preserve")!=="pass" ? "unknown" : status("change")==="fail" ? "needs_change" :
     status("change")==="pass" ? "satisfied" : "unknown";
   for(const check of scoped?.checks??[])evidence.push(((check.id==="change"?"修改区域":"保留内容")+" · "+check.status+" · "+check.observation).slice(0,320));
-  return {...checked,finding};
+  const dimensions={width:meta.width,height:meta.height};
+  const proposed=report.solEditRegion?.outputSha256===sha ? report.solEditRegion.region : undefined;
+  const editLocation=scope && !layer && await resolveSolEditLocation({...dimensions,versionId:generationVersionId,sourceSha256:sha},locate ? proposed : undefined);
+  return {...checked,finding,...(editLocation && {editLocation})};
 }

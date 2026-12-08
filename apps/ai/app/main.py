@@ -1216,6 +1216,7 @@ async def compliance_check(
     visual_results: list[ComplianceResult] = []
     score: int | None = None
     visual_check_performed = False
+    sol_edit_region = None
     if req.imageUrl:
         # D5 — only pass `references` when present so providers/fakes with the
         # pre-D5 signature still work (the kwarg is additive).
@@ -1230,6 +1231,8 @@ async def compliance_check(
                 output_sha256=req.outputSha256,
                 fidelity_source_images=[r.model_dump(exclude_none=True) for r in req.fidelitySourceImages or []],
             )
+            if req.solEditScope:
+                ref_kwargs["sol_edit_scope"] = req.solEditScope.model_dump()
         visual = await call_with_retry_policy(
             "never" if req.visualFidelityPlan else req.providerRetryPolicy, vlm.check_visual_compliance,
             req.imageUrl, [r.model_dump() for r in req.brandRules], **ref_kwargs
@@ -1241,6 +1244,8 @@ async def compliance_check(
         # Mock providers and pre-evidence implementations intentionally default
         # to false. A plausible report alone is not proof of a real check.
         visual_check_performed = visual.get("visualCheckPerformed") is True
+        if req.solEditScope and visual_check_performed:
+            sol_edit_region = visual.get("solEditRegion")
 
     levels = [r.level for r in text_results + visual_results]
     overall = (
@@ -1270,4 +1275,5 @@ async def compliance_check(
         results=text_results + visual_results, report=report,
         visualCheckPerformed=visual_check_performed,
         **({"visualFidelityReport": fidelity_report} if fidelity_report is not None else {}),
+        **({"solEditRegion": sol_edit_region} if sol_edit_region is not None else {}),
     )

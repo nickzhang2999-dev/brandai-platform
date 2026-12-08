@@ -1,4 +1,5 @@
 import { VisualFidelityPlan, VisualFidelityReport, VisualFidelitySha256, VisualFidelitySourceImage } from "./visual-fidelity";
+import { SolEditScope, SolVisualEditRegion } from "./sol-edit-region";
 import { z } from "zod";
 import { EditOp, RuleStrength, RuleType, SceneType } from "./enums";
 import {
@@ -560,6 +561,7 @@ export const ComplianceCheckRequest = z.object({
   /** Server-only retry policy, never part of model instructions. */
   providerRetryPolicy: z.literal("never").optional(),
   visualFidelityPlan: VisualFidelityPlan.optional(),
+  solEditScope: SolEditScope.optional(),
   outputSha256: VisualFidelitySha256.optional(),
   fidelitySourceImages: z.array(VisualFidelitySourceImage).max(9).optional(),
   text: z.string().optional(),
@@ -581,11 +583,13 @@ export const ComplianceCheckRequest = z.object({
    */
   referenceImages: z.array(ReferenceImage).default([]),
 }).refine(r => Boolean(r.visualFidelityPlan) === Boolean(r.outputSha256)
-  && (!r.fidelitySourceImages || Boolean(r.visualFidelityPlan)), "Fidelity requires plan and output binding");
+  && (!(r.fidelitySourceImages || r.solEditScope) || Boolean(r.visualFidelityPlan))
+  && (!r.solEditScope || Boolean(r.imageUrl)), "Fidelity requires plan and output binding");
 export type ComplianceCheckRequest = z.infer<typeof ComplianceCheckRequest>;
 
 export const ComplianceCheckResponse = z.object({
   visualFidelityReport: VisualFidelityReport.optional(),
+  solEditRegion: SolVisualEditRegion.optional(),
   results: z.array(ComplianceResult),
   report: ComplianceReport,
   // Product workers require explicit evidence that a real model evaluated the

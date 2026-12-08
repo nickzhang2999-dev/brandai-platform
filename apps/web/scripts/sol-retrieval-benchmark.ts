@@ -17,20 +17,41 @@ import { readSnapshotImageMeasurements } from "../src/lib/inspiration/snapshot-i
 import { appearanceSeed,requiredAppearanceEvidence,evaluateResearchLibrary,researchCorpusFingerprint,RetrievalExperiment,withRetainedResearchVectors,type PrivateRerankShortlist } from "../src/lib/inspiration/sol-retrieval-evaluation";
 import { legacyMeasurementCandidates,referenceSearchTerms,sourceBackedImages } from "../src/lib/inspiration/sol-retrieval";
 
+import { runMultimodalStudy } from "./sol-multimodal-study";
+
 async function measureFrozenCase(workspaceId:string,libraryId:string,releaseId:string,
   card:InspirationCaseCard,imageIds:string[],legacyImageHashes:(releaseId:string)=>Promise<ReadonlyMap<string,string>>) {
+  const photos=await readFrozenPhotos(workspaceId,libraryId,releaseId,card,imageIds,legacyImageHashes);
+  const measured=new Map<string,SolImageMeasurements>();
+  for(const [imageId,bytes] of photos){
+    const pixels=await measureDesignImage(bytes);
+    if(pixels)measured.set(imageId,pixels);
+  }
+  return measured;
+}
+
+async function readFrozenPhotos(workspaceId:string,libraryId:string,releaseId:string,card:InspirationCaseCard,
+  imageIds:string[],legacyImageHashes:(releaseId:string)=>Promise<ReadonlyMap<string,string>>,forProvider=false) {
   const current=await getCase(workspaceId,card.caseId,card.revision,libraryId).catch((error:unknown)=>{
     if(error instanceof ApiException && error.status===404)throw new Error("CORPUS_CHANGED");
     throw error;
   });
   if(!current.case.analysisAllowed || current.activeRelease!==releaseId)throw new Error("CORPUS_CHANGED");
-  const bound=new Map(PublishedCase.parse(current.row.body).images.map(image=>[image.image_id,image.path]));
+  const record=PublishedCase.parse(current.row.body);
+  const bound=new Map(record.images.map(image=>[image.image_id,image]));
+  if(forProvider){
+    const editorial=record.editorial as { rights_evidence?: { license?:string; license_url?:string } } | undefined;
+    const rights=editorial?.rights_evidence;
+    if(!rights || rights.license!=="CC0-1.0" || rights.license_url!=="https://creativecommons.org/publicdomain/zero/1.0/" ||
+      imageIds.some(id=>!record.sources.some(source=>source.source_id===bound.get(id)?.source_id && source.license==="CC0-1.0")))
+      throw new Error("OMNI_MULTIMODAL_SOURCE_RIGHTS_REQUIRED");
+  }
   const sourced=new Set(sourceBackedImages(current.case).map(image=>image.imageId));
   const snapshot=current.snapshotVersion===3;
   const legacy=snapshot?null:await legacyImageHashes(current.row.releaseId);
-  const measured=new Map<string,SolImageMeasurements>();
+  const photos=new Map<string,Buffer>();
   for(const imageId of imageIds){
-    const path=bound.get(imageId);
+    const path=bound.get(imageId)?.path;
     if(!path || !sourced.has(imageId))throw new Error("CORPUS_CHANGED");
     // Snapshot paths are content-addressed in the signed case. Legacy paths use the signed file list.
     const expected=legacy?.get(path)??(snapshot?path.match(/^images\/([a-f0-9]{64})\.(?:png|jpe?g|webp)$/)?.[1]:undefined);
@@ -39,19 +60,23 @@ async function measureFrozenCase(workspaceId:string,libraryId:string,releaseId:s
     if(stored?.sha256!==expected)continue;
     const bytes=Buffer.from(stored.bytes.buffer,stored.bytes.byteOffset,stored.bytes.byteLength);
     if(sha256(bytes)!==expected)continue;
-    const pixels=await measureDesignImage(bytes);
-    if(pixels)measured.set(imageId,pixels);
+    photos.set(imageId,bytes);
   }
-  return measured;
+  return photos;
 }
 
 async function run(){
   const {values,positionals}=parseArgs({allowPositionals:true,options:{
-    "measure-pixels":{type:"boolean"},"prepare-rerank":{type:"string"},
+    "measure-pixels":{type:"boolean"},"prepare-rerank":{type:"string"},"multimodal-journal":{type:"string"},"multimodal-canary":{type:"string"},"verify-multimodal-inputs":{type:"boolean"},
   }});
   const [path]=positionals, outputName=values["prepare-rerank"];
   if(!path)throw new Error("MISSING_LOCAL_EXPERIMENT_FILE");
-  if(positionals.length!==1 || (outputName!==undefined&&!/^[a-z0-9_-]+\.private\.json$/i.test(outputName)))
+  const multimodalJournal=values["multimodal-journal"]??values["multimodal-canary"];
+  const canary=values["multimodal-canary"]!==undefined;
+  const multimodalModes=[values["multimodal-journal"]!==undefined,canary,values["verify-multimodal-inputs"]===true];
+  if(multimodalModes.filter(Boolean).length>1)throw new Error("CHOOSE_ONE_MULTIMODAL_STUDY_MODE");
+  if(positionals.length!==1 || (outputName!==undefined&&!/^[a-z0-9_-]+\.private\.json$/i.test(outputName)) ||
+    (multimodalJournal!==undefined&&!/^[a-z0-9_-]+\.private\.jsonl$/i.test(multimodalJournal)))
     throw new Error("INVALID_PRIVATE_PREPARATION_FILE");
   const remotePath=/^(?:[/\\]{2}|[a-z]+:\/\/)/i;
   if(remotePath.test(path))throw new Error("LOCAL_STUDY_DIRECTORY_REQUIRED");
@@ -153,17 +178,17 @@ async function run(){
       const group=measured.get(id.caseId)??new Map<string,SolImageMeasurements>();group.set(id.imageId,value.data);measured.set(id.caseId,group);
     }
   }
+  const legacyManifests=new Map<string,Promise<ReadonlyMap<string,string>>>();
+  function legacyImageHashes(releaseId:string){
+    const existing=legacyManifests.get(releaseId);
+    if(existing)return existing;
+    const files=prisma.inspirationRelease.findUnique({where:{libraryId_releaseId:{libraryId:library.id,releaseId}},
+      select:{manifest:true}}).then(row=>new Map(Manifest.parse(row?.manifest).files.map(file=>[file.path,file.sha256])));
+    legacyManifests.set(releaseId,files);
+    return files;
+  }
   const pixelPreparation={attempted:0,measuredInMemory:0,unavailable:0};
   if(preparePixels && release){
-    const legacyManifests=new Map<string,Promise<ReadonlyMap<string,string>>>();
-    function legacyImageHashes(releaseId:string){
-      const existing=legacyManifests.get(releaseId);
-      if(existing)return existing;
-      const files=prisma.inspirationRelease.findUnique({where:{libraryId_releaseId:{libraryId:library.id,releaseId}},
-        select:{manifest:true}}).then(row=>new Map(Manifest.parse(row?.manifest).files.map(file=>[file.path,file.sha256])));
-      legacyManifests.set(releaseId,files);
-      return files;
-    }
     const missing=cases.map(card=>{
       const {candidates,anchors}=imageIdsByCase.get(card.caseId)!, known=measured.get(card.caseId);
       // Cover the general appearance, the query anchor, and any candidate photo needed as evidence.
@@ -189,19 +214,42 @@ async function run(){
   const {experiment,source}=await withRetainedResearchVectors(args,library.id,cases);
   const shortlists:PrivateRerankShortlist[]=[];
   const result=evaluateResearchLibrary(experiment,library.id,cases,measured,outputName?row=>shortlists.push(row):undefined,textCandidateIds);
-  await checkProject();
-  const currentLibrary=await resolveLibrary(workspaceId,args.libraryId);
-  if(currentLibrary.id!==library.id||currentLibrary.ownerId!==library.ownerId)throw new Error("LIBRARY_CHANGED");
-  const fresh=cases.length?(await currentCases(workspaceId,library.id,cases.map(c=>c.caseId))).cases.filter(c=>c.analysisAllowed):[];
-  if(researchCorpusFingerprint({workspaceId,libraryId:library.id},fresh)!==result.inventory.corpusSha256)throw new Error("CORPUS_CHANGED");
-  const currentState=await prisma.inspirationState.findUnique({where:{libraryId:library.id},
-    select:{activeRelease:true,releaseSequence:true,withdrawalSequence:true,withdrawalHash:true}});
-  if(state?.activeRelease!==currentState?.activeRelease||state?.releaseSequence!==currentState?.releaseSequence||
-    state?.withdrawalSequence!==currentState?.withdrawalSequence||state?.withdrawalHash!==currentState?.withdrawalHash)throw new Error("CORPUS_CHANGED");
+  async function checkLibraryScope(){
+    await checkProject();
+    const currentLibrary=await resolveLibrary(workspaceId,args.libraryId);
+    if(currentLibrary.id!==library.id||currentLibrary.ownerId!==library.ownerId)throw new Error("LIBRARY_CHANGED");
+    const fresh=cases.length?(await currentCases(workspaceId,library.id,cases.map(c=>c.caseId))).cases.filter(c=>c.analysisAllowed):[];
+    if(researchCorpusFingerprint({workspaceId,libraryId:library.id},fresh)!==fingerprint)throw new Error("CORPUS_CHANGED");
+    const currentState=await prisma.inspirationState.findUnique({where:{libraryId:library.id},
+      select:{activeRelease:true,releaseSequence:true,withdrawalSequence:true,withdrawalHash:true}});
+    if(state?.activeRelease!==currentState?.activeRelease||state?.releaseSequence!==currentState?.releaseSequence||
+      state?.withdrawalSequence!==currentState?.withdrawalSequence||state?.withdrawalHash!==currentState?.withdrawalHash)throw new Error("CORPUS_CHANGED");
+  }
+  await checkLibraryScope();
+  const runMultimodal=multimodalJournal!==undefined || values["verify-multimodal-inputs"];
+  if(runMultimodal && (!release || !("judgmentsSha256" in result)))throw new Error("OMNI_MULTIMODAL_FROZEN_SCOPE_REQUIRED");
+  const multimodal=runMultimodal && release ? await runMultimodalStudy({
+    args, corpus:fingerprint, cases, canary, outputPath:multimodalJournal===undefined?undefined:join(dirname(studyPath),multimodalJournal),
+    async checkScope(){
+      await checkProject();
+      const latest=await prisma.inspirationState.findUnique({where:{libraryId:library.id},
+        select:{activeRelease:true,releaseSequence:true,withdrawalSequence:true,withdrawalHash:true}});
+      if(state?.activeRelease!==latest?.activeRelease || state?.releaseSequence!==latest?.releaseSequence ||
+        state?.withdrawalSequence!==latest?.withdrawalSequence || state?.withdrawalHash!==latest?.withdrawalHash)
+        throw new Error("CORPUS_CHANGED");
+    },
+    async readSignedPhoto(card,imageId){
+      const photos=await readFrozenPhotos(workspaceId,library.id,release.releaseId,card,[imageId],legacyImageHashes,true);
+      const bytes=photos.get(imageId);
+      if(!bytes)throw new Error("OMNI_MULTIMODAL_SIGNED_PHOTO_UNAVAILABLE");
+      return bytes;
+    },
+  }) : undefined;
+  if(multimodal)await checkLibraryScope();
   if(outputName&&shortlists.length&&"judgmentsSha256" in result)await writeFile(join(dirname(studyPath),outputName),
     JSON.stringify({format:"scoped-handles-v1",judgmentsSha256:result.judgmentsSha256,rows:shortlists}),{flag:"wx",mode:0o600});
   const runs="runs" in result?result.runs.map((r,i)=>({queryNumber:i+1,measures:r.measures})):undefined;
-  console.log(JSON.stringify({...result,runs,preparedQueries:shortlists.filter(row=>row.input.length>0).length,
+  console.log(JSON.stringify({...result,runs,multimodal,preparedQueries:shortlists.filter(row=>row.input.length>0).length,
     textQueriesFromCatalog:textCandidateIds.size,
     ...(values["measure-pixels"]?{pixelPreparation}:{}),
     retainedVectors:{source,caseHits:source==="retained_cache"?Object.keys(experiment.embeddings!.cases).length:null,

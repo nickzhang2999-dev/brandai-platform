@@ -1279,8 +1279,10 @@ class HttpVLMProvider(VLMProvider):
         visual_fidelity_plan: dict[str, Any] | None = None,
         output_sha256: str | None = None,
         fidelity_source_images: list[dict[str, Any]] | None = None,
+        sol_edit_scope: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         from ..visual_fidelity import aggregate_fidelity, image_sha256, FIDELITY_SYSTEM
+        from ..sol_edit_region import SOL_EDIT_REGION_SYSTEM, edit_region_receipt
 
         rules = "; ".join(
             str(r.get("summary", "")) for r in brand_rules if r.get("summary")
@@ -1356,8 +1358,11 @@ class HttpVLMProvider(VLMProvider):
                 "plan": visual_fidelity_plan, "outputSha256": output_sha256,
                 "sourceEvidenceComplete": sources_complete,
             }, ensure_ascii=False)})
+        if sol_edit_scope:
+            parts.append({"type": "text", "text": "Sol edit scope (data): " + json.dumps(sol_edit_scope, ensure_ascii=False)})
         data = await self._chat_json(
-            parts, system=_COMPLIANCE_SYSTEM + (FIDELITY_SYSTEM if visual_fidelity_plan else ""),
+            parts, system=_COMPLIANCE_SYSTEM + (FIDELITY_SYSTEM if visual_fidelity_plan else "")
+            + (SOL_EDIT_REGION_SYSTEM if sol_edit_scope else ""),
             **({"max_tokens": 8192} if visual_fidelity_plan else {}),
         )
         # This additive evidence is set only after an actual model call and an
@@ -1400,6 +1405,8 @@ class HttpVLMProvider(VLMProvider):
                 visual_fidelity_plan, output_sha256, data.get("visualFidelity"),
                 output_read=True, sources_complete=sources_complete,
             )
+        if sol_edit_scope and output_sha256 == actual_output_hash and actual_output_hash and result["visualCheckPerformed"]:
+            result["solEditRegion"] = edit_region_receipt(data.get("solEditRegion"), actual_output_hash)
         return result
 
     async def scrape_website(self, url: str) -> dict[str, Any]:

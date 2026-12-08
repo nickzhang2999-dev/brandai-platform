@@ -117,6 +117,7 @@ export function SolPosterBriefPanel(props: Props) {
   const revision = useRef(0);
   const historyBoundary = useRef<string | undefined>(undefined);
   const [inspectImage,setInspectImage]=useState(false);
+  const [locateEditRegion,setLocateEditRegion]=useState(false);
   const [returnFor,setReturnFor]=useState<string|null>(null);
   const [iteration,setIteration]=useState<IterationDraft|null>(null);
   const [budget,setBudget]=useState<SolCanvasBudget|null>(null);
@@ -145,7 +146,7 @@ export function SolPosterBriefPanel(props: Props) {
   const canPrepareLayer=props.layerSelection==="layer" && layerReady && canText && canEdit && sessionMode && agentMode;
   const pendingTargetMatches=!!pending && pending.target.shapeId===props.selectionId && pending.target.assetSha256===props.selectionHash;
   const canInspect=canText && pilotActionAvailable(budget,"vision");
-  const canIterate=canInspect && canEdit && canGenerate;
+  const canIterate=canInspect && maskReady && canEdit && canGenerate;
   const canReturnAfterImage=pilotActionAvailable(budget,"text",pilotReady,2);
   const [styleChoice, setStyleChoice] = useState<string | null>(null);
   const [sourceChoice,setSourceChoice]=useState<NonNullable<SolPosterInput["conversation"]>["reference"]>();
@@ -185,7 +186,7 @@ export function SolPosterBriefPanel(props: Props) {
     setResolvingEdit(false); setUnresolvedSelection(null); setError(""); setNotice("");
     disclosure.current.open=true; setOpen(true);
   },[props.rework]);
-  useEffect(()=>{setAudience(""); setStyleChoice(null); setSourceChoice(undefined); setInspectImage(false);setReturnFor(null);setIteration(null);setReuse(false);},[props.selectionId,props.selectionHash]);
+  useEffect(()=>{setAudience(""); setStyleChoice(null); setSourceChoice(undefined); setInspectImage(false);setLocateEditRegion(false);setReturnFor(null);setIteration(null);setReuse(false);},[props.selectionId,props.selectionHash]);
   useEffect(()=>{
     if (!props.layerSelection) return;
     selectingEdit.current++;
@@ -427,11 +428,14 @@ export function SolPosterBriefPanel(props: Props) {
         throw new Error("原会话的风格参考已变化，请核对项目资料，或为这个版本开始新的改稿会话。");
       if(!props.layerSelection && question && !startFresh && !pending && !editTarget && !comparison && (asksAudience?!audience.trim():!message.trim()))
         throw new Error(asksAudience?"请补充受众后继续。":"请在设计需求中回答 Sol 的问题。");
+      const locate=inspectImage && access==="prepare-edit" && locateEditRegion;
+      if(!pending && !comparison && locate && !maskReady)throw new Error("当前选区改图能力不可用，请刷新试点状态。");
       const request = pending ?? SolPosterInput.parse({ ...await props.prepare(), mutationId: crypto.randomUUID(),
         ...(props.layerSelection ? {conversation:{access:"prepare-edit",message:message.trim()}} :
           comparison ? {conversation:{access:"review",inspectImage:true,compareEditFor:comparison.briefId,message:comparisonRequest}} : {
           ...(selectedStyleId && {styleAssetId: selectedStyleId}),
-          ...(sessionMode && {conversation:{...(agentMode && {access,...(inspectImage && {inspectImage:true})}),message:message.trim() || (sourceChoice ? "按选定的资料更新简报。" : "为选中的商品规划一张推广海报。"),
+          ...(sessionMode && {conversation:{...(agentMode && {access,...(inspectImage && {inspectImage:true}),
+            ...(locate && {locateEditRegion:true})}),message:message.trim() || (sourceChoice ? "按选定的资料更新简报。" : "为选中的商品规划一张推广海报。"),
             parentId:startFresh ? undefined : editTarget?editTarget.parentId:last?.id, reference:startFresh?undefined:sourceChoice, direction:carry, audience:asksAudience && !startFresh ? audience.trim() || undefined : undefined}}),
         }) });
       if (scope.signal.aborted) return;
@@ -448,7 +452,7 @@ export function SolPosterBriefPanel(props: Props) {
     if (!scope || scope.signal.aborted || locked.current || !canProduce(row,set)) return;
     locked.current = true; setBusy(true); setError("");
     try {
-      const grant=iteration?.briefId===row.id?{index:iteration.index,change:iteration.change.trim(),preserve:iteration.preserve.trim(),maxVision:1,maxEdits:1}:undefined;
+      const grant=iteration?.briefId===row.id?{index:iteration.index,change:iteration.change.trim(),preserve:iteration.preserve.trim(),maxVision:iteration.checkAfter?2:1,maxEdits:1}:undefined;
       const input = SolPosterConfirm.parse({ ...await props.prepare(), ...(agentMode && {returnResult:!!grant || returnFor===row.id,...(grant && {iteration:grant})}),action: set ? "confirm-set" : "confirm-appearance", briefId: row.id });
       if (scope.signal.aborted) return;
       const response = await fetch(endpoint, { method: "POST", cache: "no-store",
@@ -576,7 +580,8 @@ export function SolPosterBriefPanel(props: Props) {
     const extraText=iteration?.briefId===row.id?2:returnFor===row.id?1:0;
     if(!pilotActionAvailable(budget,"text",pilotReady,newImages+extraText))return false;
     if(iteration?.briefId!==row.id)return true;
-    return canIterate && !!iteration.change.trim() && !!iteration.preserve.trim() && iteration.index<count;
+    return canIterate && pilotActionAvailable(budget,"vision",false,iteration.checkAfter?2:1)
+      && !!iteration.change.trim() && !!iteration.preserve.trim() && iteration.index<count;
   }
   async function readOlder() {
     const scope=lifetime.current, cursor=visibleRows.at(-1)?.id;
@@ -694,6 +699,8 @@ export function SolPosterBriefPanel(props: Props) {
           {editUnavailableReason && <p>{wholeImageEditNotice(editUnavailableReason)}</p>}
         </>}
         {agentMode && !compareTarget && <label className="flex gap-2"><input type="checkbox" disabled={!canInspect && !inspectImage} checked={inspectImage} onChange={e=>setInspectImage(e.target.checked)}/>缺少视觉报告时，允许模型检查本次选中的图片一次</label>}
+        {agentMode && !compareTarget && !props.layerSelection && inspectImage && access==="prepare-edit" && (maskReady || locateEditRegion) &&
+          <label className="flex gap-2"><input type="checkbox" checked={locateEditRegion} onChange={e=>setLocateEditRegion(e.target.checked)}/>让 Sol 找到局部修改选区</label>}
         {inspectImage && !canInspect && <p>当前无法执行已选的视觉检查。取消勾选后可继续提交文字需求。</p>}
         {compareTarget && <section aria-label="确认视觉对照" className="space-y-1">
           <p>本次对照：实际用于改图的原稿与归档修改稿 {compareTarget.versionId}。</p>
@@ -762,6 +769,7 @@ export function SolPosterBriefPanel(props: Props) {
         {row.iteration?.editRequestId && <button type="button" className="underline" onClick={()=>props.onOpenTask(row.iteration!.editRequestId!)}>查看定向修改结果</button>}
         {row.iteration?.editRequestId && row.iteration.editedVersionId && <>
           <SolIterationComparison grant={row.iteration} tasks={props.generations} onRead={props.onReadTasks}/>
+          {row.editAssessment?.automatic?.evidence.map((item,i)=><p key={i}>自动复查 · {item}</p>)}
           {compareButtons(row)}
         </>}
         {row.reworkReview && <div><p>返工来源 · 退回稿 {row.reworkReview.versionId} · 核对修订 {row.reworkReview.revision}</p>
@@ -791,7 +799,8 @@ export function SolPosterBriefPanel(props: Props) {
           <SolGenerationInputAudit key={journal+row.id+"/planned"} row={row} userId={props.userId} endpoint={endpoint} mode="planned"/>}
         {sessionStopButton(row.id)}
         {agentMode && (canIterate || iteration?.briefId===row.id) && productionReady(row) && latest?.id===row.id && !row.deliveries && !row.imageSet &&
-          <SolIterationPermission row={row} draft={iteration} onChange={setIteration} disabled={props.readOnly || !ready || busy || !pilotReady}/>}
+          <SolIterationPermission row={row} draft={iteration} onChange={setIteration} canCheckAfter={pilotActionAvailable(budget,"vision",false,2)}
+            disabled={props.readOnly || !ready || busy || !pilotReady}/>}
         {row.design ? <div><ol className="list-decimal space-y-2 pl-5">{row.design.items.map((item,i)=>{
           const id=row.deliveries?.[i], task=props.generations.find(t=>t.requestId===id);
           return <li key={i}><strong>{item.title}</strong> · {item.ratio}<p>{item.direction}</p>{item.techniques && <p>{item.techniques.length
@@ -807,6 +816,8 @@ export function SolPosterBriefPanel(props: Props) {
             : canGenerate && row.id===rows[0]?.id && productionReady(row) && <button type="button" className="underline" disabled={!canProduce(row,true)} onClick={()=>void confirmAppearance(row,true)}>确认生成这 {row.design.items.length} 张图</button>}
            </div> : row.review && (!row.review.comparison || (!active(row) && !row.withdrawnAt)) ? <div><p>{row.planningRecord?.skill==="brand-guidance/v1"?"品牌规范":row.planningRecord?.skill==="design-research/v1"?"创意研究":"作品审阅"}{row.review.versionId ? " · 归档版本 "+row.review.versionId : " · "+row.product}</p>
            <SolEditComparisonResult row={row}/>
+           {row.planningRecord?.historicalSkill && <p>续用同会话已核实的技能 · 本轮是文字承接</p>}
+           {row.editRegion && <p>{row.editRegion.status==="located" ? "Sol 选区 · "+row.editRegion.description : "选区待确认 · "+row.editRegion.reason}</p>}
            {row.review.checkedHash && !row.review.comparison && <p>已核验图片 · {row.review.checkedHash.slice(0,12)}</p>}
           {row.review.directions && <ol>{row.review.directions.items.map((item,i)=><li key={i}><strong>{item.title}</strong> · {item.idea}</li>)}</ol>}
           {row.review.evidence.length ? row.review.evidence.map((item,i)=><p key={i}>{row.planningRecord?.skill==="brand-guidance/v1"?"已确认规范":"视觉检查"} · {item}</p>) : row.planningRecord?.skill==="design-critique/v1" && <p>这张图暂无可引用的视觉检查结果。</p>}
@@ -822,7 +833,8 @@ export function SolPosterBriefPanel(props: Props) {
             ) : !props.layerSelection && (canEdit
               ? <div className="flex flex-wrap gap-x-3 gap-y-1">
                 {maskReady && props.onPaintEdit && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void paintEdit(row)}>涂抹后只改选区</button>}
-                <button type="button" className="underline" title="直接确认将进行整图改稿" disabled={!canApproveEdit(row)} onClick={()=>void approveEdit(row)}>确认对所选作品改图一次</button>
+                {row.editRegion?.status!=="uncertain" && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void approveEdit(row)}>
+                  {row.editRegion?.status==="located"?"确认按 Sol 选区改图一次":"确认对所选作品改图一次"}</button>}
               </div>
               : editUnavailableReason && <p>改图暂不可用 · {editUnavailableReason}。可查看上方的修改建议。</p>))}
           </div> : row.result ? <><ol className="list-decimal pl-4">

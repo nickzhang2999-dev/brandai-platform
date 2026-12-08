@@ -505,7 +505,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(third.planningRecord!.lastSequence!).toBeGreaterThan(second.planningRecord!.lastSequence!);
       expect(await ledger()).toEqual([{operation:"text",used:priorPosts+9}]);
       const saved=await prisma.asyncTask.findUniqueOrThrow({where:{id:third.id}});
-      expect(saved.resultJson).toMatchObject({audit:{skill:"product-imagery/v1",inheritedSkill:"product-imagery"}});
+      expect(saved.resultJson).toMatchObject({audit:{skill:"product-imagery/v1",skills:[],
+        historicalSkill:{briefId:second.id,name:"product-imagery"}}});
       expect(saved.inputJson).toMatchObject({session:{id:previous.sessionId,resume:true},sessionParentId:second.id,
         input:{conversation:{parentId:failure.id}},modelSteps:1});
       const restored=await prisma.solSessionCheckpoint.findUniqueOrThrow({where:{sessionId:previous.sessionId}});
@@ -1088,10 +1089,11 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));await rm(home,{recursive:true,force:true});
     }
   },60000);
-  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["manual","background-return","unknown","finished","independent-session","verified-pair","inconclusive-pair","lost-pair","same-session-advanced","target-replaced","withdrawn","claimed-withdrawal","satisfied","uncertain-scope","missing-vision-receipt","missing-edit-instruction"] as const)("resumes three posters and edits the correct archive; bounded iteration %s",async(mode)=>{
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["manual","background-return","unknown","finished","independent-session","verified-pair","inconclusive-pair","lost-pair","same-session-advanced","target-replaced","withdrawn","claimed-withdrawal","satisfied","uncertain-scope","uncertain-location","automatic-recheck","missing-vision-receipt","missing-edit-instruction"] as const)("resumes three posters and edits the correct archive; bounded iteration %s",async(mode)=>{
     const auto=mode!=="manual" && mode!=="background-return";
     const bytes=await sharp({create:{width:100,height:100,channels:3,background:"#769682"}}).png().toBuffer();
-    const outputBytes=await sharp({create:{width:100,height:100,channels:3,background:"#a34c40"}}).png().toBuffer();
+    const red=await sharp({create:{width:100,height:44,channels:3,background:"#a34c40"}}).png().toBuffer();
+    const outputBytes=await sharp(bytes).composite([{input:red,top:0,left:0}]).png().toBuffer();
     const dataImage=(image:Buffer)=>"data:image/png;base64,"+image.toString("base64");
     const storedObjects=new Map<string,Buffer>();
     const received={vision:0,edits:0};
@@ -1129,15 +1131,25 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           checkPerformed:true,overall:"fail",warnings:[],checks:[{id:"change",status:mode==="satisfied"?"pass":"fail",objectRegion:"上方墙面",
             observation:"砖红区域核对",evidence:"墙面像素样本"}, {id:"preserve",status:mode==="uncertain-scope"?"unknown":"pass",
             objectRegion:"标题及桌面",observation:"可辨别的保留内容",evidence:"商品、桌面和植物边界"}]};
+        const solEditRegion=visual && body.solEditScope && {outputSha256:body.outputSha256,region:mode==="uncertain-location" ?
+          {status:"uncertain",reason:"无法定位商品和墙面的交界"} : {status:"located",description:"上方背景",
+            editable:[[[0,0],[1000,0],[1000,440],[0,440]]],protected:[[[0,440],[1000,440],[1000,1000],[0,1000]]]}};
         res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({results:[],visualCheckPerformed:visual,
-          ...(visual && {visualFidelityReport}),report:{overall:visual?"RISK":"PASS",checkedAt:new Date().toISOString(),visualResults:visual?[{level:"RISK",reason:"墙面需要调整"}]:[]}}));
+          ...(visual && {visualFidelityReport}),...(solEditRegion && {solEditRegion}),
+          report:{overall:visual?"RISK":"PASS",checkedAt:new Date().toISOString(),visualResults:visual?[{level:"RISK",reason:"墙面需要调整"}]:[]}}));
         return;
       }
       if(req.url==="/v1/studio/edit"){
         received.edits++;
         if(body.imageUrl!==dataImage(bytes) || !JSON.stringify(body.generation).includes("砖红色")){res.writeHead(422).end();return;}
+        if(auto && body.imageTool?.operation!=="inpaint"){res.writeHead(422).end();return;}
+        const params=auto ? {generationPath:"studio_image_tool",imageTool:"inpaint",providerWidth:100,providerHeight:100,
+          actualWidth:100,actualHeight:100,sourceWidth:100,sourceHeight:100,scaleX:1,scaleY:1,
+          maskConvention:"white-edit-black-preserve",sourcePixelProtection:"outside-mask",protectedPixelCount:5600,
+          editedPixelCount:4400,independentQuality:"not-reviewed",
+          maskSha256:createHash("sha256").update("100x100:").update(Buffer.concat([Buffer.alloc(4400,255),Buffer.alloc(5600)])).digest("hex")} : {};
         res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({versions:[{
-          imageUrl:dataImage(outputBytes),width:100,height:100,params:{}}]}));return;
+          imageUrl:dataImage(outputBytes),width:100,height:100,params}]}));return;
       }
       if(req.url!=="/v1/chat/completions"){res.writeHead(404).end();return;}
       textTurns.push(JSON.stringify(body.messages));
@@ -1191,7 +1203,15 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(next.conversation).toMatchObject({resumed:true,question:null,audience:"办公室人群"});
       expect(next.planningRecord).toMatchObject({planner:"dsh",parentId:first.id,skill:"brand-poster/v1"});
       expect(next.planningRecord?.lastSequence).toBeGreaterThan(0);
-      const grant={index:1,change:"墙面改为砖红色",preserve:"保留标题、商品、桌面和植物",maxVision:1,maxEdits:1};
+      if(auto){
+        vi.stubEnv("STUDIO_INPAINT_ENABLED","1");
+        vi.stubEnv("SOL_PILOT_EDIT_BINDING",JSON.stringify({bindingId:owner,baseUrl:base+"/v1",model:"gpt-image-2.6-sunburst",apiKey:"test-only-edit"}));
+      }
+      if(mode==="automatic-recheck"){
+        const bindings=await import("../src/lib/sol-pilot-binding"), limit=bindings.pilotCallLimit;
+        vi.spyOn(bindings,"pilotCallLimit").mockImplementation((scope,operation)=>operation==="vision"?2:limit(scope,operation));
+      }
+      const grant={index:1,change:"墙面改为砖红色",preserve:"保留标题、商品、桌面和植物",maxVision:mode==="automatic-recheck"?2:1,maxEdits:1};
       const command={...scope,briefId:next.id,action:"confirm-set",returnResult:!auto,...(auto && {iteration:grant})};
       const accepted=await confirmPosterSet(ws,p.id,owner,command);
       const replay=await confirmPosterSet(ws,p.id,owner,command);
@@ -1360,9 +1380,9 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           expect(usage).toEqual([{operation:"vision",used:1}]);
           return;
         }
-        if(mode==="satisfied" || mode==="uncertain-scope"){
+        if(mode==="satisfied" || mode==="uncertain-scope" || mode==="uncertain-location"){
           expect(parent.returnState,parent.returnNote).toBe(mode==="satisfied"?"complete":"attention");
-          await expect(confirmSolEdit(ws,p.id,owner,{...selected,action:"confirm-edit",briefId:review.id})).rejects.toMatchObject({status:409});
+          await expect(confirmSolEdit(ws,p.id,owner,{...selected,action:"confirm-edit",briefId:review.id})).rejects.toMatchObject({status:mode==="uncertain-location"?422:409});
           expect(parent.iteration!.editRequestId).toBeUndefined();
           expect(received).toEqual({vision:1,edits:0});
           return;
@@ -1385,7 +1405,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           expect(received).toEqual({edits:0,vision:1});
           return;
         }
-        if(mode==="finished" || mode==="independent-session" || mode==="verified-pair" || mode==="inconclusive-pair" || mode==="lost-pair"){
+        if(mode==="finished" || mode==="independent-session" || mode==="verified-pair" || mode==="inconclusive-pair" || mode==="lost-pair" || mode==="automatic-recheck"){
           const {runGenerateJob}=await import("../src/lib/workers/generate.worker");
           const {runStudioGenerationArtifactJob}=await import("../src/lib/workers/studio-generation-artifacts.worker");
           const delivery=()=>({data:{generationId:job.generationId},updateProgress:async()=>{}} as Parameters<typeof runGenerateJob>[0]);
@@ -1405,6 +1425,14 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           if(mode==="verified-pair")bindTestPilot(owner,base+"/v1",reviewBatch);
           await Promise.all([returnSolResults(),returnSolResults()]);
           const finished=(await history()).find(item=>item.id===next.id)!;
+          if(mode==="automatic-recheck"){
+            expect(finished).toMatchObject({returnState:"complete",editAssessment:{status:"pass",
+              automatic:{comparison:{sourceVersionId:versionId,outputVersionId:finished.iteration?.editedVersionId}}}});
+            await returnSolResults();
+            expect(received).toEqual({vision:2,edits:1});
+            expect(await initialVersions()).toEqual(originalVersions);
+            return;
+          }
           expect(finished).toMatchObject({returnState:"attention",editAssessment:{status:"pending"}});
           // Already deployed archives may carry the old optimistic status.
           await prisma.$executeRaw`UPDATE "AsyncTask" SET "resultJson"=("resultJson"-'editAssessment') ||

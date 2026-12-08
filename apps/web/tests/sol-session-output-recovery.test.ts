@@ -1,6 +1,6 @@
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
-import { planSessionBrief } from "../src/lib/sol-brief-session";
+import { planSessionBrief, type SolTextSkill } from "../src/lib/sol-brief-session";
 import type { ExecutionJournal } from "../src/lib/sol-execution-evidence";
 
 const native = vi.hoisted(() => vi.fn());
@@ -9,11 +9,12 @@ afterEach(() => { vi.unstubAllEnvs(); native.mockReset(); });
 
 const items = ["投影", "对角线", "负空间"].map(title => ({ title, idea: "保留原风扇轮廓" }));
 const corrected = { recommendation: "围绕风扇轮廓展开", directions: { items } };
-function run(responses: unknown[], reads = ["get_project_context"], budget = 3) {
+function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
+  scenario?:{skill:SolTextSkill; inspect?:boolean; access?:"suggest"|"review"|"prepare-edit"}) {
   vi.stubEnv("SOL_DSH_EXECUTABLE", "test-session");
   const record = vi.fn<ExecutionJournal["record"]>().mockResolvedValue(undefined);
   const claimRepair = vi.fn<ExecutionJournal["claimRepair"]>().mockResolvedValue(true);
-  const frames: { sessionId: string; repairOnly?: boolean; callBudget: number }[] = [];
+  const frames: { sessionId: string; repairOnly?: boolean; callBudget: number; prompt:string }[] = [];
   native.mockImplementation((_file, _args, _options, done) => {
     const stdout = new PassThrough();
     const stdin = new Writable({ write(chunk, _encoding, next) {
@@ -33,7 +34,7 @@ function run(responses: unknown[], reads = ["get_project_context"], budget = 3) 
       evidence({ kind: "answer_received", bytes: Buffer.byteLength(answer), seq: seq - 1 });
       stdout.end();
       const receipt = { sessionId: frame.sessionId, messageId: String(seq), seq, providerCalls: calls,
-        libraryRevision: "b".repeat(64), skills: repair ? [] : ["design-research"],
+        libraryRevision: "b".repeat(64), skills: repair || scenario ? [] : ["design-research"],
         reads: repair ? [] : reads.map(name => ({ name, source: "agent" })), events: [{ seq, kind: "turn/end" }],
         text: answer, model: "protocol", version: "0.2.1-rc.2" };
       setImmediate(() => done(null, JSON.stringify(receipt), ""));
@@ -41,11 +42,13 @@ function run(responses: unknown[], reads = ["get_project_context"], budget = 3) 
     return { stdin, stdout, kill: vi.fn() };
   });
   const result = planSessionBrief({ product: "风扇", brand: "试点", goal: "", audience: "", approvedCopy: "",
-    visualRequirements: "", rules: [] }, { message: "给我三个创意方向", access: "review" },
-    { id: "a".repeat(64), affinity: "test", resume: false, audience: "" }, 5000,
+    visualRequirements: "", rules: [] }, { message: "给我三个创意方向", access: scenario?.access ?? "review",
+      ...(scenario?.inspect && {inspectImage:true}) },
+    { id: "a".repeat(64), affinity: "test", resume: Boolean(scenario), audience: "" }, 5000,
     { canvas: { shapeId: "fan", assetSha256: "c".repeat(64), name: "风扇", revision: 1 },
       work: [], vision: { versionId: null, checkedHash: null, evidence: [] } },
-    budget, new AbortController().signal, undefined, undefined, { record, claimRepair });
+    budget, new AbortController().signal, undefined, undefined, { record, claimRepair },false,
+    scenario && {previousTextSkill:scenario.skill});
   return { result, frames, record, claimRepair };
 }
 
@@ -72,6 +75,47 @@ it("preserves a substantive creative direction longer than 400 characters", asyn
   await expect(result).resolves.toMatchObject({ kind: "review", review: answer });
   expect(frames).toHaveLength(1);
   expect(claimRepair).not.toHaveBeenCalled();
+});
+
+it("repairs only the overlong idea while retaining both other directions byte for byte", async () => {
+  const answer={...corrected,directions:{items:[items[0],{...items[1],idea:"具体描述。".repeat(200)},items[2]]}};
+  const {result,frames}=run([answer,{value:"用渐次升起的纸张表现方向。"}]);
+  await expect(result).resolves.toMatchObject({kind:"review",review:{recommendation:corrected.recommendation,
+    directions:{items:[items[0],{...items[1],idea:"用渐次升起的纸张表现方向。"},items[2]]}},
+    audit:{creativeCorrection:{field:"directions.items.1.idea",method:"model"},providerCalls:3}});
+  expect(frames[1]?.prompt).toContain("只返回 JSON 对象");
+});
+
+it("keeps all three directions when the text budget precludes another request", async () => {
+  const answer={...corrected,directions:{items:[items[0],{...items[1],idea:"具体描述。".repeat(200)},items[2]]}};
+  const {result,frames}=run([answer],undefined,2);
+  const value=await result;
+  expect(value).toMatchObject({kind:"review",audit:{creativeCorrection:{field:"directions.items.1.idea",method:"shortened"}}});
+  if(value.kind!=="review")throw Error("review missing");
+  const directions=value.review.directions?.items;
+  expect(directions).toHaveLength(3);
+  expect(directions?.[0]).toEqual(items[0]);
+  expect(directions?.[2]).toEqual(items[2]);
+  expect(directions?.[1]?.idea.length).toBeLessThanOrEqual(800);
+  expect(frames).toHaveLength(1);
+});
+
+const history:SolTextSkill={briefId:"spb_"+"d".repeat(64),name:"targeted-revision",libraryRevision:"b".repeat(64),scope:"review"};
+it("continues a text checklist while recording its source separately from current skills and reads", async () => {
+  const reply={primarySkill:"targeted-revision",recommendation:"核对改色和要保留的三个物件。",editInstruction:null};
+  const {result,frames}=run([reply],[],2,{skill:history});
+  await expect(result).resolves.toMatchObject({kind:"review",review:{recommendation:reply.recommendation,editInstruction:null,
+    versionId:null,checkedHash:null,evidence:[]},audit:{skills:[],reads:[],historicalSkill:{briefId:history.briefId,name:history.name}}});
+  expect(frames).toHaveLength(1);
+});
+
+it.each([
+  {skill:history,inspect:true},
+  {skill:history,access:"prepare-edit" as const},
+  {skill:{...history,libraryRevision:"c".repeat(64)}},
+])("requires a current skill receipt for a new observation, action or changed library", async scenario => {
+  const {result}=run([{recommendation:"未经核对的结论"}],[],2,scenario);
+  await expect(result).rejects.toThrow("答复缺少可验证的技能");
 });
 
 it("keeps undeclared skill names outside the output repair path", async () => {

@@ -7,7 +7,7 @@ import { referencesCurrent, requireSessionKnowledge, sessionKnowledge, sessionKn
 import { iterationInstruction, iterationOrigin, locateDelivery, matchGrant, readDelivery, requireIteration, type IterationOrigin } from "./sol-iteration";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
-import { SolDesignPlan, SolSkillName, SolSkillVersion, SolImageSet, type SolImageRole, type SolMemoryProduct, SolPosterConfirm, SolPosterInput, SolPosterModelInput, SolPosterModelReply, SolPosterReceipt, StudioGenerationInput, StudioGenerationView } from "@brandai/contracts";
+import { SolDesignPlan, SolHistoricalSkill, SolSkillName, SolSkillVersion, SolImageSet, type SolImageRole, type SolMemoryProduct, SolPosterConfirm, SolPosterInput, SolPosterModelInput, SolPosterModelReply, SolPosterReceipt, StudioGenerationInput, StudioGenerationView } from "@brandai/contracts";
 import { acceptStudioGeneration, readStudioGeneration, expireStudioGenerations, runStudioGenerationIntake } from "./studio-generation";
 import { hashStudioPayload, requireStudioGenerationServices } from "./studio-generation-policy";
 import { lockStudioIntake } from "./studio-intake-lock";
@@ -30,7 +30,7 @@ import { z } from "zod";
 import { archivedBrandRuleCount,checkArchivedBrief,prepareSolGenerationPrompt,promptSha256,readGenerationInputAudit,type GenerationInputAudit } from "./sol-generation-input";
 import { posterCopyPolicy, proposesExcludedPosterCopy } from "./sol-poster-copy";
 import { PosterSources, asSourceKey, searchPosterSources, sourceView, readReferenceEvidence, requireSelectedResearch, requireSelectedSource, sameSource } from "./sol-poster-references";
-import { planSessionBrief, requireSolSessionLog, SessionBinding, SolSessionReplyError } from "./sol-brief-session";
+import { planSessionBrief, requireSolSessionLog, SessionBinding, SolSessionReplyError, type SolTextSkill } from "./sol-brief-session";
 import { captureSolCheckpoint, requireSolCheckpointKey, restoreSolCheckpoint, type SolCheckpointScope } from "./sol-session-checkpoint";
 import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, sessionWork, resultIds } from "./sol-agent-work";
 import { confirmedSolEditPrompt, requireSolEditComparison, assertSolEditComparisonCurrent } from "./sol-edit-comparison";
@@ -38,9 +38,10 @@ import { requireCurrentRework, resolveReworkSession } from "./studio-edit-review
 import { comparisonParents, comparisonReview, confirmedComparison, requireComparisonHistory, type ConfirmedComparison } from "./sol-comparison-receipt";
 import { StudioConversationPixels,SolReadTool, SolConfirmEdit, SolPosterStop, SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
 import { assertStudioToolMaskHeader, solMaskedEditAvailable } from "./studio-image-tools";
+import { rasterizeSolEditMask, SolEditLocation, SolLocatedEdit } from "./sol-edit-mask";
 
 import { reservePilotCalls, releaseUnusedPilotText } from "./sol-pilot-budget";
-import { pilotAccount, pilotModel, pilotScope } from "./sol-pilot-binding";
+import { pilotAccount, pilotCallLimit, pilotModel, pilotScope } from "./sol-pilot-binding";
 
 const kind = SOL_TASK_KIND;
 const waitMs = 6 * 60_000;
@@ -57,6 +58,7 @@ class SolBriefPending extends ApiException {
 
 const Stored = z.object({ userId: z.string(), pilotBindingId:z.string().optional(), input: SolPosterInput, assetId: z.string(), facts: SolPosterModelInput,
   layerTarget:SolDecompositionTarget.optional(),
+  editLocation:SolEditLocation.optional(),
   productCopyMatched:z.boolean().optional(),
   comparisonParents: comparisonParents.optional(), confirmedComparison: confirmedComparison.optional(),
   returnedRequests:z.array(z.string()).max(4).optional(),iterationOrigin:iterationOrigin.optional(),sessionStopped:z.boolean().optional(), withdrawnAt: z.string().datetime().optional(),
@@ -83,32 +85,53 @@ function savedSources(row:Row) {
   return z.object({sources:PosterSources.optional()}).parse(row.resultJson??{}).sources;
 }
 
-async function previousDirections(workspaceId:string,projectId:string,userId:string,sessionId:string,parentId:string,sources?:PosterSources) {
-  // A clarification can sit between a set of directions and its revision. Follow only the actual parent chain.
+const nativeSkillAudit=z.object({skill:SolSkillVersion,libraryRevision:z.string(),skills:z.array(SolSkillName),
+  inheritedSkill:SolSkillName.optional(),historicalSkill:SolHistoricalSkill.optional(),
+  version:z.literal("0.2.1-rc.2"),messageId:z.string().min(1),seq:z.number().int().positive()});
+
+async function previousTextReply(workspaceId:string,projectId:string,userId:string,sessionId:string,parentId:string,
+  sources?:PosterSources,target?:{assetId:string;sha256:string}) {
+  // A clarification may sit between a saved answer and its revision. Follow only the actual parent chain.
   let next:string|undefined=parentId;
+  let latestDirections:NonNullable<SolPosterReceipt["review"]>["directions"];
+  let inherited:Omit<z.infer<typeof SolHistoricalSkill>,"briefId">&{briefId?:string} | undefined;
   for(let depth=0;next && depth<8;depth++){
     const previous=await prisma.asyncTask.findFirst({where:{id:next,kind,workspaceId,refId:projectId,status:"SUCCEEDED",
       inputJson:{path:["userId"],equals:userId}}});
     if(!previous)return;
     const stored=Stored.parse(previous.inputJson);
-    if(stored.session?.id!==sessionId || stored.withdrawnAt || stored.sessionStopped)return;
+    if(stored.session?.id!==sessionId || stored.withdrawnAt || stored.sessionStopped ||
+      (target && (stored.assetId!==target.assetId || stored.input.target.assetSha256!==target.sha256)))return;
     await requireSessionKnowledge(prisma,workspaceId,projectId,userId,stored);
     const prior=receipt(previous);
     const old=prior.review?.directions;
-    if(old){
+    if(old || (target && prior.review)){
       const priorSource=savedSources(previous);
       if(priorSource?.selected){
         if(!sources?.selected || !sameSource(priorSource.selected,sources.selected))return;
         await requireSelectedSource(prisma,workspaceId,projectId,priorSource);
       }
-      const plan=prior.planningRecord;
-      const textSkill=plan?.planner==="dsh" && plan.libraryRevision
-        ? {name:SolSkillName.parse(plan.skill.split("/")[0]),libraryRevision:plan.libraryRevision}
-        : undefined;
-      return {directions:old, textSkill};
+      latestDirections??=old;
+      const audit=nativeSkillAudit.safeParse((previous.resultJson as {audit?:unknown}|null)?.audit);
+      if(stored.planner==="dsh" && audit.success){
+        const name=SolSkillName.parse(audit.data.skill.split("/")[0]);
+        const recordedHistory=audit.data.historicalSkill ?? (audit.data.inheritedSkill &&
+          {name:audit.data.inheritedSkill,libraryRevision:audit.data.libraryRevision});
+        inherited??=recordedHistory || undefined;
+        const ordinaryReview=name==="design-critique" || name==="targeted-revision";
+        const history=SolHistoricalSkill.safeParse({briefId:previous.id,name,libraryRevision:audit.data.libraryRevision});
+        if(!recordedHistory && history.success && audit.data.skills.includes(name) && (!target || ordinaryReview) &&
+          (!inherited || (inherited.name===name && inherited.libraryRevision===history.data.libraryRevision &&
+            (!inherited.briefId || inherited.briefId===previous.id)))){
+          const textSkill:SolTextSkill={...history.data,scope:target?"review":"directions"};
+          return {directions:latestDirections,textSkill};
+        }
+      }
+      if(old && !target && !inherited)return {directions:latestDirections};
     }
     next=stored.session.resume ? stored.sessionParentId ?? stored.input.conversation?.parentId : undefined;
   }
+  if(latestDirections)return {directions:latestDirections};
 }
 
 const archivedEditNote="修改稿已归档，等待与原稿对照。可在画布核对，或另行授权一次双图视觉审阅。";
@@ -133,7 +156,8 @@ function receipt(row: Row) {
   const reviewed=row.status==="SUCCEEDED" ? ReviewResult.safeParse(row.resultJson) : null;
   const review=reviewed?.success ? reviewed.data : null;
   const saved = row.status==="SUCCEEDED" && !review ? SolPosterModelReply.partial({choices:true}).extend({
-    generationInputs:z.array(z.unknown()).optional(),editAssessment:z.object({status:z.literal("pending")}).optional(),
+    generationInputs:z.array(z.unknown()).optional(),editAssessment:SolPosterReceipt.shape.editAssessment,
+    automaticComparisonAttemptAt:z.string().datetime().optional(),automaticComparisonBasis:automaticComparisonBasis.optional(),
     design:SolDesignPlan.optional(),deliveries:SolPosterReceipt.shape.deliveries,
     returnState:SolPosterReceipt.shape.returnState,returnNote:SolPosterReceipt.shape.returnNote,iteration:SolPosterReceipt.shape.iteration,returnStarted:z.string().datetime().optional(),
     imageRequestId: SolPosterReceipt.shape.imageRequestId, imageSet: SolPosterReceipt.shape.imageSet, sources:PosterSources.optional(),
@@ -166,7 +190,10 @@ function receipt(row: Row) {
   const oldUnmadeEdit=saved?.returnState==="complete" && saved.returnNote==="已核对选定初稿，本轮未提出定向改动。" &&
     saved.iteration?.reviewBriefId && !saved.iteration.editRequestId && !saved.iteration.editedVersionId;
   // A completed legacy edit has an archive. Its quality still requires a verified pair.
-  const archivedEdit=!!saved?.iteration?.editedVersionId && !!saved.iteration.editRequestId &&
+  const automaticAssessment=saved?.editAssessment?.automatic &&
+    saved.editAssessment.automatic.comparison.outputVersionId===saved.iteration?.editedVersionId
+    ? saved.editAssessment : undefined;
+  const archivedEdit=!automaticAssessment && !!saved?.iteration?.editedVersionId && !!saved.iteration.editRequestId &&
     (saved.returnState==="complete" || (saved.returnState==="attention" && saved.editAssessment?.status==="pending"));
   const resultJson=row.resultJson as Prisma.JsonObject|null;
   return SolPosterReceipt.parse({ goalStatus,deliveryCount,memoryEvidence,memoryProduct:memoryEvidence?.length ? memoryProduct : undefined,
@@ -175,10 +202,12 @@ function receipt(row: Row) {
     ...(layerTarget && {layerEdit:publicSolLayerTarget(layerTarget)}),
     returnState:oldUnmadeEdit || archivedEdit?"attention":resultJson?.returnState,
     returnNote:oldUnmadeEdit?missingEditInstructionNote:archivedEdit?archivedEditNote:resultJson?.returnNote,
-    editAssessment:archivedEdit && !withdrawnAt && !sessionStopped ? {status:"pending"} : undefined,
+    editAssessment:withdrawnAt || sessionStopped ? undefined : automaticAssessment ?? (archivedEdit ? {status:"pending"} : undefined),
     iteration:resultJson?.iteration,review:pair && !withdrawnAt ? comparisonReview(pair,review?.review,row.status) : review?.review,editRequestId:review?.editRequestId,sessionStopped,
+    editRegion:review && !withdrawnAt && !sessionStopped ? Stored.parse(row.inputJson).editLocation?.summary : undefined,
     design:saved?.design,deliveries:saved?.deliveries,
-    planningRecord: loaded && planner ? { skill:loaded,libraryRevision:(review?.audit??saved?.audit)?.libraryRevision,skills:(review?.audit??saved?.audit)?.skills, planner, parentId: sessionParentId ?? input.conversation?.parentId ?? null,
+    planningRecord: loaded && planner ? { skill:loaded,libraryRevision:(review?.audit??saved?.audit)?.libraryRevision,skills:(review?.audit??saved?.audit)?.skills,
+      historicalSkill:(review?.audit??saved?.audit)?.historicalSkill,planner,parentId:sessionParentId??input.conversation?.parentId??null,
       lastSequence: trace.success ? trace.data.seq : null,
       toolReads: trace.success ? trace.data.reads.filter(r=>r.source==="agent").map(r=>r.name) : [] } : undefined,
     product: facts.product, brand: facts.brand, productCopyEvidence:evidence, createdAt: row.createdAt.toISOString(), status: row.status, imageRequestId: saved?.imageRequestId, imageSet:saved?.imageSet,
@@ -242,9 +271,24 @@ async function currentIterationReview(tx:Prisma.TransactionClient,workspaceId:st
   return {row,status:comparison.outcome};
 }
 
-async function archivedEditAssessment(view:SolPosterReceipt,workspaceId:string,projectId:string,userId:string) {
+const automaticComparisonBasis=z.object({assetId:z.string().min(1),planHash:z.string().regex(/^[a-f0-9]{64}$/)});
+async function archivedEditAssessment(view:SolPosterReceipt,workspaceId:string,projectId:string,userId:string,row:Row,bindingId?:string) {
   const grant=view.iteration;
   if(!view.editAssessment || !grant?.versionId || !grant.editedVersionId || !grant.reviewBriefId)return {};
+  if(view.editAssessment.automatic){
+    const basis=automaticComparisonBasis.safeParse((row.resultJson as Prisma.JsonObject)?.automaticComparisonBasis);
+    const comparison=view.editAssessment.automatic.comparison;
+    if(bindingId && basis.success){
+      try {
+        await prisma.$transaction(tx=>assertSolEditComparisonCurrent(tx,{workspaceId,userId,bindingId},projectId,row.id,
+          basis.data.assetId,comparison,basis.data.planHash));
+        return {};
+      } catch(error) {
+        if(!(error instanceof ApiException) || ![403,404,409,422].includes(error.status))throw error;
+      }
+    }
+    return {editAssessment:{status:"pending" as const},returnState:"attention" as const,returnNote:"原稿、改稿或要求已变更，请核对当前版本。"};
+  }
   const pair={parentId:view.id,versionId:grant.versionId,editedVersionId:grant.editedVersionId,reviewBriefId:grant.reviewBriefId};
   const saved=await prisma.$transaction(tx=>currentIterationReview(tx,workspaceId,projectId,userId,pair),{isolationLevel:"RepeatableRead"});
   if(!saved)return {};
@@ -278,12 +322,14 @@ async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:st
     readDesignMemoryScope(prisma,workspaceId,projectId,userId,stored.memoryProduct)) : undefined;
   const memoryStale=!!memoryScopeVersion && memoryScopeVersion!==scope?.version;
   const sourceStale=references?.stale || !await referencesCurrent(prisma,workspaceId,projectId,seenReferences);
-  if(!memoryStale && !sourceStale)return {...r,references,...await archivedEditAssessment(r,workspaceId,projectId,userId)};
+  if(!memoryStale && !sourceStale)return {...r,references,...await archivedEditAssessment(r,workspaceId,projectId,userId,row,stored.pilotBindingId)};
   const advice=memoryStale && !sourceStale && !r.withdrawnAt && row.status==="SUCCEEDED" && scope &&
     scope.matchesEarlierVersion(memoryScopeVersion,stored.brandRulesHash===hashBrandRules(scope.rules)) ? historicalAdvice(r) : [];
   return {...r,references:references && {...references,stale:sourceStale,selected:null,research:undefined},memoryStale,
     ...(advice.length ? {memoryHistory:advice} : {}),
     goalStatus:"waiting_user" as const,review:undefined,result:null,design:undefined,deliveryCount:undefined,memoryEvidence:undefined,productCopyEvidence:undefined,
+    editRegion:undefined,...(r.editAssessment && {editAssessment:{status:"pending" as const},returnState:"attention" as const,
+      returnNote:"引用资料已变化，请核对当前可用的原稿与改稿。"}),
     conversation:r.conversation && {...r.conversation,designNotes:undefined,question:null,questionKind:undefined}};
 }
 
@@ -367,6 +413,8 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       throw new ApiException(409, "画布已更新，请保存后再选商品。");
     const acceptedInput = resolveCurrent ? {...input,documentRevision:doc.revision} : input;
     const layerTarget=await selectedSolLayer(tx,{workspaceId,projectId,userId},input,doc.canvas);
+    if(input.conversation?.locateEditRegion && (layerTarget || !solMaskedEditAvailable(pilot)))
+      throw new ApiException(422,"当前作品或试点模型暂不支持自动准备选区。");
     const {assetId}=layerTarget ?? await resolveStudioSelectedMaterial(tx, workspaceId, projectId, input.target, doc.canvas);
     const reworkSession = input.reworkReview ? await resolveReworkSession(tx, { workspaceId, projectId, userId }, input, assetId) : undefined;
     const material=layerTarget ? solLayerMaterial(layerTarget) : await requireTrustedStudioBrandProjectMaterial(tx, workspaceId, projectId, assetId, input.target.assetSha256);
@@ -560,22 +608,20 @@ async function preparePosterDrafts(tx:Prisma.TransactionClient,workspaceId:strin
   const conflicts=pending.filter(({label,composition})=>proposesExcludedPosterCopy(label,copy.excluded)||
     proposesExcludedPosterCopy(composition,copy.excluded)).map(({role})=>"第 "+(posterRoles.indexOf(role)+1)+" 稿");
   if(conflicts.length)throw new ApiException(422,conflicts.join("、")+"的画面文字仍包含本轮排除的文案，请修改对应方案后再确认。");
+  const bundled = (view.design?.items.length ?? roles.length) > 1;
   const prepared=pending.map(({role,item,label,composition})=>{
     const sizeSelection = { ratioKey:item?.ratio ?? "1:1", resolutionTier:"1K" } as const;
-    const perDelivery = (view.design?.items.length ?? 0) > 1;
     const instructions = [
-      perDelivery && "本次交付单幅 " + sizeSelection.ratioKey + " 成品「" + label + "」。整张图用于这一稿。只用本稿构图，其他稿件或画幅不要画进来；本稿明确要求的拼贴允许保留。",
-      perDelivery && "本稿构图：" + composition,
-      "品牌背景，仅供理解：" + facts.brand, "商品：" + facts.product, session.audience && "受众：" + session.audience,
-      facts.goal && "项目目标：" + facts.goal,
-      perDelivery ? "整个项目的需求原文，仅用于提取本稿适用的共同限制。忽略其他稿件的构图、画幅和版面：" + JSON.stringify(copy.designNotes)
-        : "设计需求（按时间顺序，调整处以最后一次为准）：\n" + copy.designNotes,
-      facts.visualRequirements && "视觉要求：" + facts.visualRequirements,
-      copy.copy ? "画面文字仅限本次确认的文案。品牌背景、案例名称和参考里的文字不属于本稿文案：" + copy.copy : "画面不添加文字。",
+      "只输出一张 " + sizeSelection.ratioKey + " 成品。整张图使用本稿构图。仅在本稿明确把拼贴作为设计手法时使用拼贴。",
+      !item && "设计用途：" + label,
+      "本稿构图：" + composition,
+      session.audience && "受众：" + session.audience,
+      !bundled && copy.designNotes && "本次设计要求（按时间顺序）：" + copy.designNotes,
+      facts.visualRequirements && "已确认的共用视觉要求：" + facts.visualRequirements,
+      copy.copy ? "唯一可新增的画面文字（按原字排印，各行最多出现一次）：\n" + copy.copy : "画面不新增文字。",
       (source || evidence.length > 0) && "借鉴参考资料的构图、用光和排版方法，保留当前商品的原有标识。参考里的公司名、标志和文案不用于本稿。",
       source && "参考来源的视觉标签：" + source.style.join("、"),
-      !perDelivery && "本次仅生成一张" + label + "。构图：" + composition + "。",
-      "按选中原图保留商品颜色、形状与标识。",
+      "第一张图为选中的商品原图。保留实物的颜色、形状、标识。设计用途和要求中的说明文字仅供理解。",
       style && "第二张图片仅参考构图、用光与氛围。商品、商标和文案以第一张商品图和本次要求为准。",
     ].filter(Boolean).join("\n");
     return {role,label,composition,sizeSelection,...prepareSolGenerationPrompt(instructions,composition,evidence,item?.techniques)};
@@ -663,6 +709,9 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
       throw new ApiException(409,"当前方案无法执行定向复核。");
     pilotModel(pilot,"vision");
     pilotModel(pilot,"edit");
+    if(!solMaskedEditAvailable(pilot))throw new ApiException(503,"本次自动修订需要可用的选区改图模型。");
+    const visionLimit=pilotCallLimit(pilot,"vision");
+    if(visionLimit!==null && grant.maxVision>visionLimit)throw new ApiException(429,"本次试点的视觉检查预算不支持所选的复查次数。");
   }
   if(Stored.parse(initial.inputJson).pilotBindingId!==pilot.bindingId) throw new ApiException(409,"方案的模型绑定已变更，请重新生成简报。");
   await requireStudioGenerationServices({scope:pilot,operation:"generate"});
@@ -729,11 +778,19 @@ export async function confirmPosterSet(workspaceId:string,projectId:string,userI
 export async function confirmSolEdit(workspaceId:string,projectId:string,userId:string,raw:unknown,requiredSession?:string){
   if(!pilotAccount(workspaceId,userId)) throw new ApiException(403,"此账号未获 Sol 试点调用权限。");
   const cmd=SolConfirmEdit.parse(raw);
-  const maskHash=cmd.mask ? hashStudioPayload(cmd.mask) : undefined;
   await requireStudioMaterialProject(workspaceId,userId,projectId,true);
   const scope={kind,workspaceId,refId:projectId,...ownedBriefFilter(userId,requiredSession)};
   const where={...scope,id:cmd.briefId};
   const read=(requestId:string)=>readStudioGeneration(workspaceId,userId,{projectId,requestId});
+  const initial=await prisma.asyncTask.findFirst({where});
+  if(!initial)throw new ApiException(404,"找不到这项修改建议。");
+  const initialStored=Stored.parse(initial.inputJson);
+  const located=SolLocatedEdit.safeParse(initialStored.editLocation);
+  const location=!cmd.mask && located.success ? located.data : undefined;
+  const rendered=location && await rasterizeSolEditMask(location.region,location);
+  if(location && rendered?.maskSha256!==location.maskSha256)throw new ApiException(409,"已保存的选区无法与原图核对，请重新确认。");
+  const mask=cmd.mask??rendered?.mask;
+  const maskHash=mask ? hashStudioPayload(mask) : undefined;
   function existingEdit(row:Row){
     const requestId=receipt(row).editRequestId;
     if(!requestId)return undefined;
@@ -742,15 +799,15 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
       throw new ApiException(409,"这条建议已有改稿任务。请先查看原任务，再确认新的修改范围。");
     return requestId;
   }
-  const initial=await prisma.asyncTask.findFirst({where});
-  if(!initial)throw new ApiException(404,"找不到这项修改建议。");
   const replay=existingEdit(initial);
   if(replay)return read(replay);
+  if((requiredSession || initialStored.editLocation || initialStored.input.conversation?.locateEditRegion) && !mask)
+    throw new ApiException(422,"无法可靠确定局部范围，请先在原稿上标出要修改的区域。");
   permit(workspaceId,true);
   if(!nativeDispatchEnabled(workspaceId) || posterPlanner(workspaceId)!=="dsh")throw new ApiException(503,"当前工作区尚未开放 Sol 改图。");
   const pilot=pilotScope(workspaceId,userId);
-  if(Stored.parse(initial.inputJson).pilotBindingId!==pilot.bindingId) throw new ApiException(409,"改图建议的模型绑定已变更，请重新生成建议。");
-  if(cmd.mask && !solMaskedEditAvailable(pilot))throw new ApiException(503,"当前试点尚未开放涂抹区域改图。");
+  if(initialStored.pilotBindingId!==pilot.bindingId) throw new ApiException(409,"改图建议的模型绑定已变更，请重新生成建议。");
+  if(mask && !solMaskedEditAvailable(pilot))throw new ApiException(503,"当前试点尚未开放选区改图。");
   await requireStudioGenerationServices({scope:pilot,operation:"edit"});
   const accepted=await runStudioGenerationIntake(async tx=>{
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${workspaceId}))::text`;
@@ -779,7 +836,7 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
     if(hashBrandRules(rules)!==saved.brandRulesHash)throw new ApiException(409,"品牌规范已更新，请重新审阅。");
     const source=await requireSelectedSource(tx,workspaceId,projectId,savedSources(row));
     const layer=saved.layerTarget && await selectedSolLayer(tx,{workspaceId,projectId,userId},saved.input,doc.canvas,saved.layerTarget);
-    if(layer && cmd.mask)throw new ApiException(422,"当前选中的是分层图。请直接确认对此图层的改稿。");
+    if(layer && mask)throw new ApiException(422,"当前选中的是分层图。请直接确认对此图层的改稿。");
     const {assetId}=layer ?? await resolveStudioSelectedMaterial(tx,workspaceId,projectId,cmd.target,doc.canvas);
     if(assetId!==saved.assetId)throw new ApiException(409,"所选作品已经替换。");
     const material=layer ? solLayerMaterial(layer) : await requireTrustedStudioBrandProjectMaterial(tx,workspaceId,projectId,assetId,cmd.target.assetSha256);
@@ -791,14 +848,19 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
     const state=await tx.workbenchProjectState.findUnique({where:{projectId},select:{workflowRevision:true}});
     const size=StudioConversationPixels.safeParse({width:material.width,height:material.height});
     if(!size.success)throw new ApiException(422,"原图尺寸超出整图修改支持范围，请先调整尺寸。");
-    if(cmd.mask)assertStudioToolMaskHeader(cmd.mask,size.data.width,size.data.height);
+    if(location && (!SolLocatedEdit.safeParse(saved.editLocation).success ||
+      hashStudioPayload(saved.editLocation)!==hashStudioPayload(location) || location.sourceSha256!==cmd.target.assetSha256 ||
+      location.versionId!==(material.generationVersionId??null) || location.width!==size.data.width || location.height!==size.data.height))
+      throw new ApiException(409,"选区属于另一张图或旧版本，请重新核对。");
+    if(iteration && !location)throw new ApiException(422,"自动改图需要与当前作品绑定的视觉选区。");
+    if(mask)assertStudioToolMaskHeader(mask,size.data.width,size.data.height);
     const prompt=iteration ? iterationInstruction(iteration.grant) : confirmedSolEditPrompt(saved.input.conversation.message,view.review.editInstruction);
     const input=StudioGenerationInput.parse({projectId,mutationId:randomUUID(),prompt,documentRevision:doc.revision,workflowRevision:state?.workflowRevision??0,sizeSelection:{ratioKey:"1:1",resolutionTier:"1K"}});
     const request=await acceptStudioGeneration(tx,{workspaceId,projectId,userId,mutationId:input.mutationId},input,hashStudioPayload({briefId:row.id,input}),{
       solPilotBindingId:pilot.bindingId,solKnowledgeBriefId:row.id,
       ...(layer && {solLayer:layer}),
       ...(saved.iterationOrigin && {solIteration:{...saved.iterationOrigin,reviewBriefId:row.id}}),
-      ...(cmd.mask && {imageTool:{operation:"inpaint",mask:cmd.mask},imageToolInputHash:maskHash}),
+      ...(mask && {imageTool:{operation:"inpaint",mask},imageToolInputHash:maskHash}),
       canvas:doc.canvas,projectContext:context,...(source && {solReference:asSourceKey(source)}),
       references:[{referenceId:assetId,assetId,...cmd.target,name:material.fileName,width:material.width,height:material.height,
         purpose:"REFERENCE",...(material.generationVersionId && {versionId:material.generationVersionId})}],
@@ -956,7 +1018,43 @@ export async function returnSolResults(){
         const edited=await readDelivery(prisma,scope,[archivedEditRequest]);
         if(edited.state==="waiting"){await touch();continue;}
         if(edited.state==="attention"){await finish("attention","没有取得修改稿的明确归档回执，请查看原任务，期间不会重复提交。");continue;}
-        await finish("attention",archivedEditNote,{iteration:{...grant,editedVersionId:edited.versionId},editAssessment:{status:"pending"}});continue;
+        const archived={iteration:{...grant,editedVersionId:edited.versionId},editAssessment:{status:"pending"}} as Prisma.InputJsonObject;
+        if(grant?.maxVision!==2){await finish("attention",archivedEditNote,archived);continue;}
+        const attempted=result.automaticComparisonAttemptAt;
+        if(typeof attempted==="string"){
+          if(Date.now()-Date.parse(attempted)<120_000){await touch();continue;}
+          await finish("attention","改稿已归档，自动复查回执仍待核对。不会再次提交复查。",archived);
+          continue;
+        }
+        // This is an optional second vision request under the original explicit grant.
+        // Claim it before dispatch; a crash or response loss never makes it eligible again.
+        let claim:Prisma.InputJsonObject|undefined;
+        try{
+          const pilot=pilotScope(workspaceId,userId);
+          if(saved.pilotBindingId!==pilot.bindingId || posterPlanner(workspaceId)!=="dsh")
+            throw new ApiException(409,"自动复查的授权已结束。");
+          const comparison=await inspectSelectedImage(workspaceId,projectId,edited.assetId,edited.sha256,AbortSignal.timeout(90_000),async()=>{
+            const current={...result,...archived,automaticComparisonAttemptAt:new Date().toISOString()} as Prisma.InputJsonObject;
+            const changed=await prisma.asyncTask.updateMany({
+              where:{...where,inputJson:{equals:row.inputJson as Prisma.InputJsonObject}},data:{resultJson:current}});
+            if(changed.count!==1)throw new SolBriefPending();
+            claim=current;
+          },pilot,undefined,row.id);
+          if(!claim || !("comparison" in comparison) || !comparison.comparison || !comparison.comparisonPlanHash || comparison.comparison.outputVersionId!==edited.versionId ||
+              comparison.comparison.sourceVersionId!==grant.versionId)
+            throw new ApiException(502,"没有与两份归档一致的自动复查回执。");
+          const status=comparison.comparison.outcome;
+          const editAssessment={status,automatic:{comparison:comparison.comparison,evidence:comparison.evidence}};
+          await prisma.asyncTask.updateMany({where:{...where,resultJson:{equals:claim}},
+            data:{resultJson:{...claim,returnState:status==="pass"?"complete":"attention",returnNote:assessedEditNotes[status],editAssessment,
+              automaticComparisonBasis:{assetId:edited.assetId,planHash:comparison.comparisonPlanHash}}}});
+        }catch(error){
+          if(error instanceof SolBriefPending)continue;
+          if(claim)await prisma.asyncTask.updateMany({where:{...where,resultJson:{equals:claim}},
+            data:{resultJson:{...claim,returnState:"attention",returnNote:"改稿已归档。自动复查未取得可核对回执，可查看前后版本。"}}});
+          else await finish("attention","改稿已归档，自动复查不可用。可查看前后版本。",archived);
+        }
+        continue;
       }
       const pilot=pilotScope(workspaceId,userId);
       if(!isDeepFlareV2Enabled(workspaceId) || posterPlanner(workspaceId)!=="dsh" || saved.pilotBindingId!==pilot.bindingId)
@@ -977,6 +1075,9 @@ export async function returnSolResults(){
         if(childInput.iterationFinding==="satisfied"){await finish("complete","复核显示该初稿已满足修改要求，保留原版。");continue;}
         if(childInput.iterationFinding!=="needs_change"){await finish("attention","视觉证据未能确认修改区域或保留内容，请对照初稿核对。");continue;}
         if(!review.editInstruction){await finish("attention",missingEditInstructionNote);continue;}
+        if(!SolLocatedEdit.safeParse(childInput.editLocation).success){
+          await finish("attention","Sol 无法可靠定位局部修改区域，请在原稿上标出选区。");continue;
+        }
         const doc=await prisma.editorDocument.findUnique({where:{projectId},select:{revision:true}});
         if(!doc)throw new ApiException(409,"项目画布已变化。");
         await confirmSolEdit(workspaceId,projectId,userId,{action:"confirm-edit",briefId:child.id,target:childInput.input.target,
@@ -1181,7 +1282,7 @@ export async function runPosterBrief(id: string) {
       }
       const observation=planner==="dsh" ? await observeSolWork(row.workspaceId,projectId,userId,session.id,assetId,{
         shapeId:input.target.shapeId,assetSha256:input.target.assetSha256,name:facts.product,revision:input.documentRevision},returnedRequests) : null;
-      if(observation && turn.inspectImage && (origin || compareEditFor || !observation.vision.checkedHash)){
+      if(observation && turn.inspectImage && (origin || compareEditFor || turn.locateEditRegion || !observation.vision.checkedHash)){
         await validate();
         const grant=origin && (await requireIteration(prisma,{workspaceId:row.workspaceId,projectId,userId},pilot.bindingId,origin,id,assetId,input.target)).grant;
         const inspected=await inspectSelectedImage(row.workspaceId,projectId,assetId,input.target.assetSha256,signal,async()=>{
@@ -1189,7 +1290,7 @@ export async function runPosterBrief(id: string) {
           const changed=await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{visualAttempt}','"requested"')
             WHERE id=${id} AND status='RUNNING' AND "expiresAt">(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') AND NOT ("inputJson" ? 'visualAttempt')`;
           if(changed!==1)throw new ApiException(409,"视觉检查已提交或任务已终止，请核对原任务。");
-        },pilot,grant,compareEditFor,layerTarget);
+        },pilot,grant,compareEditFor,layerTarget,turn.locateEditRegion ? {change:turn.message,preserve:"保留用户未点名的其他区域及原商品、商标和文案。"} : undefined);
         const finding="finding" in inspected ? inspected.finding : null;
         if (compareEditFor) {
           if (!("comparison" in inspected) || !("comparisonPlanHash" in inspected))
@@ -1205,8 +1306,10 @@ export async function runPosterBrief(id: string) {
           });
           observedPair=pair;
         } else {
+          const editLocation="editLocation" in inspected ? inspected.editLocation : null;
           await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"="inputJson" || jsonb_strip_nulls(jsonb_build_object(
-            'visualAttempt','confirmed','iterationFinding',${finding}::text)) WHERE id=${id} AND "inputJson"->>'visualAttempt'='requested'`;
+            'visualAttempt','confirmed','iterationFinding',${finding}::text,'editLocation',${JSON.stringify(editLocation??null)}::jsonb))
+            WHERE id=${id} AND "inputJson"->>'visualAttempt'='requested'`;
         }
         observation.vision={versionId:inspected.versionId,checkedHash:inspected.checkedHash,evidence:inspected.evidence,
           ...(observedPair && {comparison:observedPair.comparison})};
@@ -1222,9 +1325,10 @@ export async function runPosterBrief(id: string) {
           const reply=SolPosterModelReply.parse(await ai.solPosterBrief(request,signal,pilot));
           return {reply:{...reply,choices:turn.direction??reply.choices},audit:{planner,nextStep:"ready"}};
         }
-        const previousTextSkill=ordinal!==undefined && resume && turn.parentId && !turn.inspectImage && !turn.reference &&
-          (!turn.access || turn.access==="suggest") && !returnedRequests?.length
-          ? (await previousDirections(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources))?.textSkill
+        const previousTextSkill=resume && turn.parentId && !turn.inspectImage && !turn.reference &&
+          (!turn.access || turn.access==="suggest" || turn.access==="review") && !returnedRequests?.length
+          ? (await previousTextReply(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources,
+            ordinal===undefined ? {assetId,sha256:input.target.assetSha256} : undefined))?.textSkill
           : undefined;
         if(resume)await requireSolSessionLog({...session!,resume});
         const budget=await reserveModelSteps();
@@ -1249,7 +1353,8 @@ export async function runPosterBrief(id: string) {
             const passes=Array.isArray(data.tracePasses)?data.tracePasses:[];
             const tools=dsh.audit.reads.filter(read=>read.source==="agent").map(read=>read.name);
             await tx.asyncTask.update({where:{id},data:{inputJson:{...data,modelSteps:Number(data.modelSteps)-unused,
-              tracePasses:[...passes,{skills:dsh.audit.skills,tools,calls:dsh.audit.providerCalls,model:dsh.model}]}}});}
+              tracePasses:[...passes,{skills:dsh.audit.skills,tools,calls:dsh.audit.providerCalls,model:dsh.model,
+                ...(dsh.audit.historicalSkill && {historicalSkill:dsh.audit.historicalSkill})}]}}});}
         });
         if(dsh.kind==="review")return {review:dsh.review,model:dsh.model,audit:dsh.audit,search:dsh.search};
         if(dsh.kind==="design")return {reply:{design:dsh.design,model:dsh.model,search:dsh.search,totalTokens:undefined},audit:dsh.audit};
@@ -1267,7 +1372,7 @@ export async function runPosterBrief(id: string) {
           ? (sources!.alternative ? "未确认你指定的参考。已找到备选案例，请选一个，或仅使用当前项目资料。" : "找到候选参考。请选择要分析的案例，或仅使用当前项目资料。") : lookupIssue ? referenceLookupNotice[lookupIssue] : "没有找到可引用的案例。请调整检索线索，或确认仅使用当前项目资料。"} : pass.review;
         if(ordinal!==undefined && review.directions && !needsSource){
           const original=session!.resume && turn.parentId
-            ? (await previousDirections(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources))?.directions
+            ? (await previousTextReply(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources))?.directions
             : undefined;
           const items=original && reviseOneDirection(original.items,review.directions.items,ordinal);
           if(items)review={...review,directions:{...original,items},recommendation:"已更新第"+ordinal+"个文字方向，其余方向沿用上一版。"};

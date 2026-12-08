@@ -48,8 +48,8 @@ export function pilotActionUnavailableReason(budget:SolCanvasBudget|null,operati
   if(!state || pilotActionAvailable(budget,operation))return null;
   return unavailableQuotaLabels[state==="available"?"exhausted":state];
 }
-export type IterationDraft={briefId:string;index:number;change:string;preserve:string};
-export function SolIterationPermission({row,draft,onChange,disabled}:{row:SolPosterReceipt;draft:IterationDraft|null;onChange:(next:IterationDraft|null)=>void;disabled:boolean}){
+export type IterationDraft={briefId:string;index:number;change:string;preserve:string;checkAfter?:boolean};
+export function SolIterationPermission({row,draft,onChange,disabled,canCheckAfter}:{row:SolPosterReceipt;draft:IterationDraft|null;onChange:(next:IterationDraft|null)=>void;disabled:boolean;canCheckAfter:boolean}){
   const items=row.design?.items.map(item=>item.title+" · "+item.ratio)??posterRoles.map(role=>posterRoleLabels[role]);
   const active=draft?.briefId===row.id?draft:null;
   return <fieldset disabled={disabled} className="space-y-1">
@@ -64,7 +64,9 @@ export function SolIterationPermission({row,draft,onChange,disabled}:{row:SolPos
         onChange={e=>onChange({...active,change:e.target.value})}/></label>
       <label className="block">必须保留的内容<input className="block w-full rounded border p-1" maxLength={240} value={active.preserve}
         onChange={e=>onChange({...active,preserve:e.target.value})}/></label>
-      <p>本次可使用试点文字额度、最多一次视觉检查和一次改图。归档作品加入画布后再审阅。</p>
+      {canCheckAfter && <label className="flex gap-2"><input type="checkbox" checked={!!active.checkAfter}
+        onChange={e=>onChange({...active,checkAfter:e.target.checked})}/>改完后自动对照原稿（再用一次视觉检查）</label>}
+      <p>本次允许自动定位选区，最多使用 {active.checkAfter?2:1} 次视觉检查和一次改图。归档作品加入画布后开始审阅。</p>
     </>}
   </fieldset>;
 }

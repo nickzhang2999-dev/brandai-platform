@@ -209,16 +209,19 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     await confirmPosterSet("ws","project","author",command);
     expect(f.read.mock.calls.map(c=>c[2].requestId)).toEqual(saved);expect(f.accept).not.toHaveBeenCalled();
   });
-  it("reads consulted evidence once per audit or confirmation and retains the cited project requirement in both formats",async()=>{
+  it("uses each confirmed composition and common visual constraints without forwarding the batch brief or internal labels",async()=>{
     const memory="项目经验（审稿经验，第 1 版） 局部改墙色时，把桌面单列为保护区域，审稿时与原图对照桌面色温";
-    const {row}=await completedBrief(undefined,"设计方稿和横稿。\n"+memory);
+    const combined="设计方稿和横稿。横稿用竖向分割线，另交一张方稿。";
+    const {row}=await completedBrief(undefined,combined);
+    row.inputJson.facts={...row.inputJson.facts,goal:"批次内控目标",
+      approvedCopy:"初夏新意",visualRequirements:memory};
     const campaign={id:"spring",name:"春季桌面",campaign:"春季场景",startDate:null,endDate:null,tags:["自然光"],assetLinks:[]};
     const key={id:campaign.id,kind:"campaign",version:hashStudioPayload(campaign)};
     f.project.mockResolvedValue({id:"project"});
     f.campaigns.mockResolvedValue([campaign]);
     row.resultJson={model:"fixture",design:{items:[
-      {title:"方形主图",direction:"风扇居中",ratio:"1:1"},
-      {title:"横版场景",direction:"从侧面拍桌上风扇",ratio:"16:9"}]},
+      {title:"内部验收方稿",direction:"风扇居中",ratio:"1:1"},
+      {title:"内部验收横稿",direction:"从侧面拍桌上风扇",ratio:"16:9"}]},
       sources:{search:{kind:"campaign",query:"春季",year:null},candidates:[key],selected:key,currentOnly:false,
         consulted:[{key,imageIds:[],claimIds:[]}]}};
     const command={briefId:row.id,target:input.target,contextRevision:1,documentRevision:1};
@@ -226,8 +229,9 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     expect(f.project).toHaveBeenCalledTimes(1);
     expect(f.accept).not.toHaveBeenCalled();
     expect(audit.drafts?.map(d=>d.ratio)).toEqual(["1:1","16:9"]);
-    expect(audit.drafts?.[0]?.prompt).toMatch(/^本次交付单幅 1:1 成品「方形主图」。/);
-    expect(audit.drafts?.[1]?.prompt).toMatch(/^本次交付单幅 16:9 成品「横版场景」。/);
+    expect(audit.drafts?.map(d=>d.title)).toEqual(["内部验收方稿","内部验收横稿"]);
+    expect(audit.drafts?.[0]?.prompt).toMatch(/^只输出一张 1:1 成品。/);
+    expect(audit.drafts?.[1]?.prompt).toMatch(/^只输出一张 16:9 成品。/);
     expect(audit.drafts?.[0]?.prompt).toContain("本稿构图：风扇居中");
     expect(audit.drafts?.[0]?.prompt).not.toContain("本稿构图：从侧面拍桌上风扇");
     expect(audit.drafts?.[1]?.prompt).toContain("本稿构图：从侧面拍桌上风扇");
@@ -235,6 +239,9 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     for(const draft of audit.drafts!){
       expect(draft.prompt).toContain("参考里的公司名、标志和文案不用于本稿");
       expect(draft.prompt).toContain(memory);
+      expect(draft.prompt).toContain("初夏新意");
+      for(const metadata of [combined,"brand","shirt","批次内控目标","内部验收"])
+        expect(draft.prompt).not.toContain(metadata);
       expect(draft.consulted).toMatchObject([{key,optionalCaseIncluded:true}]);
     }
     f.project.mockClear();
