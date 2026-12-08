@@ -21,6 +21,7 @@ function isContinuousBinding(bindingId: string) {
 const legacyMediaRound = "sol-product-20261202-media-next";
 export const SOL_PILOT_MEDIA_WINDOW_PROTOCOL = "df-sol-pilot-media-window-v1";
 export const SOL_PILOT_MEDIA_WINDOW_LIMITS_PROTOCOL = "df-sol-pilot-media-window-v2";
+export const SOL_PILOT_MEDIA_WINDOW_REVIEW_PROTOCOL = "df-sol-pilot-media-window-v3";
 type PilotMediaWindow = { expiresAt: number; proof: string };
 
 function requiresMediaWindow(bindingId: string) {
@@ -74,6 +75,10 @@ function requireDedicatedModel(provider: PilotModel, model: string) {
       /^(?:[*.•]+|redacted|disabled|unset|placeholder|none|revoked)$/i.test(provider.apiKey)) throw new PilotBindingUnavailable();
 }
 
+function validWindowLimit(value: unknown, maximum: number): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= maximum;
+}
+
 function resolveMediaWindow(scope: PilotScope) {
   try {
     const { SOL_PILOT_TEXT_BINDING: text, SOL_PILOT_GENERATE_BINDING: generate, SOL_PILOT_EDIT_BINDING: edit } = process.env;
@@ -86,17 +91,25 @@ function resolveMediaWindow(scope: PilotScope) {
         !text || text !== process.env.SOL_PILOT_TEXT_BINDING_SECRET || !generate || !edit) throw new PilotBindingUnavailable();
 
     const grant = JSON.parse(process.env.SOL_PILOT_TEXT_REUSE_GRANT ?? "");
-    const { expiresAt, proof, textLimit, generateLimit } = grant;
+    const { expiresAt, proof, textLimit, generateLimit, editLimit, visionLimit } = grant;
     const legacy = scope.bindingId === legacyMediaRound;
+    const reviewWindow = editLimit !== undefined || visionLimit !== undefined;
     const now = Math.floor(Date.now() / 1000);
     if (typeof proof !== "string" ||
         !Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt - now > 2 * 60 * 60) throw new PilotBindingUnavailable();
-    if (legacy ? Object.keys(grant).length !== 3 || textLimit !== pilotLimits.text
-      : Object.keys(grant).length !== 4 || !Number.isSafeInteger(textLimit) || textLimit < 1 || textLimit > pilotLimits.text ||
+    if (reviewWindow) {
+      if (legacy || Object.keys(grant).length !== 6 ||
+          !validWindowLimit(textLimit, pilotLimits.text) || !validWindowLimit(generateLimit, pilotLimits.generate) ||
+          !validWindowLimit(editLimit, 4) || !validWindowLimit(visionLimit, 8) ||
+          textLimit + generateLimit + editLimit + visionLimit === 0) throw new PilotBindingUnavailable();
+    } else if (legacy ? Object.keys(grant).length !== 3 || textLimit !== pilotLimits.text
+      : Object.keys(grant).length !== 4 || !validWindowLimit(textLimit, pilotLimits.text) || textLimit === 0 ||
         (generateLimit !== 1 && generateLimit !== pilotLimits.generate)) throw new PilotBindingUnavailable();
-    const protocol = legacy ? SOL_PILOT_MEDIA_WINDOW_PROTOCOL : SOL_PILOT_MEDIA_WINDOW_LIMITS_PROTOCOL;
+    const protocol = reviewWindow ? SOL_PILOT_MEDIA_WINDOW_REVIEW_PROTOCOL :
+      legacy ? SOL_PILOT_MEDIA_WINDOW_PROTOCOL : SOL_PILOT_MEDIA_WINDOW_LIMITS_PROTOCOL;
     const fields = [protocol, text, scope.userId, scope.workspaceId, scope.bindingId,
-      expiresAt, textLimit, ...(legacy ? [] : [generateLimit]), pool, generate, edit, vision];
+      expiresAt, textLimit, ...(legacy ? [] : [generateLimit]), ...(reviewWindow ? [editLimit, visionLimit] : []),
+      pool, generate, edit, vision];
     if (proof !== createHash("sha256").update(JSON.stringify(fields)).digest("hex")) throw new PilotBindingUnavailable();
 
     const checkedProvider = (raw: string, model: string, sameRound: boolean) => {
@@ -111,7 +124,10 @@ function resolveMediaWindow(scope: PilotScope) {
       edit: checkedProvider(edit, "gpt-image-2.6-sunburst", true),
       vision: vision ? checkedProvider(vision, "gpt-6-luna", true) : undefined,
     };
-    const limits: Record<PilotOperation, number> = legacy ? pilotLimits : { ...pilotLimits, text: textLimit, generate: generateLimit };
+    const limits: Record<PilotOperation, number> = legacy ? pilotLimits : {
+      ...pilotLimits, text: textLimit, generate: generateLimit,
+      ...(reviewWindow && { edit: editLimit, vision: visionLimit }),
+    };
     return { providers, limits, window: { expiresAt, proof } satisfies PilotMediaWindow };
   } catch { throw new PilotBindingUnavailable(); }
 }

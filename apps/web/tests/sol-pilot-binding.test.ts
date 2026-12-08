@@ -129,6 +129,35 @@ it.each([{generateLimit:0,textLimit:32},{generateLimit:3,textLimit:32},{generate
   },
 );
 
+it("enforces signed edit and review allowances on both pilot worker roles",()=>{
+  const bindingId="sol-product-20261208-media-budget";
+  const {scope,grant}=bindTestMediaWindow({bindingId,textLimit:28,generateLimit:2,editLimit:4,visionLimit:8});
+  expect(pilotCallLimit(scope,"text")).toBe(28);
+  expect(pilotCallLimit(scope,"generate")).toBe(2);
+  expect(pilotCallLimit(scope,"edit")).toBe(4);
+  expect(pilotCallLimit(scope,"vision")).toBe(8);
+  const dispatch=pilotModel(scope,"vision").dispatchWindow!;
+  vi.stubEnv("SOL_PILOT_TEXT_REUSE_GRANT",JSON.stringify({...grant,visionLimit:2}));
+  expect(()=>dispatch.verifyBeforeDispatch()).toThrow(PilotMediaPostNotSent);
+  const worker=bindTestMediaWindow({bindingId,pool:"generate",generateLimit:2,editLimit:4,visionLimit:8});
+  expect(pilotCallLimit(worker.scope,"edit")).toBe(4);
+  expect(()=>pilotModel(worker.scope,"vision")).toThrow();
+});
+
+it.each([{editLimit:5,visionLimit:8},{editLimit:4,visionLimit:9},{editLimit:4},{visionLimit:8}])(
+  "rejects an incomplete or excessive signed review window %j",limits=>{
+    const {scope}=bindTestMediaWindow({bindingId:"sol-product-20261208-media-budget",generateLimit:2,...limits});
+    expect(()=>pilotScope(scope.workspaceId,scope.userId)).toThrow();
+  },
+);
+
+it("keeps a spent operation at zero while allowing the remaining review budget",()=>{
+  const {scope}=bindTestMediaWindow({bindingId:"sol-product-20261208-media-remainder",
+    textLimit:16,generateLimit:0,editLimit:3,visionLimit:7});
+  expect(pilotCallLimit(scope,"generate")).toBe(0);
+  expect(pilotCallLimit(scope,"vision")).toBe(7);
+});
+
 it.each([
   ["SOL_PILOT_USER_ID","another-user"],
   ["DEEPFLARE_V2_WORKSPACE_IDS","workspace,other-workspace"],
