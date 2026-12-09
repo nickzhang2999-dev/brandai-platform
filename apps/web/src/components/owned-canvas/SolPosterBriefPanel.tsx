@@ -26,6 +26,7 @@ type Props = {
   generations: z.infer<typeof StudioGenerationView>[];
   onApplyCanvas:(row:SolPosterReceipt,command:z.infer<typeof SolCanvasCommand>,revision:number)=>Promise<void>;
   checkDetailPage: (briefId: string, moduleCount: number) => SolDetailPageCheck | null;
+  onEditDetailTitle?: (briefId: string, index: number) => void;
   canDownloadDetailPage: boolean;
   onDownloadDetailPage: (briefId: string, moduleCount: number) => Promise<void>;
   rework?: ReworkReceipt | null;
@@ -521,10 +522,14 @@ export function SolPosterBriefPanel(props: Props) {
         onClick={() => void props.onDownloadDetailPage(row.id, moduleCount).catch(e => setError(errorText(e)))}>导出这份详情页 PNG</button>}
       {problems && <p role="status">详情页暂不能导出 · {problems}。{!!page?.blocked.length && "请检查这些对象的显示状态和位置。"}</p>}
       {row.deliveries && detailLayoutReady && !props.readOnly && <>
-        <button type="button" className="ml-2 underline" disabled={!canPlaceDetail(row)} onClick={() => void applyCanvas(row, "detail")}>
-          {page?.missing.length ? "从本单归档补回缺件" : "将已归档模块排成可编辑详情页"}
-        </button>
-        <p>模块标题可以直接编辑。每张模块图可移动或替换，图内文字随图片一起更换。</p>
+        {(!page || page.missing.length > 0) && <button type="button" className="ml-2 underline" disabled={!canPlaceDetail(row)} onClick={() => void applyCanvas(row, "detail")}>
+          {page ? "从本单归档补回缺件" : "将已归档模块排成可编辑详情页"}
+        </button>}
+        {page && props.onEditDetailTitle && <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="编辑详情页标题">
+          {row.design.items.map((_, index) => <button key={index} type="button" className="rounded border border-border px-2 py-1"
+            onClick={() => { try { props.onEditDetailTitle?.(row.id, index); } catch (e) { setError(errorText(e)); } }}>
+            编辑第 {index + 1} 屏标题</button>)}
+        </div>}
       </>}
     </>;
   }
@@ -824,7 +829,12 @@ export function SolPosterBriefPanel(props: Props) {
            <p>{row.review.comparison ? "机器建议" : "建议"} · {row.review.recommendation}</p>
           {row.planningRecord?.skill==="design-research/v1" && row.references && !row.references.research?.length && <div className="grid grid-cols-2 gap-2">{row.references.candidates.map(c=><a key={c.id} href={c.url} target="_blank" rel="noreferrer">
             {c.thumbnail && <img src={c.thumbnail} alt={c.title} loading="lazy"/>}{c.title}<p>{c.style.join("、")}</p></a>)}</div>}
-          {row.review.layerChange && <button type="button" disabled={!canConfirm(row) || row.id!==rows[0]?.id} onClick={()=>void applyCanvas(row,"layer")}>确认{row.review.layerChange.kind==="opacity"?"设置不透明度 "+Math.round(row.review.layerChange.value*100)+"%":(row.review.layerChange.value?"开启":"关闭")+"水平翻转"}</button>}
+          {row.review.layerChange && <section aria-label="画布图层修改" className="my-2 space-y-1 rounded border border-border p-2">
+            <p className="text-xs text-muted-foreground">仅调整所选图层 · 无需生成新图</p>
+            <button type="button" className="font-medium underline" disabled={!canConfirm(row) || row.id!==rows[0]?.id} onClick={()=>void applyCanvas(row,"layer")}>
+              确认{row.review.layerChange.kind === "module-title-align" ? "将模块标题"+({left:"左对齐",center:"居中",right:"右对齐"}[row.review.layerChange.value]) : row.review.layerChange.kind === "rotation" ? "设置角度 "+row.review.layerChange.value+"°" : row.review.layerChange.kind === "opacity" ? "设置不透明度 "+Math.round(row.review.layerChange.value*100)+"%" : (row.review.layerChange.value?"开启":"关闭")+"水平翻转"}
+            </button>
+          </section>}
           {row.review.editInstruction && <p>拟修改 · {row.review.editInstruction}</p>}
           {row.review.maskEdge && !row.layerEdit && <p>只在选区内部柔化边缘，保留区保持原样。</p>}
            {row.editRequestId ? (row.layerEdit ? layerArchiveControls(row) : <><button className="underline" onClick={()=>props.onOpenTask(row.editRequestId!)}>打开改稿任务</button>{editButtons(row,row.editRequestId)}{compareButtons(row)}</>) :

@@ -62,6 +62,35 @@ async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any
 }
 const withBrowser=it.skipIf(!process.env.TEST_CHROME);
 
+withBrowser("opens and saves just the selected detail heading from its delivery record", async () => {
+  const outputs = [1,2].map(n => ({
+    assetId:"module"+n, assetSha256:String(n).repeat(64), versionId:"v"+n,
+    url:"/api/workspaces/"+ws+"/assets/module"+n+"/raw", height:256, width:256, mimeType:"image/png",
+  }));
+  const titles=["主视觉","使用场景"];
+  const row=receipt({ result:null, design:{items:titles.map(title=>({title,direction:title,ratio:"1:1" as const}))},
+    deliveries:[archived,"sgr_"+"4".repeat(32)], planningRecord:{skill:"product-detail/v1",planner:"dsh",parentId:null,lastSequence:1,toolReads:[]} });
+  const headers={"X-Sol-Pilot":"1","X-Sol-Agent":"1","X-Sol-Conversation":"1","X-Sol-Detail-Layout":"1","X-Sol-Pilot-Budget":JSON.stringify(allowance)};
+  await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:project,userId:owner,scope,endpoint,detail:true,
+    handler:async(req:Request)=>req.method==="GET"?Response.json([row],{headers}):Response.json({kind:"detail",modules:outputs.map((image,i)=>({title:titles[i],image}))}),
+    exercise:async(page:Page,requests:unknown[])=>{
+      const place=page.getByRole("button",{name:"将已归档模块排成可编辑详情页"});
+      await place.click();
+      await page.waitForFunction(()=>(window as any).headings?.length===2);
+      await page.reload();await page.locator("summary").first().click();
+      await page.getByRole("button",{name:"编辑第 2 屏标题"}).click();
+      const heading=page.getByLabel("编辑画布文字");expect(await heading.inputValue()).toBe("使用场景");
+      await heading.fill("出门通勤");await heading.press("Tab");
+      await page.waitForFunction(()=> (window as any).headings?.[1]==="出门通勤");
+      expect(await page.evaluate(()=>(window as any).headings)).toEqual(["主视觉","出门通勤"]);
+      await page.reload();await page.locator("summary").first().click();
+      await page.getByRole("button",{name:"编辑第 2 屏标题"}).click();
+      expect(await heading.inputValue()).toBe("出门通勤");
+      expect(await place.count()).toBe(0);
+      expect(requests).toHaveLength(1);
+    }});
+},30_000);
+
 withBrowser("reads each planned input and its archived receipt without dispatching a generation",async()=>{
   const brief=receipt(), hash="b".repeat(64), instruction="标题留白，风扇保留底座";
   await panel([brief],async(page,requests,view)=>{

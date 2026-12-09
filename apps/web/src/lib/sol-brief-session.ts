@@ -26,7 +26,7 @@ const reply = z.object({
 });
 
 export type SolObservation = {
-  canvas:{shapeId:string;assetSha256:string;name:string;revision:number};
+  canvas:{shapeId:string;assetSha256:string;name:string;revision:number;layer?:ReturnType<typeof import("./sol-canvas-layer").selectedLayerFacts>};
   work:{
     requestId:string;briefId:string;kind:"initial"|"revision";draftNumber:number|null;requestedRatio:string|null;
     status:string;archive:string[];archiveState:string;versions:string[];
@@ -368,6 +368,10 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       // The paired inspection already proved which selected canvas output was read above.
       // Other canvas advice still needs the selected object, and pixel advice needs a visual read.
       const layerOnly=skill==="targeted-revision" && !!proposal.data.layerChange;
+      if (proposal.data.layerChange?.kind === "rotation" && !observation.canvas.layer)
+        throw new SolSessionReplyError("未读到所选图层的当前角度，请重新核对图层。");
+      if (proposal.data.layerChange?.kind === "module-title-align" && !observation.canvas.layer?.moduleTitle)
+        throw new SolSessionReplyError("选中的图片没有可编辑的配套模块标题，请核对观察结果。");
       const needed=research?["get_project_context"]:guidance?["get_brand_context","get_selected_product"]:
         turn.compareEditFor ? [] : ["observe_canvas",...(layerOnly?[]:["inspect_visual"])];
       for(const name of needed){

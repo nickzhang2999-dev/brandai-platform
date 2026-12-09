@@ -25,6 +25,7 @@ export type OwnedCanvasProps = {
   clipboardScope?: string;
   focusImageId?: string;
   focusRequest?: number;
+  editFocusedTitle?: boolean;
   selectSolLayersIndividually?: boolean;
   onSelectionChange?: (ids: string[]) => void;
   /** Explicit single-image user selection only; programmatic focus never changes the draft target. */
@@ -71,7 +72,7 @@ const CanvasNode = memo(function CanvasNode({ item, selected, locked, culled, zI
 });
 function textStyle(item: OwnedCanvasItem) { const layout = getOwnedTextLayout(item); return { color: item.fill ?? "#202027", fontFamily: layout.fontFamily, fontSize: layout.fontSize, fontWeight: layout.fontWeight, fontStyle: layout.fontStyle, textAlign: layout.textAlign, lineHeight: layout.lineHeight }; }
 
-export function OwnedCanvas({ document: incoming, onChange, readOnly = false, onUploadFiles, onOpenMaterials, onExport, pngExportControl, originalDownloadUrl, onReplaceImage, onSelectionChange, onImageSelect, onImageAction, onQuickEdit, imageTools, clipboardScope, focusImageId, focusRequest = 0, selectSolLayersIndividually = false }: OwnedCanvasProps) {
+export function OwnedCanvas({ document: incoming, onChange, readOnly = false, onUploadFiles, onOpenMaterials, onExport, pngExportControl, originalDownloadUrl, onReplaceImage, onSelectionChange, onImageSelect, onImageAction, onQuickEdit, imageTools, clipboardScope, focusImageId, focusRequest = 0, editFocusedTitle = false, selectSolLayersIndividually = false }: OwnedCanvasProps) {
   const scene = useRef(new OwnedCanvasScene());
   const world = useRef<HTMLDivElement>(null), grid = useRef<HTMLDivElement>(null), cameraFrame = useRef<number | null>(null);
   const [view, setView] = useState(incoming), live = useRef(incoming), emitted = useRef<OwnedCanvasDocument | null>(null);
@@ -171,6 +172,7 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
     if (selectedRef.current.some(id => !existing.has(id))) choose(selectedRef.current.filter(id => existing.has(id)));
     if (editingRef.current && !existing.has(editingRef.current)) { editingRef.current = null; editBefore.current = null; setEditing(null); }
   }, [incoming, clipboardScope, choose, updateView, selectable]);
+  const startText = useCallback((item: OwnedCanvasItem) => { if (lockedRef.current || !selectable(item) || cropDraft) return; editBefore.current = live.current; editingRef.current = item.id; finishRequested.current = false; setEditing(item.id); setText(item.text ?? ""); choose([item.id]); }, [choose, selectable, cropDraft]);
   const lastFocused = useRef<string | undefined>(undefined);
   useEffect(() => {
     const key = JSON.stringify([focusImageId,focusRequest]);
@@ -181,7 +183,8 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
     const zoom = Math.max(0.05, Math.min(live.current.camera.zoom, (node.clientWidth - 96) / box.w, (node.clientHeight - 160) / box.h));
     lastFocused.current = key; choose([focusImageId], !selectSolLayersIndividually || !isSolImageLayer(item));
     emit({ ...live.current, camera: { zoom, x: node.clientWidth / 2 - (box.x + box.w / 2) * zoom, y: node.clientHeight / 2 - (box.y + box.h / 2) * zoom } });
-  }, [focusImageId, focusRequest, incoming, choose, emit, selectSolLayersIndividually]);
+    if (editFocusedTitle && item.kind === "text" && !editingRef.current) startText(item);
+  }, [focusImageId, focusRequest, editFocusedTitle, incoming, choose, emit, selectSolLayersIndividually, startText]);
   useEffect(() => { if (scopeRef.current !== clipboardScope) { scopeRef.current = clipboardScope; clipboard.current = null; history.current.clear(); gesture.current = null; setCropDraft(null); setMenu(null); choose([]); setHistoryVersion(v => v + 1); } }, [clipboardScope, choose]);
   useEffect(() => {
     if (!locked) return;
@@ -199,7 +202,6 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
   }
   function newItem(kind: OwnedCanvasItem["kind"], point: Point): OwnedCanvasItem { return { id: `shape:${crypto.randomUUID()}`, kind, x: point.x, y: point.y, w: 1, h: 1, rotation: 0, opacity: 1, fill: kind === "text" ? color : "#ede9fe", stroke: color, strokeWidth: lineWidth, ...(kind === "shape" ? { shape } : {}), ...(kind === "frame" ? { fill: "#ffffff" } : {}) }; }
   function capture(event: ReactPointerEvent, active: Gesture) { gesture.current = active; root.current?.setPointerCapture(event.pointerId); }
-  function startText(item: OwnedCanvasItem) { if (lockedRef.current || !selectable(item) || cropDraft) return; editBefore.current = live.current; editingRef.current = item.id; finishRequested.current = false; setEditing(item.id); setText(item.text ?? ""); choose([item.id]); }
   const finishText = useCallback(() => {
     if (composing.current) { finishRequested.current = true; return; }
     const id = editingRef.current, before = editBefore.current;

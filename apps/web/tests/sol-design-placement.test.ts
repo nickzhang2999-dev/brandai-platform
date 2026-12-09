@@ -1,4 +1,5 @@
 import { expect,it } from "vitest";
+import { selectedLayerFacts } from "../src/lib/sol-canvas-layer";
 import { emptyOwnedDocument, parseOwnedDocument,serializeOwnedDocument } from "../src/lib/owned-canvas-model";
 import { checkSolDetailPage, placeSolDesign, SolCanvasCommand, solDetailFrameId } from "../src/components/owned-canvas/sol-design-placement";
 const hash="a".repeat(64), target={shapeId:"shape:original",assetSha256:hash};
@@ -71,6 +72,41 @@ it("reports modules with no visible intersection and permits ordinary frame crop
   expect(checkSolDetailPage(hidden, row.id, 1)?.blocked).toEqual(["第 1 个模块图片已隐藏"]);
   const detached = { ...initial, items: initial.items.map(item => item.id === imageId ? { ...item, frameId: undefined } : item) };
   expect(checkSolDetailPage(detached, row.id, 1)?.blocked).toEqual(["第 1 个模块图片在详情页画框外"]);
+});
+
+it("observes the matched module and aligns just its editable title, including after reopen", () => {
+  const modules = [{title:"第一屏", image}, {title:"第二屏", image}];
+  const page = placeSolDesign(doc, "ws", row, SolCanvasCommand.parse({kind:"detail",modules}));
+  const id = solDetailFrameId(row.id);
+  const photo = {shapeId:id+"_image_1",assetSha256:hash};
+  const titleId = id+"_title_1";
+  expect(selectedLayerFacts(page,photo)).toMatchObject({angleDegrees:0,opacity:1,moduleTitle:{alignment:"left"}});
+  const command = SolCanvasCommand.parse({kind:"layer",change:{kind:"module-title-align",value:"center"}});
+  const result = placeSolDesign(page, "ws", {...row,target:photo}, command);
+  const reopened = parseOwnedDocument(serializeOwnedDocument(result));
+  expect(selectedLayerFacts(reopened,photo)?.moduleTitle?.alignment).toBe("center");
+  expect(reopened.items.find(i=>i.id===titleId)?.text).toBe("第二屏");
+  expect(result.items.filter(i=>i.id!==titleId)).toEqual(page.items.filter(i=>i.id!==titleId));
+  const locked = {...page,items:page.items.map(i=>i.id===titleId?{...i,locked:true}:i)};
+  expect(selectedLayerFacts(locked,photo)?.moduleTitle).toBeUndefined();
+  expect(()=>placeSolDesign(locked,"ws",{...row,target:photo},command)).toThrow("没有可编辑");
+  expect(()=>placeSolDesign(page,"ws",row,command)).toThrow("没有可编辑");
+  expect(selectedLayerFacts(page,{...photo,assetSha256:"c".repeat(64)})).toBeUndefined();
+});
+
+it("straightens one image around its centre and can replay the approved angle without drift", () => {
+  const tilted = { ...doc.items[0]!, x: 11, y: -40, w: 80, h: 140, rotation: Math.PI / 2 };
+  const sibling = { ...doc.items[0]!, id: "shape:second" };
+  const original = { ...doc, items: [tilted, sibling] };
+  const command = SolCanvasCommand.parse({kind:"layer", change:{kind:"rotation", value:0}});
+  const fixed = placeSolDesign(original, "ws", row, command);
+  expect(fixed.items[0]!.x).toBeCloseTo(-99);
+  expect(fixed.items[0]!.y).toBeCloseTo(-70);
+  expect(fixed.items[0]!.rotation).toBe(0);
+  expect(fixed.items[1]).toBe(sibling);
+  expect(original.items[0]).toBe(tilted);
+  expect(placeSolDesign(fixed, "ws", row, command)).toBe(fixed);
+  expect(() => SolCanvasCommand.parse({kind:"layer", change:{kind:"rotation", value:181}})).toThrow();
 });
 
 it("applies only the approved layer property to the selected asset and honours inherited locks",()=>{

@@ -32,6 +32,8 @@ import { posterCopyPolicy, proposesExcludedPosterCopy } from "./sol-poster-copy"
 import { PosterSources, asSourceKey, searchPosterSources, sourceView, readReferenceEvidence, requireSelectedResearch, requireSelectedSource, sameSource } from "./sol-poster-references";
 import { planSessionBrief, requireSolSessionLog, SessionBinding, SolSessionReplyError, type SolTextSkill } from "./sol-brief-session";
 import { captureSolCheckpoint, requireSolCheckpointKey, restoreSolCheckpoint, type SolCheckpointScope } from "./sol-session-checkpoint";
+import { selectedLayerFacts } from "./sol-canvas-layer";
+import { parseOwnedDocument } from "./owned-canvas-model";
 import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, sessionWork, resultIds } from "./sol-agent-work";
 import { confirmedSolEditPrompt, requireSolEditComparison, assertSolEditComparisonCurrent } from "./sol-edit-comparison";
 import { requireCurrentRework, resolveReworkSession } from "./studio-edit-review";
@@ -1163,6 +1165,8 @@ export async function runPosterBrief(id: string) {
       if (!compareEditFor) throw new ApiException(409,"缺少原改稿记录。");
       return assertSolEditComparisonCurrent(tx, pilot, projectId, compareEditFor, assetId, pair.comparison, pair.planHash);
     };
+    let layerFacts: ReturnType<typeof selectedLayerFacts>;
+    let observedCanvas = false;
     const knowledge=sessionKnowledgeTools(id,row.workspaceId,projectId,userId,row.inputJson,
       input.conversation?.message??"",()=>validate());
     const validate = async () => {
@@ -1186,6 +1190,12 @@ export async function runPosterBrief(id: string) {
           if(chain.stopped || chain.withdrawn)throw new ApiException(409,"原对话含已撤回的方案，请开始新需求。");
         }
         const doc=await prisma.editorDocument.findUnique({where:{projectId},select:{workspaceId:true,revision:true,canvas:true}});
+        if (!observedCanvas && doc?.workspaceId === row.workspaceId && doc.revision === input.documentRevision &&
+          (input.conversation?.access === "prepare-edit" || input.conversation?.access === "review")) {
+          observedCanvas = true;
+          try { layerFacts = selectedLayerFacts(parseOwnedDocument(doc.canvas), input.target); }
+          catch { /* Historic canvas formats may have no editable-layer metadata. */ }
+        }
         const returning = returnedRequests?.length && input.conversation?.access === "review" && !input.conversation.inspectImage;
         if(!doc || doc.workspaceId!==row.workspaceId || (!origin && !compareEditFor && !returning && doc.revision!==input.documentRevision) ||
           ((layerTarget && await selectedSolLayer(prisma,{workspaceId:row.workspaceId,projectId,userId},input,doc.canvas,layerTarget))
@@ -1281,7 +1291,7 @@ export async function runPosterBrief(id: string) {
         });
       }
       const observation=planner==="dsh" ? await observeSolWork(row.workspaceId,projectId,userId,session.id,assetId,{
-        shapeId:input.target.shapeId,assetSha256:input.target.assetSha256,name:facts.product,revision:input.documentRevision},returnedRequests) : null;
+        shapeId:input.target.shapeId,assetSha256:input.target.assetSha256,name:facts.product,revision:input.documentRevision,...(layerFacts && {layer:layerFacts})},returnedRequests) : null;
       const focusedReview=turn.inspectImage && !origin && !compareEditFor && !turn.locateEditRegion &&
         (turn.access==="prepare-edit" || turn.access==="review");
       if(observation && turn.inspectImage && (focusedReview || origin || compareEditFor || turn.locateEditRegion || !observation.vision.checkedHash)){

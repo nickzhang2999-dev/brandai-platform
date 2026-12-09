@@ -1,5 +1,6 @@
 import { SolLayerChange, StudioGenerationView, type SolPosterReceipt } from "@brandai/contracts";
 import { z } from "zod";
+import { solDetailFrameId, detailPartId, editableModuleTitle } from "../../lib/sol-canvas-layer";
 import { getSceneFlags } from "../../lib/owned-canvas-operations";
 import { assertOwnedDocumentWritable, validateOwnedCanvasItems, type OwnedCanvasItem, type OwnedCanvasDocument } from "../../lib/owned-canvas-model";
 
@@ -10,17 +11,11 @@ export const SolCanvasCommand = z.discriminatedUnion("kind", [
   }).strict()).min(1).max(3)}).strict(),
 ]);
 
-export function solDetailFrameId(briefId: string) {
-  return "shape:sol_detail_" + briefId;
-}
+export { solDetailFrameId, detailPartId } from "../../lib/sol-canvas-layer";
 
 function isPlaced(doc: OwnedCanvasDocument, briefId: string) {
   const placed = doc.source.novartSolDetailPages;
   return Array.isArray(placed) && placed.includes(briefId);
-}
-
-function detailPartId(frameId: string, part: "title" | "image", index: number) {
-  return `${frameId}_${part}_${index}`;
 }
 
 /** The PNG renderer clips at the rotated frame, with both origins at the top left. */
@@ -89,7 +84,28 @@ export function placeSolDesign(doc:OwnedCanvasDocument, workspaceId:string, row:
   if(command.kind==="layer"){
     const flags=getSceneFlags(doc.items).get(target.id);
     if(!flags || flags.hidden || flags.locked)throw new Error("请先显示并解锁所选图层。");
-    const replacement=command.change.kind==="opacity"?{...target,opacity:command.change.value}:{...target,flipX:command.change.value};
+    const change = command.change;
+    if (change.kind === "module-title-align") {
+      const title = editableModuleTitle(doc, target);
+      if (!title) throw new Error("这张图没有可编辑的配套模块标题。");
+      if ((title.textAlign ?? "left") === change.value) return doc;
+      const items = doc.items.map(item => item === title ? { ...item, textAlign: change.value } : item);
+      validateOwnedCanvasItems(items);
+      return { ...doc, items };
+    }
+    let replacement: OwnedCanvasItem;
+    if (change.kind === "rotation") {
+      const rotation = change.value * Math.PI / 180;
+      if (target.rotation === rotation) return doc;
+      // The canvas rotates around the top left. Keep the visual centre fixed.
+      const cosDiff = Math.cos(target.rotation) - Math.cos(rotation);
+      const sinDiff = Math.sin(target.rotation) - Math.sin(rotation);
+      replacement = { ...target, rotation,
+        x: target.x + (target.w * cosDiff - target.h * sinDiff) / 2,
+        y: target.y + (target.w * sinDiff + target.h * cosDiff) / 2 };
+    } else {
+      replacement = change.kind === "opacity" ? { ...target, opacity: change.value } : { ...target, flipX: change.value };
+    }
     const items=doc.items.map(item=>item===target?replacement:item);
     validateOwnedCanvasItems(items);
     return {...doc,items};

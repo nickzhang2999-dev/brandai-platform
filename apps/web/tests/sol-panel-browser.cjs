@@ -10,6 +10,7 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
   const entry=[
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolPosterBriefPanel} from "./src/components/owned-canvas/SolPosterBriefPanel";',
+    detail ? 'import {OwnedCanvas} from "./src/components/owned-canvas/OwnedCanvas";' : '',
     'import {OwnedImageMask} from "./src/components/owned-canvas/OwnedImageMask";',
     'import {checkSolDetailPage,placeSolDesign} from "./src/components/owned-canvas/sol-design-placement";',
     'import {emptyOwnedDocument,parseOwnedDocument,serializeOwnedDocument} from "./src/lib/owned-canvas-model";',
@@ -20,17 +21,19 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     'function Fixture(){',
     'const [selected,setSelected]=React.useState(config.scope.target);',
     'const [paint,setPaint]=React.useState(null);',
+    'const [heading,setHeading]=React.useState(null);',
     'return <><SolPosterBriefPanel {...config} name="测试作品" selectionId={selected.shapeId} selectionAssetId={selected.assetId} selectionHash={selected.assetSha256}',
     'maskOpen={!!paint} onPaintEdit={config.maskSource && (async (row,instruction,submit)=>setPaint({row,instruction,submit}))}',
     'prepare={async archiveTarget=>{await window.beforeSolPrepare?.();return {...config.scope,target:archiveTarget??{shapeId:selected.shapeId,assetSha256:selected.assetSha256}};}}',
     'onReadTasks={async ids=>{window.readTasks=ids;}} onEditTask={async (id,version)=>{const target=config.editTargets[id]??{...config.scope.target,assetId:"archived",versionId:"v1",requestId:id};window.editTarget=id;window.attemptedVersion=version;setSelected(target);return target;}}',
-    'checkDetailPage={(id,count)=>checkSolDetailPage(readCanvas(),id,count)} canDownloadDetailPage={true} onDownloadDetailPage={async id=>{window.downloadedBriefId=id;}}',
+    'checkDetailPage={(id,count)=>checkSolDetailPage(readCanvas(),id,count)} onEditDetailTitle={(id,i)=>setHeading("shape:sol_detail_"+id+"_title_"+i)} canDownloadDetailPage={true} onDownloadDetailPage={async id=>{window.downloadedBriefId=id;}}',
     'onApplyCanvas={applyCanvas} onGeneration={t=>window.accepted=t.requestId} onOpenTask={id=>window.opened=id}/>',
+    detail ? '{heading && <div style={{height:500,width:700}}><OwnedCanvas document={readCanvas()} focusImageId={heading} editFocusedTitle onChange={doc=>{localStorage.detail=JSON.stringify(serializeOwnedDocument(doc));window.headings=doc.items.filter(i=>i.kind==="text").map(i=>i.text);}} /></div>}' : '',
     '{paint && <OwnedImageMask source={config.maskSource} name="测试作品" readOnly={config.readOnly} title="涂抹要修改的区域" initialInstruction={paint.instruction} fixedInstruction confirmLabel="确认局部改图一次" onSubmit={paint.submit} onClose={()=>setPaint(null)} />}</>;',
     '}',
     'createRoot(document.getElementById("root")).render(<Fixture/>);'
   ].join("\n");
-  const bundle=await fromVite("esbuild").build({stdin:{contents:entry,resolveDir:web,loader:"tsx"},bundle:true,write:false,jsx:"automatic",
+  const bundle=await fromVite("esbuild").build({stdin:{contents:entry,resolveDir:web,loader:"tsx"},bundle:true,write:false,outfile:"bundle.js",jsx:"automatic",
     define:{"process.env.NODE_ENV":JSON.stringify("production")},logLevel:"silent",platform:"browser"});
   const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROME});
   const pageErrors=[];
@@ -42,8 +45,9 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     const requests=[];
     await page.route(base+"/**",async route=>{
       const req=route.request(),pathname=new URL(req.url()).pathname;
-      if(pathname==="/")return route.fulfill({contentType:"text/html",body:'<meta charset="utf-8"><div id="root"></div><script src="/bundle.js"></script>'});
-      if(pathname==="/bundle.js")return route.fulfill({contentType:"application/javascript",body:Buffer.from(bundle.outputFiles[0].contents)});
+      if(pathname==="/")return route.fulfill({contentType:"text/html",body:'<meta charset="utf-8"><link rel="stylesheet" href="/bundle.css"><div id="root"></div><script src="/bundle.js"></script>'});
+      if(pathname==="/bundle.js")return route.fulfill({contentType:"application/javascript",body:Buffer.from(bundle.outputFiles.find(f=>f.path.endsWith(".js")).contents)});
+      if(pathname==="/bundle.css")return route.fulfill({contentType:"text/css",body:bundle.outputFiles.find(f=>f.path.endsWith(".css"))?.text??""});
       const dispatch=pathname===endpoint?handler:pathname===endpoint.replace(/sol-poster-brief$/,"sol-design-memory")?memoryHandler:null;
       if(!dispatch)return route.fulfill({status:404});
       const isPost=req.method()==="POST";
@@ -97,18 +101,27 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
       await page.waitForFunction(()=>window.headings?.length===2);
       assert.deepEqual(await page.evaluate(()=>window.headings),["第一项","第二项"]);
       await page.reload();await page.locator("summary").first().click();
-      await place();
-      await page.waitForFunction(()=>window.headings?.length===2);
+      assert.equal(await page.getByRole("button",{name:"将已归档模块排成可编辑详情页"}).count(),0);
+      await page.getByRole("button",{name:"编辑第 2 屏标题"}).click();
+      const heading=page.getByLabel("编辑画布文字");
+      assert.equal(await heading.inputValue(),"第二项");
+      await heading.fill("通勤收纳");
+      await heading.press("Tab");
+      await page.waitForFunction(()=>window.headings?.[1]==="通勤收纳");
+      assert.deepEqual(await page.evaluate(()=>window.headings),["第一项","通勤收纳"]);
+      await page.reload();await page.locator("summary").first().click();
+      await page.getByRole("button",{name:"编辑第 2 屏标题"}).click();
+      assert.equal(await page.getByLabel("编辑画布文字").inputValue(),"通勤收纳");
       await download.click();
       assert.equal(await page.evaluate(()=>window.downloadedBriefId),briefId);
-      assert.deepEqual(requests.map(r=>r.action),["prepare-canvas","prepare-canvas"]);
+      assert.deepEqual(requests.map(r=>r.action),["prepare-canvas"]);
       const instruction="只改横版，把标题颜色调暖";
       await page.getByRole("textbox",{name:"设计需求",exact:true}).fill(instruction);
       await page.getByRole("button",{name:"准备修改这张图",exact:true}).click();
       await page.waitForFunction(id=>window.editTarget===id,deliveries[1]);
       assert.equal(await page.getByLabel("设计需求",{exact:true}).inputValue(),instruction);
       assert.equal(await page.getByLabel("这次要 Sol 做什么").inputValue(),"prepare-edit");
-      assert.equal(requests.length,2);
+      assert.equal(requests.length,1);
       return;
     }
     await page.getByRole("button",{name:"确认对所选作品改图一次"}).click();

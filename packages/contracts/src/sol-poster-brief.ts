@@ -80,7 +80,12 @@ export const SolDesignPlan=z.object({items:z.array(z.object({
   {path:["techniques"],message:"借鉴手法的具体用法必须逐字出现在设计师确认的构图中。"})).min(1).max(3)}).strict();
 export type SolDesignPlan=z.infer<typeof SolDesignPlan>;
 export const SolReadTool = z.enum(["search_references","read_reference","search_design_memory","read_skill_reference","get_brand_context","get_project_context","get_selected_product","observe_canvas","inspect_visual","read_work_result","prepare_generation","prepare_edit"]);
-export const SolLayerChange=z.discriminatedUnion("kind",[z.object({kind:z.literal("opacity"),value:z.number().min(0.05).max(1)}).strict(),z.object({kind:z.literal("flip-horizontal"),value:z.boolean()}).strict()]);
+export const SolLayerChange = z.discriminatedUnion("kind", [
+  z.object({kind: z.literal("opacity"), value: z.number().min(0.05).max(1)}).strict(),
+  z.object({kind: z.literal("flip-horizontal"), value: z.boolean()}).strict(),
+  z.object({kind: z.literal("module-title-align"), value: z.enum(["left", "center", "right"])}).strict(),
+  z.object({kind: z.literal("rotation"), value: z.number().finite().min(-180).max(180)}).strict(),
+]);
 const briefId = z.string().regex(/^spb_[0-9a-f]{64}$/);
 const contentHash = z.string().regex(/^[a-f0-9]{64}$/);
 export const SolHistoricalSkill = z.object({briefId, name:SolSkillName, libraryRevision:contentHash}).strict();

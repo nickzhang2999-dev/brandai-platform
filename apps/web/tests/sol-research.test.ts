@@ -106,11 +106,12 @@ it("keeps additional keys invalid on a structured deliverable",async()=>{
 beforeEach(() => vi.stubEnv("SOL_DSH_EXECUTABLE", "fixture"));
 afterEach(() => { fixture.source="agent"; fixture.stderr=""; fixture.skill="design-research"; fixture.reads=["get_project_context"]; vi.unstubAllEnvs(); });
 function plan(referencePlanning: boolean, referenceStyle?: string[], turn:NonNullable<SolPosterInput["conversation"]>={message:"找留白的参考"}, audience="设计师",reviewingReturnedWork=false,ruleFacts?:Pick<SolPosterModelInput,"rules"|"ruleStrengths">,
-  vision: Parameters<typeof planSessionBrief>[4]["vision"] = {versionId:null,checkedHash:null,evidence:[]}) {
+  vision: Parameters<typeof planSessionBrief>[4]["vision"] = {versionId:null,checkedHash:null,evidence:[]},
+  layer?: Parameters<typeof planSessionBrief>[4]["canvas"]["layer"]) {
   const facts: SolPosterModelInput = { product: "台灯", brand: "配件", goal: "", audience,
     approvedCopy: "", visualRequirements: "", rules: [], referencePlanning, referenceStyle, referenceDate: "2026-11-29", ...ruleFacts };
   return planSessionBrief(facts, turn, { id: sessionId, affinity: "test", resume: false, audience: facts.audience }, 5000,
-    { canvas: { shapeId: "shape:lamp", assetSha256: "c".repeat(64), name: "台灯", revision: 1 },
+    { canvas: { shapeId: "shape:lamp", assetSha256: "c".repeat(64), name: "台灯", revision: 1, layer },
       work: [], vision }, 8, new AbortController().signal,undefined,undefined,undefined,reviewingReturnedWork);
 }
 it.each([{}, { search: null }])("requires a usable query when research needs source discovery", async additional => {
@@ -187,6 +188,18 @@ it("can plan a layer operation from the selected canvas without reading unrelate
   expect(readonly.kind==="review" && readonly.review.layerChange).toBeUndefined();
   fixture.answer={recommendation:"墙色需要修改",editInstruction:"改墙色"};
   await expect(plan(false,undefined,{message:"看看墙色"})).rejects.toThrow("inspect_visual");
+});
+it.each([
+  {change:{kind:"rotation",value:0}, message:"把倾斜的图层扶正", missing:"当前角度"},
+  {change:{kind:"module-title-align",value:"center"}, message:"把这张配图的模块标题居中", missing:"配套模块标题"},
+])("binds native correction to observed properties: $message", async ({change,message,missing})=>{
+  fixture.skill="targeted-revision";
+  fixture.reads=["observe_canvas","prepare_edit"];
+  fixture.answer={recommendation:message,editInstruction:null,layerChange:change};
+  const turn={message,access:"prepare-edit"} as const;
+  await expect(plan(false,undefined,turn)).rejects.toThrow(missing);
+  const layer={angleDegrees:15,opacity:1,flippedHorizontally:false,moduleTitle:{alignment:"left" as const}};
+  await expect(plan(false,undefined,turn,undefined,false,undefined,undefined,layer)).resolves.toMatchObject({kind:"review",review:{editInstruction:null,layerChange:change}});
 });
 it("requires reading the actual work before reporting a returned generation",async()=>{
   fixture.skill="design-critique";

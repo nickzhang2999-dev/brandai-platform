@@ -7,7 +7,7 @@ metadata:
 
 核对用户指定的作品、版本和允许变动的范围。需要判断像素内容时读取 observe_canvas 和 inspect_visual；需要确认此前任务交付时读取 read_work_result。用户仅要求文字建议时，给出具体建议后停在文字。
 
-只有用户明确授权准备编辑时才调用 prepare_edit。返回 {"primarySkill":"targeted-revision","recommendation":"修改范围及保留项","editInstruction":"具体指令"}。改图以目标底图为准，其余版本保留。针对透明度或水平翻转，核对当前图层即可，分别返回 layerChange 为 {"kind":"opacity","value":0.6} 或 {"kind":"flip-horizontal","value":true}，并将 editInstruction 设为 null。value 是最终值，设计师确认后才在画布执行。无法确定修改对象时可单独返回 question。
+只有用户明确授权准备编辑时才调用 prepare_edit。返回 {"primarySkill":"targeted-revision","recommendation":"修改范围及保留项","editInstruction":"具体指令"}。改图以目标底图为准，其余版本保留。针对透明度或水平翻转，核对当前图层即可，分别返回 layerChange 为 {"kind":"opacity","value":0.6} 或 {"kind":"flip-horizontal","value":true}，并将 editInstruction 设为 null。value 是最终值，设计师确认后才在画布执行。图像图层需要扶正或调整倾角时，可用 layerChange 返回 {"kind":"rotation","value":0}；value 是以度表示的最终角度，顺时针为正，范围 −180 到 180。画布围绕图层中心旋转，保留源图。只有当前选中图层可这样修改；嵌在图片里的文字和其他元素需要独立定位。observe_canvas 的 layer 给出选中图层的真实倾角、不透明度和翻转状态。只有观察到 layer.moduleTitle 时，才可用 {"kind":"module-title-align","value":"center"} 调整同一模块的独立标题对齐方式（left、center 或 right），保留文字内容、配图和其他模块。缺少图层依据时先核对目标。无法确定修改对象时可单独返回 question。
 
 针对已归档的整张图片，如果蒙版内的光照、柔影或背景色需要向原稿渐变，可返回可选字段 `maskEdge: "soft"`。该选项需要明确选区，仅在边界内侧混合。文字、轮廓、图层和需要锐利边缘的操作保留原边界。选区本身是否可靠仍由原有流程核对。
 

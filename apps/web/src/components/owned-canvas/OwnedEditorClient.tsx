@@ -22,7 +22,7 @@ import { OwnedConversationPanel, type OwnedConversationHandle } from "./OwnedCon
 import { ownedConversationSelectedIds } from "./owned-conversation-decisions";
 import { selectedOwnedConversationReferences } from "./owned-conversation-references";
 import { OwnedBrandMaterialsDrawer } from "./OwnedBrandMaterialsDrawer";
-import { checkSolDetailPage, placeSolDesign, solDetailFrameId, solDetailPageIssueText } from "./sol-design-placement";
+import { detailPartId, checkSolDetailPage, placeSolDesign, solDetailFrameId, solDetailPageIssueText } from "./sol-design-placement";
 import { SolPosterBriefPanel } from "./SolPosterBriefPanel";
 import { locateArchivedWork } from "./sol-poster-work";
 import { isSolImageLayer, matchesSolImageLayer, solLayerArchive } from "./sol-layer-edit";
@@ -122,6 +122,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
   const [placingSolLayer, setPlacingSolLayer] = useState(false);
   const [rework, setRework] = useState<ReworkReceipt | null>(null);
   const [focusRequest,setFocusRequest] = useState(0);
+  const [titleFocus, setTitleFocus] = useState<{ id: string; request: number }>();
   const [focusImageId, setFocusImageId] = useState<string>();
   const placementBusy = useRef(false), failedPlacements = useRef(new Set<string>());
   const [placementRetry, setPlacementRetry] = useState(0), [placementFailed, setPlacementFailed] = useState(false);
@@ -1155,7 +1156,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
           onResolveConflict: choice => { try { projectContextRef.current?.resolveConflict(choice); } catch (error) { setNotice(messageOf(error)); } } }}
         onInsert={material => insertImage(material)} onNotice={setNotice} onBrandRules={() => { setPanel("settings"); if (!workflowRef.current?.snapshot().dirty) void refreshWorkflow(); }} />}
       <main className="relative min-h-0 min-w-0 flex-1">
-        {document ? <OwnedCanvas key={projectId} document={document} focusImageId={focusImageId} focusRequest={focusRequest} clipboardScope={`${userId}:${workspaceId}:${projectId}`} onChange={changeDocument} readOnly={!canEdit || placingSolLayer} onUploadFiles={uploadFiles} onOpenMaterials={() => setPanel("materials")} onReplaceImage={replaceImage} pngExportControl={pngExportControl} originalDownloadUrl={item => item.assetId ? `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(item.assetId)}/raw` : undefined} onExport={(format, scope) => exportDocument(format, scope)} onSelectionChange={onCanvasSelection} onImageSelect={id => void chooseCanvasTarget(id)} onImageAction={(action, ids) => void imageAction(action, ids)} imageTools={imageTools} selectSolLayersIndividually={solBriefEnabled} /> : <div className="grid h-full place-content-center text-sm text-muted-foreground">{saveError ? "画布未能打开，原数据没有被修改。" : "正在读取项目…"}</div>}
+        {document ? <OwnedCanvas key={projectId} document={document} focusImageId={focusImageId} focusRequest={focusRequest} editFocusedTitle={!!titleFocus && titleFocus.id === focusImageId && titleFocus.request === focusRequest} clipboardScope={`${userId}:${workspaceId}:${projectId}`} onChange={changeDocument} readOnly={!canEdit || placingSolLayer} onUploadFiles={uploadFiles} onOpenMaterials={() => setPanel("materials")} onReplaceImage={replaceImage} pngExportControl={pngExportControl} originalDownloadUrl={item => item.assetId ? `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(item.assetId)}/raw` : undefined} onExport={(format, scope) => exportDocument(format, scope)} onSelectionChange={onCanvasSelection} onImageSelect={id => void chooseCanvasTarget(id)} onImageAction={(action, ids) => void imageAction(action, ids)} imageTools={imageTools} selectSolLayersIndividually={solBriefEnabled} /> : <div className="grid h-full place-content-center text-sm text-muted-foreground">{saveError ? "画布未能打开，原数据没有被修改。" : "正在读取项目…"}</div>}
         {resizingImage && document && <OwnedImageResize document={document} item={resizingImage} readOnly={!canEdit} onClose={() => setResizingImage(null)} onStore={async (file, sourceShapeId) => { if (!writableRef.current || uploadOperation.current || uploadBusy.current) throw new Error("请先确认正在上传的图片。"); uploadOperation.current = { file, sourceShapeId, mutationId: crypto.randomUUID() }; setPendingUpload(true); const completed = await runUpload(); if (!completed) throw new Error("上传结果尚未确认，图片文件仍保留，请在任务中继续读取。"); }} />}
         {maskingImage && <OwnedImageMask key={`${maskingImage.item.id}:${maskingImage.material.assetSha256}:${maskingImage.sol?.briefId ?? maskingImage.decompositionRequestId ?? "general"}`} source={maskingImage.material} name={`图片${maskingImage.item.imageNumber ?? ""}`} readOnly={!canEdit}
           {...(maskingImage.sol ? { title: "涂抹要修改的区域", initialInstruction: maskingImage.sol.instruction, fixedInstruction: true,
@@ -1187,6 +1188,17 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
             layerSelection={solLayerSelected ? "layer" : solLayerGroupSelected ? "group" : undefined}
             onReplaceLayer={replaceSolLayer}
             checkDetailPage={(briefId, moduleCount) => checkSolDetailPage(document, briefId, moduleCount)}
+            onEditDetailTitle={(briefId, index) => {
+              const doc = docRef.current;
+              const frame = solDetailFrameId(briefId);
+              const id = detailPartId(frame, "title", index);
+              const title = doc?.items.find(item => item.id === id && item.kind === "text" && item.frameId === frame);
+              if (!doc || !title) throw new Error("此标题已移动或缺失，请在画布核对。");
+              const flags = getSceneFlags(doc.items).get(id);
+              if (!writableRef.current || !flags || flags.hidden || flags.locked) throw new Error("请先显示并解锁此标题。");
+              const request = focusRequest + 1;
+              setTitleFocus({id, request}); setFocusImageId(id); setFocusRequest(request);
+            }}
             canDownloadDetailPage={saveState === "saved" && !document?.warnings.length}
             onDownloadDetailPage={async (briefId, moduleCount) => {
               const page = checkSolDetailPage(docRef.current, briefId, moduleCount);
