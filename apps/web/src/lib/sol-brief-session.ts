@@ -368,6 +368,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       // The paired inspection already proved which selected canvas output was read above.
       // Other canvas advice still needs the selected object, and pixel advice needs a visual read.
       const layerOnly=skill==="targeted-revision" && !!proposal.data.layerChange;
+      if (proposal.data.layerChange?.kind === "frame-layout" && !observation.canvas.layer?.frameLayout)
+        throw new SolSessionReplyError("这张图片没有可用于定位的独立画框，请重新观察排版对象。");
       if (proposal.data.layerChange?.kind === "rotation" && !observation.canvas.layer)
         throw new SolSessionReplyError("未读到所选图层的当前角度，请重新核对图层。");
       if (proposal.data.layerChange?.kind === "module-title-align" && !observation.canvas.layer?.moduleTitle)

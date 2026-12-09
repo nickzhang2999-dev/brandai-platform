@@ -23,6 +23,13 @@ export function editableModuleTitle(doc: OwnedCanvasDocument, image: OwnedCanvas
   }
 }
 
+/** Frame-relative layout is defined only in the coordinate system an editor can reproduce. */
+export function layoutFrame(doc: OwnedCanvasDocument, image: OwnedCanvasItem) {
+  if (image.kind !== "image" || !image.frameId || image.groupId || image.rotation !== 0) return;
+  return doc.items.find(frame => frame.id === image.frameId && frame.kind === "frame" &&
+    !frame.rotation && !frame.groupId && !frame.frameId && frame.w > 0 && frame.h > 0);
+}
+
 export function selectedLayerFacts(doc: OwnedCanvasDocument, target: { shapeId: string; assetSha256: string }) {
   if (doc.warnings.length) return;
   const image = doc.items.find(item => item.id === target.shapeId && item.kind === "image" && item.assetSha256 === target.assetSha256);
@@ -31,7 +38,10 @@ export function selectedLayerFacts(doc: OwnedCanvasDocument, target: { shapeId: 
   if (!flags || flags.hidden || flags.locked) return;
   const title = editableModuleTitle(doc, image);
   const degrees = image.rotation * 180 / Math.PI;
-  return { angleDegrees: Math.round(((degrees % 360 + 540) % 360 - 180) * 100) / 100,
+  const frame = layoutFrame(doc,image);
+  return { ...(frame && {frameLayout:{frameWidth:frame.w,frameHeight:frame.h,
+      left:(image.x-frame.x)/frame.w,top:(image.y-frame.y)/frame.h,width:image.w/frame.w,height:image.h/frame.h}}),
+    angleDegrees: Math.round(((degrees % 360 + 540) % 360 - 180) * 100) / 100,
     opacity: image.opacity, flippedHorizontally: !!image.flipX,
     ...(title && { moduleTitle: { alignment: title.textAlign ?? "left" } }) };
 }

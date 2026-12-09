@@ -8,7 +8,7 @@ import { SolGenerationInputAudit } from "./SolGenerationInputAudit";
 import { SolResearchEvidence } from "./SolResearchEvidence";
 import { referenceLookupNotice } from "../../lib/sol-reference-notice";
 import { SolBudgetSummary, readCanvasBudget, pilotActionAvailable, pilotActionUnavailableReason, SolIterationComparison, SolIterationPermission, type IterationDraft, type SolCanvasBudget } from "./SolTaskAuthorization";
-import { SolPosterStop } from "@brandai/contracts";
+import { SolLayerChange, SolPosterStop } from "@brandai/contracts";
 import type { ReworkReceipt } from "./OwnedEditReview";
 import { designDeliveryEdit, posterFollowUp, posterRoles, posterRoleLabels, posterTaskLabel } from "./sol-poster-work";
 import { matchesSolImageLayer, solLayerArchive } from "./sol-layer-edit";
@@ -43,6 +43,21 @@ const list = z.array(SolPosterReceipt);
 const active = (r: SolPosterReceipt) => r.status === "PENDING" || r.status === "RUNNING";
 const errorText = (e: unknown) => e instanceof Error ? e.message : "暂时无法读取简报。";
 const wholeImageEditNotice=(reason:string)=>`整图改图暂不可用 · ${reason}。可查看已有作品，或选择「只看作品，给建议」。`;
+function layerChangeLabel(change: z.infer<typeof SolLayerChange>) {
+  switch (change.kind) {
+    case "frame-layout":
+      return `按画框排版 · 左距 ${Math.round(change.left * 100)}% · 顶距 ${Math.round(change.top * 100)}% · 宽 ${Math.round(change.width * 100)}%`;
+    case "module-title-align":
+      return "将模块标题" + { left: "左对齐", center: "居中", right: "右对齐" }[change.value];
+    case "rotation":
+      return `设置角度 ${change.value}°`;
+    case "opacity":
+      return `设置不透明度 ${Math.round(change.value * 100)}%`;
+    case "flip-horizontal":
+      return change.value ? "开启水平翻转" : "关闭水平翻转";
+  }
+}
+
 class HistoryError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
@@ -832,7 +847,7 @@ export function SolPosterBriefPanel(props: Props) {
           {row.review.layerChange && <section aria-label="画布图层修改" className="my-2 space-y-1 rounded border border-border p-2">
             <p className="text-xs text-muted-foreground">仅调整所选图层 · 无需生成新图</p>
             <button type="button" className="font-medium underline" disabled={!canConfirm(row) || row.id!==rows[0]?.id} onClick={()=>void applyCanvas(row,"layer")}>
-              确认{row.review.layerChange.kind === "module-title-align" ? "将模块标题"+({left:"左对齐",center:"居中",right:"右对齐"}[row.review.layerChange.value]) : row.review.layerChange.kind === "rotation" ? "设置角度 "+row.review.layerChange.value+"°" : row.review.layerChange.kind === "opacity" ? "设置不透明度 "+Math.round(row.review.layerChange.value*100)+"%" : (row.review.layerChange.value?"开启":"关闭")+"水平翻转"}
+              确认{layerChangeLabel(row.review.layerChange)}
             </button>
           </section>}
           {row.review.editInstruction && <p>拟修改 · {row.review.editInstruction}</p>}

@@ -117,3 +117,27 @@ it("applies only the approved layer property to the selected asset and honours i
   const frame={...doc.items[0]!,id:"shape:holder",kind:"frame" as const,locked:true};
   expect(()=>placeSolDesign({...doc,items:[frame,{...doc.items[0]!,frameId:frame.id}]},"ws",row,command)).toThrow();
 });
+
+it("places an independent product in frame coordinates, preserving its aspect ratio, pixels and neighbours", async()=>{
+  const frame={...doc.items[0]!,kind:"frame" as const,id:"shape:holder",x:300,y:100,w:800,h:600};
+  const product={...doc.items[0]!,frameId:frame.id,w:200,h:100,x:320,y:160};
+  const source={...doc,items:[frame,product]};
+  const {encodeOwnedCanvas}=await import("../src/lib/owned-canvas-codec");
+  const {savedLayerFacts}=await import("../src/lib/sol-saved-layer");
+  const tilted = {...source, items:[frame,{...product,rotation:Math.PI / 10}]};
+  const savedTilt = await encodeOwnedCanvas(tilted);
+  expect(await savedLayerFacts(savedTilt,target)).toMatchObject({angleDegrees:18});
+  expect(await savedLayerFacts(savedTilt,{...target,assetSha256:"f".repeat(64)})).toBeUndefined();
+  const observed=await savedLayerFacts(await encodeOwnedCanvas(source),target);
+  expect(observed?.frameLayout).toMatchObject({left:.025,top:.1,width:.25});
+  const command=SolCanvasCommand.parse({kind:"layer",change:{kind:"frame-layout",left:.55,top:.2,width:.4}});
+  const placed=placeSolDesign(source,"ws",row,command);
+  const reopened=parseOwnedDocument(serializeOwnedDocument(placed));
+  expect(reopened.items.find(item=>item.id===product.id)).toMatchObject({x:740,y:220,w:320,h:160,assetSha256:hash});
+  expect(placed.items[0]).toBe(frame);
+  expect(placeSolDesign(placed,"ws",row,command)).toBe(placed);
+  for(const alternative of [{...product,rotation:.1},{...product,groupId:"g"},{...product,frameId:undefined}]){
+    expect(()=>placeSolDesign({...source,items:[frame,alternative]},"ws",row,command)).toThrow();
+  }
+  expect(()=>placeSolDesign(source,"ws",row,{kind:"layer",change:{kind:"frame-layout",left:.9,top:0,width:.4}})).toThrow();
+});

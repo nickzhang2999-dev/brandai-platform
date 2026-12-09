@@ -1,6 +1,6 @@
 import { SolLayerChange, StudioGenerationView, type SolPosterReceipt } from "@brandai/contracts";
 import { z } from "zod";
-import { solDetailFrameId, detailPartId, editableModuleTitle } from "../../lib/sol-canvas-layer";
+import { solDetailFrameId, detailPartId, editableModuleTitle, layoutFrame } from "../../lib/sol-canvas-layer";
 import { getSceneFlags } from "../../lib/owned-canvas-operations";
 import { assertOwnedDocumentWritable, validateOwnedCanvasItems, type OwnedCanvasItem, type OwnedCanvasDocument } from "../../lib/owned-canvas-model";
 
@@ -94,7 +94,16 @@ export function placeSolDesign(doc:OwnedCanvasDocument, workspaceId:string, row:
       return { ...doc, items };
     }
     let replacement: OwnedCanvasItem;
-    if (change.kind === "rotation") {
+    if (change.kind === "frame-layout") {
+      const frame = layoutFrame(doc,target);
+      if (!frame) throw new Error("请选择未旋转画框中的独立正向图片。");
+      const w = frame.w * change.width, h = w * target.h / target.w;
+      if (w < 1 || h < 1 || change.left + change.width > 1 + 1e-9 || change.top + h/frame.h > 1 + 1e-9)
+        throw new Error("图片会超出画框或小于一个像素，请调整排版。");
+      const x = frame.x + frame.w * change.left, y = frame.y + frame.h * change.top;
+      if (x === target.x && y === target.y && w === target.w && Math.abs(h-target.h) < 1e-9) return doc;
+      replacement = { ...target, x, y, w, h };
+    } else if (change.kind === "rotation") {
       const rotation = change.value * Math.PI / 180;
       if (target.rotation === rotation) return doc;
       // The canvas rotates around the top left. Keep the visual centre fixed.

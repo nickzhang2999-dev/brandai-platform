@@ -32,8 +32,8 @@ import { posterCopyPolicy, proposesExcludedPosterCopy } from "./sol-poster-copy"
 import { PosterSources, asSourceKey, searchPosterSources, sourceView, readReferenceEvidence, requireSelectedResearch, requireSelectedSource, sameSource } from "./sol-poster-references";
 import { planSessionBrief, requireSolSessionLog, SessionBinding, SolSessionReplyError, type SolTextSkill } from "./sol-brief-session";
 import { captureSolCheckpoint, requireSolCheckpointKey, restoreSolCheckpoint, type SolCheckpointScope } from "./sol-session-checkpoint";
-import { selectedLayerFacts } from "./sol-canvas-layer";
-import { parseOwnedDocument } from "./owned-canvas-model";
+import type { selectedLayerFacts } from "./sol-canvas-layer";
+import { savedLayerFacts } from "./sol-saved-layer";
 import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, sessionWork, resultIds } from "./sol-agent-work";
 import { confirmedSolEditPrompt, requireSolEditComparison, assertSolEditComparisonCurrent } from "./sol-edit-comparison";
 import { requireCurrentRework, resolveReworkSession } from "./studio-edit-review";
@@ -1193,7 +1193,7 @@ export async function runPosterBrief(id: string) {
         if (!observedCanvas && doc?.workspaceId === row.workspaceId && doc.revision === input.documentRevision &&
           (input.conversation?.access === "prepare-edit" || input.conversation?.access === "review")) {
           observedCanvas = true;
-          try { layerFacts = selectedLayerFacts(parseOwnedDocument(doc.canvas), input.target); }
+          try { layerFacts = await savedLayerFacts(doc.canvas, input.target); }
           catch { /* Historic canvas formats may have no editable-layer metadata. */ }
         }
         const returning = returnedRequests?.length && input.conversation?.access === "review" && !input.conversation.inspectImage;

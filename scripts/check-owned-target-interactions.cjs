@@ -401,6 +401,7 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     await page.reload();await ready();await opener.click();await downloadButton.waitFor();await canvasSaved();
   }
   async function downloadDetailPage() {
+    await canvasSaved();
     assert.equal(await downloadButton.isDisabled(),false);
     const [file]=await Promise.all([page.waitForEvent('download'),downloadButton.click()]);
     assert.equal(await file.failure(),null);
@@ -424,7 +425,8 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     if(req.method()==='GET')return route.fulfill({headers:{'X-Sol-Pilot':'0','X-Sol-Agent':'0','X-Sol-Appearance':'0',
       'X-Sol-Conversation':'1','X-Sol-Detail-Layout':mayLayout?'1':'0'},json:[currentReceipt]});
     posts.push(req.postDataJSON());
-    return route.fulfill({json:detail});
+    const change = currentReceipt.review?.layerChange;
+    return route.fulfill({json:change ? {kind:'layer',change} : detail});
   });
   try {
     await input().fill('已有草稿，排版时保留');
@@ -541,6 +543,35 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     await downloadButton.waitFor({state:'hidden'});
     check('sol-receipt-exports-only-its-edited-detail-frame-after-reload-without-model-access');
     assert.equal(posts.length,2);
+    await page.getByRole('button',{name:'适合画布',exact:true}).click();
+    await moduleImage.click();
+    await moduleImage.and(page.locator('[data-selected="true"]')).waitFor();
+    await followUp.fill('');
+    await canvasSaved();
+    const frame = shape(frameId);
+    const original = structuredClone(shape(imageId));
+    const sibling = structuredClone(shape(firstImageId));
+    const currentTarget = {shapeId:imageId,assetSha256:original.meta.novartAssetSha256};
+    const revision = state().revision;
+    currentReceipt = {...receipt,id:'spb_'+'9'.repeat(64),target:currentTarget,documentRevision:revision,
+      design:undefined,deliveries:undefined,planningRecord:{...receipt.planningRecord,skill:'targeted-revision/v1'},
+      review:{recommendation:'将独立配图放在画框右侧',evidence:[],editInstruction:null,versionId:null,checkedHash:null,
+        layerChange:{kind:'frame-layout',left:.55,top:.2,width:.4}}};
+    await page.getByRole('button',{name:'刷新记录',exact:true}).click();
+    await page.getByRole('button',{name:'确认按画框排版 · 左距 55% · 顶距 20% · 宽 40%',exact:true}).click();
+    await page.getByText('图层修改已保存。',{exact:true}).waitFor();
+    await canvasSaved();
+    assert.deepEqual(posts[2],{action:'prepare-canvas',briefId:currentReceipt.id,target:currentTarget,
+      documentRevision:revision,contextRevision:0});
+    await page.reload();await ready();await canvasSaved();
+    const moved = shape(imageId);
+    assert.equal(moved.x, frame.x + .55 * frame.props.w);
+    assert.equal(moved.y, frame.y + .2 * frame.props.h);
+    assert.equal(moved.props.w, .4 * frame.props.w);
+    assert.equal(moved.props.h, moved.props.w * original.props.h / original.props.w);
+    assert.deepEqual(moved.meta, original.meta);
+    assert.deepEqual(shape(firstImageId), sibling);
+    assert.equal(state().conversationPosts.length,0);
     check('sol-closed-detail-layout-saves-editable-archives-without-changing-selection');
   } finally {
     await page.unroute(endpoint);

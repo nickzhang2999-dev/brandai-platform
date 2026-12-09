@@ -81,6 +81,8 @@ export const SolDesignPlan=z.object({items:z.array(z.object({
 export type SolDesignPlan=z.infer<typeof SolDesignPlan>;
 export const SolReadTool = z.enum(["search_references","read_reference","search_design_memory","read_skill_reference","get_brand_context","get_project_context","get_selected_product","observe_canvas","inspect_visual","read_work_result","prepare_generation","prepare_edit"]);
 export const SolLayerChange = z.discriminatedUnion("kind", [
+  z.object({kind:z.literal("frame-layout"), left:z.number().min(0).max(1), top:z.number().min(0).max(1),
+    width:z.number().positive().max(1)}).strict(),
   z.object({kind: z.literal("opacity"), value: z.number().min(0.05).max(1)}).strict(),
   z.object({kind: z.literal("flip-horizontal"), value: z.boolean()}).strict(),
   z.object({kind: z.literal("module-title-align"), value: z.enum(["left", "center", "right"])}).strict(),
