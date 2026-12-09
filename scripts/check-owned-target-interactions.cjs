@@ -391,6 +391,7 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
   })};
   const frameId='shape:sol_detail_'+id, titleId=frameId+'_title_0', firstImageId=frameId+'_image_0', imageId=frameId+'_image_1';
   const plan=()=>page.getByRole('button',{name:'将已归档模块排成可编辑详情页',exact:true});
+  const editSecondTitle=page.getByRole('button',{name:'编辑第 2 屏标题',exact:true});
   const repair=()=>page.getByRole('button',{name:'从本单归档补回缺件',exact:true});
   const notice=page.getByText('详情页已保存，可分别编辑标题、移动或替换模块图。',{exact:true});
   const downloadButton=page.getByRole('button',{name:'导出这份详情页 PNG',exact:true});
@@ -472,15 +473,19 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     const editedDownload=await downloadDetailPage();
     assert.notDeepEqual(editedDownload,initialDownload);
 
-    await page.reload();await ready();await opener.click();await plan().waitFor();
+    await reopenDetail();await editSecondTitle.waitFor();
     await page.getByText('设计师已修订标题',{exact:true}).waitFor();
     assert.equal(shape(imageId).x,x+1);
-    const {writes:beforeReplay,revision:replayRevision}=state();
-    await plan().click();await notice.waitFor();
-    assert.equal(state().writes,beforeReplay);
+    assert.equal(await plan().count(),0);
+    await editSecondTitle.click();await text.waitFor();
+    assert.equal(await text.inputValue(),titles[1]);
+    await text.fill('第二屏新标题');await text.press('Escape');
+    await fixtureSettled(()=>shape(frameId+'_title_1')?.props.text==='第二屏新标题');await canvasSaved();
+    await reopenDetail();await editSecondTitle.click();await text.waitFor();
+    assert.equal(await text.inputValue(),'第二屏新标题');await text.press('Escape');
+    assert.equal(shape(titleId).props.text,'设计师已修订标题');
     assert.equal(state().shapes.filter(value=>value.id.startsWith(frameId)).length,5);
-    assert.deepEqual(posts[1],{...posts[0],documentRevision:replayRevision});
-    assert.equal(posts.length,2);assert.equal(state().conversationPosts.length,0);
+    assert.equal(posts.length,1);assert.equal(state().conversationPosts.length,0);
 
     await moduleImage.click();await moduleImage.and(page.locator('[data-selected="true"]')).waitFor();
     await surface.focus();await page.keyboard.press('Delete');
@@ -488,6 +493,12 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     await page.reload();await ready();await opener.click();
     await exportBlocked('缺少第 2 个模块图片').waitFor();
     assert.equal(await downloadButton.isDisabled(),true);
+    currentReceipt={...receipt,sessionStopped:true};
+    await page.getByRole('button',{name:'刷新记录',exact:true}).click();
+    await repair().and(page.locator(':disabled')).waitFor();
+    currentReceipt=receipt;
+    await page.getByRole('button',{name:'刷新记录',exact:true}).click();
+    await repair().and(page.locator(':enabled')).waitFor();
     const retained=state().shapes.map(({index,...item})=>item);
     const {writes:beforeRepair,revision:repairRevision}=state();
     await repair().click();await notice.waitFor();await canvasSaved();
@@ -497,7 +508,8 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     assert.equal(shape(titleId).props.text,'设计师已修订标题');
     assert.equal(shape(imageId).meta.novartVersionId,detail.modules[1].image.versionId);
     assert.equal(shape(imageId).meta.novartAssetSha256,detail.modules[1].image.assetSha256);
-    assert.deepEqual(posts[2],{...posts[0],documentRevision:repairRevision});
+    assert.deepEqual(posts[1],{...posts[0],documentRevision:repairRevision});
+    assert.equal(shape(frameId+'_title_1').props.text,'第二屏新标题');
     const repairedDownload=await downloadDetailPage();
     await reopenDetail();
     assert.deepEqual(await downloadDetailPage(),repairedDownload);
@@ -516,12 +528,10 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     check('sol-detail-png-permits-partial-crop-and-blocks-a-completely-clipped-module');
 
     const {writes:completeWrites}=state();
-    currentReceipt={...receipt,sessionStopped:true};
-    await page.getByRole('button',{name:'刷新记录',exact:true}).click();
-    await plan().and(page.locator(':disabled')).waitFor();
+    assert.equal(await plan().count(),0);
     mayLayout=false;currentReceipt=receipt;
     await page.getByRole('button',{name:'刷新记录',exact:true}).click();
-    await plan().waitFor({state:'hidden'});
+    await editSecondTitle.waitFor({state:'hidden'});
     assert.deepEqual(await downloadDetailPage(),repairedDownload);
     assert.deepEqual([shape('shape:target-a'),shape('shape:target-b')],otherImages);
     assert.equal(state().writes,completeWrites);
@@ -530,7 +540,7 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     await page.getByRole('button',{name:'刷新记录',exact:true}).click();
     await downloadButton.waitFor({state:'hidden'});
     check('sol-receipt-exports-only-its-edited-detail-frame-after-reload-without-model-access');
-    assert.equal(posts.length,3);
+    assert.equal(posts.length,2);
     check('sol-closed-detail-layout-saves-editable-archives-without-changing-selection');
   } finally {
     await page.unroute(endpoint);
