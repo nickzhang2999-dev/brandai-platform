@@ -801,7 +801,7 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
   }
   const replay=existingEdit(initial);
   if(replay)return read(replay);
-  if((requiredSession || initialStored.editLocation || initialStored.input.conversation?.locateEditRegion) && !mask)
+  if((requiredSession || (!initialStored.layerTarget && receipt(initial).review?.maskEdge) || initialStored.editLocation || initialStored.input.conversation?.locateEditRegion) && !mask)
     throw new ApiException(422,"无法可靠确定局部范围，请先在原稿上标出要修改的区域。");
   permit(workspaceId,true);
   if(!nativeDispatchEnabled(workspaceId) || posterPlanner(workspaceId)!=="dsh")throw new ApiException(503,"当前工作区尚未开放 Sol 改图。");
@@ -860,14 +860,14 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
       solPilotBindingId:pilot.bindingId,solKnowledgeBriefId:row.id,
       ...(layer && {solLayer:layer}),
       ...(saved.iterationOrigin && {solIteration:{...saved.iterationOrigin,reviewBriefId:row.id}}),
-      ...(mask && {imageTool:{operation:"inpaint",mask},imageToolInputHash:maskHash}),
+      ...(mask && {imageTool:{operation:"inpaint",mask,...(view.review.maskEdge && {maskEdge:view.review.maskEdge})},imageToolInputHash:maskHash}),
       canvas:doc.canvas,projectContext:context,...(source && {solReference:asSourceKey(source)}),
       references:[{referenceId:assetId,assetId,...cmd.target,name:material.fileName,width:material.width,height:material.height,
         purpose:"REFERENCE",...(material.generationVersionId && {versionId:material.generationVersionId})}],
       intent:{action:"modify",prompt,targetReferenceId:assetId,referenceIds:[],requestedSize:size.data,sizeSource:"target",
         sizeSelection:input.sizeSelection,parser:"safe-rules-v1",clarification:null}});
     await tx.asyncTask.update({where:{id:row.id},data:{resultJson:{...(row.resultJson as Prisma.JsonObject),editRequestId:request.id,editPromptSha256:promptSha256(prompt),
-      ...(maskHash && {editMaskHash:maskHash}),...(cmd.returnResult && {returnState:"waiting",returnStarted:new Date().toISOString()})}}});
+      ...(maskHash && {editMaskHash:maskHash,...(view.review.maskEdge && {editMaskEdge:view.review.maskEdge})}),...(cmd.returnResult && {returnState:"waiting",returnStarted:new Date().toISOString()})}}});
     if(iteration)await tx.asyncTask.update({where:{id:iteration.parent.id},data:{resultJson:{
       ...(iteration.parent.resultJson as Prisma.JsonObject),returnState:"editing",returnNote:"已提交一次定向改图，等待这份修改稿归档。",
       iteration:{...iteration.grant,editRequestId:request.id}}}});
@@ -1282,7 +1282,9 @@ export async function runPosterBrief(id: string) {
       }
       const observation=planner==="dsh" ? await observeSolWork(row.workspaceId,projectId,userId,session.id,assetId,{
         shapeId:input.target.shapeId,assetSha256:input.target.assetSha256,name:facts.product,revision:input.documentRevision},returnedRequests) : null;
-      if(observation && turn.inspectImage && (origin || compareEditFor || turn.locateEditRegion || !observation.vision.checkedHash)){
+      const focusedReview=turn.inspectImage && !origin && !compareEditFor && !turn.locateEditRegion &&
+        (turn.access==="prepare-edit" || turn.access==="review");
+      if(observation && turn.inspectImage && (focusedReview || origin || compareEditFor || turn.locateEditRegion || !observation.vision.checkedHash)){
         await validate();
         const grant=origin && (await requireIteration(prisma,{workspaceId:row.workspaceId,projectId,userId},pilot.bindingId,origin,id,assetId,input.target)).grant;
         const inspected=await inspectSelectedImage(row.workspaceId,projectId,assetId,input.target.assetSha256,signal,async()=>{
@@ -1290,7 +1292,8 @@ export async function runPosterBrief(id: string) {
           const changed=await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{visualAttempt}','"requested"')
             WHERE id=${id} AND status='RUNNING' AND "expiresAt">(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') AND NOT ("inputJson" ? 'visualAttempt')`;
           if(changed!==1)throw new ApiException(409,"视觉检查已提交或任务已终止，请核对原任务。");
-        },pilot,grant,compareEditFor,layerTarget,turn.locateEditRegion ? {change:turn.message,preserve:"保留用户未点名的其他区域及原商品、商标和文案。"} : undefined);
+        },pilot,grant,compareEditFor,layerTarget,turn.locateEditRegion ? {change:turn.message,preserve:"保留用户未点名的其他区域及原商品、商标和文案。"} :
+          focusedReview ? {question:turn.message} : undefined);
         const finding="finding" in inspected ? inspected.finding : null;
         const editLocation="editLocation" in inspected ? inspected.editLocation : null;
         if (compareEditFor) {

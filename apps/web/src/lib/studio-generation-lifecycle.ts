@@ -111,7 +111,7 @@ export async function assertStudioGenerationReady(request: StudioRequest, signal
         const approval=brief.resultJson as Prisma.JsonObject | null;
         if(!tool.success || tool.data.operation!=="inpaint" || !tool.data.mask || approval?.editRequestId!==current.id ||
           (brief.inputJson as Prisma.JsonObject).pilotBindingId!==job.solPilotBindingId ||
-          approval.editMaskHash!==job.studioImageToolInputHash || approval.editMaskHash!==hashStudioPayload(tool.data.mask))
+          approval.editMaskEdge!==tool.data.maskEdge || approval.editMaskHash!==job.studioImageToolInputHash || approval.editMaskHash!==hashStudioPayload(tool.data.mask))
           throw new ApiException(409,"改图任务与已确认的区域不一致，请核对原建议。");
       }
       if (edit && typeof edit==="object" && !Array.isArray(edit) && "decomposition" in edit) {

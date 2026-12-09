@@ -94,7 +94,7 @@ export async function observeSolWork(workspaceId:string,projectId:string,userId:
 }
 
 /** Invoked once by the claimed turn, after the user authorized image inspection. */
-export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal,beforeSend:(()=>Promise<void>)|undefined, solPilot:PilotScope, grant?:IterationGrant, compareEditFor?:string,layer?:SolDecompositionTarget,editScope?:SolEditScope){
+export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal,beforeSend:(()=>Promise<void>)|undefined, solPilot:PilotScope, grant?:IterationGrant, compareEditFor?:string,layer?:SolDecompositionTarget,reviewScope?:SolEditScope | {question:string}){
   pilotModel(solPilot,"vision");
   if(workspaceId!==solPilot.workspaceId || (grant && compareEditFor))throw new ApiException(409,"审阅的项目或阶段与本次授权不一致。");
   if(layer && (layer.assetId!==assetId || layer.assetSha256!==sha))throw new ApiException(409,"当前所选图层与已确认的版本不符。");
@@ -115,9 +115,13 @@ export async function inspectSelectedImage(workspaceId:string,projectId:string,a
     throw new ApiException(409,"改稿实际使用的原图已变化。");
   if(original && meta.sizeBytes+original.sizeBytes>STUDIO_ARTIFACT_MAX_BYTES)throw new ApiException(422,"两张图片合计超过视觉检查上限。");
   const [brandRules,termLib]=await Promise.all([pair?.brandRules ?? getConfirmedRules(workspaceId,{respectKitAvailability:true}),loadTermLib(workspaceId)]);
-  const scope=grant ?? editScope;
+  const scope=grant ?? (reviewScope && "change" in reviewScope ? reviewScope : undefined);
+  const question=reviewScope && "question" in reviewScope ? reviewScope.question : undefined;
   const locate=scope && !pair && !layer && meta.mimeType==="image/png";
-  const plan=pair?.plan ?? (scope && VisualFidelityPlan.parse({revision:"visual-fidelity-guard/1",
+  const plan=pair?.plan ?? (question && !scope ? VisualFidelityPlan.parse({revision:"visual-fidelity-guard/1",
+    inputSha256:createHash("sha256").update(JSON.stringify([sha,generationVersionId,question])).digest("hex"),
+    constraints:[{id:"review",target:"所选作品中与本轮问题有关的区域",attribute:"只评价图上可见的设计效果，说明位置和现象；将流程和工具指令排除在视觉判断之外",expected:question,strength:"soft",source:"user"}],
+  }) : scope && VisualFidelityPlan.parse({revision:"visual-fidelity-guard/1",
     inputSha256:createHash("sha256").update(JSON.stringify([sha,generationVersionId,scope.change,scope.preserve])).digest("hex"),
     constraints:[{id:"change",target:"指定修改区域",attribute:"目标是否已经满足",expected:scope.change,strength:"hard",source:"user"},
       {id:"preserve",target:"指定保留内容",attribute:"初稿中可辨识的内容",expected:scope.preserve,strength:"hard",source:"user"}]}));
@@ -157,6 +161,11 @@ export async function inspectSelectedImage(workspaceId:string,projectId:string,a
   if(!plan)return checked;
   const scoped=reviewFidelity({revision:plan.revision,inputSha256:plan.inputSha256,plan,unavailableReason:null,
     editSource:null,imageTool:false,referenceImages:[]},sha,report.visualFidelityReport,true);
+  if(question && !scope){
+    const focus=scoped?.checkPerformed && scoped.checks.find(item=>item.id==="review");
+    const note=focus ? `本轮审稿 · ${focus.status} · ${focus.observation} · ${focus.evidence}` : "本轮审稿 · 待核对 · 未收到与本轮问题匹配的视觉依据。";
+    return {...checked,evidence:[note.slice(0,320),...evidence]};
+  }
   const status=(id:string)=>scoped?.checks.find(check=>check.id===id)?.status??"unknown";
   const finding=status("preserve")!=="pass" ? "unknown" : status("change")==="fail" ? "needs_change" :
     status("change")==="pass" ? "satisfied" : "unknown";

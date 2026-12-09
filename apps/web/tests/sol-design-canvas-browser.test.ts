@@ -84,11 +84,12 @@ withBrowser("reads each planned input and its archived receipt without dispatchi
     : {accepted:[{requestId:archived,audit:null,acceptedPrompt:null,acceptedPromptSha256:hash,archives:[]}]})});
 });
 
-withBrowser("paints and submits one frozen Sol mask after a separate confirmation",async()=>{
+withBrowser.each([false,true])("paints and submits one frozen Sol mask after a separate confirmation (soft=%s)",async soft=>{
   const image=await sharp({create:{width:100,height:100,channels:3,background:"navy"}}).png().toBuffer();
   const maskSource={url:"data:image/png;base64,"+image.toString("base64"),width:100,height:100};
   const suggestion="把墙面改暖，保留桌面。";
-  const edit=receipt({result:null,review:{recommendation:suggestion,editInstruction:suggestion,versionId:null,checkedHash:null,evidence:[]}});
+  const edit=receipt({result:null,review:{recommendation:suggestion,editInstruction:suggestion,versionId:null,checkedHash:null,evidence:[],
+    ...(soft && {maskEdge:"soft" as const})}});
   await panel([edit],async(page,requests)=>{
     const start=page.getByRole("button",{name:"手动标记修改区域",exact:true});
     const dialog=page.getByRole("dialog",{name:"涂抹要修改的区域"});
@@ -99,7 +100,11 @@ withBrowser("paints and submits one frozen Sol mask after a separate confirmatio
     const confirm=dialog.getByRole("button",{name:"确认局部改图一次"});
     const paint=dialog.getByTestId("owned-inpaint-mask");
     expect(await confirm.isDisabled()).toBe(true);
-    expect(await page.getByRole("button",{name:"确认对所选作品改图一次",exact:true}).isDisabled()).toBe(true);
+    const wholeImage=page.getByRole("button",{name:"确认对所选作品改图一次",exact:true});
+    if(soft){
+      expect(await wholeImage.count()).toBe(0);
+      expect(await page.getByText("只在选区内部柔化边缘，保留区保持原样。").count()).toBe(1);
+    }else expect(await wholeImage.isDisabled()).toBe(true);
     expect(await dialog.getByLabel("蒙版修改说明").inputValue()).toBe(suggestion);
     expect(await dialog.getByLabel("蒙版修改说明").getAttribute("readonly")).not.toBeNull();
     await dialog.locator("img").evaluate(img=>(img as HTMLImageElement).decode());

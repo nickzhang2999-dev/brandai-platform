@@ -14,6 +14,27 @@ vi.mock("../src/lib/compliance",()=>({loadTermLib:async()=>[]}));
 vi.mock("../src/lib/studio-generation-artifacts-image",async load=>({...await load<object>(),readArtifactImageBytes:mock.bytes}));
 beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("DEEPFLARE_V2_ENABLED","1");vi.stubEnv("DEEPFLARE_V2_WORKSPACE_IDS","ws");bindTestPilot("owner");});
 
+it.each([true,false])("binds a requested visual question to the archived bytes without locating an edit region (matched=%s)",async matched=>{
+  const bytes=await sharp({create:{width:32,height:32,channels:3,background:"#777777"}}).png().toBuffer();
+  mock.bytes.mockResolvedValue(bytes);
+  const sha=createHash("sha256").update(bytes).digest("hex");
+  const question="文字与底色对比度是否足够？";
+  mock.check.mockImplementationOnce(async request=>{
+    expect(request.solEditScope).toBeUndefined();
+    expect(request.visualFidelityPlan.constraints).toHaveLength(1);
+    expect(request.visualFidelityPlan.constraints[0].expected).toBe(question);
+    return {results:[],report:{overall:"PASS",checkedAt:new Date().toISOString(),visualResults:[]},visualCheckPerformed:true,
+      visualFidelityReport:{revision:"visual-fidelity-guard/1",inputSha256:request.visualFidelityPlan.inputSha256,
+        outputSha256:matched ? sha : "0".repeat(64),overall:"fail",checkPerformed:true,warnings:[],
+        checks:[{id:"review",status:"fail",objectRegion:"右上标题",observation:"标题难以辨认",evidence:"标题与底色接近"}]}};
+  });
+  const result=await inspectSelectedImage("ws","project","asset",sha,new AbortController().signal,undefined,
+    {workspaceId:"ws",userId:"owner",bindingId:"test-binding"},undefined,undefined,undefined,{question});
+  expect(result.evidence[0]).toContain(matched ? "标题难以辨认" : "待核对");
+  expect(result).not.toHaveProperty("editLocation");
+  expect(mock.check).toHaveBeenCalledTimes(1);
+});
+
 it("sends only verified bytes, refuses an unperformed check, and never resubmits it",async()=>{
   const bytes=await sharp({create:{width:32,height:32,channels:3,background:"#777777"}}).png().toBuffer();
   mock.bytes.mockResolvedValue(bytes);

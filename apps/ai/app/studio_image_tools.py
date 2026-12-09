@@ -8,7 +8,7 @@ import io
 import math
 import hashlib
 from fastapi import HTTPException
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageFilter
 from .providers.http_providers import HttpImageProvider, _is_gpt_image_2_model, _resolve_openai_size
 from .providers.retry_policy import call_with_retry_policy
 from .schemas import GenerateResponse, GeneratedVersion
@@ -76,6 +76,14 @@ def prepare_studio_image_tool(req: StudioEditRequest, provider):
             raise HTTPException(422, "The image provider does not support this layer frame") from error
         raise
     return source, mask, provider_size
+
+
+def inward_blend_weights(mask: Image.Image) -> Image.Image:
+    """Fade toward the original at internal boundaries, including holes in the selection."""
+    left, top, right, bottom = mask.getbbox()
+    radius = min(32, max(1, min(right - left, bottom - top) / 16))
+    blurred = mask.filter(ImageFilter.GaussianBlur(radius))
+    return ImageChops.multiply(mask, blurred)
 
 
 def _scoped_edit_prompt(req: StudioEditRequest, instruction: str) -> str:
@@ -164,7 +172,8 @@ async def run_studio_image_tool(req: StudioEditRequest, provider, *, brand_const
     if mask is not None:
         # Server compositing preserves every unpainted decoded source pixel,
         # even if a provider edits outside its advertised mask.
-        result = Image.composite(result, source.convert("RGBA"), mask)
+        blend = inward_blend_weights(mask) if req.imageTool.maskEdge == "soft" else mask
+        result = Image.composite(result, source.convert("RGBA"), blend)
     buffer = io.BytesIO(); result.save(buffer, format="PNG"); body = buffer.getvalue()
     if len(body) > STUDIO_EDIT_MAX_BYTES:
         raise HTTPException(422, "Image tool output exceeds the file budget")
@@ -182,6 +191,8 @@ async def run_studio_image_tool(req: StudioEditRequest, provider, *, brand_const
         params.update({"sourcePixelProtection": "source-alpha-and-transparent-rgba", "alphaSource": "SOURCE",
                        "sourceSha256": req.imageTool.sourceSha256, "independentQuality": "not-reviewed"})
     if mask is not None:
+        if req.imageTool.maskEdge:
+            params["maskEdge"] = req.imageTool.maskEdge
         histogram = mask.histogram()
         params.update({"sourcePixelProtection": "outside-mask", "protectedPixelCount": histogram[0],
                        "editedPixelCount": histogram[255], "independentQuality": "not-reviewed",

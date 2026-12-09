@@ -96,7 +96,7 @@ export const SolReview = z.object({
   directions:z.object({requested:z.number().int().min(1).max(12).optional(),
     items:z.array(z.object({title:z.string().trim().min(1).max(80),idea:z.string().trim().min(1).max(800)})).min(1).max(12)}).optional(),
   recommendation: z.string().trim().min(1).max(800), editInstruction: z.string().trim().min(1).max(600).nullable(),
-  layerChange:SolLayerChange.optional(), evidence: z.array(z.string().max(320)).max(8), versionId:z.string().nullable(), checkedHash:z.string().nullable(),
+  maskEdge:z.literal("soft").optional(), layerChange:SolLayerChange.optional(), evidence: z.array(z.string().max(320)).max(8), versionId:z.string().nullable(), checkedHash:z.string().nullable(),
   comparison: SolEditComparison.optional(),
 }).strict();
 const SolSessionTurn = z.object({

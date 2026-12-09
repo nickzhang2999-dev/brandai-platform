@@ -14,6 +14,8 @@ describe("strict image-tool transport and actual PNG alpha", () => {
     expect(StudioImageToolInput.safeParse({...input,target:{shapeId:"shape:source",assetSha256:"changed"}}).success).toBe(false);
   });
   it("distinguishes background removal from mask editing; null and remote masks never pass", () => {
+    expect(StudioImageToolInput.safeParse({...input, maskEdge:"soft"}).success).toBe(false);
+    expect(StudioImageToolSpec.safeParse({operation:"inpaint",mask:"data:image/png;base64,AAAA",maskEdge:"soft"}).success).toBe(true);
     expect(StudioImageToolSpec.safeParse({operation:"inpaint"}).success).toBe(false);
     expect(StudioImageToolSpec.safeParse({operation:"remove-background",mask:null}).success).toBe(false);
     expect(StudioImageToolSpec.safeParse({operation:"remove-background",mask:"data:image/png;base64,AAAA"}).success).toBe(false);

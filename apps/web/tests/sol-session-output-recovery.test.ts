@@ -175,7 +175,7 @@ it("shows Sol why the visual location is uncertain and keeps instructions availa
   const vision={versionId:"wall-v1",checkedHash:"c".repeat(64),evidence:["已查看原稿"],
     editRegion:{status:"uncertain" as const,reason:"木桌与墙面边界不清楚"}};
   const reply={primarySkill:"targeted-revision",recommendation:"请在木桌上沿标出墙面的边界。",
-    editInstruction:"仅将标出的墙面改为暖黄色。"};
+    editInstruction:"仅将标出的墙面改为暖黄色。",maskEdge:"soft"};
   const {result,frames}=run([reply],["observe_canvas","inspect_visual","prepare_edit"],2,
     {currentSkill:"targeted-revision",access:"prepare-edit",inspect:true,vision});
   expect(frames).toHaveLength(1);
@@ -183,7 +183,7 @@ it("shows Sol why the visual location is uncertain and keeps instructions availa
   expect(frames[0]?.prompt).toContain("只有状态为 located 时，才说明选区已准备");
   const outcome=await result;
   expect(outcome).toMatchObject({kind:"review",review:{recommendation:reply.recommendation,
-    editInstruction:reply.editInstruction,versionId:vision.versionId,checkedHash:vision.checkedHash}});
+    editInstruction:reply.editInstruction,maskEdge:"soft",versionId:vision.versionId,checkedHash:vision.checkedHash}});
   expect(outcome).not.toHaveProperty("review.editRegion");
 });
 

@@ -357,7 +357,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     }
     if(skill!=="brand-poster"){
       const research=skill==="design-research", guidance=skill==="brand-guidance";
-      const reviewFields=SolReview.pick({recommendation:true,editInstruction:true,directions:true}).extend({search:searchField,layerChange:SolLayerChange.optional()});
+      const reviewFields=SolReview.pick({recommendation:true,editInstruction:true,directions:true,maskEdge:true}).extend({search:searchField,layerChange:SolLayerChange.optional()});
       const schema=research || guidance ? textSuggestion : reviewFields;
       const proposal=schema.safeParse(output);
       if(!proposal.success) {
@@ -377,7 +377,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       if(research && facts.referencePlanning && !proposal.data.search && !called("search_references") && !called("read_reference"))throw new SolSessionReplyError("缺少可核验的参考检索");
       const {editRegion,...visualEvidence}=observation.vision;
       const editInstruction=!research && !guidance && turn.access==="prepare-edit" && called("prepare_edit") ? proposal.data.editInstruction : null;
-      return {kind:"review" as const,search:research && facts.referencePlanning ? proposal.data.search : undefined,review:SolReview.parse({recommendation:proposal.data.recommendation,...((research || guidance) && proposal.data.directions && {directions:proposal.data.directions}),editInstruction:proposal.data.layerChange?null:editInstruction,...(skill==="targeted-revision" && turn.access==="prepare-edit" && called("prepare_edit") && {layerChange:proposal.data.layerChange}),...(research || guidance || layerOnly ? {versionId:null,checkedHash:null,evidence:guidance?facts.rules.slice(0,8).map(rule=>rule.slice(0,320)):[]} : visualEvidence)}),model:r.model,audit:trace};
+      const softEdge=skill==="targeted-revision" && editInstruction && !proposal.data.layerChange && "maskEdge" in proposal.data && proposal.data.maskEdge==="soft";
+      return {kind:"review" as const,search:research && facts.referencePlanning ? proposal.data.search : undefined,review:SolReview.parse({recommendation:proposal.data.recommendation,...(softEdge && {maskEdge:"soft"}),...((research || guidance) && proposal.data.directions && {directions:proposal.data.directions}),editInstruction:proposal.data.layerChange?null:editInstruction,...(skill==="targeted-revision" && turn.access==="prepare-edit" && called("prepare_edit") && {layerChange:proposal.data.layerChange}),...(research || guidance || layerOnly ? {versionId:null,checkedHash:null,evidence:guidance?facts.rules.slice(0,8).map(rule=>rule.slice(0,320)):[]} : visualEvidence)}),model:r.model,audit:trace};
     }
     if(turn.access && turn.access!=="suggest")throw new SolSessionReplyError("当前权限只允许文字审阅或改稿建议");
     const answer=SolPosterChoices.extend({nextStep:z.enum(["ready","ask_audience"]).optional(),search:SolReferenceSearch.nullable().optional()}).safeParse(output);

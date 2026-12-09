@@ -42,6 +42,31 @@ def provider(image=None, failure=None, calls=None):
         return httpx.Response(200, json={"data": [{"b64_json": data(image).split(",")[1]}]})
     return HttpImageProvider("https://unit-gateway.invalid/v1", "synthetic-fixture-key", "gpt-image-2", transport=httpx.MockTransport(upstream))
 
+
+@pytest.mark.asyncio
+async def test_soft_mask_preserves_protected_hole_and_outer_pixels():
+    mask = Image.new("L", (96, 64))
+    mask.paste(255, (15, 8, 82, 57))
+    mask.paste(0, (55, 27, 65, 37))
+    req = request("inpaint", data(mask))
+    req.imageTool = StudioImageToolSpec(operation="inpaint", mask=data(mask), maskEdge="soft")
+    calls = []
+    reply = await run_studio_image_tool(req, provider(Image.new("RGBA", mask.size, "white"), calls=calls))
+    version = reply.versions[0]
+    result = Image.open(io.BytesIO(base64.b64decode(version.imageUrl.split(",")[1])))
+    for pixel, selected in zip(result.getdata(), mask.getdata()):
+        if not selected:
+            assert pixel == (18, 31, 64, 255)
+    assert 18 < result.getpixel((15, 25))[0] < result.getpixel((35, 25))[0] == 255
+    assert version.params["maskEdge"] == "soft" and len(calls) == 1
+    assert version.params["protectedPixelCount"] == mask.histogram()[0]
+
+
+@pytest.mark.parametrize("value", [None, "soft"])
+def test_cutout_cannot_change_mask_edge(value):
+    with pytest.raises(ValidationError):
+        StudioImageToolSpec(operation="remove-background", maskEdge=value)
+
 @pytest.mark.asyncio
 async def test_transparent_png_uses_existing_single_edit_adapter_and_preserves_file_size():
     output = Image.new("RGBA", (96, 64), (0, 0, 0, 0)); output.paste((22, 88, 155, 255), (20, 10, 70, 55))

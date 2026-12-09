@@ -15,6 +15,15 @@ class StudioImageToolSpec(BaseModel):
     operation: Literal["remove-background", "inpaint"]
     mask: str | None = Field(default=None, max_length=_MAX_LENGTH)
 
+    maskEdge: Literal["soft"] | None = None
+
+    @field_validator("maskEdge", mode="before")
+    @classmethod
+    def absent_or_soft(cls, value):
+        if value is None:
+            raise ValueError("maskEdge must be absent or soft")
+        return value
+
     @field_validator("mask", mode="before")
     @classmethod
     def canonical_mask(cls, value):
@@ -32,6 +41,8 @@ class StudioImageToolSpec(BaseModel):
 
     @model_validator(mode="after")
     def mask_only_for_inpaint(self):
+        if self.maskEdge and self.operation != "inpaint":
+            raise ValueError("Soft edges require inpainting")
         if (self.operation == "inpaint") != (self.mask is not None):
             raise ValueError("Only inpainting requires a mask")
         return self

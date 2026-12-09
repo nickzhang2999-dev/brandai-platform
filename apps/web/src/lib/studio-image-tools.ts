@@ -61,7 +61,8 @@ export async function submitStudioImageTool(workspaceId: string, userId: string,
   const capabilities = await studioImageToolCapabilities();
   const capability = input.operation === "remove-background" ? capabilities.removeBackground : capabilities.inpaint;
   if (!capability.available) throw new ApiException(503, capability.reason!);
-  const imageTool = StudioImageToolSpec.parse({ operation: input.operation, ...(input.mask ? { mask: input.mask } : {}) });
+  const imageTool = StudioImageToolSpec.parse({ operation: input.operation, ...(input.mask && { mask: input.mask }),
+    ...(input.maskEdge && { maskEdge: input.maskEdge }) });
   const prompt = input.instruction ?? (input.operation === "remove-background"
     ? "移除背景，保留原有前景主体的形状、文字、颜色与细节，输出透明背景 PNG。"
     : "擦除蒙版白色区域中的对象，按周围环境自然修复背景；保留蒙版黑色区域的原始像素。");

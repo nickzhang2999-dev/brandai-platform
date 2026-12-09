@@ -15,16 +15,20 @@ export const StudioImageToolMask = z.string().max(maxDataLength).refine(value =>
 }, "A bounded canonical PNG mask is required");
 export const StudioImageToolSpec = z.object({
   operation: z.enum(["remove-background", "inpaint"]), mask: StudioImageToolMask.optional(),
+  maskEdge: z.literal("soft").optional(),
 }).strict().superRefine((value, context) => {
+  if (value.maskEdge && value.operation !== "inpaint") context.addIssue({ code: "custom", path: ["maskEdge"], message: "Soft edges require inpainting" });
   if ((value.operation === "inpaint") !== (value.mask !== undefined)) context.addIssue({ code: "custom", path: ["mask"], message: "Only inpainting requires a mask" });
 });
 export const StudioImageToolInput = NativeProjectQueryInput.pick({ projectId: true }).extend({
   mutationId: z.string().uuid(), documentRevision: z.number().int().min(0).max(2147483646),
   workflowRevision: z.number().int().min(0).max(2147483646), target: StudioWorkflowTarget,
   operation: z.enum(["remove-background", "inpaint"]), mask: StudioImageToolMask.optional(),
+  maskEdge: z.literal("soft").optional(),
   instruction: z.string().trim().min(1).max(4000).optional(),
   decompositionRequestId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/).optional(),
 }).strict().superRefine((value, context) => {
+  if (value.maskEdge && value.operation !== "inpaint") context.addIssue({ code: "custom", path: ["maskEdge"], message: "Soft edges require inpainting" });
   if ((value.operation === "inpaint") !== (value.mask !== undefined)) context.addIssue({ code: "custom", path: ["mask"], message: "Only inpainting requires a mask" });
   if (value.decompositionRequestId !== undefined && value.operation !== "inpaint") context.addIssue({ code: "custom", path: ["decompositionRequestId"], message: "Only inpainting may continue a decomposition" });
 });

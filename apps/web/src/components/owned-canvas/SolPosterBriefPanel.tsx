@@ -826,6 +826,7 @@ export function SolPosterBriefPanel(props: Props) {
             {c.thumbnail && <img src={c.thumbnail} alt={c.title} loading="lazy"/>}{c.title}<p>{c.style.join("、")}</p></a>)}</div>}
           {row.review.layerChange && <button type="button" disabled={!canConfirm(row) || row.id!==rows[0]?.id} onClick={()=>void applyCanvas(row,"layer")}>确认{row.review.layerChange.kind==="opacity"?"设置不透明度 "+Math.round(row.review.layerChange.value*100)+"%":(row.review.layerChange.value?"开启":"关闭")+"水平翻转"}</button>}
           {row.review.editInstruction && <p>拟修改 · {row.review.editInstruction}</p>}
+          {row.review.maskEdge && !row.layerEdit && <p>只在选区内部柔化边缘，保留区保持原样。</p>}
            {row.editRequestId ? (row.layerEdit ? layerArchiveControls(row) : <><button className="underline" onClick={()=>props.onOpenTask(row.editRequestId!)}>打开改稿任务</button>{editButtons(row,row.editRequestId)}{compareButtons(row)}</>) :
             row.review.editInstruction && row.id===rows[0]?.id && (row.layerEdit ? (
               submittedLayers.includes(row.id) ? <p>本次改图提交状态待确认，可刷新记录查看。</p> :
@@ -834,9 +835,11 @@ export function SolPosterBriefPanel(props: Props) {
               ? <div className="flex flex-wrap gap-x-3 gap-y-1">
                 {maskReady && props.onPaintEdit && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void paintEdit(row)}>
                   手动标记修改区域</button>}
+                {row.review.maskEdge && row.editRegion?.status!=="located" && (!maskReady || !props.onPaintEdit) &&
+                  <p className="basis-full text-xs text-muted-foreground">这条建议需要选区。选区工具就绪后，可在原稿上标出修改范围。</p>}
                 {row.editRegion?.status==="uncertain" && maskReady && props.onPaintEdit &&
                   <p className="basis-full text-xs text-muted-foreground">在原稿上涂抹需要修改的部分，再确认提交。</p>}
-                {row.editRegion?.status!=="uncertain" && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void approveEdit(row)}>
+                {row.editRegion?.status!=="uncertain" && (!row.review.maskEdge || row.editRegion?.status==="located") && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void approveEdit(row)}>
                   {row.editRegion?.status==="located"?"确认按 Sol 选区改图一次":"确认对所选作品改图一次"}</button>}
               </div>
               : editUnavailableReason && <p>改图暂不可用 · {editUnavailableReason}。可查看上方的修改建议。</p>))}
