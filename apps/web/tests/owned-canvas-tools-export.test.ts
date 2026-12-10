@@ -1,7 +1,7 @@
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyOwnedDocument, parseOwnedDocument, serializeOwnedDocument, type OwnedCanvasItem } from "../src/lib/owned-canvas-model";
-import { exportOwnedPng, exportOwnedSvg, getExportDocument, getOwnedBounds, selectOwnedExportScene } from "../src/lib/owned-canvas-export";
+import { exportOwnedPng, exportOwnedSvg, getExportDocument, getOwnedBounds, renderOwnedReviewSvg, selectOwnedExportScene } from "../src/lib/owned-canvas-export";
 import { getOwnedImageLayout, getOwnedTextLayout } from "../src/lib/owned-canvas-style";
 
 const item = (id: string, patch: Partial<OwnedCanvasItem> = {}): OwnedCanvasItem => ({
@@ -177,4 +177,21 @@ describe("owned tools self-contained export", () => {
     await exportOwnedSvg(document, { origin, fetcher }); expect(fetcher).not.toHaveBeenCalled();
     await expect(exportOwnedSvg(document, { frameId: "shape:frame" })).rejects.toThrow("可见画框");
   });
+});
+
+it("renders verified real image pixels and frame clipping into a bounded review raster", async () => {
+  const png=await sharp({create:{width:8,height:8,channels:3,background:"#0088fe"}}).png().toBuffer();
+  const frame=item("review-frame",{kind:"frame",x:200,y:40,w:4000,h:2000,fill:"#ff0033"});
+  const image=item("review-image",{kind:"image",x:0,y:40,w:2000,h:2000,frameId:frame.id,
+    url:"/api/workspaces/ws/assets/pixels/raw",assetId:"pixels",assetSha256:"a".repeat(64)});
+  const hidden=item("review-hidden",{hidden:true,frameId:frame.id,x:200,y:40,w:8000,h:4000,fill:"#000000"});
+  const outside=item("review-outside",{x:200,y:40,w:4000,h:2000,fill:"#000000"});
+  const selected=selectOwnedExportScene(scene([frame,image,hidden,outside]),{frameId:frame.id});
+  const load=vi.fn(async()=>({data:"data:image/png;base64,"+png.toString("base64"),bytes:png.length,w:8,h:8}));
+  const svg=await renderOwnedReviewSvg(selected,load);
+  const {data,info}=await sharp(Buffer.from(svg)).ensureAlpha().raw().toBuffer({resolveWithObject:true});
+  expect([info.width,info.height]).toEqual([1600,800]);
+  nearColor(pixel(data,info.width,400,400),[0,136,254,255]);
+  nearColor(pixel(data,info.width,1200,400),[255,0,51,255]);
+  expect(load).toHaveBeenCalledTimes(1);
 });

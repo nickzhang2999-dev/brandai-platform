@@ -49,7 +49,11 @@ logger = logging.getLogger("brandai.ai.provider")
 _CHECK_TIMEOUT = 15.0
 
 
+from .visual_receipt import correlate_visual_post, visual_post_headers, capture_visual_response, capture_visual_usage
+
+
 def _provider_client(transport, pilot_expires_at: int | None) -> httpx.AsyncClient:
+    request_hooks = []
     kwargs: dict[str, Any] = {"timeout": settings.http_timeout}
     if transport is not None:
         kwargs["transport"] = transport
@@ -59,7 +63,10 @@ def _provider_client(transport, pilot_expires_at: int | None) -> httpx.AsyncClie
                 raise PilotProviderPostNotSent()
 
         # References and the multipart/JSON body are prepared before this hook.
-        kwargs["event_hooks"] = {"request": [require_live_pilot]}
+        request_hooks.append(require_live_pilot)
+    # Record only after the existing final pilot authorization hook succeeds.
+    request_hooks.append(correlate_visual_post)
+    kwargs["event_hooks"] = {"request": request_hooks, "response": [capture_visual_response]}
     return httpx.AsyncClient(**kwargs)
 
 
@@ -354,7 +361,7 @@ def _extract_image_refs(data: dict[str, Any]) -> list[str]:
     return refs
 
 
-def _loads_json_lenient(text: str) -> dict[str, Any]:
+def _loads_json_lenient(text: str, *, required: bool = False) -> dict[str, Any]:
     """Parse model output that may be fenced or wrapped in prose.
 
     Tries strict parse, then strips ```json fences, then falls back to the
@@ -380,6 +387,8 @@ def _loads_json_lenient(text: str) -> dict[str, Any]:
                 return parsed
         except (json.JSONDecodeError, ValueError):
             continue
+    if required:
+        raise ValueError("Vision output has no usable JSON object")
     return {}
 
 
@@ -991,7 +1000,7 @@ class HttpVLMProvider(VLMProvider):
             async with self._client() as c:
                 r = await c.post(
                     f"{self.base_url}/chat/completions",
-                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    headers={"Authorization": f"Bearer {self.api_key}", **visual_post_headers()},
                     json=body,
                 )
                 if diagnostics is not None:
@@ -1002,6 +1011,7 @@ class HttpVLMProvider(VLMProvider):
             raise
         try:
             data = r.json()
+            capture_visual_usage(data)
             if diagnostics is not None and isinstance(data, dict):
                 # Intent telemetry contains numeric usage/status only. Never
                 # copy provider content, prompts, headers or URLs into logs.
@@ -1034,7 +1044,7 @@ class HttpVLMProvider(VLMProvider):
             text = choice.get("message", {}).get("content", "")
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("Empty vision result")
-            result = _loads_json_lenient(text)
+            result = _loads_json_lenient(text, required=bool(visual_post_headers()))
             if not isinstance(result, dict):
                 raise ValueError("Vision result is not an object")
             return result
@@ -1384,7 +1394,7 @@ class HttpVLMProvider(VLMProvider):
             and math.isfinite(raw_score) and 0 <= raw_score <= 100
         )
         results: list[dict[str, Any]] = []
-        for r in data.get("results", []) or []:
+        for r in raw_results if isinstance(raw_results, list) else []:
             if not isinstance(r, dict):
                 continue
             results.append(
@@ -1394,7 +1404,7 @@ class HttpVLMProvider(VLMProvider):
                     "category": r.get("category") or "BRAND_VISUAL",
                 }
             )
-        if visual_fidelity_plan and not (valid_findings or explicit_clean_judgement):
+        if (visual_fidelity_plan or visual_post_headers()) and not (valid_findings or explicit_clean_judgement):
             results = [{"level": "RISK", "reason": "视觉合规结果不完整，尚不能确认符合品牌规则，请重新核验。", "category": "BRAND_VISUAL"}]
         result = {
             "results": results, "score": _coerce_score(data.get("score")),

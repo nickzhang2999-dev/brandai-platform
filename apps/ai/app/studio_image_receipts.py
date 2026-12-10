@@ -30,7 +30,7 @@ def _library():
 def _key(request: Request):
     request_id = request.headers.get("X-Novart-Request-Id", "")
     secret = request.headers.get("X-Novart-Recovery-Key", "")
-    if re.fullmatch(r"sgr_[0-9a-f]{32}", request_id) and re.fullmatch(r"[0-9a-f]{64}", secret):
+    if re.fullmatch(r"s(?:gr|vi)_[0-9a-f]{32}", request_id) and re.fullmatch(r"[0-9a-f]{64}", secret):
         return hashlib.sha256(f"{request_id}:{secret}".encode("ascii")).digest()
     return None
 

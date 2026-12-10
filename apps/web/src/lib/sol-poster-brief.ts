@@ -1,4 +1,5 @@
 import { taskExecutionJournal } from "./sol-execution-journal";
+import { newSolVisualExecution } from "./sol-visual-receipt";
 import { completeDelivery, requestedQuantity, reviseOneDirection, singleDirectionRevision } from "./sol-delivery-goal";
 import { agentCaseResearch } from "./sol-case-research";
 import { createReferenceTool, userReferenceIntent } from "./sol-reference-tool";
@@ -28,8 +29,8 @@ import { getConfirmedRules } from "./rules";
 import { enqueueStudioCopywriting } from "./studio-copywriting-queue";
 import { recordUsage } from "./usage";
 import { z } from "zod";
-import { archivedBrandRuleCount,checkArchivedBrief,prepareSolGenerationPrompt,promptSha256,readGenerationInputAudit,type GenerationInputAudit } from "./sol-generation-input";
-import { posterCopyPolicy, proposesExcludedPosterCopy } from "./sol-poster-copy";
+import { archivedBrandRuleCount,checkArchivedBrief,prepareSolGenerationPrompt,promptSha256,readGenerationInputAudit,solDraftHasExcludedCopy,type GenerationInputAudit } from "./sol-generation-input";
+import { posterCopyPolicy } from "./sol-poster-copy";
 import { PosterSources, asSourceKey, searchPosterSources, sourceView, readReferenceEvidence, requireSelectedResearch, requireSelectedSource, sameSource } from "./sol-poster-references";
 import { planSessionBrief, requireSolSessionLog, SessionBinding, SolSessionReplyError, type SolTextSkill } from "./sol-brief-session";
 import { captureSolCheckpoint, requireSolCheckpointKey, restoreSolCheckpoint, type SolCheckpointScope } from "./sol-session-checkpoint";
@@ -41,7 +42,7 @@ import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, obs
 import { confirmedSolEditPrompt, requireSolEditComparison, assertSolEditComparisonCurrent } from "./sol-edit-comparison";
 import { requireCurrentRework, resolveReworkSession } from "./studio-edit-review";
 import { comparisonParents, comparisonReview, confirmedComparison, requireComparisonHistory, type ConfirmedComparison } from "./sol-comparison-receipt";
-import { StudioConversationPixels,SolReadTool, SolConfirmEdit, SolPosterStop, SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
+import { SolVisualExecutionReceipt,StudioConversationPixels,SolReadTool, SolConfirmEdit, SolPosterStop, SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
 import { assertStudioToolMaskHeader, solMaskedEditAvailable } from "./studio-image-tools";
 import { rasterizeSolEditMask, SolEditLocation, SolLocatedEdit } from "./sol-edit-mask";
 
@@ -164,6 +165,7 @@ function receipt(row: Row) {
   const saved = row.status==="SUCCEEDED" && !review ? SolPosterModelReply.partial({choices:true}).extend({
     generationInputs:z.array(z.unknown()).optional(),editAssessment:SolPosterReceipt.shape.editAssessment,
     automaticComparisonAttemptAt:z.string().datetime().optional(),automaticComparisonBasis:automaticComparisonBasis.optional(),
+    automaticVisualExecution:SolVisualExecutionReceipt.optional(),
     design:SolDesignPlan.optional(),deliveries:SolPosterReceipt.shape.deliveries,
     returnState:SolPosterReceipt.shape.returnState,returnNote:SolPosterReceipt.shape.returnNote,iteration:SolPosterReceipt.shape.iteration,returnStarted:z.string().datetime().optional(),
     imageRequestId: SolPosterReceipt.shape.imageRequestId, imageSet: SolPosterReceipt.shape.imageSet, sources:PosterSources.optional(),
@@ -202,7 +204,12 @@ function receipt(row: Row) {
   const archivedEdit=!automaticAssessment && !!saved?.iteration?.editedVersionId && !!saved.iteration.editRequestId &&
     (saved.returnState==="complete" || (saved.returnState==="attention" && saved.editAssessment?.status==="pending"));
   const resultJson=row.resultJson as Prisma.JsonObject|null;
-  return SolPosterReceipt.parse({ goalStatus,deliveryCount,memoryEvidence,memoryProduct:memoryEvidence?.length ? memoryProduct : undefined,
+  const inputJson=row.inputJson as Prisma.JsonObject;
+  const visualReceipts=[inputJson.visualExecution,inputJson.automaticVisualExecution??saved?.automaticVisualExecution].flatMap(value=>{
+    const parsed=SolVisualExecutionReceipt.safeParse(value);
+    return parsed.success?[parsed.data]:[];
+  });
+  return SolPosterReceipt.parse({ ...(visualReceipts.length && {visualReceipts}),goalStatus,deliveryCount,memoryEvidence,memoryProduct:memoryEvidence?.length ? memoryProduct : undefined,
     id: row.id, withdrawnAt, mutationId: input.mutationId, target: input.target,
     reworkReview: input.reworkReview,
     ...(layerTarget && {layerEdit:publicSolLayerTarget(layerTarget)}),
@@ -613,26 +620,27 @@ async function preparePosterDrafts(tx:Prisma.TransactionClient,workspaceId:strin
     const [label,composition]=item?[item.title,item.direction]:descriptors![role];
     return {role,item,label,composition};
   });
-  const conflicts=pending.filter(({label,composition})=>proposesExcludedPosterCopy(label,copy.excluded)||
-    proposesExcludedPosterCopy(composition,copy.excluded)).map(({role})=>"第 "+(posterRoles.indexOf(role)+1)+" 稿");
+  const conflicts=pending.filter(({label,composition,item})=>solDraftHasExcludedCopy({
+    title:label,direction:composition,techniques:item?.techniques,
+  },copy.excluded)).map(({role})=>"第 "+(posterRoles.indexOf(role)+1)+" 稿");
   if(conflicts.length)throw new ApiException(422,conflicts.join("、")+"的画面文字仍包含本轮排除的文案，请修改对应方案后再确认。");
   const bundled = (view.design?.items.length ?? roles.length) > 1;
   const prepared=pending.map(({role,item,label,composition})=>{
     const sizeSelection = { ratioKey:item?.ratio ?? "1:1", resolutionTier:"1K" } as const;
-    const instructions = [
-      "只输出一张 " + sizeSelection.ratioKey + " 成品。整张图使用本稿构图。仅在本稿明确把拼贴作为设计手法时使用拼贴。",
-      !item && "设计用途：" + label,
-      "本稿构图：" + composition,
-      session.audience && "受众：" + session.audience,
-      !bundled && copy.designNotes && "本次设计要求（按时间顺序）：" + copy.designNotes,
-      facts.visualRequirements && "已确认的共用视觉要求：" + facts.visualRequirements,
-      copy.copy ? "唯一可新增的画面文字（按原字排印，各行最多出现一次）：\n" + copy.copy : "画面不新增文字。",
-      (source || evidence.length > 0) && "借鉴参考资料的构图、用光和排版方法，保留当前商品的原有标识。参考里的公司名、标志和文案不用于本稿。",
-      source && "参考来源的视觉标签：" + source.style.join("、"),
-      "第一张图为选中的商品原图。保留实物的颜色、形状、标识。设计用途和要求中的说明文字仅供理解。",
-      style && "第二张图片仅参考构图、用光与氛围。商品、商标和文案以第一张商品图和本次要求为准。",
-    ].filter(Boolean).join("\n");
-    return {role,label,composition,sizeSelection,...prepareSolGenerationPrompt(instructions,composition,evidence,item?.techniques)};
+    try{
+      const compiled=prepareSolGenerationPrompt(
+        {title:label,direction:composition,ratio:sizeSelection.ratioKey,techniques:item?.techniques},
+        {audience:session.audience,visualRequirements:facts.visualRequirements,singleDraftNotes:bundled?"":copy.designNotes,
+          approvedCopy:copy.copy,excludedCopy:copy.excluded,styleReference:!!style,referenceStyle:source?.style??null,
+          legacyPurpose:!item},
+        evidence,
+      );
+      return {role,label,composition,sizeSelection,...compiled};
+    }catch(error){
+      if(error instanceof ApiException)
+        throw new ApiException(error.status,"第 "+(posterRoles.indexOf(role)+1)+" 稿 · "+error.message);
+      throw error;
+    }
   });
   return {prepared,input,assetId,facts,doc,workflow,ids,material,source,style,userRequest,copy,brandRuleCount:currentRules.length,brandRulesHash:hashBrandRules(currentRules)};
 }
@@ -1083,17 +1091,27 @@ export async function returnSolResults(){
         // This is an optional second vision request under the original explicit grant.
         // Claim it before dispatch; a crash or response loss never makes it eligible again.
         let claim:Prisma.InputJsonObject|undefined;
+        const execution=newSolVisualExecution(row.id,"automatic-comparison",async state=>{
+          if(!claim)return;
+          const changed=await prisma.$executeRaw`UPDATE "AsyncTask"
+            SET "inputJson"=jsonb_set("inputJson",'{automaticVisualExecution}',${JSON.stringify(state)}::jsonb)
+            WHERE id=${row.id} AND "workspaceId"=${workspaceId} AND "refId"=${projectId}
+            AND status='SUCCEEDED' AND "resultJson"=${JSON.stringify(claim)}::jsonb
+            AND NOT ("inputJson" ? 'withdrawnAt') AND COALESCE("inputJson"->>'sessionStopped','false') <> 'true'`;
+          if(changed!==1)throw new SolBriefPending();
+        });
         try{
-          const pilot=pilotScope(workspaceId,userId);
+          const pilot={...pilotScope(workspaceId,userId),projectId};
           if(saved.pilotBindingId!==pilot.bindingId || posterPlanner(workspaceId)!=="dsh")
             throw new ApiException(409,"自动复查的授权已结束。");
           const comparison=await inspectSelectedImage(workspaceId,projectId,edited.assetId,edited.sha256,AbortSignal.timeout(90_000),async()=>{
-            const current={...result,...archived,automaticComparisonAttemptAt:new Date().toISOString()} as Prisma.InputJsonObject;
+            const current={...result,...archived,automaticComparisonAttemptAt:new Date().toISOString(),
+              automaticVisualExecution:execution.current} as Prisma.InputJsonObject;
             const changed=await prisma.asyncTask.updateMany({
               where:{...where,inputJson:{equals:row.inputJson as Prisma.InputJsonObject}},data:{resultJson:current}});
             if(changed.count!==1)throw new SolBriefPending();
             claim=current;
-          },pilot,undefined,row.id);
+          },pilot,undefined,row.id,undefined,undefined,execution);
           if(!claim || !("comparison" in comparison) || !comparison.comparison || !comparison.comparisonPlanHash || comparison.comparison.outputVersionId!==edited.versionId ||
               comparison.comparison.sourceVersionId!==grant.versionId)
             throw new ApiException(502,"没有与两份归档一致的自动复查回执。");
@@ -1106,7 +1124,8 @@ export async function returnSolResults(){
           if(error instanceof SolBriefPending)continue;
           if(claim)await prisma.asyncTask.updateMany({where:{...where,resultJson:{equals:claim}},
             data:{resultJson:{...claim,returnState:"attention",returnNote:"改稿已归档。自动复查未取得可核对回执，可查看前后版本。"}}});
-          else await finish("attention","改稿已归档，自动复查不可用。可查看前后版本。",archived);
+          else await finish("attention","改稿已归档，自动复查不可用。可查看前后版本。",
+            {...archived,automaticVisualExecution:execution.current});
         }
         continue;
       }
@@ -1361,13 +1380,23 @@ export async function runPosterBrief(id: string) {
       if(observation && turn.inspectImage && (focusedReview || origin || compareEditFor || turn.locateEditRegion || !observation.vision.checkedHash)){
         await validate();
         const grant=origin && (await requireIteration(prisma,{workspaceId:row.workspaceId,projectId,userId},pilot.bindingId,origin,id,assetId,input.target)).grant;
+        const execution=newSolVisualExecution(id,"image-inspection",async state=>{
+          if(state.serviceDispatch==="attempted" && !state.provider && state.state==="unknown")await validate();
+          const changed=await prisma.$executeRaw`UPDATE "AsyncTask"
+            SET "inputJson"=jsonb_set("inputJson",'{visualExecution}',${JSON.stringify(state)}::jsonb)
+            WHERE id=${id} AND "workspaceId"=${row.workspaceId} AND "refId"=${projectId}
+            AND NOT ("inputJson" ? 'withdrawnAt') AND COALESCE("inputJson"->>'sessionStopped','false') <> 'true'
+            AND ((status='RUNNING' AND "expiresAt">(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
+              OR (("inputJson"->'visualExecution'->>'requestId')=${state.requestId} AND "inputJson"->>'visualAttempt'='requested'))`;
+          if(changed!==1)throw new ApiException(409,"视觉回执未写入，请核对原任务。");
+        });
         const inspected=await inspectSelectedImage(row.workspaceId,projectId,assetId,input.target.assetSha256,signal,async()=>{
           await validate();
           const changed=await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{visualAttempt}','"requested"')
             WHERE id=${id} AND status='RUNNING' AND "expiresAt">(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') AND NOT ("inputJson" ? 'visualAttempt')`;
           if(changed!==1)throw new ApiException(409,"视觉检查已提交或任务已终止，请核对原任务。");
         },pilot,grant,compareEditFor,layerTarget,turn.locateEditRegion ? {change:turn.message,preserve:"保留用户未点名的其他区域及原商品、商标和文案。"} :
-          focusedReview ? {question:turn.message} : undefined);
+          focusedReview ? {question:turn.message} : undefined,execution);
         const finding="finding" in inspected ? inspected.finding : null;
         const editLocation="editLocation" in inspected ? inspected.editLocation : null;
         if (compareEditFor) {
@@ -1391,7 +1420,8 @@ export async function runPosterBrief(id: string) {
         observation.vision={versionId:inspected.versionId,checkedHash:inspected.checkedHash,evidence:inspected.evidence,
           ...(editLocation && {editRegion:editLocation.summary}),
           ...(observedPair && {comparison:observedPair.comparison})};
-        await recordUsage({workspaceId:row.workspaceId,userId,kind:"SOL_IMAGE_INSPECTION",status:"SUCCEEDED"});
+        await recordUsage({workspaceId:row.workspaceId,userId,kind:"SOL_IMAGE_INSPECTION",
+          status:execution.current.state==="valid"?"SUCCEEDED":"FAILED",totalTokens:execution.current.provider?.usage?.totalTokens});
       }
       const ordinal=singleDirectionRevision(turn.message);
       const designNotes=session.designNotes ?? turn.message;

@@ -57,3 +57,5 @@ export * from "./sol-design-memory";
 export * from "./sol-case-research";
 export * from "./sol-poster-brief";
 export * from "./sol-edit-region";
+
+export * from "./sol-canvas";

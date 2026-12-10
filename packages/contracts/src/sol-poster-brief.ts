@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SolVisualExecutionReceipt } from "./ai";
 import { StudioWorkflowTarget } from "./studio-workflow";
 import { StudioReworkReview } from "./studio-edit-review";
 import { StudioImageToolMask } from "./studio-image-tools";
@@ -72,14 +73,19 @@ const adoptedTechnique=z.object({
   ref:z.string().regex(/^R-[a-f0-9]{24}$/), imageId:evidenceId, claimId:evidenceId,
   application:z.string().trim().min(1).max(240),
 }).strict();
-export const SolDesignPlan=z.object({items:z.array(z.object({
-  scene:z.string().trim().min(1).max(80).optional(),title:z.string().trim().min(1).max(60),direction:creativeDirection,
+export const SolDesignDraft = z.object({
+  scene:z.string().trim().min(1).max(80).optional(),
+  title:z.string().trim().min(1).max(60),
+  direction:creativeDirection,
   ratio:z.enum(["1:1","4:5","9:16","16:9","3:4"]),
-  techniques:z.array(adoptedTechnique).max(3).optional(),
-}).strict().refine(item=>item.techniques?.every(t=>item.direction.includes(t.application)) ?? true,
-  {path:["techniques"],message:"借鉴手法的具体用法必须逐字出现在设计师确认的构图中。"})).min(1).max(3)}).strict();
+  techniques:z.array(adoptedTechnique).max(12).optional(),
+}).strict();
+export const SolDesignPlan = z.object({
+  items:z.array(SolDesignDraft).min(1).max(3),
+  rationale:z.string().trim().min(1).max(2000).optional(),
+}).strict();
 export type SolDesignPlan=z.infer<typeof SolDesignPlan>;
-export const SolReadTool = z.enum(["search_references","read_reference","search_design_memory","read_skill_reference","get_brand_context","get_project_context","get_selected_product","observe_canvas","inspect_visual","read_work_result","prepare_generation","prepare_edit"]);
+export const SolReadTool = z.enum(["query_objects","preview_objects","search_references","read_reference","search_design_memory","read_skill_reference","get_brand_context","get_project_context","get_selected_product","observe_canvas","inspect_visual","read_work_result","prepare_generation","prepare_edit"]);
 export const SolLayerOperation = z.discriminatedUnion("kind", [
   z.object({kind:z.literal("frame-layout"), left:z.number().min(0).max(1), top:z.number().min(0).max(1),
     width:z.number().positive().max(1)}).strict(),
@@ -146,7 +152,8 @@ export type SolEditComparison = z.infer<typeof SolEditComparison>;
 export const SolReview = z.object({
   question:z.string().trim().min(1).max(320).optional(),
   directions:z.object({requested:z.number().int().min(1).max(12).optional(),
-    items:z.array(z.object({title:z.string().trim().min(1).max(80),idea:z.string().trim().min(1).max(800)})).min(1).max(12)}).optional(),
+    items:z.array(z.object({title:z.string().trim().min(1).max(80),idea:z.string().trim().min(1).max(800),
+      draftNumber:z.number().int().min(1).max(3).optional(),techniques:SolDesignDraft.shape.techniques})).min(1).max(12)}).optional(),
   recommendation: z.string().trim().min(1).max(800), editInstruction: z.string().trim().min(1).max(600).nullable(),
   detailLayoutProposal:SolDetailSelection.extend({mode:SolDetailLayoutMode}).optional(),
   maskEdge:z.literal("soft").optional(), layerChange:SolLayerChange.optional(), evidence: z.array(z.string().max(320)).max(8), versionId:z.string().nullable(), checkedHash:z.string().nullable(),
@@ -218,6 +225,7 @@ export const SolPosterModelReply = z.object({
   search: SolReferenceSearch.nullable().optional(), choices: SolPosterChoices, model: z.string().min(1), totalTokens: z.number().int().nonnegative().optional(),
 }).strict();
 export const SolPosterReceipt = z.object({
+  visualReceipts:z.array(SolVisualExecutionReceipt).max(2).optional(),
   layerEdit:StudioLayerEditTarget.optional(),
   reworkReview:StudioReworkReview.optional(),
   memoryStale:z.boolean().optional(),

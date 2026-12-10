@@ -53,6 +53,7 @@ export function SolGenerationInputAudit({endpoint,userId,row,mode}:{endpoint:str
       <p>输入 SHA-256 · {r.hash}</p>
       {r.brandRulesHash && <p>确认的品牌规则 {r.brandRuleCount} 条 · 快照 SHA-256 {r.brandRulesHash}</p>}
       {r.audit ? <><p>可选研究说明 · {researchLabels[r.audit.optionalGrounding]}</p>
+        {r.audit.adoptedObservationText==="omitted" && <p>使用已确认的手法用法。因输入容量限制，逐图观察原文见案例回执。</p>}
         <p>{r.audit.techniques.length ? "本稿采用的逐图手法" : "本稿没有采用逐图手法。"}</p>
         {r.audit.techniques.map((t,j)=><p key={j}>{t.application} · {t.key.id} @ {t.key.version} · 原图 {t.imageId} · 观察 {t.claimId}</p>)}
         {r.audit.consulted.map(c=><p key={JSON.stringify(c.key)}>已查阅 {c.key.id} @ {c.key.version} · {c.optionalCaseIncluded?"案例摘要已纳入":"案例摘要已省略"}

@@ -31,6 +31,17 @@ function isLayerCandidate(item:OwnedCanvasItem|undefined){
   return !!(item.assetId && official.test(item.assetId) && raw?.[1]===item.assetId) ||
     slot.test(item.id) || slot.test(item.sourceShapeId??"");
 }
+/** Canvas review reads the archived file of a visible object, including when locked. */
+export async function readSolDecompositionRender(scope:Scope,item:OwnedCanvasItem,signal:AbortSignal) {
+  if(!isLayerCandidate(item) || !item.assetId || !item.assetSha256 || item.url!==rawUrl(scope.workspaceId,item.assetId))
+    throw changed();
+  await access(prisma,scope,false,false);
+  const {target}=await archive(prisma,scope,item.id,item.assetId,item.assetSha256,false,new Set());
+  if(item.versionId && item.versionId!==target.generationVersionId)throw changed();
+  return readSolDecompositionArchive(scope,target,signal);
+}
+
+export const isSolDecompositionItem = isLayerCandidate;
 /** Routing hint only. Canvas metadata can never authorize access to an archived file. */
 export async function isSolDecompositionShape(canvas:string,shapeId:string) {
   if(!canvas)return false;

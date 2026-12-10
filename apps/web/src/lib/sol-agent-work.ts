@@ -1,5 +1,5 @@
 import { prisma, type Prisma } from "@brandai/db";
-import { ComplianceCheckRequest,ComplianceCheckResponse,SolImageSet,StudioGenerationSizeSelection, SolSkillVersion,SolReview,VisualFidelityPlan, type SolEditComparison, type SolEditScope } from "@brandai/contracts";
+import { ComplianceCheckRequest,SolImageSet,StudioGenerationSizeSelection, SolSkillVersion,SolReview,VisualFidelityPlan, type SolEditComparison, type SolEditScope } from "@brandai/contracts";
 import { createHash } from "node:crypto";
 import { projectStudioGenerationResults, studioArtifactViewSelect } from "./studio-generation-result-view";
 import { z } from "zod";
@@ -12,7 +12,8 @@ import { loadTermLib } from "./compliance";
 import { inspectArtifactImage,readArtifactImageBytes, STUDIO_ARTIFACT_MAX_BYTES } from "./studio-generation-artifacts-image";
 import { loadStudioEditSource } from "./studio-generation-edit";
 import { resolveSolEditComparison, assertSolEditComparisonCurrent } from "./sol-edit-comparison";
-import { ai } from "./ai";
+import { runSolVisualInspection } from "./sol-visual-inspection";
+import type { SolVisualExecution } from "./sol-visual-receipt";
 import type { SolObservation } from "./sol-brief-session";
 import { reviewFidelity } from "./studio-visual-fidelity-review";
 import type { IterationGrant } from "./sol-iteration";
@@ -89,12 +90,13 @@ export async function observeSolWork(workspaceId:string,projectId:string,userId:
     }
     // On a return turn, a source used to reopen the session is not evidence of the returned drafts.
     const observedVersion = selected && (!returnedRequests || workIds.includes(selected.requestId)) ? selected.versionId : null;
-    return {canvas,work,vision:await checked(observedVersion,canvas.assetSha256)};
+    return {canvas,work,vision:await checked(observedVersion,canvas.assetSha256??null)};
   },{isolationLevel:"RepeatableRead"});
 }
 
 /** Invoked once by the claimed turn, after the user authorized image inspection. */
-export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal,beforeSend:(()=>Promise<void>)|undefined, solPilot:PilotScope, grant?:IterationGrant, compareEditFor?:string,layer?:SolDecompositionTarget,reviewScope?:SolEditScope | {question:string}){
+export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal,beforeSend:(()=>Promise<void>)|undefined, solPilot:PilotScope, grant?:IterationGrant, compareEditFor?:string,layer?:SolDecompositionTarget,reviewScope?:SolEditScope | {question:string}, execution?:SolVisualExecution){
+  await execution?.record({scope:compareEditFor?"source_comparison":"source_asset",inputSha256:sha});
   pilotModel(solPilot,"vision");
   if(workspaceId!==solPilot.workspaceId || (grant && compareEditFor))throw new ApiException(409,"审阅的项目或阶段与本次授权不一致。");
   if(layer && (layer.assetId!==assetId || layer.assetSha256!==sha))throw new ApiException(409,"当前所选图层与已确认的版本不符。");
@@ -139,10 +141,8 @@ export async function inspectSelectedImage(workspaceId:string,projectId:string,a
   signal.throwIfAborted();
   await beforeSend?.();
   signal.throwIfAborted();
-  const raw=await ai.complianceCheck(request,{signal,maxResponseBytes:4*1024*1024,requireRealVlmProvider:true,solPilot});
   // Invalid optional fidelity evidence must never promote or erase a real brand inspection.
-  const report=ComplianceCheckResponse.parse(pair ? {...raw,visualFidelityReport:undefined} : raw);
-  if(!report.visualCheckPerformed)throw new ApiException(502,"未收到有效的视觉模型检查回执。");
+  const {raw,report}=await runSolVisualInspection(request,signal,solPilot,execution,!!pair);
   if(pair && comparison){
     await revalidatePair();
     const checked=reviewFidelity(pair.snapshot,sha,raw.visualFidelityReport,true)!;
@@ -153,16 +153,18 @@ export async function inspectSelectedImage(workspaceId:string,projectId:string,a
       const constraint=pair.plan.constraints.find(c=>c.id===check.id);
       return ((constraint?.expected??"检查项").slice(0,95)+" · "+check.status+" · "+check.observation+" · "+check.evidence).slice(0,320);
     });
+    await execution?.record({state:comparison.outcome==="unknown"?"result_unqualified":"valid"});
     if(!evidence.length)evidence.push("前后对照 · 待核对 · 未取得与本次两版图片相符的有效视觉依据。");
     return {versionId:comparison.outputVersionId,checkedHash:sha,evidence,comparison,comparisonPlanHash:pair.plan.inputSha256};
   }
   const evidence=report.report.visualResults.slice(0,plan ? 6 : 8).map(item=>(item.level+" · "+item.reason).slice(0,320));
   const checked={versionId:generationVersionId,checkedHash:sha,evidence};
-  if(!plan)return checked;
+  if(!plan){await execution?.record({state:"valid"});return checked;}
   const scoped=reviewFidelity({revision:plan.revision,inputSha256:plan.inputSha256,plan,unavailableReason:null,
     editSource:null,imageTool:false,referenceImages:[]},sha,report.visualFidelityReport,true);
   if(question && !scope){
     const focus=scoped?.checkPerformed && scoped.checks.find(item=>item.id==="review");
+    await execution?.record({state:focus && focus.status!=="unknown"?"valid":"result_unqualified"});
     const note=focus ? `本轮审稿 · ${focus.status} · ${focus.observation} · ${focus.evidence}` : "本轮审稿 · 待核对 · 未收到与本轮问题匹配的视觉依据。";
     return {...checked,evidence:[note.slice(0,320),...evidence]};
   }
@@ -170,6 +172,7 @@ export async function inspectSelectedImage(workspaceId:string,projectId:string,a
   const finding=status("preserve")!=="pass" ? "unknown" : status("change")==="fail" ? "needs_change" :
     status("change")==="pass" ? "satisfied" : "unknown";
   for(const check of scoped?.checks??[])evidence.push(((check.id==="change"?"修改区域":"保留内容")+" · "+check.status+" · "+check.observation).slice(0,320));
+  await execution?.record({state:finding==="unknown"?"result_unqualified":"valid"});
   const dimensions={width:meta.width,height:meta.height};
   const proposed=report.solEditRegion?.outputSha256===sha ? report.solEditRegion.region : undefined;
   const editLocation=scope && !layer && await resolveSolEditLocation({...dimensions,versionId:generationVersionId,sourceSha256:sha},locate ? proposed : undefined);

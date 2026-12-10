@@ -1,7 +1,7 @@
 import {archivedBrandRuleCount,checkArchivedBrief,traceGenerationInput,promptSha256} from "./sol-generation-input";
 import {savedExecutionEvent,SOL_CONTEXT_WINDOW_CAUSE,SOL_MODEL_OUTPUT_LIMIT_MESSAGE} from "./sol-execution-evidence";
 import {prisma} from "@brandai/db";
-import {SolReadTool,SolSkillName} from "@brandai/contracts";
+import {SolReadTool,SolSkillName,SolVisualExecutionReceipt} from "@brandai/contracts";
 import {z} from "zod";
 import {requireAdmin} from "./admin";
 import {SOL_TASK_KIND,resultIds} from "./sol-agent-work";
@@ -12,7 +12,8 @@ const pass=z.object({reviewBudget:z.enum(["saved_layer","returned_archive","sele
 const meta=z.object({userId:z.string(),session:z.object({id:z.string()}).optional(),sessionStopped:z.boolean().optional(),
   withdrawnAt:z.string().optional(),modelSteps:z.number().int().nonnegative().optional(),tracePasses:z.array(pass).optional(),
   executionEvidence:z.array(savedExecutionEvent).optional(),
-  visualAttempt:z.enum(["requested","confirmed"]).optional()});
+  visualAttempt:z.enum(["requested","confirmed"]).optional(),visualExecution:SolVisualExecutionReceipt.optional(),
+  automaticVisualExecution:SolVisualExecutionReceipt.optional()});
 const audit=z.object({skills:z.array(SolSkillName).optional(),reads:z.array(z.object({name:SolReadTool,source:z.string()})).optional()});
 const linkedEdit=z.object({input:z.object({conversation:z.object({compareEditFor:z.string()})})});
 const checkedTurn=z.object({
@@ -84,12 +85,13 @@ export async function solTrace(brief?:string){
     artifacts:{where:{workspaceId:anchor.workspaceId,projectId:anchor.refId,userId},select:{versionId:true,status:true,sha256:true,version:{select:{params:true}}}}}});
   const turns=await Promise.all(rows.map(async row=>{
     const input=meta.parse(row.inputJson),result=z.object({audit:audit.optional(),model:z.string().optional(),totalTokens:z.number().optional(),
-      editRequestId:z.string().optional(),review:z.object({checkedHash:z.string().nullable().optional()}).optional()}).parse(row.resultJson??{});
+      automaticVisualExecution:SolVisualExecutionReceipt.optional(),editRequestId:z.string().optional(),review:z.object({checkedHash:z.string().nullable().optional()}).optional()}).parse(row.resultJson??{});
     const ids=resultIds(row.resultJson),passes=input.tracePasses??[],evidence=input.executionEvidence??[];
     return {id:row.id,status:row.status,when:row.createdAt,stop:input.sessionStopped?"用户终止任务":input.withdrawnAt?"方案已撤回":cause(row.error),
       evidence,textRequests:textRequestEvidence(evidence),passes,reserved:input.modelSteps,legacySkills:result.audit?.skills??[],legacyTools:result.audit?.reads?.filter(r=>r.source==="agent").map(r=>r.name)??[],
       // A reservation survives a lost receipt. Preserve this uncertainty, even for otherwise successful older turns.
       calls:passes.length?passes.reduce((sum,p)=>sum+p.calls,0):null,tokens:result.totalTokens,visualAttempt:input.visualAttempt,
+      visualReceipts:[input.visualExecution,input.automaticVisualExecution??result.automaticVisualExecution].filter(value=>!!value),
       visualEvidence:await visualEvidence(row.inputJson,input,anchor.workspaceId,anchor.refId!,result.review?.checkedHash),
       outputs:requests.filter(r=>ids.includes(r.id)).map(r=>{
         const inputAudit=traceGenerationInput(row.resultJson,r.id);

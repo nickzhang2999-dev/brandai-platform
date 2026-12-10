@@ -129,11 +129,13 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
   const requireStudioLayerPlan = path === "/v1/studio/layer-plan";
   const requireConversationIntent = path === "/v1/studio/conversation-intent";
   const requireSingleAttempt = path !== "/v1/diag";
-  const requestId = options?.requestId;
+  const visual = path === "/v1/compliance/check" && requireVisualCheck ? options?.visualExecution : undefined;
+  const requestId = visual?.current.requestId ?? options?.requestId;
   const studioImage = requestId && /^sgr_[a-f0-9]{32}$/.test(requestId) && (path === "/v1/generate" || requireStudioEdit);
   const pilotPost = options?.solPilot ? preparePilotPost(options.solPilot, path, !!(body as {imageUrl?: string}).imageUrl) : undefined;
   const setup = Promise.all([resolveAiService(requireVisualCheck || requireSingleAttempt ? {
-    ...(studioImage ? { preferImageReceipts: true } : {}),
+    ...(studioImage || visual ? { preferImageReceipts: true } : {}),
+    ...(visual ? {requireSolVisualReceipt:true} : {}),
     ...(requireVisualCheck ? { requireVisualCheck: true } : {}), ...(requireSingleAttempt ? { requireSingleAttempt: true } : {}),
     ...(requireStudioEdit ? { requireStudioEdit: true } : {}),
     ...(requireStudioImageTools ? { requireStudioImageTools: true } : {}),
@@ -151,7 +153,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
   )]);
   const [service, headers] = await withinAiDeadline(setup, signal);
   signal.throwIfAborted();
-  const recovery = studioImage && service.imageReceiptsAvailable
+  const recovery = (studioImage || visual) && requestId && service.imageReceiptsAvailable
     ? { "X-Novart-Request-Id": requestId, "X-Novart-Recovery-Key": randomBytes(32).toString("hex") } : undefined;
   if (studioImage && options?.beforeStudioImagePost && process.env.DF_GENERATE_GLOBAL_CONCURRENCY && !recovery) {
     throw new Error("生图服务尚未启用结果回执，请先检查服务版本。");
@@ -160,7 +162,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
   const init: RequestInit = {
     method: "POST",
     headers: { "content-type": "application/json", ...headers,
-      ...(options?.requestId && /^s(?:gr|dr)_[a-f0-9]{32}$/.test(options.requestId) ? { "X-Novart-Request-Id": options.requestId } : {}),
+      ...(requestId && /^s(?:gr|dr|vi)_[a-f0-9]{32}$/.test(requestId) ? { "X-Novart-Request-Id": requestId } : {}),
       ...recovery,
       ...(studioImage && Number.isSafeInteger(options?.deadlineAt) ? { "X-Novart-Worker-Deadline": String(options?.deadlineAt) } : {}),
     },
@@ -174,6 +176,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
   if (options?.solPilot && pilotPost) {
     pilotPost.verifyBeforeDispatch?.();
     await reservePilotPost(options.solPilot,pilotPost.operation);
+    await visual?.record({localReservation:"reserved"});
     signal.throwIfAborted();
   }
   if (recovery && options?.beforeStudioImagePost) {
@@ -182,20 +185,57 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
   }
   // The authorization belongs to this POST. Awaited setup, accounting and
   // receipt checkpointing must finish while the exact window still applies.
-  pilotPost?.verifyBeforeDispatch?.();
+  // Write the unknown boundary before any network I/O. Reading the existing
+  // receipt is safe if the transport fails, resubmitting the POST is not.
+  await visual?.record({state:"unknown",serviceDispatch:"attempted"});
+  try {
+    signal.throwIfAborted();
+    pilotPost?.verifyBeforeDispatch?.();
+  } catch(error) {
+    await visual?.record({state:"not_sent",serviceDispatch:"not_sent"});
+    throw error;
+  }
   let res: Response;
+  let status:number|undefined;
   try {
     res = await withinAiDeadline(fetch(`${service.base}${path}`, init), signal);
-    if (res.ok) return await readBoundedAiJson<TRes>(res, signal, limit);
+    status=res.status;
+    if (res.ok) {
+      const result=await readBoundedAiJson<TRes>(res, signal, limit);
+      return result;
+    }
   } catch (error) {
+    if(visual){
+      const state=error instanceof UnreadableAiResponse && error.phase==="parse" ? "response_parse_failed" :
+        signal.aborted ? "unknown" : "transport_failed";
+      await visual.record({state,...(status!==undefined && {serviceHttpStatus:status})});
+    }
     if (!recovery || signal.aborted || !(error instanceof TypeError || error instanceof UnreadableAiResponse)) throw error;
     return recoverStudioImage<TRes>(service.base, recovery, signal, limit);
   }
   if (pilotPost?.verifyBeforeDispatch && res.status === 409 && res.headers.get("X-DF-Sol-Post") === "skipped") {
+    await visual?.record({state:"not_sent",serviceHttpStatus:res.status});
     void res.body?.cancel().catch(() => undefined);
     throw new PilotMediaPostNotSent();
   }
+  if(visual){
+    const receipt=res.headers.get("X-Novart-Visual-Receipt");
+    let metadata:unknown;
+    if(receipt && receipt.length<2048){
+      try{metadata=JSON.parse(receipt);}catch{/* Leave provider evidence unknown. */}
+      if(metadata)await visual.providerEvidence(metadata);
+    }
+  }
   const error = await readAiFailure(res, signal);
+  if(visual){
+    const {provider}=visual.current;
+    const code=error instanceof AiServiceFailure ? error.info.code : undefined;
+    const state=provider?.dispatch==="not_sent" ? "not_sent" :
+      code==="PROVIDER_INVALID_RESPONSE" ? "response_parse_failed" :
+      provider?.upstreamStatus!==undefined && provider.upstreamStatus>=400 && provider.upstreamStatus<500 ? "provider_rejected" :
+      code==="PROVIDER_NETWORK" ? "transport_failed" : "unknown";
+    await visual.record({state,serviceHttpStatus:res.status});
+  }
   if (recovery && !signal.aborted && [502, 503, 504].includes(res.status) && !(error instanceof AiServiceFailure)) {
     return recoverStudioImage<TRes>(service.base, recovery, signal, limit);
   }

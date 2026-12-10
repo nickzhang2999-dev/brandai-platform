@@ -241,9 +241,10 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     const withEvidence={...results,consulted:studies.map(researchSelection)};
     const horizontal="用侧光勾出商品轮廓，保留墙面留白。";
     const evidenceForConfirmation=await requireResearchEvidence(prisma,workspace,project,withEvidence);
-    const ready=prepareSolGenerationPrompt(horizontal,horizontal,evidenceForConfirmation,[{
-      ref:hit.ref,imageId:hit.matchedImageId,claimId:"claim",application:horizontal,
-    }]);
+    const ready=prepareSolGenerationPrompt({title:"横稿",direction:horizontal,ratio:"16:9",techniques:[{
+      ref:hit.ref,imageId:hit.matchedImageId,claimId:"claim",application:"用图中观察到的斜向边缘光加强轮廓。",
+    }]},{audience:"",visualRequirements:"",approvedCopy:"",excludedCopy:[],singleDraftNotes:"",
+      referenceStyle:null,styleReference:false,legacyPurpose:false},evidenceForConfirmation);
     expect(ready.audit.techniques[0]).toMatchObject({key:pair[1],imageId:"matched-image",claimId:"claim"});
     expect(ready.prompt).toContain("侧光勾出瓶身轮廓。");
 

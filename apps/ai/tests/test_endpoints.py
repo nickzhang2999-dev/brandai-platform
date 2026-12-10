@@ -8,6 +8,7 @@ def test_health(client):
         "parserRevision": "grounded-six-slot-r6",
         "generationRevision": "gpt-image-2-6-size-quality-r2",
         "visualCheckRevision": "studio-visual-check-evidence-r1",
+        "solVisualReceiptRevision": "sol-visual-receipt-r1",
         "studioImageReceiptRevision": "studio-private-image-receipt-r1" if os.getenv("DEEPFLARE_NATIVE_IMAGE_RECEIPTS") else None,
         "providerRetryRevision": "single-provider-attempt-r2",
         "studioEditRevision": "studio-whole-image-edit-r1",

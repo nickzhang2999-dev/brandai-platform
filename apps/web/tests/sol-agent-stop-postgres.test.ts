@@ -1166,7 +1166,10 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       const body=JSON.parse(Buffer.concat(buffers).toString()||"{}");
       if(req.url==="/v1/compliance/check"){
         const visual=!!body.imageUrl;
+        const requestId=req.headers["x-novart-request-id"];
         if(visual)received.vision++;
+        const visualProviderReceipt=visual && typeof requestId==="string" && /^svi_[a-f0-9]{32}$/.test(requestId) ?
+          {requestId,dispatch:"attempted",upstreamStatus:200,gatewayRequestId:"fixture-"+received.vision,usage:{totalTokens:24}} : undefined;
         if(visual && body.fidelitySourceImages?.length){
           const original=body.fidelitySourceImages[0],plan=body.visualFidelityPlan;
           if(original.url!==dataImage(bytes) || body.imageUrl!==dataImage(outputBytes)){
@@ -1175,7 +1178,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           if(mode==="lost-pair"){res.destroy();return;}
           const checks=plan.constraints.map((c:{id:string},index:number)=>({id:c.id,status:index===0?pairOutcome:"pass",
             objectRegion:"上方墙面与桌面边界",observation:"对照两张图片的相同区域",evidence:"原稿与修改稿像素可比较"}));
-          res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({results:[],visualCheckPerformed:true,
+          res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({results:[],visualCheckPerformed:true,visualProviderReceipt,
             report:{overall:"PASS",checkedAt:new Date().toISOString(),visualResults:[]},
             visualFidelityReport:{revision:plan.revision,inputSha256:plan.inputSha256,outputSha256:body.outputSha256,
               checkPerformed:true,overall:pairOutcome,warnings:[],checks}}));
@@ -1194,7 +1197,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         const solEditRegion=visual && body.solEditScope && {outputSha256:body.outputSha256,region:mode==="uncertain-location" ?
           {status:"uncertain",reason:"无法定位商品和墙面的交界"} : {status:"located",description:"上方背景",
             editable:[[[0,0],[1000,0],[1000,440],[0,440]]],protected:[[[0,440],[1000,440],[1000,1000],[0,1000]]]}};
-        res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({results:[],visualCheckPerformed:visual,
+        res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({results:[],visualCheckPerformed:visual,visualProviderReceipt,
           ...(visual && {visualFidelityReport}),...(solEditRegion && {solEditRegion}),
           report:{overall:visual?"RISK":"PASS",checkedAt:new Date().toISOString(),visualResults:visual?[{level:"RISK",reason:"墙面需要调整"}]:[]}}));
         return;
@@ -1393,6 +1396,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         await runPosterBrief(follow.id);await returnSolResults();await returnSolResults();
         expect((await history()).find(item=>item.id===next.id)?.returnState).toBe("attention");
         expect((await prisma.asyncTask.findUniqueOrThrow({where:{id:follow.id}})).inputJson).toMatchObject({visualAttempt:"requested"});
+        expect(review.visualReceipts?.[0]).toMatchObject({serviceDispatch:"attempted",settlement:"pending"});
         expect(received).toEqual({vision:1,edits:0});
         expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(3);
         return;

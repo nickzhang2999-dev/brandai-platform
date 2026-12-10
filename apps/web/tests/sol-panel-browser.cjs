@@ -6,8 +6,18 @@ const {chromium}=require("playwright");
 const web=path.resolve(__dirname,"..");
 const fromWeb=createRequire(path.join(web,"package.json"));
 const fromVite=createRequire(createRequire(fromWeb.resolve("vitest/package.json")).resolve("vite/package.json"));
-module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,memoryHandler,researchHandler,editTargets={},generations=[],styleOptions=[],readOnly=false,maskSource,exercise}){
-  const entry=[
+module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,objectPanel=false,memoryHandler,researchHandler,editTargets={},generations=[],styleOptions=[],readOnly=false,maskSource,exercise}){
+  const entry=(objectPanel ? [
+    'import React from "react"; import {createRoot} from "react-dom/client";',
+    'import {SolObjectPanel} from "./src/components/owned-canvas/SolObjectPanel";',
+    'const config='+JSON.stringify({workspaceId,projectId,userId,scope,readOnly})+';',
+    'function Fixture(){',
+    '  const [revision,setRevision]=React.useState(config.scope.revision); window.reviseFixture=setRevision;',
+    '  return <SolObjectPanel {...config} revision={revision} selectionCount={config.scope.selectedIds.length} frameId={config.scope.frameId}',
+    '    prepare={async()=>({...config.scope,revision})} refresh={async saved=>{window.refreshedFixture=saved;setRevision(saved);}}/>;',
+    '}',
+    'createRoot(document.getElementById("root")).render(<Fixture/>);',
+  ] : [
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolPosterBriefPanel} from "./src/components/owned-canvas/SolPosterBriefPanel";',
     detail ? 'import {OwnedCanvas} from "./src/components/owned-canvas/OwnedCanvas";' : '',
@@ -32,7 +42,7 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     '{paint && <OwnedImageMask source={config.maskSource} name="测试作品" readOnly={config.readOnly} title="涂抹要修改的区域" initialInstruction={paint.instruction} fixedInstruction confirmLabel="确认局部改图一次" onSubmit={paint.submit} onClose={()=>setPaint(null)} />}</>;',
     '}',
     'createRoot(document.getElementById("root")).render(<Fixture/>);'
-  ].join("\n");
+  ]).join("\n");
   const bundle=await fromVite("esbuild").build({stdin:{contents:entry,resolveDir:web,loader:"tsx"},bundle:true,write:false,outfile:"bundle.js",jsx:"automatic",
     define:{"process.env.NODE_ENV":JSON.stringify("production")},logLevel:"silent",platform:"browser"});
   const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROME});
@@ -56,7 +66,7 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
       await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
     });
     await page.goto(base);
-    await page.locator("summary").first().click();
+    if(!objectPanel)await page.locator("summary").first().click();
     if(exercise)return await exercise(page,requests);
     if(memoryHandler){
       const note="留白让包装成为视觉中心";

@@ -24,6 +24,7 @@ import { selectedOwnedConversationReferences } from "./owned-conversation-refere
 import { OwnedBrandMaterialsDrawer } from "./OwnedBrandMaterialsDrawer";
 import { detailPartId, checkSolDetailPage, placeSolDesign, solDetailFrameId, solDetailPageIssueText } from "./sol-design-placement";
 import { measureMemoryLayout } from "../../lib/sol-memory-layout";
+import { SolObjectPanel } from "./SolObjectPanel";
 import { SolPosterBriefPanel } from "./SolPosterBriefPanel";
 import { locateArchivedWork } from "./sol-poster-work";
 import { isSolImageLayer, matchesSolImageLayer, solLayerArchive } from "./sol-layer-edit";
@@ -80,7 +81,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
   const imageToolJournal = `deepflare:image-tool-pending:${JSON.stringify([userId, workspaceId, projectId])}`;
   const readOnlyRef = useRef(readOnly); readOnlyRef.current = readOnly;
   const initialTaskKind = initialTask?.kind, initialTaskId = initialTask?.id;
-  const [panel, setPanel] = useState<"generate" | "materials" | "tasks" | "layers" | "settings" | null>("generate");
+  const [panel, setPanel] = useState<"generate" | "objects" | "materials" | "tasks" | "layers" | "settings" | null>("generate");
   const [projectContentOpen, setProjectContentOpen] = useState(false);
   const toolDialog = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -705,6 +706,25 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       || pendingSave.current || saveBlocked.current) throw new Error("画布保存尚未确认，请先保存后再提交。");
     return { document: docRef.current, revision: saved.revision };
   }
+  async function refreshSolObjects(minRevision:number){
+    const api=apiRef.current,expected=sequence.current;
+    if(!api || saveBusy.current || pendingSave.current || saveBlocked.current || expected!==savedSequence.current)
+      throw new Error("请先保存本页改动，再同步 Sol 的执行结果。");
+    saveBusy.current=true;
+    try{
+      const next=await api.session.load();
+      const loaded=await decodeOwnedCanvas(next.canvas);
+      if(!alive.current || apiRef.current!==api)return;
+      if(next.revision<minRevision || sequence.current!==expected){
+        saveBlocked.current=true;
+        setSaveState("conflict");setSaveError("画布在同步期间发生变化。");
+        throw new Error("本地画布仍有修改，请先保留副本，再重新打开项目。");
+      }
+      docRef.current=loaded;viewRef.current=next;writableRef.current=!next.readOnly && !readOnly;
+      setDocument(loaded);setView(next);setSaveState("saved");setSaveError("");
+      send("saved",{revision:next.revision,updatedAt:next.updatedAt});
+    }finally{if(apiRef.current===api)saveBusy.current=false;}
+  }
   const briefImage = selectedIds.length === 1 ? document?.items.find(item => item.id === selectedIds[0] && item.kind === "image" && item.assetId && item.assetSha256) : undefined;
   const solLayerSelected = !!briefImage && isSolImageLayer(briefImage);
   const solLayerGroupSelected = !solLayerSelected && !!document?.items.some(item => selectedIds.includes(item.id) && isSolImageLayer(item));
@@ -1170,12 +1190,27 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       </main>
       <aside aria-label="创作面板" hidden={!panel || surface === "writing"} className={(panel && surface !== "writing" ? "flex " : "hidden ") + "absolute inset-y-0 right-0 z-20 w-[min(380px,92vw)] flex-col border-l border-border bg-card shadow-lg md:relative md:w-[360px] md:shrink-0 md:shadow-none"}>
         <div className="flex items-center border-b border-border px-2" role="tablist" aria-label="创作方式">
-          <button role="tab" aria-selected={panel !== "tasks"} className={"min-w-0 flex-1 border-b-2 px-3 py-4 text-xs font-medium " + (panel !== "tasks" ? "border-primary text-primary" : "border-transparent text-muted-foreground")} onClick={() => setPanel("generate")}>对话改图</button>
+          <button role="tab" aria-selected={panel !== "tasks" && panel !== "objects"} className={"min-w-0 flex-1 border-b-2 px-3 py-4 text-xs font-medium " + (panel !== "tasks" && panel !== "objects" ? "border-primary text-primary" : "border-transparent text-muted-foreground")} onClick={() => setPanel("generate")}>对话改图</button>
+          {solBriefEnabled && <button role="tab" aria-selected={panel === "objects"}
+            className={"min-w-0 flex-1 border-b-2 px-2 py-4 text-xs font-medium " + (panel==="objects"?"border-primary text-primary":"border-transparent text-muted-foreground")}
+            onClick={()=>setPanel("objects")}>画布设计</button>}
           <button role="tab" aria-selected={false} aria-label="AI 文案" className="min-w-0 flex-1 border-b-2 border-transparent px-3 py-4 text-xs font-medium text-muted-foreground" onClick={() => void openWriting(selectedIds).catch(error => setNotice(messageOf(error)))}>文案</button>
           <button role="tab" aria-selected={panel === "tasks"} aria-label="任务记录" className={"min-w-0 flex-1 border-b-2 px-3 py-4 text-xs font-medium " + (panel === "tasks" ? "border-primary text-primary" : "border-transparent text-muted-foreground")} onClick={() => setPanel("tasks")}>记录{generations.some(activeGeneration) || uploads.some(task => ["PENDING", "RUNNING"].includes(task.status)) ? " ·" : ""}</button>
           <button className="px-2 text-muted-foreground" aria-label="收起面板" onClick={() => setPanel(null)}>×</button>
         </div>
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-4">
+          {solBriefEnabled && panel==="objects" && <SolObjectPanel key={JSON.stringify([workspaceId,projectId,userId])}
+            workspaceId={workspaceId} projectId={projectId} userId={userId} readOnly={!canEdit} revision={view?.revision}
+            selectionCount={selectedIds.length}
+            frameId={selectedIds.length===1 && document?.items.some(item=>item.id===selectedIds[0] && item.kind==="frame")?selectedIds[0]:undefined}
+            prepare={async ()=>{
+              const ids=[...selectedForBrief.current];
+              const saved=await prepareLayers();
+              if(ids.join()!==selectedForBrief.current.join())throw new Error("已选对象发生变化，请重新提交。");
+              return {revision:saved.revision,selectedIds:ids,
+                frameId:ids.length===1 && saved.document.items.some(item=>item.id===ids[0] && item.kind==="frame")?ids[0]:undefined};
+            }} refresh={refreshSolObjects}/>}
+          {panel!=="objects" && <>
           {solBriefEnabled && panel !== "tasks" && <SolPosterBriefPanel key={JSON.stringify([workspaceId,projectId,userId])}
             workspaceId={workspaceId} projectId={projectId} userId={userId} readOnly={!canEdit}
             readLayout={target=>saveState==="saved" && view && selectedIds.length===1 && selectedIds[0]===target.shapeId ? measureMemoryLayout(document,target,view.revision) : null}
@@ -1253,9 +1288,10 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
             blocked: projectContextEnabled && (projectContextState?.status !== "ready" || !!projectContextState?.busy || !!projectContextState?.dirty || !!projectContextState?.server?.issues.length),
             onChange: setUseProjectContext, onOpen: () => setProjectContentOpen(true), prepare: prepareProjectContext }} selectedReferenceIds={references => ownedConversationSelectedIds(docRef.current, selectedIds, references)} onAddReference={() => setPanel("materials")} onAdvancedSettings={() => { setPanel("settings"); if (!workflowRef.current?.snapshot().dirty) void refreshWorkflow(); }} activity={layerTasks.map(task => <button key={task.requestId} className="flex w-full items-center justify-between rounded-2xl border border-border px-3 py-3 text-xs" onClick={() => setPanel("layers")}><span>图片分层 · {task.layerMode === "AUTO" ? "按内容" : `${task.layerCount} 层`}</span><span>{task.status === "SUCCEEDED" ? "查看图层" : task.status === "FAILED" ? "未完成 · 查看" : "处理中…"}</span></button>)} onNotice={setNotice} onGeneration={task => { setGenerations(current => mergeTask(current, task, value => value.requestId)); generationPoll.resume(); setPollPaused(false); }} onInsert={(image, sourceShapeId) => insertImage(image, undefined, undefined, sourceShapeId, true)} onInsertLayers={insertLayers} /></fieldset>
           {panel === "tasks" && <section aria-label="项目任务记录" className="min-h-0 flex-1 space-y-3 overflow-y-auto">{taskHistory}</section>}
+          </>}
         </div>
       </aside>
-      {<div hidden={!panel || panel === "generate" || panel === "tasks"} style={{ display: !panel || panel === "generate" || panel === "tasks" ? "none" : "flex" }} className="absolute inset-0 z-40 items-center justify-center bg-foreground/15 p-3" onPointerDown={event => event.stopPropagation()}>
+      {<div hidden={!panel || panel === "generate" || panel === "tasks" || panel === "objects"} style={{ display: !panel || panel === "generate" || panel === "tasks" || panel === "objects" ? "none" : "flex" }} className="absolute inset-0 z-40 items-center justify-center bg-foreground/15 p-3" onPointerDown={event => event.stopPropagation()}>
         <section ref={toolDialog} role="dialog" aria-modal="true" aria-label={panel === "layers" ? "图片分层" : panel === "materials" ? "品牌素材" : panel === "settings" ? "素材与画框" : "任务记录"} className="flex max-h-[90%] w-full max-w-md flex-col rounded-3xl border border-border bg-card shadow-lg">
           <header className="flex shrink-0 items-center justify-between border-b border-border p-4"><h2 className="text-sm font-semibold">{panel === "layers" ? "图片分层" : panel === "materials" ? "品牌素材" : panel === "settings" ? "素材与画框" : "任务记录"}</h2><button aria-label="关闭工具窗口" onClick={() => setPanel("generate")}>×</button></header>
           <div className="min-h-0 space-y-3 overflow-y-auto p-4">

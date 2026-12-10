@@ -41,6 +41,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 \
        SOL_DSH_NODE=/usr/local/bin/node SOL_DSH_MODULE_ROOT=/opt/sol python3 /tmp/session-protocol.py
 
 FROM web-base AS sol-pilot
+# Native SVG review is rasterized in the worker, so Chinese titles need
+# actual glyphs even when the worker has no interactive browser fonts.
+RUN apt-get update && apt-get install -y --no-install-recommends fontconfig fonts-noto-cjk=1:20220127+repack1-1 \
+    && fc-match 'Noto Sans CJK SC' | grep -q 'NotoSansCJK' \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=sol-sdk /opt/sol /opt/sol
 COPY --from=sol-sdk /usr/local/bin/node /opt/sol/node
 ENV SOL_DSH_EXECUTABLE=/opt/sol/sol-session SOL_DSH_SIDECAR=/opt/sol/sidecar.mjs \

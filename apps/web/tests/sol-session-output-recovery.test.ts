@@ -143,7 +143,8 @@ it("keeps a valid draft visible but does not offer execution when another ratio 
     {currentSkill:"product-imagery",access:"suggest"});
   const outcome=await result;
   expect(outcome).toMatchObject({kind:"review",review:{question:expect.any(String),editInstruction:null,
-    directions:{items:[{title:"方形主图 · 1:1",idea:good.direction}]}}});
+    directions:{items:[{draftNumber:1,title:"方形主图 · 1:1",idea:good.direction},
+      {draftNumber:2,title:bad.title,idea:bad.direction}]}}});
   expect(outcome).not.toHaveProperty("design");
   expect(frames).toHaveLength(1);
 });
@@ -154,8 +155,35 @@ it("falls back to the original valid draft when a recorded correction loses the 
   const {result,frames}=run([{design:{items:[good,unusable]}},{}],[],3,
     {currentSkill:"product-imagery",access:"suggest"});
   await expect(result).resolves.toMatchObject({kind:"review",review:{question:expect.any(String),editInstruction:null,
-    directions:{items:[{title:"方形主图 · 1:1",idea:good.direction}]}},audit:{providerCalls:3}});
+    directions:{items:[{draftNumber:1,title:"方形主图 · 1:1",idea:good.direction},
+      {draftNumber:2,title:unusable.title,idea:unusable.direction}]}},audit:{providerCalls:3}});
   expect(frames).toHaveLength(2);
+});
+
+it("keeps both M8-style formats executable when a draft adopts more than three independent observations",async()=>{
+  const techniques=Array.from({length:4},(_,i)=>({ref:"R-"+"a".repeat(24),imageId:"image-"+i,claimId:"observation-"+i,
+    application:"将第 "+i+" 项观察应用到本稿的局部光线。"}));
+  const design={items:[{title:"方稿",ratio:"1:1",direction:"商品居中",techniques},
+    {title:"横稿",ratio:"16:9",direction:"重心放在左侧",techniques:[]}]};
+  const {result,frames,claimRepair}=run([{design}],[],2,{currentSkill:"product-imagery",access:"suggest"});
+  await expect(result).resolves.toMatchObject({kind:"design",design});
+  expect(frames).toHaveLength(1);
+  expect(claimRepair).not.toHaveBeenCalled();
+});
+
+it("corrects nested application and ratio fields while retaining unaffected directions and source identities",async()=>{
+  const ref={ref:"R-"+"a".repeat(24),imageId:"image",claimId:"observation"};
+  const square={title:"方稿",ratio:"1:1",direction:"商品居中"};
+  const landscape={title:"横稿",ratio:"4:2",direction:"左重右轻",
+    techniques:[{...ref,application:"使用侧光描述细节。".repeat(40)}]};
+  const {result,frames}=run([{design:{items:[square,landscape],rationale:"两种画幅采用同一叙事。"}},{
+    fields:{"design.items.1.ratio":"16:9","design.items.1.techniques.0.application":"用侧光勾出产品轮廓。",
+      "design.items.0.direction":"不应覆盖有效构图","design.items.1.techniques.0.imageId":"wrong"},
+  }],[],3,{currentSkill:"product-imagery",access:"suggest"});
+  await expect(result).resolves.toMatchObject({kind:"design",design:{rationale:"两种画幅采用同一叙事。",
+    items:[square,{...landscape,ratio:"16:9",techniques:[{...ref,application:"用侧光勾出产品轮廓。"}]}]},
+    audit:{creativeCorrection:{fields:["design.items.1.ratio","design.items.1.techniques.0.application"]}}});
+  expect(frames[1]?.prompt).toContain("design.items.1.techniques.0.application");
 });
 
 it.each([

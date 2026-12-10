@@ -587,7 +587,34 @@ export const ComplianceCheckRequest = z.object({
   && (!r.solEditScope || Boolean(r.imageUrl)), "Fidelity requires plan and output binding");
 export type ComplianceCheckRequest = z.infer<typeof ComplianceCheckRequest>;
 
+export const SolVisualProviderReceipt = z.object({
+  requestId: z.string().regex(/^svi_[0-9a-f]{32}$/),
+  dispatch: z.enum(["not_sent", "attempted"]),
+  gatewayRequestId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/).optional(),
+  upstreamStatus: z.number().int().min(100).max(599).optional(),
+  usage: z.object({
+    inputTokens: z.number().int().min(0).max(2147483647).optional(),
+    outputTokens: z.number().int().min(0).max(2147483647).optional(),
+    totalTokens: z.number().int().min(0).max(2147483647).optional(),
+  }).strict().optional(),
+}).strict();
+export type SolVisualProviderReceipt = z.infer<typeof SolVisualProviderReceipt>;
+export const SolVisualExecutionReceipt = z.object({
+  requestId: SolVisualProviderReceipt.shape.requestId,
+  scope: z.enum(["source_asset", "source_comparison", "rendered_canvas", "rendered_frame"]),
+  state: z.enum(["not_sent", "unknown", "transport_failed", "provider_rejected", "response_parse_failed", "result_unqualified", "valid"]),
+  serviceDispatch: z.enum(["not_sent", "attempted"]),
+  serviceHttpStatus: SolVisualProviderReceipt.shape.upstreamStatus,
+  provider: SolVisualProviderReceipt.optional(),
+  inputSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  localReservation: z.enum(["unreserved", "reserved"]),
+  settlement: z.enum(["pending", "provider_usage_reported"]),
+  updatedAt: z.string().datetime(),
+}).strict();
+export type SolVisualExecutionReceipt = z.infer<typeof SolVisualExecutionReceipt>;
+
 export const ComplianceCheckResponse = z.object({
+  visualProviderReceipt: SolVisualProviderReceipt.optional(),
   visualFidelityReport: VisualFidelityReport.optional(),
   solEditRegion: SolVisualEditRegion.optional(),
   results: z.array(ComplianceResult),

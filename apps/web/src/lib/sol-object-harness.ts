@@ -1,0 +1,104 @@
+import { SolCanvasQuery, SolObjectBatch } from "@brandai/contracts";
+import { expandSelection, getSceneFlags, moveItems } from "./owned-canvas-operations";
+import { validateOwnedCanvasItems, type OwnedCanvasDocument, type OwnedCanvasItem } from "./owned-canvas-model";
+
+function summary(item:OwnedCanvasItem,page:string) {
+  return {id:item.id,kind:item.kind,parentId:item.groupId ?? item.frameId ?? page,frameId:item.frameId ?? null,
+    label:item.text?.slice(0,80) ?? item.shape ?? (item.imageNumber ? "图片 "+item.imageNumber : item.kind)};
+}
+function layoutParent(items:OwnedCanvasItem[],item:OwnedCanvasItem){
+  if(item.rotation || item.groupId || !item.frameId || ["frame","stroke"].includes(item.kind))return;
+  return items.find(i=>i.id===item.frameId && i.kind==="frame" && !i.rotation && !i.groupId);
+}
+function actions(items:OwnedCanvasItem[],item:OwnedCanvasItem){
+  return ["move","rotate","opacity",...(layoutParent(items,item)?["frame-layout"]:[]),...(item.kind==="stroke"?[]:["resize"]),...(item.kind==="text"?["text","typography"]:[])];
+}
+export function querySolObjects(doc:OwnedCanvasDocument,raw:unknown,selectedIds:readonly string[]){
+  const parsed=SolCanvasQuery.safeParse(raw);
+  if(!parsed.success)return {status:"invalid_query"};
+  const q=parsed.data;
+  if(q.mode==="overview"){
+    const counts:Record<string,number>={};
+    for(const item of doc.items)counts[item.kind]=(counts[item.kind]??0)+1;
+    return {status:"ok",scope:"geometry",counts,selectedIds,editable:!doc.warnings.length,pageId:doc.pageId};
+  }
+  if(q.mode==="find"){
+    const matches=doc.items.filter(i=>(!q.kind||i.kind===q.kind) && (!q.parentId||[i.groupId,i.frameId,summary(i,doc.pageId).parentId].includes(q.parentId)) &&
+      (!q.text||i.text?.toLowerCase().includes(q.text.toLowerCase())));
+    const start=q.offset??0;
+    return {status:"ok",items:matches.slice(start,start+16).map(i=>summary(i,doc.pageId)),nextOffset:start+16<matches.length?start+16:null};
+  }
+  const i=doc.items.find(x=>x.id===q.id);
+  if(!i)return {status:"object_missing",id:q.id};
+  const flags=getSceneFlags(doc.items).get(i.id)!;
+  const start=q.textOffset??0;
+  return {status:"ok",...summary(i,doc.pageId),...flags,x:i.x,y:i.y,width:i.w,height:i.h,rotationRadians:i.rotation,opacity:i.opacity,
+    text:i.text?.slice(start,start+1024),nextTextOffset:i.text && start+1024<i.text.length?start+1024:null,
+    fontSize:i.fontSize,fontFamily:i.fontFamily,fontWeight:i.fontWeight,fontStyle:i.fontStyle,textAlign:i.textAlign,
+    letterSpacing:i.letterSpacing,lineHeight:i.lineHeight,fill:i.fill,stroke:i.stroke,strokeWidth:i.strokeWidth,shape:i.shape,
+    crop:i.crop,flipX:i.flipX,flipY:i.flipY,capabilities:doc.warnings.length||flags.hidden||flags.locked?[]:actions(doc.items,i)};
+}
+export function solObjectReadback(doc:OwnedCanvasDocument,ids:readonly string[]){
+  const byId=new Map(doc.items.map(item=>[item.id,item]));
+  return ids.map(id=>{
+    const i=byId.get(id);
+    if(!i)throw new Error("画布回读缺少已保存对象。");
+    return {...summary(i,doc.pageId),x:i.x,y:i.y,width:i.w,height:i.h,degrees:i.rotation*180/Math.PI,
+      opacity:i.opacity,text:i.text?.slice(0,120),size:i.fontSize,align:i.textAlign,weight:i.fontWeight,color:i.fill};
+  });
+}
+
+export function previewSolObjects(doc:OwnedCanvasDocument,raw:unknown) {
+  const parsed=SolObjectBatch.safeParse(raw);
+  if(!parsed.success)return {ok:false as const,code:"invalid_parameters",paths:parsed.error.issues.map(x=>x.path)};
+  if(doc.warnings.length)return {ok:false as const,code:"unsupported_document"};
+  let items=doc.items;
+  const flags=getSceneFlags(items);
+  for(const [index,op] of parsed.data.entries()){
+    const item=items.find(i=>i.id===op.id);
+    if(!item)return {ok:false as const,code:"object_missing",index,id:op.id};
+    const ids=op.action==="move"?expandSelection(items,[op.id]):[op.id];
+    if(ids.some(id=>flags.get(id)?.locked||flags.get(id)?.hidden))return {ok:false as const,code:"object_protected",index,id:op.id};
+    if(!actions(items,item).includes(op.action))return {ok:false as const,code:"unsupported_action",index,id:op.id};
+    try{
+      if(op.action==="move")items=moveItems(items,[op.id],{x:op.dx,y:op.dy});
+      else {
+        const patch:Partial<OwnedCanvasItem>={};
+        switch(op.action){
+          case "rotate":{
+            const angle=op.degrees*Math.PI/180;
+            const centerOffset=(r:number)=>({x:(item.w*Math.cos(r)-item.h*Math.sin(r))/2,
+              y:(item.w*Math.sin(r)+item.h*Math.cos(r))/2});
+            const before=centerOffset(item.rotation),after=centerOffset(angle);
+            Object.assign(patch,{rotation:angle,x:item.x+before.x-after.x,y:item.y+before.y-after.y});
+            break;
+          }
+          case "frame-layout":{
+            const frame=layoutParent(items,item)!;
+            const w=frame.w*op.width,h=w*item.h/item.w;
+            if(op.left+op.width>1+1e-9 || op.top+h/frame.h>1+1e-9)
+              return {ok:false as const,code:"outside_frame",index,id:op.id};
+            Object.assign(patch,{x:frame.x+frame.w*op.left,y:frame.y+frame.h*op.top,w,h});
+            break;
+          }
+          case "resize":patch.w=op.width;patch.h=op.height;break;
+          case "opacity":patch.opacity=op.value;break;
+          case "text":patch.text=op.value;break;
+          case "typography":
+            if(op.size!==undefined)patch.fontSize=op.size;
+            if(op.align)patch.textAlign=op.align;
+            if(op.weight)patch.fontWeight=op.weight;
+            if(op.color)patch.fill=op.color;
+            if(!Object.keys(patch).length)return {ok:false as const,code:"empty_style",index};
+            break;
+        }
+        if(Object.entries(patch).some(([field,value])=>item[field as keyof OwnedCanvasItem]!==value))
+          items=items.map(i=>i.id===op.id?{...i,...patch}:i);
+      }
+      validateOwnedCanvasItems(items,doc.pageId);
+    }catch{return {ok:false as const,code:"invalid_geometry",index,id:op.id};}
+  }
+  const affected=items.filter((i,n)=>i!==doc.items[n]).map(i=>i.id);
+  if(affected.length>32)return {ok:false as const,code:"too_many_affected",count:affected.length};
+  return {ok:true as const,document:{...doc,items},affected,operations:parsed.data};
+}

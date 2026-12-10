@@ -9,7 +9,7 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MODEL_OUTPUT_TOKENS: usize = 3072;
 const FLASH_OUTPUT_TOKENS: usize = 16_384;
-const TOOLS: [&str; 13] = [
+const TOOLS: [&str; 15] = [
     "get_brand_context",
     "get_project_context",
     "get_selected_product",
@@ -17,6 +17,8 @@ const TOOLS: [&str; 13] = [
     "observe_canvas",
     "prepare_edit",
     "prepare_generation",
+    "preview_objects",
+    "query_objects",
     "read_reference",
     "read_skill_reference",
     "read_work_result",
@@ -114,8 +116,9 @@ impl Runtime {
             return Err("tool budget exceeded".into());
         }
         let name = p["name"].as_str().unwrap_or("");
-        if matches!(name, "read_reference" | "search_references" | "search_design_memory") {
-            let research = name != "search_design_memory";
+        if matches!(name, "read_reference" | "search_references" | "search_design_memory" | "query_objects" | "preview_objects") {
+            let research = matches!(name, "read_reference" | "search_references");
+            if name == "preview_objects" && (self.facts["access"] != "prepare-edit" || !self.loaded.iter().any(|s| s == "targeted-revision")) { return Ok(json!({"status":"denied"})); }
             if p["sessionId"] != self.scope || self.loaded.is_empty() ||
                 (research && !self.loaded.iter().any(|s| s == "design-research")) {
                 return Ok(json!({"status":"denied"}));
@@ -466,7 +469,7 @@ mod tests {
     #[test]
     fn reads_only_admitted_fields_in_current_session() {
         let facts = json!({"brand":"B","product":"P","private":"hidden"});
-        for op in TOOLS.into_iter().filter(|op| !matches!(*op, "skill" | "read_skill_reference" | "read_reference" | "search_references" | "search_design_memory")) {
+        for op in TOOLS.into_iter().filter(|op| !matches!(*op, "skill" | "read_skill_reference" | "read_reference" | "search_references" | "search_design_memory" | "query_objects" | "preview_objects")) {
             let value = scoped_read(
                 "current",
                 &facts,

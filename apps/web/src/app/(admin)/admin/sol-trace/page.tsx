@@ -41,7 +41,13 @@ export default async function SolTracePage({searchParams}:{searchParams:Promise<
       {!turn.passes.length && !!turn.legacySkills.length && <p>历史回执 · {turn.legacySkills.join(" → ")} · 工具 {turn.legacyTools.join(" → ")||"未记录"}</p>}
       {turn.stop && <p>停止或失败原因 · {turn.stop}</p>}
       {turn.visualEvidence && <p>审阅记录含对应版本的视觉证据。</p>}
-      {turn.visualAttempt && <p>本轮新视觉检查 · {turn.visualAttempt==="confirmed"?"收到一次有效回执":"已进入提交阶段，实际用量待对账"}</p>}
+      {turn.visualReceipts.map(receipt=><div key={receipt.requestId} className="space-y-1 text-xs">
+        <p>视觉调用 {receipt.requestId} · {receipt.scope} · {receipt.state}</p>
+        <p>服务发送 {receipt.serviceDispatch} · 服务响应 {receipt.serviceHttpStatus??"待核对"} · 供应商发送 {receipt.provider?.dispatch??"待核对"}</p>
+        <p>供应商响应 {receipt.provider?.upstreamStatus??"待核对"} · 网关标识 {receipt.provider?.gatewayRequestId??"待核对"}</p>
+        <p>本地占额 {receipt.localReservation} · 供应商用量 {receipt.provider?.usage?.totalTokens??"待核对"}</p>
+      </div>)}
+      {!turn.visualReceipts.length && turn.visualAttempt && <p>本轮新视觉检查 · {turn.visualAttempt==="confirmed"?"收到一次有效回执":"已进入提交阶段，实际用量待对账"}</p>}
       <ul>{turn.outputs.map(out=><li key={out.id}>{out.kind} · {out.id} · {out.status} · 已归档 {out.versions.length} 版 {out.versions.join("，")} {out.reason}
         <p>受理到领取 {out.timing.queueMs===null?"待核实":out.timing.queueMs+" ms"} · 领取到结果入库 {out.timing.claimToOutputMs===null?"待核实":out.timing.claimToOutputMs+" ms"}</p>
         {out.kind==="初稿" && <details><summary>逐稿生成输入与归档</summary>

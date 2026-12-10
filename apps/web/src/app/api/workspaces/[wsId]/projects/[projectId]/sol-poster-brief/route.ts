@@ -1,4 +1,5 @@
 import { ApiException, requireUser } from "@/lib/api";
+import { approveSolObjects, readSolObjects, submitSolObjects } from "@/lib/sol-object-task";
 import { isWorkbenchSameOrigin } from "@/lib/workbench-origin";
 import { readWorkbenchJson } from "@/lib/workbench-request";
 import { posterBriefPage, inspectPosterDrafts, createPosterBrief, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, prepareSolCanvas, stopPosterWork } from "@/lib/sol-poster-brief";
@@ -15,6 +16,8 @@ async function handle(req: Request, ctx: Context) {
     if (req.headers.get("X-Novart-User") !== user.id) throw new ApiException(409, "账号已切换，请刷新。");
     const { wsId, projectId } = await ctx.params;
     if (req.method === "GET") {
+      const canvas=new URL(req.url).searchParams.get("canvasTask");
+      if(canvas!==null)return Response.json(await readSolObjects(wsId,projectId,user.id,canvas || undefined),{headers:{"Cache-Control":"no-store"}});
       const {rows,canArrangeDetail}=await posterBriefPage(wsId, projectId, user.id, new URL(req.url).searchParams.get("before"));
       let budget;
       let maskedEdit = false;
@@ -54,6 +57,10 @@ async function handle(req: Request, ctx: Context) {
       return Response.json(await prepareSolCanvas(wsId,projectId,user.id,input));
     if (typeof input==="object" && input!==null && "action" in input && input.action==="audit-generation-inputs")
       return Response.json(await inspectPosterDrafts(wsId,projectId,user.id,input),{headers:{"Cache-Control":"no-store"}});
+    if (input && typeof input==="object" && "action" in input && input.action==="plan-objects")
+      return Response.json(await submitSolObjects(wsId,projectId,user.id,input),{status:202});
+    if (input && typeof input==="object" && "action" in input && input.action==="approve-objects")
+      return Response.json(await approveSolObjects(wsId,projectId,user.id,input));
     pilotScope(wsId,user.id);
     if (typeof input === "object" && input !== null && "action" in input && input.action === "confirm-appearance")
       return Response.json(await confirmPosterAppearance(wsId, projectId, user.id, input), { status: 202 });

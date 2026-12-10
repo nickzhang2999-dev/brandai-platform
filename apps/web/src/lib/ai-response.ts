@@ -3,6 +3,7 @@ export interface AiCallOptions {
   solPilot?: import("./sol-pilot-binding").PilotScope;
   /** Server-owned task identity; forwarded only if its shape is valid. */
   requestId?: string;
+  visualExecution?: import("./sol-visual-receipt").SolVisualExecution;
   /** Original Studio deadline (Unix milliseconds), shared with image retention. */
   deadlineAt?: number;
   beforeStudioImagePost?: (base: string, recoveryKey: string) => Promise<void>;
@@ -27,7 +28,9 @@ export function withinAiDeadline<T>(promise: Promise<T>, signal: AbortSignal): P
   });
 }
 
-export class UnreadableAiResponse extends Error {}
+export class UnreadableAiResponse extends Error {
+  constructor(message:string, readonly phase:"transport"|"parse"="parse"){super(message);}
+}
 
 export async function readBoundedAiJson<T>(response: Response, signal: AbortSignal, maxBytes: number): Promise<T> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 128 * 1024 * 1024) {
@@ -50,7 +53,7 @@ export async function readBoundedAiJson<T>(response: Response, signal: AbortSign
       // surface TypeError. Both mean the response body was lost after submission.
       const next = await withinAiDeadline(reader.read(), signal).catch(() => {
         signal.throwIfAborted();
-        throw new UnreadableAiResponse("图片服务响应传输中断。");
+        throw new UnreadableAiResponse("图片服务响应传输中断。","transport");
       });
       if (next.done) break;
       size += next.value.byteLength;

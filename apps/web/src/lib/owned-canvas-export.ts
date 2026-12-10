@@ -195,15 +195,19 @@ function shapeMarkup(item: OwnedCanvasItem, index: number, image?: string): stri
 }
 
 /** The selected scene has already passed full-source validation before filtering. */
-async function renderOwnedSvg(scene: OwnedExportScene, options: OwnedExportOptions, raster?: { resolution: OwnedPngResolution; w: number; h: number }): Promise<string> {
-  const { document: doc, bounds, frame } = scene; safeDimensions(bounds);
+type LoadedExportImage = { data: string; bytes: number; w: number; h: number };
+type RasterOutput = { resolution: OwnedPngResolution; w: number; h: number };
+async function renderOwnedSvg(scene: OwnedExportScene,
+  loadImage:(item:OwnedCanvasItem, budget:number)=>Promise<LoadedExportImage>, raster?: RasterOutput, maxSide?:number): Promise<string> {
+  const { document: doc, bounds, frame } = scene;
+  if(maxSide === undefined) safeDimensions(bounds);
   const images = new Map<string, string>();
   const sizes = new Map<string, { w: number; h: number }>();
   let fetchedBytes = 0, embeddedCharacters = 0;
   // Sequential and deduplicated to bound network and decoded-image pressure.
   for (const item of doc.items) if (item.kind === "image") {
     if (!images.has(item.url!)) {
-      const image = await embeddedImage(item.url!, options, MAX_EXPORT_BYTES - fetchedBytes);
+      const image = await loadImage(item, MAX_EXPORT_BYTES - fetchedBytes);
       fetchedBytes += image.bytes; images.set(item.url!, image.data); sizes.set(item.url!, image);
     }
     // Each occurrence is embedded in the SVG, even when its fetch is shared.
@@ -226,14 +230,22 @@ async function renderOwnedSvg(scene: OwnedExportScene, options: OwnedExportOptio
   // into output pixels; the outer clip is expressed in unrotated frame space.
   if (frame) content = `<defs><clipPath id="owned-export-frame"><rect width="${frame.w}" height="${frame.h}"/></clipPath></defs><g clip-path="url(#owned-export-frame)"><g transform="rotate(${-frame.rotation * 180 / Math.PI}) translate(${-frame.x} ${-frame.y})">${content}</g></g>`;
   const viewBox = frame ? `0 0 ${frame.w} ${frame.h}` : `${bounds.x} ${bounds.y} ${bounds.w} ${bounds.h}`;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${raster?.w ?? bounds.w}" height="${raster?.h ?? bounds.h}" viewBox="${viewBox}">${content}</svg>`;
+  const scale = maxSide === undefined ? 1 : Math.min(1, maxSide / Math.max(bounds.w,bounds.h));
+  const width = raster?.w ?? Math.max(1,Math.round(bounds.w*scale));
+  const height = raster?.h ?? Math.max(1,Math.round(bounds.h*scale));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg"${maxSide===undefined?"":' xml:lang="zh-CN"'} width="${width}" height="${height}" viewBox="${viewBox}">${content}</svg>`;
   if (new TextEncoder().encode(svg).byteLength > MAX_EXPORT_BYTES) throw exportTooLarge();
   return svg;
 }
 
+/** Render the same native scene markup with server-resolved image bytes. */
+export function renderOwnedReviewSvg(scene:OwnedExportScene, loadImage:(item:OwnedCanvasItem,budget:number)=>Promise<LoadedExportImage>) {
+  return renderOwnedSvg(scene,loadImage,undefined,1600);
+}
+
 /** Export supported visible content; never silently omit a failed selected image. */
 export async function exportOwnedSvg(doc: OwnedCanvasDocument, options: OwnedExportOptions = {}): Promise<string> {
-  return renderOwnedSvg(selectOwnedExportScene(doc, options), options);
+  return renderOwnedSvg(selectOwnedExportScene(doc, options), (item,budget)=>embeddedImage(item.url!, options, budget));
 }
 
 export async function exportOwnedPng(doc: OwnedCanvasDocument, options: OwnedExportOptions = {}): Promise<Blob> {
@@ -242,7 +254,7 @@ export async function exportOwnedPng(doc: OwnedCanvasDocument, options: OwnedExp
   const scene = selectOwnedExportScene(doc, options);
   const bounds = { resolution, w: scene.bounds.w, h: scene.bounds.h };
   if (resolution !== "source") safeDimensions({ w: Math.ceil(bounds.w * resolution), h: Math.ceil(bounds.h * resolution) });
-  const svg = await renderOwnedSvg(scene, options, bounds);
+  const svg = await renderOwnedSvg(scene, (item,budget)=>embeddedImage(item.url!, options, budget), bounds);
   const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
   try {
     const image = new Image();

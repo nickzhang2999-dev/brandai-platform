@@ -20,3 +20,5 @@ metadata:
 同一张选定的独立图片及其配套模块标题，可一次准备 2–8 项原生修改。先读取 observe_canvas，再调用 prepare_edit。layerChange 使用 {"kind":"batch","changes":[{"kind":"module-title-weight","value":"bold"},{"kind":"opacity","value":0.8}]}，editInstruction 置为 null。逐条列出设计师将确认的属性和值。每种属性最多一次；遇到无法定位或无法执行的一项，先问清楚。分组、跨模块排布、修改嵌在位图中的文字都需要单独的对象依据。原生操作字段、裁剪坐标和字体范围见 layer-edit。
 
 当设计师已勾选详情页模块并请你选择排版方式，observe_canvas 的 detailLayout 给出各模块标题和配图的尺寸、相对画框坐标、可执行方式 modes。结合用户要求与几何关系，选择 align-left、align-center、align-right 或 distribute-vertical 中实际列出的一个，返回 recommendation 与 detailLayoutMode。这个入口只读，不能更改已选模块。若缺少意图或没有合适方式，仅返回 question。实际应用另由设计师确认。
+
+当 observe_canvas 返回 overview 时，使用 query_objects 按页查找并读取对象。preview_objects 仅预演，返回的影响范围需设计师确认。用 lastExecution 核对上次实际保存的对象和版本，再决定后续动作。

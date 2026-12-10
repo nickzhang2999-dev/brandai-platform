@@ -38,9 +38,10 @@ export type AiServiceResolution = {
   studioWritingParserRevision?: string;
   solPosterBriefRevision?: string;
   imageReceiptsAvailable?: boolean;
+  solVisualReceiptAvailable?: boolean;
 };
 
-export type AiServiceRequirements = { preferImageReceipts?: boolean; requireVisualCheck?: boolean; requireSingleAttempt?: boolean; requireStudioEdit?: boolean; requireStudioDecomposition?: boolean; requireStudioDecompositionQueue?: boolean; requireStudioLayerPlan?: boolean; requireStudioImageTools?: boolean; requireStudioLayerRepaint?:boolean; requireStudioConversationIntent?: boolean; requireSolPosterBrief?: boolean; requireStudioWritingParser?: boolean };
+export type AiServiceRequirements = { requireSolVisualReceipt?: boolean; preferImageReceipts?: boolean; requireVisualCheck?: boolean; requireSingleAttempt?: boolean; requireStudioEdit?: boolean; requireStudioDecomposition?: boolean; requireStudioDecompositionQueue?: boolean; requireStudioLayerPlan?: boolean; requireStudioImageTools?: boolean; requireStudioLayerRepaint?:boolean; requireStudioConversationIntent?: boolean; requireSolPosterBrief?: boolean; requireStudioWritingParser?: boolean };
 
 let cachedResolution: { value: AiServiceResolution; expiresAt: number; checkedForReceipts?: boolean } | null =
   null;
@@ -73,6 +74,7 @@ async function probe(base: string): Promise<AiServiceResolution | null> {
       studioWritingParserRevision?: unknown;
       solPosterBriefRevision?: unknown;
       studioImageReceiptRevision?: unknown;
+      solVisualReceiptRevision?: unknown;
     };
     return {
       base,
@@ -99,6 +101,7 @@ async function probe(base: string): Promise<AiServiceResolution | null> {
       studioConversationIntentRevision: typeof body.studioConversationIntentRevision === "string" ? body.studioConversationIntentRevision : undefined,
       studioWritingParserRevision: typeof body.studioWritingParserRevision === "string" ? body.studioWritingParserRevision : undefined,
       solPosterBriefRevision: typeof body.solPosterBriefRevision === "string" ? body.solPosterBriefRevision : undefined,
+      solVisualReceiptAvailable: body.solVisualReceiptRevision === "sol-visual-receipt-r1",
       imageReceiptsAvailable: body.studioImageReceiptRevision === "studio-private-image-receipt-r1",
     };
   } catch {
@@ -131,6 +134,7 @@ export async function resolveAiService(requirements: AiServiceRequirements = {})
   const requireSolPosterBrief = requirements.requireSolPosterBrief === true;
   const requireSingleAttempt = requirements.requireSingleAttempt === true || requireStudioEdit || requireStudioDecomposition || requireStudioDecompositionQueue || requireStudioLayerPlan || requireStudioImageTools || requireStudioConversationIntent;
   if (cachedResolution && cachedResolution.expiresAt > now &&
+      (!requirements.requireSolVisualReceipt || cachedResolution.value.solVisualReceiptAvailable) &&
       (!requirements.preferImageReceipts || cachedResolution.checkedForReceipts || cachedResolution.value.imageReceiptsAvailable) &&
       (!requireStudioEdit || cachedResolution.value.studioEditRevision === REQUIRED_AI_STUDIO_EDIT_REVISION) &&
       (!requireStudioImageTools || cachedResolution.value.studioImageToolsRevision === REQUIRED_AI_STUDIO_IMAGE_TOOLS_REVISION) &&
@@ -152,8 +156,9 @@ export async function resolveAiService(requirements: AiServiceRequirements = {})
       base: CONFIGURED_BASE.replace(/\/$/, ""),
       source: "configured",
     };
-    if (requireVisualCheck || requireSingleAttempt || requireStudioWritingParser || requireSolPosterBrief) {
+    if (requireVisualCheck || requireSingleAttempt || requireStudioWritingParser || requireSolPosterBrief || requirements.requireSolVisualReceipt) {
       const health = await probe(value.base);
+      if (requirements.requireSolVisualReceipt && !health?.solVisualReceiptAvailable) throw new Error("AI 服务尚未启用视觉调用回执。");
       if (requireVisualCheck && health?.visualCheckRevision !== REQUIRED_AI_VISUAL_CHECK_REVISION) {
         throw new Error("Configured AI service does not support the required visual-check evidence revision");
       }
@@ -205,6 +210,7 @@ export async function resolveAiService(requirements: AiServiceRequirements = {})
         (!requireStudioConversationIntent || result.studioConversationIntentRevision === REQUIRED_AI_STUDIO_CONVERSATION_INTENT_REVISION) &&
         (!requireStudioWritingParser || result.studioWritingParserRevision === REQUIRED_AI_STUDIO_WRITING_PARSER_REVISION) &&
         (!requireSolPosterBrief || result.solPosterBriefRevision === REQUIRED_SOL_POSTER_BRIEF_REVISION) &&
+        (!requirements.requireSolVisualReceipt || result.solVisualReceiptAvailable) &&
         (!requireSingleAttempt || result.providerRetryRevision === REQUIRED_AI_PROVIDER_RETRY_REVISION) &&
         (!requireVisualCheck || result.visualCheckRevision === REQUIRED_AI_VISUAL_CHECK_REVISION),
     );

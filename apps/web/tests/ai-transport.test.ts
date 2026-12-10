@@ -9,6 +9,8 @@ vi.mock("@/lib/ai-response", async () => import("../src/lib/ai-response"));
 import { ai, readSubmittedStudioImage } from "../src/lib/ai";
 import { AiServiceFailure } from "../src/lib/ai-failure";
 import { reservePilotPost } from "../src/lib/sol-pilot-budget";
+import { newSolVisualExecution } from "../src/lib/sol-visual-receipt";
+import { runSolVisualInspection } from "../src/lib/sol-visual-inspection";
 import { PilotMediaPostNotSent } from "../src/lib/sol-pilot-binding";
 
 beforeEach(() => {
@@ -290,4 +292,59 @@ it("legacy errors use the bounded redacted parser too", async () => {
   const error = await ai.recognize({ assets: [] }).catch(error => error);
   expect(error.message).not.toContain("private-provider-secret");
   expect(f.fetch).toHaveBeenCalledOnce();
+});
+
+const visualRequest = {imageUrl:"data:image/png;base64,YQ==",brandRules:[],termLib:[],referenceImages:[],providerRetryPolicy:"never"} as const;
+const visualPayload = () => ({...visualRequest,brandRules:[],termLib:[],referenceImages:[]});
+const complianceReport = {results:[],report:{overall:"PASS",textResults:[],visualResults:[],checkedAt:"2026-12-10T00:00:00Z"}};
+
+it("recovers a disconnected visual response by GET using the original request and reserves one call",async()=>{
+  const {scope}=bindTestMediaWindow();
+  const persist=vi.fn(async()=>{});
+  const execution=newSolVisualExecution("test-task","review",persist);
+  f.service.mockResolvedValue({base:"http://internal-ai.invalid",imageReceiptsAvailable:true});
+  f.fetch.mockRejectedValueOnce(new TypeError("transport lost")).mockResolvedValueOnce(Response.json({
+    ...complianceReport,visualCheckPerformed:true,
+    visualProviderReceipt:{requestId:execution.current.requestId,dispatch:"attempted",gatewayRequestId:"gw-123",upstreamStatus:200,usage:{totalTokens:45}},
+  }));
+  await runSolVisualInspection(visualPayload(),AbortSignal.timeout(3000),scope,execution);
+  expect(f.fetch.mock.calls.map(([,init])=>init.method)).toEqual(["POST","GET"]);
+  expect(f.fetch.mock.calls[0]![1].headers["X-Novart-Recovery-Key"]).toEqual(f.fetch.mock.calls[1]![1].headers["X-Novart-Recovery-Key"]);
+  expect(f.fetch.mock.calls[1]![1].headers["X-Novart-Request-Id"]).toEqual(execution.current.requestId);
+  expect(vi.mocked(reservePilotPost)).toHaveBeenCalledTimes(1);
+  expect(execution.current).toMatchObject({localReservation:"reserved",settlement:"provider_usage_reported",
+    provider:{gatewayRequestId:"gw-123",usage:{totalTokens:45}}});
+});
+
+it.each([
+  {code:"PROVIDER_RATE_LIMITED",stage:"provider",status:429,state:"provider_rejected"},
+  {code:"PROVIDER_INVALID_RESPONSE",stage:"response",status:200,state:"response_parse_failed"},
+])("retains provider correlation when inspection ends with $state",async ({code,stage,status,state})=>{
+  const {scope}=bindTestMediaWindow();
+  const execution=newSolVisualExecution("test-task","review");
+  f.fetch.mockResolvedValueOnce(Response.json({schemaVersion:1,error:{code,stage,upstreamStatus:status===429?429:null}},
+    {status:502,headers:{"X-Novart-Visual-Receipt":JSON.stringify({requestId:execution.current.requestId,dispatch:"attempted",
+      upstreamStatus:status,gatewayRequestId:"gw-123"})}}));
+  await expect(runSolVisualInspection(visualPayload(),AbortSignal.timeout(3000),scope,execution)).rejects.toBeInstanceOf(AiServiceFailure);
+  expect(f.fetch).toHaveBeenCalledTimes(1);
+  expect(execution.current).toMatchObject({state,serviceHttpStatus:502,provider:{gatewayRequestId:"gw-123",upstreamStatus:status}});
+});
+
+it("keeps a lost visual response on the original reservation and makes no second POST",async()=>{
+  const {scope}=bindTestMediaWindow();
+  const execution=newSolVisualExecution("test-task","review");
+  f.fetch.mockRejectedValueOnce(new TypeError("transport lost"));
+  await expect(runSolVisualInspection(visualPayload(),AbortSignal.timeout(3000),scope,execution)).rejects.toBeInstanceOf(TypeError);
+  expect(f.fetch).toHaveBeenCalledTimes(1);
+  expect(execution.current).toMatchObject({state:"transport_failed",serviceDispatch:"attempted",localReservation:"reserved",settlement:"pending"});
+});
+
+it("keeps preparation and dependency failures distinctly unsent",async()=>{
+  const {scope}=bindTestMediaWindow();
+  const execution=newSolVisualExecution("test-task","review");
+  f.service.mockRejectedValueOnce(new Error("receipt service unavailable"));
+  await expect(runSolVisualInspection(visualPayload(),AbortSignal.timeout(3000),scope,execution)).rejects.toThrow();
+  expect(f.fetch).not.toHaveBeenCalled();
+  expect(reservePilotPost).not.toHaveBeenCalled();
+  expect(execution.current).toMatchObject({state:"not_sent",serviceDispatch:"not_sent",localReservation:"unreserved",settlement:"pending"});
 });

@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import io
+import json
 import logging
 import time
 from datetime import datetime, timezone
@@ -24,6 +25,7 @@ from .providers import (
 )
 from .providers.base import ImageProvider, LayerProvider, VLMProvider
 from .providers.prompt_receipt import capture_sol_prompt
+from .providers.visual_receipt import capture_visual_receipt
 from .providers.retry_policy import call_with_retry_policy
 from .studio_edit_schemas import StudioEditRequest, STUDIO_EDIT_REVISION
 from .studio_image_tool_schemas import STUDIO_IMAGE_TOOLS_REVISION
@@ -193,6 +195,7 @@ async def health():
         "visualCheckRevision": VISUAL_CHECK_REVISION,
         "providerRetryRevision": PROVIDER_RETRY_REVISION,
         "studioImageReceiptRevision": receipt_revision(),
+        "solVisualReceiptRevision": "sol-visual-receipt-r1",
         "studioEditRevision": STUDIO_EDIT_REVISION,
         "studioImageToolsRevision": STUDIO_IMAGE_TOOLS_REVISION,
         "studioLayerRepaintRevision": "archived-rgba-repaint-r1",
@@ -1208,7 +1211,29 @@ def _scan_text(text: str, term_lib) -> list[ComplianceResult]:
 async def compliance_check(
     req: ComplianceCheckRequest,
     vlm: VLMProvider = Depends(resolve_vlm_provider),
+    request: Request = None,
 ):
+    with capture_visual_receipt(request.headers.get("X-Novart-Request-Id", "") if request else "") as receipt:
+        if receipt is None:
+            return await _run_compliance_check(req, vlm)
+
+        async def inspect():
+            report = await _run_compliance_check(req, vlm, force_single_attempt=True)
+            return ComplianceCheckResponse.model_validate({
+                **report.model_dump(exclude_none=True), "visualProviderReceipt": receipt,
+            })
+
+        try:
+            return await run_with_receipt(request, inspect)
+        except (httpx.HTTPError, ImageResponseError) as exc:
+            status, body = failure_response(exc, receipt["requestId"])
+            return JSONResponse(status_code=status, content=body, headers={
+                "X-Novart-Visual-Receipt": json.dumps(receipt, separators=(",", ":")),
+                "Cache-Control": "no-store",
+            })
+
+
+async def _run_compliance_check(req: ComplianceCheckRequest, vlm: VLMProvider, *, force_single_attempt: bool = False):
     from .visual_fidelity import aggregate_fidelity
     from .providers.http_providers import HttpVLMProvider
     fidelity_report = aggregate_fidelity(req.visualFidelityPlan, req.outputSha256) if req.visualFidelityPlan else None
@@ -1234,7 +1259,7 @@ async def compliance_check(
             if req.solEditScope:
                 ref_kwargs["sol_edit_scope"] = req.solEditScope.model_dump()
         visual = await call_with_retry_policy(
-            "never" if req.visualFidelityPlan else req.providerRetryPolicy, vlm.check_visual_compliance,
+            "never" if force_single_attempt or req.visualFidelityPlan else req.providerRetryPolicy, vlm.check_visual_compliance,
             req.imageUrl, [r.model_dump() for r in req.brandRules], **ref_kwargs
         )
         if req.visualFidelityPlan and isinstance(vlm, HttpVLMProvider):

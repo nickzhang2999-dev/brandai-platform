@@ -11,4 +11,4 @@ metadata:
 
 可用 read_skill_reference 查 detail-modules、amazon-a-plus，也可根据当前需求直接组织模块。需要历史或 Omni 依据时结合 design-research。
 
-准备交付逐图研究过的方案时，逐稿使用 design.items，每项含 title、direction、ratio 和 techniques。每个实际采用的观察写成 {"ref":"本次 read_reference 返回的 R-标识","imageId":"原图标识","claimId":"观察标识","application":"在这张稿上具体怎么用"}。只可选择带有匹配 singleImageId 的逐图观察，application 原样写进该稿的 direction 供设计师确认。只查阅资料、没有借用具体逐图观察时填空数组。单纯的文字建议沿用原格式。
+准备交付逐图研究过的方案时，逐稿使用 design.items，每项含 title、direction、ratio 和 techniques。每个实际采用的观察写成 {"ref":"本次 read_reference 返回的 R-标识","imageId":"原图标识","claimId":"观察标识","application":"在这张稿上具体怎么用"}。只可选择带有匹配 singleImageId 的逐图观察，application 与 direction 分项展示供设计师确认，编译时按同一稿件关联。只查阅资料、没有借用具体逐图观察时填空数组。单纯的文字建议沿用原格式。

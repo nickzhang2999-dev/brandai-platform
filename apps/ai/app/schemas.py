@@ -1,6 +1,6 @@
 """Pydantic mirrors of @brandai/contracts AI schemas. Keep in sync."""
 from typing import Annotated, Any, Literal, Optional
-from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 
 NativeProjectId = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_-]+$")]
@@ -719,7 +719,38 @@ class ComplianceReport(BaseModel):
     score: Optional[int] = None
 
 
+class SolVisualUsage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    inputTokens: int | None = Field(default=None, strict=True, ge=0, le=2147483647)
+    outputTokens: int | None = Field(default=None, strict=True, ge=0, le=2147483647)
+    totalTokens: int | None = Field(default=None, strict=True, ge=0, le=2147483647)
+
+    @model_validator(mode="before")
+    @classmethod
+    def no_explicit_null(cls, value):
+        if isinstance(value, dict) and any(k in value and value[k] is None for k in ("inputTokens", "outputTokens", "totalTokens")):
+            raise ValueError("Omit unavailable usage fields")
+        return value
+
+
+class SolVisualProviderReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    requestId: str = Field(pattern=r"^svi_[0-9a-f]{32}$")
+    dispatch: Literal["not_sent", "attempted"]
+    gatewayRequestId: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+    upstreamStatus: int | None = Field(default=None, strict=True, ge=100, le=599)
+    usage: SolVisualUsage | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def no_explicit_null(cls, value):
+        if isinstance(value, dict) and any(k in value and value[k] is None for k in ("gatewayRequestId", "upstreamStatus", "usage")):
+            raise ValueError("Omit unavailable provider receipt fields")
+        return value
+
+
 class ComplianceCheckResponse(BaseModel):
+    visualProviderReceipt: SolVisualProviderReceipt | None = None
     visualFidelityReport: VisualFidelityReport | None = None
     solEditRegion: SolVisualEditRegion | None = None
     results: list[ComplianceResult]
@@ -731,7 +762,7 @@ class ComplianceCheckResponse(BaseModel):
     @classmethod
     def no_explicit_visual_check_null(cls, value):
         if isinstance(value, dict):
-            for key in ("visualCheckPerformed", "visualFidelityReport", "solEditRegion"):
+            for key in ("visualCheckPerformed", "visualFidelityReport", "solEditRegion", "visualProviderReceipt"):
                 if key in value and value[key] is None:
                     raise ValueError(f"{key} must be omitted, not null")
         return value

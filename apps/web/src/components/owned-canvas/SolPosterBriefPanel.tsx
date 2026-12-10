@@ -1,5 +1,6 @@
 "use client";
 
+import { SolVisualReceiptDetails } from "./SolVisualReceiptDetails";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { SolCanvasCommand, solDetailPageIssueText, type SolDetailPageCheck } from "./sol-design-placement";
@@ -874,7 +875,7 @@ export function SolPosterBriefPanel(props: Props) {
         {agentMode && (canIterate || iteration?.briefId===row.id) && productionReady(row) && latest?.id===row.id && !row.deliveries && !row.imageSet &&
           <SolIterationPermission row={row} draft={iteration} onChange={setIteration} canCheckAfter={pilotActionAvailable(budget,"vision",false,2)}
             disabled={props.readOnly || !ready || busy || !pilotReady}/>}
-        {row.design ? <div><ol className="list-decimal space-y-2 pl-5">{row.design.items.map((item,i)=>{
+        {row.design ? <div>{row.design.rationale && <p>{row.design.rationale}</p>}<ol className="list-decimal space-y-2 pl-5">{row.design.items.map((item,i)=>{
           const id=row.deliveries?.[i], task=props.generations.find(t=>t.requestId===id);
           return <li key={i}><strong>{item.title}</strong> · {item.ratio}<p>{item.direction}</p>{item.techniques && <p>{item.techniques.length
             ? item.techniques.map(t=>t.ref+" · "+t.imageId+" / "+t.claimId+" · "+t.application).join("；")
@@ -892,7 +893,12 @@ export function SolPosterBriefPanel(props: Props) {
            {row.planningRecord?.historicalSkill && <p>续用同会话已核实的技能 · 本轮是文字承接</p>}
            {row.editRegion && <p>{row.editRegion.status==="located" ? "Sol 选区 · "+row.editRegion.description : "选区待确认 · "+row.editRegion.reason}</p>}
            {row.review.checkedHash && !row.review.comparison && <p>已核验图片 · {row.review.checkedHash.slice(0,12)}</p>}
-          {row.review.directions && <ol>{row.review.directions.items.map((item,i)=><li key={i}><strong>{item.title}</strong> · {item.idea}</li>)}</ol>}
+          {row.review.directions && <ol>{row.review.directions.items.map((item,i)=><li key={i}>
+            <strong>{item.draftNumber && "第 "+item.draftNumber+" 稿 · "}{item.title}</strong> · {item.idea}
+            {item.techniques?.length ? <ul>{item.techniques.map((technique,j)=><li key={j}>
+              {technique.application} · {technique.ref} · {technique.imageId} / {technique.claimId}
+            </li>)}</ul> : null}
+          </li>)}</ol>}
           {row.review.evidence.length ? row.review.evidence.map((item,i)=><p key={i}>{row.planningRecord?.skill==="brand-guidance/v1"?"已确认规范":"视觉检查"} · {item}</p>) : row.planningRecord?.skill==="design-critique/v1" && <p>这张图暂无可引用的视觉检查结果。</p>}
            <p>{row.review.comparison ? "机器建议" : "建议"} · {row.review.recommendation}</p>
           {row.planningRecord?.skill==="design-research/v1" && row.references && !row.references.research?.length && <div className="grid grid-cols-2 gap-2">{row.references.candidates.map(c=><a key={c.id} href={c.url} target="_blank" rel="noreferrer">
@@ -959,6 +965,7 @@ export function SolPosterBriefPanel(props: Props) {
               onClick={()=>void confirmAppearance(row)}>确认简报，生成一张外观图（1:1）</button>}
           {canGenerate && row.id===rows[0]?.id && !row.imageSet && productionReady(row) && <button type="button" className="ml-2 rounded-xl border px-3 py-2 disabled:opacity-40" disabled={!canProduce(row,true)} onClick={()=>void confirmAppearance(row,true)}>{row.imageRequestId?"补齐场景图和卖点图（2 张）":"确认生成一组三张（外观、场景、卖点）"}</button>}</>
         : <p role="status">{row.error ?? (row.status==="RUNNING" ? "正在规划…" : "已排队")}</p>}
+      {row.visualReceipts?.map(receipt=><SolVisualReceiptDetails key={receipt.requestId} receipt={receipt}/>)}
       </article>)}
       {ready && !historyEnd && rows.length===20 && <button type="button" className="underline" disabled={busy} onClick={()=>void readOlder()}>查看更早的方案</button>}
     </div>}

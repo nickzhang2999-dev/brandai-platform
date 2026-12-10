@@ -6,7 +6,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { executionEvent, SOL_CONTEXT_RESUME_MESSAGE, SOL_CONTEXT_WINDOW_MESSAGE, SOL_MODEL_OUTPUT_LIMIT_MESSAGE, type ExecutionEvent, type ExecutionJournal } from "./sol-execution-evidence";
 import { PilotMediaPostNotSent, type PilotModel } from "./sol-pilot-binding";
 import { z } from "zod";
-import { SolDetailLayoutMode,SolLayerChange,SolSkillName, SolSkillVersion, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolEditRegionSummary, type SolPosterModelInput, type SolPosterInput, type SolHistoricalSkill } from "@brandai/contracts";
+import { SolDetailLayoutMode,SolLayerChange,SolSkillName, SolSkillVersion, SolDesignDraft, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolEditRegionSummary, type SolPosterModelInput, type SolPosterInput, type SolHistoricalSkill } from "@brandai/contracts";
 
 export const SessionBinding = z.object({
   id:z.string().regex(/^[a-f0-9]{64}$/), affinity:z.string(), rootAffinity:z.string().optional(), resume:z.boolean(), audience:z.string().max(1000),
@@ -26,7 +26,7 @@ const reply = z.object({
 });
 
 export type SolObservation = {
-  canvas:{shapeId:string;assetSha256:string;name:string;revision:number;detailLayout?:ReturnType<typeof import("../components/owned-canvas/sol-design-placement").observeDetailLayout>;layer?:ReturnType<typeof import("./sol-canvas-layer").selectedLayerFacts>};
+  canvas:{shapeId?:string;assetSha256?:string;overview?:unknown;lastExecution?:unknown;name:string;revision:number;detailLayout?:ReturnType<typeof import("../components/owned-canvas/sol-design-placement").observeDetailLayout>;layer?:ReturnType<typeof import("./sol-canvas-layer").selectedLayerFacts>};
   work:{
     requestId:string;briefId:string;kind:"initial"|"revision";draftNumber:number|null;requestedRatio:string|null;
     status:string;archive:string[];archiveState:string;versions:string[];
@@ -34,6 +34,7 @@ export type SolObservation = {
   }[];
   vision:Pick<z.infer<typeof SolReview>, "versionId" | "checkedHash" | "evidence" | "comparison"> & {
     editRegion?:z.infer<typeof SolEditRegionSummary>;
+    rendered?:{scope:string;revision:number;frameId?:string|null;width:number;height:number;receiptState?:string};
   };
 };
 export type SolTextSkill = SolHistoricalSkill & {scope:"directions"|"review"};
@@ -96,38 +97,65 @@ export async function requireSolSessionLog(binding:SessionBinding) {
   }
 }
 
-type CreativeField = {answer:Record<string,unknown>; field:string; limit:number; value:string; replace:(value:string)=>void};
-type CreativeCorrection = {field:string; method:"shortened"|"model"};
-function creativeField(source:unknown,issues:z.ZodIssue[]):CreativeField|undefined {
-  const issue=issues[0];
-  if(!source || typeof source!=="object" || issues.length!==1 || issue?.code!=="too_big" ||
-    issue.type!=="string" || typeof issue.maximum!=="number")return;
+type CreativeCorrection = {field:string; fields?:string[]; method:"shortened"|"model"};
+type OutputPath = (string | number)[];
+type LocalOutputRepair = {
+  answer:Record<string,unknown>;
+  fields:{path:OutputPath; name:string; schema:z.ZodTypeAny; limit?:number}[];
+  extras:{path:OutputPath; keys:string[]}[];
+};
+const objectAt=(value:unknown,path:OutputPath):Record<string|number,unknown>|undefined=>{
+  for(const key of path){
+    if(!value || typeof value!=="object" || !Object.hasOwn(value,key))return;
+    value=(value as Record<string|number,unknown>)[key];
+  }
+  return value && typeof value==="object" ? value as Record<string|number,unknown> : undefined;
+};
+
+function localRepair(source:unknown,issues:z.ZodIssue[],design:boolean):LocalOutputRepair|undefined {
+  if(!source || typeof source!=="object" || Array.isArray(source))return;
   const answer=structuredClone(source) as Record<string,unknown>;
-  const [root,items,index,key]=issue.path;
-  const creativeItem=(root==="directions" && (key==="idea" || key==="title")) ||
-    (root==="design" && key==="direction");
-  const parent=issue.path.length===1 && root==="recommendation" ? answer :
-    issue.path.length===4 && creativeItem && (root==="directions" || root==="design") && items==="items" && typeof index==="number"
-      ? (answer[root] as {items:Record<string,unknown>[]}).items[index] : undefined;
-  const property=parent===answer ? "recommendation" : key;
-  if(!parent || typeof property!=="string" || typeof parent[property]!=="string")return;
-  return {answer,field:issue.path.join("."),limit:issue.maximum,value:parent[property],replace:value=>{parent[property]=value;}};
+  const submitted=objectAt(answer,["design","items"]);
+  const hasDrafts=design && Array.isArray(submitted) && submitted.some(item=>item && typeof item==="object");
+  const fields:LocalOutputRepair["fields"]=[];
+  const extras:LocalOutputRepair["extras"]=[];
+  for(const issue of issues){
+    const name=issue.path.join(".");
+    const length=issue.code==="too_big" && issue.type==="string" && typeof issue.maximum==="number" ? issue.maximum : undefined;
+    const property=String(issue.path.at(-1));
+    let schema:z.ZodTypeAny|undefined;
+    if(hasDrafts){
+      if(/^design\.items\.\d+\.(title|scene|direction|ratio)$/.test(name))
+        schema=SolDesignDraft.shape[property as "title"|"scene"|"direction"|"ratio"];
+      else if(/^design\.items\.\d+\.techniques\.\d+\.application$/.test(name))
+        schema=SolDesignDraft.shape.techniques.unwrap().element.shape.application;
+      else if(name==="design.rationale")schema=SolDesignPlan.shape.rationale;
+      if(issue.code==="unrecognized_keys" && /^(|design|design\.items\.\d+)$/.test(name))
+        extras.push({path:issue.path,keys:issue.keys});
+    }else if(length!==undefined && /^(recommendation|directions\.items\.\d+\.(title|idea)|appearance|scene|detail)$/.test(name)){
+      schema=z.string().trim().min(1).max(length);
+    }
+    if(schema && objectAt(answer,issue.path.slice(0,-1)))fields.push({path:issue.path,name,schema,limit:length});
+  }
+  // A draft set with an invalid reference can still become a read-only recovery,
+  // but the correction must never replace its case, image or claim identifiers.
+  if(hasDrafts || fields.length===issues.length && fields.length)return {answer,fields,extras};
 }
 class RepairableOutputError extends SolSessionReplyError {
-  constructor(message:string, readonly skill?:z.infer<typeof SolSkillName>, readonly length?:CreativeField){super(message);}
+  constructor(message:string, readonly skill?:z.infer<typeof SolSkillName>, readonly local?:LocalOutputRepair){super(message);}
 }
-function formatError(skill:z.infer<typeof SolSkillName>, label:string, issues:z.ZodIssue[], source?:unknown) {
+function formatError(skill:z.infer<typeof SolSkillName>, label:string, issues:z.ZodIssue[], source?:unknown, design=false) {
   // Only schema-owned field names and error codes enter the journal or correction prompt.
   const issue=issues[0];
   if(!issue)return new RepairableOutputError(label,skill);
   const path=issue.path.filter(key=>typeof key==="number" || /^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(String(key))).join(".");
-  return new RepairableOutputError(label+" ("+(path||"root")+", "+issue.code+")",skill,creativeField(source,issues));
+  return new RepairableOutputError(label+" ("+(path||"root")+", "+issue.code+")",skill,localRepair(source,issues,design));
 }
 function readReplyJson(text:string):unknown {
   return JSON.parse(text.trim().replace(/^\x60\x60\x60(?:json)?\s*/i,"").replace(/\s*\x60\x60\x60$/,""));
 }
-function shortened(field:CreativeField) {
-  const room=field.value.trim().slice(0,field.limit-1).replace(/[\uD800-\uDBFF]$/u,"");
+function shortened(value:string,limit:number) {
+  const room=value.trim().slice(0,limit-1).replace(/[\uD800-\uDBFF]$/u,"");
   const sentenceEnd=Math.max(...["。","！","？","\n",". ","! ","? "].map(mark=>room.lastIndexOf(mark)));
   return (sentenceEnd>=room.length/2 ? room.slice(0,sentenceEnd+1) : room).trimEnd()+"…";
 }
@@ -135,23 +163,33 @@ function shortened(field:CreativeField) {
 function usableDrafts(value:unknown) {
   const submitted=z.object({items:z.array(z.unknown()).min(1).max(3)}).safeParse(value);
   if(!submitted.success)return;
-  const items=submitted.data.items.flatMap(raw=>{
-    const checked=SolDesignPlan.safeParse({items:[raw]});
-    const draft=checked.success ? checked.data.items[0] : undefined;
-    return draft ? [{title:draft.title+" · "+draft.ratio,idea:draft.direction}] : [];
+  const items=submitted.data.items.flatMap((raw,i)=>{
+    const draft=objectAt(raw,[]);
+    if(!draft)return [];
+    const direction=z.string().trim().min(1).max(800).safeParse(draft.direction);
+    if(!direction.success)return [];
+    const title=SolDesignDraft.shape.title.safeParse(draft.title);
+    const ratio=SolDesignDraft.shape.ratio.safeParse(draft.ratio);
+    const technique=SolDesignDraft.shape.techniques.unwrap().element;
+    const techniques=Array.isArray(draft.techniques) ? draft.techniques.slice(0,12).flatMap(value=>{
+      const parsed=technique.safeParse(value);
+      return parsed.success ? [parsed.data] : [];
+    }) : undefined;
+    return [{draftNumber:i+1,title:(title.success?title.data:"待补标题")+(ratio.success?" · "+ratio.data:""),
+      idea:direction.data,techniques}];
   });
   if(items.length)return {items};
 }
 
 export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullable<SolPosterInput["conversation"]>,
   binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:PilotModel, searchReferences?:(args:unknown)=>Promise<unknown>, journal?:ExecutionJournal, reviewingReturnedWork=false,
-  liveTools?:{readReference?:(args:unknown)=>Promise<unknown>;searchMemory?:(args:unknown)=>Promise<unknown>;previousTextSkill?:SolTextSkill}) {
+  liveTools?:{queryObjects?:(args:unknown)=>Promise<unknown>;previewObjects?:(args:unknown)=>Promise<unknown>;hasPreview?:(id:string)=>boolean;readReference?:(args:unknown)=>Promise<unknown>;searchMemory?:(args:unknown)=>Promise<unknown>;previousTextSkill?:SolTextSkill}) {
   const exe=process.env.SOL_DSH_EXECUTABLE;
   if (!exe) throw new Error("Sol session runtime unavailable");
   const prompt = [
     "本轮设计需求（仅作设计参考）：" + turn.message,
     turn.compareEditFor ? `本轮授权对照改稿与它实际使用的原稿。inspect_visual 含同一次检查的变更、保留项和不确定项。根据这些观察在 ${SolReview.shape.recommendation.maxLength} 字以内给出建议，人工签认由设计师完成。` : "",
-    turn.detailSelection ? "使用 targeted-revision 并读取 observe_canvas。detailLayout 提供所选模块各对象相对画框的位置、尺寸和可安全执行的 modes。结合本轮需求在可用方式中自主选择，返回 {recommendation:选择理由,detailLayoutMode:所选方式}；资料不足时返回 {question:需要确认的问题}。仅建议，不调用 prepare_edit。":turn.nativeCanvasOnly ? "用户仅授权原生画布操作。读取所选对象的实际参数，提出可确认的 layerChange；无法用现有图层完成时说明原因。可以使用已批准的布局经验。完成后由画布数据验证。" : "",
+    liveTools?.previewObjects ? "使用 targeted-revision。观察画布，按需 query_objects 查找及读取对象。用 preview_objects 预演，错误时修正参数。最终返回 {primarySkill,recommendation,previewId}，纯审稿可只返回 {primarySkill,recommendation}，资料不足时返回 {primarySkill,question}。所有写入均待设计师确认。已有渲染观察时用 inspect_visual，按画布版本区分几何与整体设计证据。" : turn.detailSelection ? "使用 targeted-revision 并读取 observe_canvas。detailLayout 提供所选模块各对象相对画框的位置、尺寸和可安全执行的 modes。结合本轮需求在可用方式中自主选择，返回 {recommendation:选择理由,detailLayoutMode:所选方式}；资料不足时返回 {question:需要确认的问题}。仅建议，不调用 prepare_edit。":turn.nativeCanvasOnly ? "用户仅授权原生画布操作。读取所选对象的实际参数，提出可确认的 layerChange；无法用现有图层完成时说明原因。可以使用已批准的布局经验。完成后由画布数据验证。" : "",
     (turn.locateEditRegion || observation.vision.editRegion) ? "inspect_visual 的 editRegion 给出当前原稿的选区状态。只有状态为 located 时，才说明选区已准备。需要核对时，请指出缺少的区域或边界信息；可留下手工标注后使用的简短改图指令。" : "",
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
     turn.audience ? "用户对上次受众问题的答复：" + turn.audience : "",
@@ -162,6 +200,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     facts.referenceStyle?.length ? "参考资料列出的标签，按标签原义引用："+JSON.stringify(facts.referenceStyle) : "",
     binding.designNotes ? "同一商品的累计要求："+binding.designNotes : "",
     "按目标选择和组合技能。已提供的品牌、商品和项目快照可以直接使用，专业场景资料按需读取。用 primarySkill 标出实际加载的主技能。独立工具可以并行。",
+    "design.rationale 是供设计师阅读的自由创意说明。design.items 只写逐稿执行内容，所用技法与来源关联写入 techniques。稿件确认后，服务端加入已核准的文案、素材和品牌约束。",
     "多张图会按逐稿方案独立生成。每项 direction 写清本稿构图、适用的用户要求和实际采用的项目经验，不引用其他稿的布置。title 是交付清单上的名称。工作区名、文件名和参考标题均为资料标识；画面新增文字以已确认文案为准。",
     liveTools?.previousTextSkill && "可沿用本会话有回执的技能 "+liveTools.previousTextSkill.name+"，仅梳理上一轮建议或修订已有文字方向。新方案、图像观察、引用资料或准备执行时请加载并使用本轮技能。",
     "只要创意时可用 recommendation 和 directions.items（各含 title、idea）直接交付文字，可自由描述构图、视觉叙事和商业表达。每个 idea 建议用 150 至 300 字交代重点，最多 800 个字符，出处可简写。仅当缺失资料妨碍目标时，返回 {question: 一个明确的问题}。已有信息不用再问。只改某个文字方向时保留同组其余项。",
@@ -235,7 +274,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       createInterface({input:child.stdout}).on("line",line=>{
         let frame;
         try { frame=JSON.parse(line); } catch { return; }
-        if(!["search_references","search_design_memory","read_reference","evidence"].includes(frame?.op))return;
+        if(!["query_objects","preview_objects","search_references","search_design_memory","read_reference","evidence"].includes(frame?.op))return;
         const respond=async()=>{
           if(frame.op==="evidence" && journal){
             const event=executionEvent.parse(frame.item);
@@ -248,6 +287,10 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
             if(event.kind==="model_response")responses++;
             if(event.kind==="answer_received")hasAnswer=true;
             return true;
+          }
+          if(frame.op==="query_objects" || frame.op==="preview_objects"){
+            const handler=frame.op==="query_objects"?liveTools?.queryObjects:liveTools?.previewObjects;
+            return !repair && handler ? handler(frame.args) : {status:"disabled"};
           }
           if(frame.op==="search_references" && searchReferences && !repair)return searchReferences(frame.args);
           if(frame.op==="read_reference" && liveTools?.readReference && !repair)return liveTools.readReference(frame.args);
@@ -319,6 +362,14 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       const {question}=clarification.data;
       return {kind:"review" as const,review:SolReview.parse({...prose(question),question}),search:undefined,model:r.model,audit:trace};
     }
+    if(liveTools?.previewObjects){
+      const plan=z.object({recommendation:SolReview.shape.recommendation,previewId:z.string().uuid().optional()}).strict().safeParse(output);
+      if(!plan.success || (plan.data.previewId && (!called("preview_objects") || !liveTools.hasPreview?.(plan.data.previewId))) ||
+        (!plan.data.previewId && !(observation.vision.rendered && called("inspect_visual")) &&
+          !called("query_objects") && !called("observe_canvas")))
+        throw new RepairableOutputError("请提交最后一次有效预演的 previewId 和 recommendation。",skill);
+      return {kind:"review" as const,objectPreviewId:plan.data.previewId,review:SolReview.parse(prose(plan.data.recommendation)),model:r.model,audit:trace};
+    }
     if (turn.detailSelection) {
       const observed = observation.canvas.detailLayout;
       const choice = z.object({recommendation:SolReview.shape.recommendation,detailLayoutMode:SolDetailLayoutMode}).strict().safeParse(output);
@@ -334,8 +385,12 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       throw new SolSessionReplyError("缺少本轮实际检索记录");
     const production=skill==="product-imagery" || skill==="product-detail" || skill==="brand-campaign";
     const searchField=SolReferenceSearch.nullable().optional();
-    // Extra narrative is advisory. Never project a model's claimed approval, sources or canvas version.
-    const textSuggestion=SolReview.pick({recommendation:true,directions:true}).extend({
+    // Recovered draft metadata is compiled from draft items, not accepted from prose responses.
+    const directionSchema=SolReview.shape.directions.unwrap();
+    const modelDirections=directionSchema.extend({
+      items:z.array(directionSchema.shape.items.element.pick({title:true,idea:true})).min(1).max(12),
+    }).optional();
+    const textSuggestion=SolReview.pick({recommendation:true}).extend({directions:modelDirections,
       search:searchField, editInstruction:z.null().optional(), layerChange:z.null().optional(),
       design:z.null().optional(), action:z.null().optional(),
     }).strip();
@@ -352,22 +407,24 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       const checkedPlan=z.object({design:SolDesignPlan,nextStep:z.enum(["ready","ask_audience"]).optional(),search:searchField,
         recommendation:z.string().optional()}).strict().safeParse(output);
       if(!checkedPlan.success){
-        const itemIssues=checkedPlan.error.issues.every(issue=>issue.path[0]==="design" && issue.path[1]==="items" &&
-          typeof issue.path[2]==="number" && issue.code!=="unrecognized_keys");
-        const directions=allowPartialDesign && itemIssues ? usableDrafts(output.design) : undefined;
+        const cleanShape=!checkedPlan.error.issues.some(issue=>issue.code==="unrecognized_keys");
+        const directions=allowPartialDesign && cleanShape ? usableDrafts(output.design) : undefined;
         if(directions){
           const question="已保留可读的构图。出图前还需核对方案的执行信息，是否继续补齐？";
           return {kind:"review" as const,search:undefined,model:r.model,audit:trace,
             review:SolReview.parse({...prose(question),question,directions})};
         }
-        throw formatError(skill,"作品方案字段不符合交付格式",checkedPlan.error.issues,parsed);
+        throw formatError(skill,"作品方案字段不符合交付格式",checkedPlan.error.issues,parsed,true);
       }
       const plan=checkedPlan.data;
-      return {kind:"design" as const, design:plan.design, search:facts.referencePlanning?plan.search:undefined,model:r.model,audit:{...trace,nextStep:nextStep(plan.nextStep)}};
+      const rationale=SolDesignPlan.shape.rationale.safeParse(plan.recommendation);
+      const design=plan.design.rationale || !rationale.success || !rationale.data
+        ? plan.design : {...plan.design,rationale:rationale.data};
+      return {kind:"design" as const, design, search:facts.referencePlanning?plan.search:undefined,model:r.model,audit:{...trace,nextStep:nextStep(plan.nextStep)}};
     }
     if(skill!=="brand-poster"){
       const research=skill==="design-research", guidance=skill==="brand-guidance";
-      const reviewFields=SolReview.pick({recommendation:true,editInstruction:true,directions:true,maskEdge:true}).extend({search:searchField,layerChange:SolLayerChange.optional()});
+      const reviewFields=SolReview.pick({recommendation:true,editInstruction:true,maskEdge:true}).extend({directions:modelDirections,search:searchField,layerChange:SolLayerChange.optional()});
       const schema=research || guidance ? textSuggestion : reviewFields;
       const proposal=schema.safeParse(output);
       if(!proposal.success) {
@@ -408,56 +465,76 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     }
     if(turn.access && turn.access!=="suggest")throw new SolSessionReplyError("当前权限只允许文字审阅或改稿建议");
     const answer=SolPosterChoices.extend({nextStep:z.enum(["ready","ask_audience"]).optional(),search:SolReferenceSearch.nullable().optional()}).safeParse(output);
-    if(!answer.success) throw formatError(skill,"海报方案字段不符合交付格式",answer.error.issues);
+    if(!answer.success) throw formatError(skill,"海报方案字段不符合交付格式",answer.error.issues,parsed);
     const {nextStep:suggested,search,...choices}=answer.data;
     const modelNextStep=suggested ?? null;
     return {kind:"poster" as const,search:facts.referencePlanning ? search : undefined,choices:turn.direction ?? choices,model:r.model,audit:{nextStep:nextStep(suggested),modelNextStep,
       ...trace}};
   }
+  function applyLocal(local:LocalOutputRepair,receipt:z.infer<typeof reply>,skill:RepairableOutputError["skill"],corrected?:unknown){
+    const answer=structuredClone(local.answer);
+    const patched=objectAt(corrected,["fields"]);
+    const singleValue=z.object({value:z.string()}).strict().safeParse(corrected);
+    const used:string[]=[];
+    let model=false;
+    for(const field of local.fields){
+      const key=field.path.at(-1)!;
+      const parent=objectAt(answer,field.path.slice(0,-1))!;
+      const returned=patched && Object.hasOwn(patched,field.name) ? patched[field.name]
+        : singleValue.success && local.fields.length===1 ? singleValue.data.value
+        : objectAt(corrected,field.path.slice(0,-1))?.[key];
+      const checked=field.schema.safeParse(returned);
+      if(returned!==undefined && checked.success){
+        parent[key]=checked.data;
+        used.push(field.name);
+        model=true;
+      }else if(field.limit!==undefined && typeof parent[key]==="string"){
+        parent[key]=shortened(parent[key] as string,field.limit);
+        used.push(field.name);
+      }
+    }
+    for(const extra of local.extras){
+      const parent=objectAt(answer,extra.path);
+      const clean=objectAt(corrected,extra.path);
+      if(parent && clean)for(const key of extra.keys)if(!Object.hasOwn(clean,key))delete parent[key];
+    }
+    const correction=used.length ? {field:used[0]!,...(used.length>1 && {fields:used}),method:model?"model" as const:"shortened" as const} : undefined;
+    return validate({...receipt,text:JSON.stringify(answer)},skill,correction,true);
+  }
+
   const first=await invoke();
   try { return validate(first); }
   catch(error){
     if(!(error instanceof RepairableOutputError))throw error;
     await journal?.record({kind:"invalid_output",detail:error.message},false);
-    const field=error.length;
-    const applyLengthFix=(field:CreativeField,receipt:z.infer<typeof reply>,value:string,method:CreativeCorrection["method"])=>{
-      field.replace(value);
-      return validate({...receipt,text:JSON.stringify(field.answer)},error.skill,{field:field.field,method},true);
-    };
+    const local=error.local;
     signal.throwIfAborted();
-    if(!journal || first.providerCalls>=callBudget || Date.now()>=deadline || !await journal.claimRepair()){
-      if(field)return applyLengthFix(field,first,shortened(field),"shortened");
-      return validate(first,error.skill,undefined,true);
+    if(!journal || (local && !local.fields.length) || first.providerCalls>=callBudget || Date.now()>=deadline || !await journal.claimRepair()){
+      return local ? applyLocal(local,first,error.skill) : validate(first,error.skill,undefined,true);
     }
-    const prompt=field ? "上次答复只有 "+field.field+" 超限。保留设计含义，将该字段压缩到 "+field.limit+
-      " 字符以内，只返回 JSON 对象 {\"value\":\"缩短后的文字\"}。保留已列的逐图用法、商品保留项和品牌约束。其余内容由系统原样保留。勿调用工具。" :
-      "上次文字答复的校验问题："+error.message+"。请结合本会话已有需求、已加载技能和已读取资料，自行修正后返回完整 JSON。本次只修正文稿，无工具执行权限。";
+    const fields=local?.fields.map(field=>field.name+(field.limit===undefined ? "" : "（最多 "+field.limit+" 字符）"));
+    const prompt=local?.extras.length ? "请按技能格式返回完整 JSON，清除未定义字段。只修正这些字段："+(fields?.join("、")||"未定义字段")+"。原有有效稿件与引用原样保留。勿调用工具。"
+      : fields?.length===1 && local?.fields[0]?.limit!==undefined
+      ? "上次答复只有该字段需要文字修正："+fields[0]+"。只返回 JSON 对象 {\"value\":\"修正后的文字\"}。保留设计含义，勿调用工具。"
+      : fields?.length
+        ? "只修正以下不合格的字段："+fields.join("、")+"。返回 JSON 对象 {\"fields\":{\"字段路径\":\"修正后的值\"}}。比例可用 1:1、4:5、9:16、16:9、3:4。其余内容原样保留。勿调用工具。"
+        : "上次文字答复的校验问题："+error.message+"。请结合本会话已有需求、已加载技能和已读取资料，自行修正后返回完整 JSON。本次只修正文稿，无工具执行权限。";
     const second=await invoke(prompt);
     if(second.libraryRevision!==first.libraryRevision || second.model!==first.model || second.seq<=first.seq)
       throw new SolSessionReplyError("纠错回执与原会话不符");
     const receipt={...second,skills:first.skills,reads:first.reads,providerCalls:first.providerCalls+second.providerCalls};
-    if(field){
+    try {
+      if(!local)return validate(receipt,error.skill);
       let corrected:unknown;
-      try { corrected=readReplyJson(second.text); } catch { /* The stored original still has the other complete directions. */ }
-      const text=z.object({value:z.string().trim().min(1).max(field.limit)}).strict().safeParse(corrected);
-      if(!text.success)await journal.record({kind:"invalid_output",detail:"单字段纠错回执无有效文字：" + field.field},true);
-      return applyLengthFix(field,receipt,text.success ? text.data.value : shortened(field),text.success?"model":"shortened");
-    }
-    try { return validate(receipt,error.skill); }
-    catch(again){
-      if(again instanceof RepairableOutputError){
-        await journal.record({kind:"invalid_output",detail:again.message},true);
-        signal.throwIfAborted();
-        try {
-          return again.length ? applyLengthFix(again.length,receipt,shortened(again.length),"shortened")
-            : validate(receipt,error.skill,undefined,true);
-        } catch(partialError) {
-          if(!(partialError instanceof RepairableOutputError))throw partialError;
-          // The second turn was fully recorded. Preserve the usable content of the first answer if correction lost it.
-          return validate({...receipt,text:first.text},error.skill,undefined,true);
-        }
-      }
-      throw again;
+      try { corrected=readReplyJson(second.text); } catch { /* The original still has the admitted fields. */ }
+      return applyLocal(local,receipt,error.skill,corrected);
+    } catch(again){
+      if(!(again instanceof RepairableOutputError))throw again;
+      await journal.record({kind:"invalid_output",detail:again.message},true);
+      signal.throwIfAborted();
+      return again.local
+        ? applyLocal(again.local,receipt,error.skill)
+        : validate({...receipt,text:local?first.text:second.text},error.skill,undefined,true);
     }
   }
 }

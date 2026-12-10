@@ -11,8 +11,11 @@ import { artifactDeadline, inspectArtifactImage, readArtifactImageBytes, STUDIO_
 import { recordUsage } from "../usage";
 import { dispatchPosterBriefs, runPosterBrief } from "../sol-poster-brief";
 
+import { dispatchSolObjects, runSolObjects } from "../sol-object-task";
+
 export async function runStudioCopywriting(job: Job<{ taskId: string }>) {
   const id = job.data.taskId;
+  if (job.name === "sol-canvas-objects") return runSolObjects(id);
   if (job.name === "sol-poster-brief") return runPosterBrief(id);
   const task = await prisma.asyncTask.findUnique({ where: { id } });
   if (!task || task.kind !== COPYWRITING_KIND || task.status !== "PENDING" || !task.refId) return;
@@ -62,7 +65,7 @@ export function createStudioCopywritingWorker() {
     if (busy) return;
     busy = true;
     try {
-      const results = await Promise.allSettled([dispatchCopywriting(), dispatchPosterBriefs()]);
+      const results = await Promise.allSettled([dispatchCopywriting(), dispatchPosterBriefs(), dispatchSolObjects()]);
       if (results.some(result => result.status === "rejected")) console.warn("[copywriting] outbox unavailable");
     } finally { busy = false; }
   };
