@@ -9,7 +9,7 @@ const stopWords = new Set([
 ]);
 const negation = /不要|不得|不应|不使用|不用|不允许|不可|禁止|禁用|避免|切勿|请勿|不能|\b(?:avoid|never|no|not|without)\b/iu;
 const formattedValue = /^([^：:=]{1,32})\s*[：:=]\s*(.+)$/u;
-const positions = [["左侧", "右侧"], ["居左", "居右"], ["左对齐", "右对齐"], ["上方", "下方"], ["横排", "竖排"], ["left", "right"]] as const;
+const positions = [["左侧", "右侧"], ["靠左", "靠右"], ["居左", "居右"], ["左对齐", "右对齐"], ["上方", "下方"], ["横排", "竖排"], ["left", "right"]] as const;
 const prefixPlacement = /^\s*(?:放置|放入|放|摆放|摆|排列|排|(?:put|place|align)\s+)\s*(.+)$/u;
 
 export type SolMemoryConstraints = {
@@ -78,6 +78,9 @@ function incompatible(a: string, b: string, forbidden = false) {
 
 type BrandConstraint = { summary: string; forbidden?: boolean };
 type ConflictReason = "品牌规范" | "本轮明确要求" | "本项目经验" | "当前商品经验" | "已确认经验存在分歧";
+function layoutAssertion(entry:SolMemoryEntry){
+  return entry.layoutSide==="left"?"商品靠左":entry.layoutSide==="right"?"商品靠右":"";
+}
 const scopePriority = { 商品经验: 2, 项目经验: 1, 个人偏好: 0 } satisfies Record<SolMemoryEntry["scope"], number>;
 
 export function rankDesignMemories(entries: SolMemoryEntry[], query: string, category: SolMemoryCategory | undefined,
@@ -87,7 +90,7 @@ export function rankDesignMemories(entries: SolMemoryEntry[], query: string, cat
   const tokenFrequency = new Map<string, number>();
   const ranked = entries.flatMap(entry => {
     if (category && category !== entry.category) return [];
-    const text = normalize(entry.category + " " + entry.note);
+    const text = normalize(entry.category + " " + entry.note+" "+layoutAssertion(entry));
     const matchedTerms = tokens.filter(word => text.includes(word));
     if (!matchedTerms.length && (key || !category)) return [];
     for (const word of matchedTerms) tokenFrequency.set(word, (tokenFrequency.get(word) ?? 0) + 1);
@@ -103,7 +106,7 @@ export function rankDesignMemories(entries: SolMemoryEntry[], query: string, cat
   const conflicts: Array<Pick<SolMemoryEntry, "id" | "version" | "category" | "source"> & { reason: ConflictReason }> = [];
   const hard = brandRules.flatMap(rule => assertions(rule.summary).map(text => ({ text, forbidden: rule.forbidden })));
   const requested = assertions(userRequest);
-  const statements = new Map(entries.map(entry => [entry.id, assertions(entry.note)]));
+  const statements = new Map(entries.map(entry => [entry.id, assertions([entry.note,layoutAssertion(entry)].filter(Boolean).join("，"))]));
   const rejected = new Map<string, ConflictReason>();
   for (const [id, notes] of statements) {
     if (notes.some(a => hard.some(rule => incompatible(a, rule.text, rule.forbidden)))) rejected.set(id, "品牌规范");

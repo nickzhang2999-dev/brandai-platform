@@ -80,17 +80,61 @@ export const SolDesignPlan=z.object({items:z.array(z.object({
   {path:["techniques"],message:"借鉴手法的具体用法必须逐字出现在设计师确认的构图中。"})).min(1).max(3)}).strict();
 export type SolDesignPlan=z.infer<typeof SolDesignPlan>;
 export const SolReadTool = z.enum(["search_references","read_reference","search_design_memory","read_skill_reference","get_brand_context","get_project_context","get_selected_product","observe_canvas","inspect_visual","read_work_result","prepare_generation","prepare_edit"]);
-export const SolLayerChange = z.discriminatedUnion("kind", [
+export const SolLayerOperation = z.discriminatedUnion("kind", [
   z.object({kind:z.literal("frame-layout"), left:z.number().min(0).max(1), top:z.number().min(0).max(1),
     width:z.number().positive().max(1)}).strict(),
   z.object({kind: z.literal("opacity"), value: z.number().min(0.05).max(1)}).strict(),
   z.object({kind: z.literal("flip-horizontal"), value: z.boolean()}).strict(),
   z.object({kind: z.literal("module-title-text"), value:z.string().trim().min(1).max(60)}).strict(),
   z.object({kind: z.literal("module-title-align"), value: z.enum(["left", "center", "right"])}).strict(),
+  z.object({kind:z.literal("module-title-size"), value:z.number().min(8).max(240)}).strict(),
+  z.object({kind:z.literal("module-title-weight"), value:z.enum(["normal","bold"])}).strict(),
+  z.object({kind:z.literal("module-title-style"), value:z.enum(["normal","italic"])}).strict(),
+  z.object({kind:z.literal("module-title-letter-spacing"), value:z.number().min(-4).max(32)}).strict(),
+  z.object({kind:z.literal("module-title-family"), value:z.enum(["sans","serif","mono"])}).strict(),
+  z.object({kind:z.literal("module-title-color"), value:z.string().regex(/^#[\da-fA-F]{6}$/)}).strict(),
+  z.object({kind:z.literal("module-title-line-height"), value:z.number().min(0.5).max(4)}).strict(),
+  z.object({kind:z.literal("crop"), x:z.number().min(0).max(1), y:z.number().min(0).max(1),
+    w:z.number().min(0.01).max(1), h:z.number().min(0.01).max(1)}).strict(),
+  z.object({kind:z.literal("layer-duplicate"), dx:z.number().int().min(-8192).max(8192), dy:z.number().int().min(-8192).max(8192)}).strict(),
+  z.object({kind:z.literal("module-group"), value:z.literal(true)}).strict(),
+  z.object({kind:z.literal("module-stack"), value:z.enum(["title-front","image-front"])}).strict(),
+  z.object({kind:z.literal("layer-lock"), value:z.literal(true)}).strict(),
   z.object({kind: z.literal("rotation"), value: z.number().finite().min(-180).max(180)}).strict(),
 ]);
+export type SolLayerOperation = z.infer<typeof SolLayerOperation>;
+export const SolLayerChange = z.union([
+  SolLayerOperation,
+  z.object({kind:z.literal("batch"), changes:z.array(SolLayerOperation).min(2).max(8)}).strict(),
+]).superRefine((proposal, ctx) => {
+  const changes = proposal.kind === "batch" ? proposal.changes : [proposal];
+  const kinds = new Set<string>();
+  changes.forEach((change, i) => {
+    const path = proposal.kind === "batch" ? ["changes", i] : [];
+    if (kinds.has(change.kind)) ctx.addIssue({code:"custom",path,message:"每个属性只能设置一次。"});
+    kinds.add(change.kind);
+    if (change.kind === "crop" && (change.x + change.w > 1 + 1e-9 || change.y + change.h > 1 + 1e-9))
+      ctx.addIssue({code:"custom",path,message:"裁剪范围超出原图。"});
+    if (change.kind === "module-group" && i !== changes.length - 1)
+      ctx.addIssue({code:"custom",path,message:"请在独立图层操作后分组。"});
+    if (change.kind === "layer-lock" && i !== changes.length - 1)
+      ctx.addIssue({code:"custom",path,message:"锁定图层必须放在最后一步。"});
+  });
+});
 const briefId = z.string().regex(/^spb_[0-9a-f]{64}$/);
 const contentHash = z.string().regex(/^[a-f0-9]{64}$/);
+const moduleIndex = z.number().int().min(0).max(2);
+export const SolDetailLayoutMode = z.enum(["align-left","align-center","align-right","distribute-vertical"]);
+const moduleIndices = z.array(moduleIndex).min(2).max(3).refine(ids=>new Set(ids).size===ids.length);
+export const SolDetailSelection = z.object({briefId,indices:moduleIndices}).strict();
+export const SolDetailLayout = z.object({
+  mode:SolDetailLayoutMode, indices:moduleIndices,
+}).strict().refine(v => v.mode !== "distribute-vertical" || v.indices.length === 3, {message:"请选择不同的模块；垂直均分需要三个模块。"});
+export const SolDetailLayoutCommand = z.object({
+  kind:z.literal("detail-layout"), layout:SolDetailLayout,
+  modules:z.array(z.object({index:moduleIndex,assetId:evidenceId,assetSha256:contentHash,versionId:evidenceId}).strict()).min(2).max(3),
+}).strict();
+export type SolDetailLayoutCommand = z.infer<typeof SolDetailLayoutCommand>;
 export const SolHistoricalSkill = z.object({briefId, name:SolSkillName, libraryRevision:contentHash}).strict();
 export type SolHistoricalSkill = z.infer<typeof SolHistoricalSkill>;
 export const SolEditComparison = z.object({
@@ -104,12 +148,15 @@ export const SolReview = z.object({
   directions:z.object({requested:z.number().int().min(1).max(12).optional(),
     items:z.array(z.object({title:z.string().trim().min(1).max(80),idea:z.string().trim().min(1).max(800)})).min(1).max(12)}).optional(),
   recommendation: z.string().trim().min(1).max(800), editInstruction: z.string().trim().min(1).max(600).nullable(),
+  detailLayoutProposal:SolDetailSelection.extend({mode:SolDetailLayoutMode}).optional(),
   maskEdge:z.literal("soft").optional(), layerChange:SolLayerChange.optional(), evidence: z.array(z.string().max(320)).max(8), versionId:z.string().nullable(), checkedHash:z.string().nullable(),
   comparison: SolEditComparison.optional(),
 }).strict();
 const SolSessionTurn = z.object({
   message: z.string().trim().min(1).max(600),
   inspectImage:z.literal(true).optional(),
+  nativeCanvasOnly:z.literal(true).optional(),
+  detailSelection:SolDetailSelection.optional(),
   locateEditRegion:z.literal(true).optional(),
   compareEditFor: briefId.optional(),
   access: z.enum(["suggest","review","prepare-edit"]).optional(),
@@ -117,7 +164,9 @@ const SolSessionTurn = z.object({
   direction: SolPosterChoices.optional(),
   reference: z.union([SolReferenceKey,z.literal("current-only")]).optional(),
   audience: z.string().trim().min(1).max(160).optional(),
-}).strict().refine(turn => !turn.compareEditFor || (turn.inspectImage === true && turn.access === "review"),
+}).strict().refine(turn => !turn.detailSelection || (turn.nativeCanvasOnly && !turn.reference && !turn.parentId && !turn.compareEditFor && !turn.locateEditRegion && !turn.direction),
+  {path:["detailSelection"],message:"请选择当前详情页模块并单独准备原生排版。"}).refine(turn => !turn.nativeCanvasOnly || (turn.access==="prepare-edit" && !turn.inspectImage),
+  {path:["nativeCanvasOnly"],message:"原生画布操作仅使用已选对象的画布数据。"}).refine(turn => !turn.compareEditFor || (turn.inspectImage === true && turn.access === "review"),
   {path: ["compareEditFor"], message: "两版图片对照需要明确授权一次视觉审阅。"}).refine(turn=>
   !turn.locateEditRegion || (turn.inspectImage===true && turn.access==="prepare-edit"),
   {path:["locateEditRegion"],message:"准备选区需要明确授权一次视觉审阅。"});

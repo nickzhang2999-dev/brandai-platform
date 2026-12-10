@@ -391,6 +391,28 @@ withBrowser("shows unavailable whole-image editing before all preparation paths 
   },{generations:[{requestId:archived,status:"SUCCEEDED",results:[{assetId:"asset-second",assetSha256:"b".repeat(64),versionId:"version-second"}]}]});
 },30_000);
 
+withBrowser("submits native layout on text-only quota and preserves the request when viewing history",async()=>{
+  await panel([receipt()],async(page,requests,view)=>{
+    view.budget=JSON.stringify({...allowance,edit:{limit:0,used:0,remaining:0,state:"exhausted"},
+      vision:{limit:0,used:0,remaining:0,state:"exhausted"}});
+    await page.getByRole("button",{name:"刷新记录",exact:true}).click();
+    const mode=page.getByLabel("这次要 Sol 做什么");
+    await mode.selectOption("canvas");
+    const need=page.getByLabel("设计需求",{exact:true});
+    const message="把当前模块标题右对齐，配图宽度调到画框的四成";
+    await need.fill(message);
+    await page.getByRole("button",{name:"收起需求，查看工作记录"}).click();
+    expect(await need.isVisible()).toBe(false);
+    await page.getByRole("button",{name:"展开需求，继续设计"}).click();
+    expect(await need.inputValue()).toBe(message);
+    await page.getByRole("button",{name:"发送给 Sol",exact:true}).click();
+    await expect.poll(()=>requests.length).toBe(1);
+    expect(requests[0].conversation).toMatchObject({access:"prepare-edit",nativeCanvasOnly:true,message});
+    expect(requests[0].conversation.inspectImage).toBeUndefined();
+    expect(requests[0].action).toBeUndefined();
+  });
+},30_000);
+
 withBrowser("retains only an explicit project-scoped composition pointer and removes recalled memory on reopen",async()=>{
   const memory={id:"9".repeat(64),version:2,source:"成员在本项目确认",scope:"项目经验" as const,category:"构图" as const,confirmedAt:now};
   const initial=receipt({memoryEvidence:[memory]});

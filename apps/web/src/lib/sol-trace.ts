@@ -8,7 +8,7 @@ import {SOL_TASK_KIND,resultIds} from "./sol-agent-work";
 import {ApiException} from "./api-exception";
 import {confirmedComparison,requireComparisonHistory} from "./sol-comparison-receipt";
 
-const pass=z.object({skills:z.array(SolSkillName),tools:z.array(SolReadTool),calls:z.number().int().nonnegative(),model:z.string().max(160)});
+const pass=z.object({reviewBudget:z.enum(["saved_layer","returned_archive","selected_archive"]).optional(),skills:z.array(SolSkillName),tools:z.array(SolReadTool),calls:z.number().int().nonnegative(),model:z.string().max(160)});
 const meta=z.object({userId:z.string(),session:z.object({id:z.string()}).optional(),sessionStopped:z.boolean().optional(),
   withdrawnAt:z.string().optional(),modelSteps:z.number().int().nonnegative().optional(),tracePasses:z.array(pass).optional(),
   executionEvidence:z.array(savedExecutionEvent).optional(),

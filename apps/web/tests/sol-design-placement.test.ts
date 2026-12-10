@@ -146,3 +146,108 @@ it("places an independent product in frame coordinates, preserving its aspect ra
   }
   expect(()=>placeSolDesign(source,"ws",row,{kind:"layer",change:{kind:"frame-layout",left:.9,top:0,width:.4}})).toThrow();
 });
+
+it("saves the entire approved batch once, retaining image identity, neighbouring objects and editable typography", async () => {
+  const page = placeSolDesign(doc,"ws",row,{kind:"detail",modules:[{title:"第一屏",image},{title:"第二屏",image}]});
+  const prefix = solDetailFrameId(row.id);
+  const photoId = prefix+"_image_1", titleId = prefix+"_title_1";
+  const targetRow = {...row,target:{shapeId:photoId,assetSha256:hash}};
+  const command = SolCanvasCommand.parse({kind:"layer",change:{kind:"batch",changes:[
+    {kind:"crop", x:.1, y:.1, w:.8, h:.8}, {kind:"opacity",value:.75}, {kind:"module-title-weight",value:"bold"},
+    {kind:"module-title-color",value:"#aa2277"}, {kind:"module-title-size",value:32}, {kind:"module-title-line-height",value:1.4},
+    {kind:"module-title-letter-spacing",value:2}, {kind:"layer-lock",value:true},
+  ]}});
+  const result = placeSolDesign(page,"ws",targetRow,command);
+  const saved = parseOwnedDocument(serializeOwnedDocument(result));
+  expect(saved.items.find(i=>i.id===photoId)).toMatchObject({crop:{x:.1,y:.1,w:.8,h:.8},locked:true,opacity:.75,assetSha256:hash,assetId:image.assetId,url:image.url});
+  expect(saved.items.find(i=>i.id===titleId)).toMatchObject({text:"第二屏",fontWeight:"bold",fill:"#aa2277",fontSize:32,lineHeight:1.4,letterSpacing:2});
+  expect(result.items.filter(i=>i.id!==photoId && i.id!==titleId)).toEqual(page.items.filter(i=>i.id!==photoId && i.id!==titleId));
+  const {exportOwnedSvg}=await import("../src/lib/owned-canvas-export");
+  expect(await exportOwnedSvg(saved,{itemIds:[titleId]})).toContain('letter-spacing="2"');
+  for (const flags of [{locked:true},{hidden:true},{groupId:"group:test"}]) {
+    const blocked = {...page,items:page.items.map(i=>i.id===titleId || ("groupId" in flags && i.id===prefix+"_title_0") ? {...i,...flags} : i)};
+    const original = structuredClone(blocked);
+    expect(()=>placeSolDesign(blocked,"ws",targetRow,command)).toThrow("没有可编辑");
+    expect(blocked).toEqual(original);
+  }
+});
+
+it.each([
+  [{kind:"opacity",value:.5},{kind:"opacity",value:.8}],
+  [{kind:"layer-lock",value:true},{kind:"rotation",value:90}],
+  [{kind:"crop",x:.8,y:0,w:.4,h:1},{kind:"opacity",value:.5}],
+  [{kind:"module-title-weight",value:"bold",targetId:"another-title"},{kind:"opacity",value:.5}],
+  [{kind:"batch",changes:[]},{kind:"opacity",value:.5}],
+].map(changes=>[changes]))("rejects conflicting, unbound and out-of-range operations", changes=>{
+  expect(SolCanvasCommand.safeParse({kind:"layer",change:{kind:"batch",changes}}).success).toBe(false);
+});
+
+it("aligns and distributes only selected archived module pairs as units, retaining hand-edited titles", () => {
+  const modules = ["第一","第二","第三"].map((title,index) => ({title,image:{...image,versionId:"v"+index}}));
+  const frame = solDetailFrameId(row.id);
+  const placed = placeSolDesign(doc,"ws",row,{kind:"detail",modules});
+  const page = {...placed,items:placed.items.map(item => {
+    if (!item.frameId) return item;
+    const index = Number(item.id.slice(-1));
+    return {...item,x:item.x+index*50,w:item.w-160,y:item.y+(index===1?18:0),...(item.kind==="text" && {text:"人工调整 "+index})};
+  })};
+  function arrange(mode:"align-left"|"align-center"|"align-right"|"distribute-vertical",indices:number[],source=page) {
+    return placeSolDesign(source,"ws",row,{kind:"detail-layout",layout:{mode,indices},
+      modules:indices.map(index=>({index,assetId:image.assetId,assetSha256:hash,versionId:"v"+index}))});
+  }
+  const a = arrange("align-left",[2,0]);
+  const at = (d:typeof page,part:string,i:number) => d.items.find(item=>item.id===frame+"_"+part+"_"+i)!;
+  for(const part of ["title","image"]){
+    expect(at(a,part,2).x).toBe(at(page,part,0).x);
+    expect(at(a,part,1)).toBe(at(page,part,1));
+  }
+  expect(at(a,"title",2).text).toBe("人工调整 2");
+  expect(arrange("align-left",[2,0],a)).toBe(a);
+  const even = arrange("distribute-vertical",[0,2,1]);
+  for(const part of ["title","image"]){
+    expect(at(even,part,0)).toBe(at(page,part,0));
+    expect(at(even,part,2)).toBe(at(page,part,2));
+    expect(at(even,part,1).y).toBeCloseTo(at(page,part,1).y-18);
+  }
+  for(const drift of [{assetId:"changed"},{assetSha256:"f".repeat(64)},{versionId:"other"},{url:"/other"},
+    {locked:true},{hidden:true},{rotation:.2},{x:0}]){
+    const invalid={...page,items:page.items.map(item=>item.id===frame+"_image_2"?{...item,...drift}:item)};
+    const original=structuredClone(invalid);
+    expect(()=>arrange("align-left",[0,2],invalid)).toThrow();
+    expect(invalid).toEqual(original);
+  }
+  const obstacle={...at(page,"title",2),id:"shape:protected",x:at(page,"title",0).x,w:30,locked:true};
+  expect(()=>arrange("align-left",[0,2],{...page,items:[...page.items,obstacle]})).toThrow("重叠");
+  expect(()=>arrange("distribute-vertical",[0,2])).toThrow();
+  expect(()=>placeSolDesign(page,"ws",row,{kind:"detail-layout",layout:{mode:"align-right",indices:[0,1]},
+    modules:[0,2].map(index=>({index,assetId:image.assetId,assetSha256:hash,versionId:"v"+index}))})).toThrow("归档一致");
+});
+
+it("duplicates only the selected asset once per receipt and rejects a conflicting restored object",()=>{
+  const command=SolCanvasCommand.parse({kind:"layer",change:{kind:"layer-duplicate",dx:40,dy:16}});
+  const copied=placeSolDesign(doc,"ws",row,command);
+  const copy=copied.items.at(-1)!;
+  expect(copy).toMatchObject({assetId:"source",assetSha256:hash,sourceShapeId:target.shapeId,x:40,y:16});
+  expect(copied.items.slice(0,-1)).toEqual(doc.items);
+  const reopened=parseOwnedDocument(serializeOwnedDocument(copied));
+  expect(placeSolDesign(reopened,"ws",row,command)).toBe(reopened);
+  const occupied={...doc,items:[...doc.items,{...copy,assetId:"other"}]};
+  expect(()=>placeSolDesign(occupied,"ws",row,command)).toThrow("已被其他对象占用");
+});
+
+it("reorders and groups a module's editable title and image without enlisting other modules",()=>{
+  const page=placeSolDesign(doc,"ws",row,{kind:"detail",modules:[{title:"A",image},{title:"B",image}]});
+  const frame=solDetailFrameId(row.id), photoId=frame+"_image_1",titleId=frame+"_title_1";
+  const targetRow={...row,target:{shapeId:photoId,assetSha256:hash}};
+  const command=SolCanvasCommand.parse({kind:"layer",change:{kind:"batch",changes:[
+    {kind:"module-stack",value:"title-front"},{kind:"module-group",value:true}]}});
+  const result=parseOwnedDocument(serializeOwnedDocument(placeSolDesign(page,"ws",targetRow,command)));
+  const paired=result.items.filter(i=>i.id===photoId || i.id===titleId);
+  expect(paired.map(i=>i.id)).toEqual([photoId,titleId]);
+  expect(paired[0]?.groupId).toBeTruthy();
+  expect(result.items.filter(i=>i.groupId===paired[0]?.groupId)).toEqual(paired);
+  expect(page.items.filter(i=>i.id===photoId || i.id===titleId).every(i=>!i.groupId)).toBe(true);
+  const interleaved={...page,items:[...page.items]};
+  interleaved.items.splice(interleaved.items.findIndex(i=>i.id===photoId),0,{...doc.items[0]!,id:"shape:independent"});
+  expect(()=>placeSolDesign(interleaved,"ws",targetRow,command)).toThrow("其他对象");
+});

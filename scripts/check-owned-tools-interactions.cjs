@@ -128,12 +128,12 @@ async function runOwnedToolChecks({page, surface, check, records, shapes, png, w
   const textId=shapes().find(value=>value.props.novartKind==='text').id;
   await field('文字字号',30);await button('文字加粗').click();await button('文字斜体').click();
   await button('文字排版').click();await page.getByRole('combobox',{name:'文字字体',exact:true}).selectOption('serif');
-  await field('文字行距',1.6);await button('文字居中对齐').click();await button('文字排版').click();await save();
+  await field('文字字距',2);await field('文字行距',1.6);await button('文字居中对齐').click();await button('文字排版').click();await save();
   assert.equal(record(textId).props.fontSize,30);assert.equal(record(textId).props.fontWeight,'bold');assert.equal(record(textId).props.fontStyle,'italic');
-  assert.equal(record(textId).props.fontFamily,'serif');assert.equal(record(textId).props.textAlign,'center');assert.equal(record(textId).props.lineHeight,1.6);
-  const textPaint=await node(textId).locator('svg text').evaluate(element=>({family:element.getAttribute('font-family'),weight:element.getAttribute('font-weight'),style:element.getAttribute('font-style'),anchor:element.getAttribute('text-anchor'),lines:[...element.querySelectorAll('tspan')].map(line=>({x:line.getAttribute('x'),y:line.getAttribute('y')}))}));
-  assert.deepEqual(textPaint,{family:'Georgia, Times New Roman, serif',weight:'bold',style:'italic',anchor:'middle',lines:[{x:'120',y:'30'},{x:'120',y:'78'}]});
-  check('owned-tools-text-font-weight-style-alignment-lineheight-render-and-save');
+  assert.equal(record(textId).props.fontFamily,'serif');assert.equal(record(textId).props.textAlign,'center');assert.equal(record(textId).props.lineHeight,1.6);assert.equal(record(textId).props.letterSpacing,2);
+  const textPaint=await node(textId).locator('svg text').evaluate(element=>({family:element.getAttribute('font-family'),weight:element.getAttribute('font-weight'),style:element.getAttribute('font-style'),spacing:element.getAttribute('letter-spacing'),anchor:element.getAttribute('text-anchor'),lines:[...element.querySelectorAll('tspan')].map(line=>({x:line.getAttribute('x'),y:line.getAttribute('y')}))}));
+  assert.deepEqual(textPaint,{family:'Georgia, Times New Roman, serif',weight:'bold',style:'italic',spacing:'2',anchor:'middle',lines:[{x:'120',y:'30'},{x:'120',y:'78'}]});
+  check('owned-tools-text-font-weight-style-alignment-lineheight-letterspacing-render-and-save');
 
   await key('ControlOrMeta+d');await save();const secondTextId=shapes().filter(value=>value.props.novartKind==='text'&&value.id!==textId)[0].id;
   await select(textId);await select(secondTextId,true);await action('元素左对齐');await save();
@@ -190,7 +190,7 @@ async function runOwnedToolChecks({page, surface, check, records, shapes, png, w
   assert.match(selectedSvg.toString(),/data:image\/png;base64,/);assert.doesNotMatch(selectedSvg.toString(),/工具属性测试/);
   await compareRaster(selectedSvg,selectedPng);check('owned-tools-selected-png-svg-actual-downloads-have-identical-pixels');
   await select(frameId);const frameSvg=await download('导出当前画框SVG'), framePng=await download('导出当前画框PNG');
-  assert.match(frameSvg.toString(),/owned-export-frame/);assert.match(frameSvg.toString(),/font-weight="bold" font-style="italic" text-anchor="middle"/);
+  assert.match(frameSvg.toString(),/owned-export-frame/);assert.match(frameSvg.toString(),/font-weight="bold" font-style="italic" letter-spacing="2" text-anchor="middle"/);
   assert.deepEqual(await compareRaster(frameSvg,framePng,true),[Math.ceil(record(frameId).props.w),Math.ceil(record(frameId).props.h)]);
   check('owned-tools-frame-png-svg-actual-downloads-clip-and-have-identical-pixels');
 

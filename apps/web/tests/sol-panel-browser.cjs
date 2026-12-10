@@ -6,7 +6,7 @@ const {chromium}=require("playwright");
 const web=path.resolve(__dirname,"..");
 const fromWeb=createRequire(path.join(web,"package.json"));
 const fromVite=createRequire(createRequire(fromWeb.resolve("vitest/package.json")).resolve("vite/package.json"));
-module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,memoryHandler,editTargets={},generations=[],styleOptions=[],readOnly=false,maskSource,exercise}){
+module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,memoryHandler,researchHandler,editTargets={},generations=[],styleOptions=[],readOnly=false,maskSource,exercise}){
   const entry=[
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolPosterBriefPanel} from "./src/components/owned-canvas/SolPosterBriefPanel";',
@@ -48,7 +48,7 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
       if(pathname==="/")return route.fulfill({contentType:"text/html",body:'<meta charset="utf-8"><link rel="stylesheet" href="/bundle.css"><div id="root"></div><script src="/bundle.js"></script>'});
       if(pathname==="/bundle.js")return route.fulfill({contentType:"application/javascript",body:Buffer.from(bundle.outputFiles.find(f=>f.path.endsWith(".js")).contents)});
       if(pathname==="/bundle.css")return route.fulfill({contentType:"text/css",body:bundle.outputFiles.find(f=>f.path.endsWith(".css"))?.text??""});
-      const dispatch=pathname===endpoint?handler:pathname===endpoint.replace(/sol-poster-brief$/,"sol-design-memory")?memoryHandler:null;
+      const dispatch=pathname===endpoint?handler:pathname===endpoint.replace(/sol-poster-brief$/,"sol-design-memory")?memoryHandler:pathname===endpoint.replace(/sol-poster-brief$/,"sol-case-research")?researchHandler:null;
       if(!dispatch)return route.fulfill({status:404});
       const isPost=req.method()==="POST";
       if(isPost)requests.push(req.postDataJSON());

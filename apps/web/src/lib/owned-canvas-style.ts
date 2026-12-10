@@ -21,7 +21,7 @@ export function getOwnedTextLayout(item: OwnedCanvasItem) {
   return {
     fontFamily: getOwnedFontFamily(item.fontFamily), fontSize,
     fontWeight: item.fontWeight ?? "normal", fontStyle: item.fontStyle ?? "normal",
-    textAlign, lineHeight, lineHeightPx, anchor, x,
+    textAlign, letterSpacing:item.letterSpacing, lineHeight, lineHeightPx, anchor, x,
     lines: (item.text ?? "").split(/\r?\n/).map((text, row) => ({ text, x, y: fontSize + row * lineHeightPx })),
   };
 }

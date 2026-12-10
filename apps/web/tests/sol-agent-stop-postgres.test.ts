@@ -618,7 +618,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     const userPackets:string[]=[],productResults:string[]=[];
     let namedReferenceReceipts:string[]=[];
     let modelRequests=0;
-    let sawLibraryNotReady=false;
+    let sawLibraryNotReady=false, sawResearchPause=false;
     if(skill==="brand-guidance"){
       const {saveStudioProjectContext}=await import("../src/lib/studio-project-context");
       await saveStudioProjectContext(ws,owner,p.id,{mutationId:randomUUID(),expectedRevision:scope.contextRevision,master:null,
@@ -677,11 +677,23 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         steps.push(["skill",{name:revising?"targeted-revision":"design-critique"}],["observe_canvas",{}],["read_work_result",{}],["inspect_visual",{}]);
         if(revising)steps.push(["prepare_edit",{}]);
       }
+      const layoutTurn=skill==="product-detail" && prompt.includes("本轮设计需求（仅作设计参考）：为勾选模块建议排版");
+      if(layoutTurn) {
+        steps.length=0;steps.push(["skill",{name:"targeted-revision"}],["observe_canvas",{}]);
+      }
+      const deepTopic=isResearchTurn("根据光影研究陈列设计");
+      if(deepTopic){
+        steps.length=0;
+        steps.push(["skill",{name:"design-research"}],["search_references",{kind:"inspiration",mode:"fuzzy",query:"光影陈列",researchDepth:"deep"}]);
+        if(toolReceipts.some(receipt=>receipt.includes("research_paused") && receipt.includes("queued")))sawResearchPause=true;
+      }
       const step=steps[i];
       const appliedBothNotes = skill === "design-research" && !onlyOmni &&
         toolReceipts.some(receipt => layoutNotes.every(note => receipt.includes(note)));
       const items=[{title:"第一项",direction:"商品正面，保留标志",scene,ratio:"4:5"},{title:"第二项",direction:"细节特写",scene,ratio:"16:9"}];
-      const result=reviewing?{recommendation:"两份已归档，尚未视觉核验",editInstruction:null}:
+      const layoutFact=toolReceipts.some(receipt=>receipt.includes("members") && receipt.includes("align-center") && receipt.includes("frame"));
+      const result=layoutTurn ? (layoutFact ? {primarySkill:"targeted-revision",recommendation:"模块轮廓适合居中。",detailLayoutMode:"align-center"} : {question:"缺少模块尺寸。"}):
+        reviewing?{recommendation:"两份已归档，尚未视觉核验",editInstruction:null}:
         revising?{recommendation:"核对墙色与主体",editInstruction:"只改动第二项的墙色，保留商品"}:
         produced?{primarySkill:skill,design:{items},...(skill==="brand-campaign" && {search:{kind:"campaign",query:term,year:null}})}:{primarySkill:skill,recommendation:appliedBothNotes?layoutAdvice:"检查留白与主体关系",editInstruction:null,
         ...(skill==="targeted-revision" && {layerChange:{kind:"opacity",value:0.6}}),
@@ -974,6 +986,43 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
                 storage.mockRestore();
               }
             }
+            // Exercise the saved document and scoped archives together at the route boundary.
+            const {decodeOwnedCanvas,encodeOwnedCanvas}=await import("../src/lib/owned-canvas-codec");
+            const {placeSolDesign,solDetailFrameId}=await import("../src/components/owned-canvas/sol-design-placement");
+            const currentDocument=await prisma.editorDocument.findUniqueOrThrow({where:{projectId:p.id}});
+            const source=await decodeOwnedCanvas(currentDocument.canvas);
+            const boundSource={...source,items:source.items.map(item=>item.id===scope.target.shapeId?
+              {...item,assetId,assetSha256:scope.target.assetSha256}:item)};
+            if (before.kind!=="detail") throw new Error("Expected detail archive");
+            const placed=placeSolDesign(boundSource,ws,row,before);
+            const saved=await prisma.editorDocument.update({where:{projectId:p.id},data:{
+              canvas:await encodeOwnedCanvas(placed),revision:{increment:1}}});
+            const command={...assemble,documentRevision:saved.revision,detailLayout:{mode:"align-center",indices:[0,1]}};
+            const arranged=await post(command);
+            expect(arranged.status).toBe(200);
+            expect(await arranged.json()).toMatchObject({kind:"detail-layout",layout:command.detailLayout,
+              modules:before.modules.map(({image},index)=>({index,assetId:image.assetId,assetSha256:image.assetSha256,versionId:image.versionId}))});
+            expect((await post({...command,documentRevision:saved.revision-1})).status).toBe(409);
+            const scopeSelection={briefId:row.id,indices:[0,1]};
+            const planInput={...scope,documentRevision:saved.revision,mutationId:randomUUID(),conversation:{message:"为勾选模块建议排版",
+              access:"prepare-edit",nativeCanvasOnly:true,detailSelection:scopeSelection}};
+            const selectPlan=await createPosterBrief(ws,p.id,owner,planInput);
+            await runPosterBrief(selectPlan.id);
+            const offered=(await listPosterBriefs(ws,p.id,owner)).find(receipt=>receipt.id===selectPlan.id)!;
+            expect(offered.status,offered.error??"missing plan").toBe("SUCCEEDED");
+            expect(offered.review).toMatchObject({detailLayoutProposal:{...scopeSelection,mode:"align-center"},editInstruction:null});
+            expect(offered.planningRecord?.toolReads).toContain("observe_canvas");
+            expect((await post({...command,layoutProposalId:selectPlan.id})).status).toBe(200);
+            expect((await post({...command,layoutProposalId:selectPlan.id,detailLayout:{...command.detailLayout,mode:"align-left"}})).status).toBe(409);
+            expect((await post({...command,layoutProposalId:selectPlan.id,detailLayout:{...command.detailLayout,indices:[1,0]}})).status).toBe(409);
+            expect((await prisma.editorDocument.findUniqueOrThrow({where:{projectId:p.id}})).revision).toBe(saved.revision);
+            const lastImage=solDetailFrameId(row.id)+"_image_1";
+            const changed={...placed,items:placed.items.map(item=>item.id===lastImage?{...item,versionId:"manually_replaced"}:item)};
+            const replaced=await prisma.editorDocument.update({where:{projectId:p.id},data:{
+              canvas:await encodeOwnedCanvas(changed),revision:{increment:1}}});
+            expect((await post({...command,documentRevision:replaced.revision})).status).toBe(409);
+            expect((await post({...command,documentRevision:replaced.revision,layoutProposalId:selectPlan.id})).status).toBe(409);
+            await expect(createPosterBrief(ws,p.id,owner,{...planInput,documentRevision:replaced.revision,mutationId:randomUUID()})).rejects.toMatchObject({status:409});
           }else{
             expect(row.references?.selected?.title).toBe(term);
             await returnSolResults();
@@ -1068,6 +1117,17 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           references:{search:{query:term},lookupIssue:"library_not_ready",candidates:[],selected:null}});
         expect(actual.review?.recommendation).toContain("案例库尚未就绪");
         expect(sawLibraryNotReady).toBe(true);
+        vi.stubEnv("INSPIRATION_ENABLED","true");
+        // This separate task starts in the following minute, outside the intake burst.
+        await prisma.asyncTask.update({where:{id:probe.id},data:{createdAt:new Date(Date.now()-61_000)}});
+        bindTestPilot(owner,"http://127.0.0.1:"+address.port+"/v1",id());
+        const deep=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{message:"根据光影研究陈列设计，先研究案例。",access:"review"}});
+        await runPosterBrief(deep.id);
+        const waiting=(await listPosterBriefs(ws,p.id,owner)).find(r=>r.id===deep.id)!;
+        expect(waiting,waiting.error??"queued research receipt").toMatchObject({goalStatus:"partial",review:{recommendation:expect.stringContaining("后台已排队")}});
+        expect(sawResearchPause).toBe(true);
+        expect(await prisma.solCaseResearch.count({where:{workspaceId:ws,projectId:p.id,authorId:owner,query:"光影陈列",mode:"deep",state:"queued"}})).toBe(1);
+        vi.stubEnv("INSPIRATION_ENABLED","false");
         const journal=await prisma.asyncTask.findUniqueOrThrow({where:{id:probe.id},select:{inputJson:true}});
         expect(journal.inputJson).toMatchObject({executionEvidence:expect.arrayContaining([expect.objectContaining({
           event:expect.objectContaining({kind:"tool_result",tool:"search_references",outcome:"library_not_ready"})})])});

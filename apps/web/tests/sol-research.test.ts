@@ -107,11 +107,12 @@ beforeEach(() => vi.stubEnv("SOL_DSH_EXECUTABLE", "fixture"));
 afterEach(() => { fixture.source="agent"; fixture.stderr=""; fixture.skill="design-research"; fixture.reads=["get_project_context"]; vi.unstubAllEnvs(); });
 function plan(referencePlanning: boolean, referenceStyle?: string[], turn:NonNullable<SolPosterInput["conversation"]>={message:"找留白的参考"}, audience="设计师",reviewingReturnedWork=false,ruleFacts?:Pick<SolPosterModelInput,"rules"|"ruleStrengths">,
   vision: Parameters<typeof planSessionBrief>[4]["vision"] = {versionId:null,checkedHash:null,evidence:[]},
-  layer?: Parameters<typeof planSessionBrief>[4]["canvas"]["layer"]) {
+  layer?: Parameters<typeof planSessionBrief>[4]["canvas"]["layer"],
+  detailLayout?:Parameters<typeof planSessionBrief>[4]["canvas"]["detailLayout"]) {
   const facts: SolPosterModelInput = { product: "台灯", brand: "配件", goal: "", audience,
     approvedCopy: "", visualRequirements: "", rules: [], referencePlanning, referenceStyle, referenceDate: "2026-11-29", ...ruleFacts };
   return planSessionBrief(facts, turn, { id: sessionId, affinity: "test", resume: false, audience: facts.audience }, 5000,
-    { canvas: { shapeId: "shape:lamp", assetSha256: "c".repeat(64), name: "台灯", revision: 1, layer },
+    { canvas: { shapeId: "shape:lamp", assetSha256: "c".repeat(64), name: "台灯", revision: 1, layer, detailLayout },
       work: [], vision }, 8, new AbortController().signal,undefined,undefined,undefined,reviewingReturnedWork);
 }
 it.each([{}, { search: null }])("requires a usable query when research needs source discovery", async additional => {
@@ -187,6 +188,8 @@ it("can plan a layer operation from the selected canvas without reading unrelate
   const readonly=await plan(false,undefined,{message:"仅看方案",access:"review"});
   expect(readonly.kind==="review" && readonly.review.layerChange).toBeUndefined();
   fixture.answer={recommendation:"墙色需要修改",editInstruction:"改墙色"};
+  await expect(plan(false,undefined,{message:"只用原生工具",access:"prepare-edit",nativeCanvasOnly:true})).rejects.toThrow("原生画布操作");
+
   await expect(plan(false,undefined,{message:"看看墙色"})).rejects.toThrow("inspect_visual");
 });
 it.each([
@@ -198,7 +201,7 @@ it.each([
   fixture.answer={recommendation:message,editInstruction:null,layerChange:change};
   const turn={message,access:"prepare-edit"} as const;
   await expect(plan(false,undefined,turn)).rejects.toThrow(missing);
-  const layer={angleDegrees:15,opacity:1,flippedHorizontally:false,moduleTitle:{alignment:"left" as const}};
+  const layer={angleDegrees:15,opacity:1,flippedHorizontally:false,crop:{x:0,y:0,w:1,h:1},moduleTitle:{alignment:"left",size:26,weight:"normal",family:"sans",style:"normal",color:"#171717",lineHeight:1.2,letterSpacing:0}} as const;
   await expect(plan(false,undefined,turn,undefined,false,undefined,undefined,layer)).resolves.toMatchObject({kind:"review",review:{editInstruction:null,layerChange:change}});
 });
 it("requires reading the actual work before reporting a returned generation",async()=>{
@@ -227,4 +230,41 @@ it.each([
 ])("classifies a failed runtime without exposing provider output", async (stderr, expected) => {
   fixture.stderr=stderr;
   await expect(plan(false)).rejects.toMatchObject({message: expected});
+});
+
+it("checks every member of a batch against the observed selection and the original copy",async()=>{
+  fixture.skill="targeted-revision";
+  fixture.reads=["observe_canvas","prepare_edit"];
+  const change={kind:"batch",changes:[{kind:"opacity",value:.8},{kind:"module-title-text",value:"新标题"}]};
+  fixture.answer={recommendation:"降低透明度并替换标题",editInstruction:null,layerChange:change};
+  const layer={angleDegrees:0,opacity:1,flippedHorizontally:false,crop:{x:0,y:0,w:1,h:1}};
+  const turn={message:"替换为新标题，并将透明度设为 80%",access:"prepare-edit"} as const;
+  await expect(plan(false,undefined,turn,undefined,false,undefined,undefined,layer)).rejects.toThrow("配套模块标题");
+  const withTitle={...layer,moduleTitle:{alignment:"left",size:26,weight:"normal",family:"sans",style:"normal",color:"#171717",lineHeight:1.2,letterSpacing:0}} as const;
+  await expect(plan(false,undefined,{...turn,message:"保留标题"},undefined,false,undefined,undefined,withTitle)).rejects.toThrow("标题原文");
+  await expect(plan(false,undefined,turn,undefined,false,undefined,undefined,withTitle)).resolves.toMatchObject({kind:"review",review:{layerChange:change}});
+});
+
+it("accepts only an observed layout mode or a question for the designer's frozen module selection",async()=>{
+  fixture.skill="targeted-revision";
+  fixture.reads=["observe_canvas"];
+  const selection={briefId:"spb_"+"9".repeat(64),indices:[0,2]};
+  const turn={message:"让模块更整齐",nativeCanvasOnly:true,access:"prepare-edit",detailSelection:selection} as const;
+  const choose=()=>plan(false,undefined,turn,undefined,false,undefined,undefined,undefined,{
+    members:[],modes:["align-left","align-center"],frame:{width:100,height:100},
+  });
+  const answer={recommendation:"保持左边线。",detailLayoutMode:"align-left"};
+  fixture.answer={...answer,indices:[1,2]};
+  await expect(choose()).rejects.toThrow("可执行的排版方式");
+  fixture.answer={...answer,detailLayoutMode:"distribute-vertical"};
+  await expect(choose()).rejects.toThrow("可执行的排版方式");
+  fixture.answer=answer;
+  fixture.reads=[];
+  await expect(choose()).rejects.toThrow("先读取");
+  fixture.reads=["observe_canvas"];
+  await expect(choose()).resolves.toMatchObject({review:{detailLayoutProposal:{...selection,mode:"align-left"}}});
+  fixture.answer={question:"请确认需要保持哪条边线。"};
+  const reply=await choose();
+  expect(reply.kind==="review" && reply.review.question).toBe("请确认需要保持哪条边线。");
+  if(reply.kind==="review")expect(reply.review.detailLayoutProposal).toBeUndefined();
 });

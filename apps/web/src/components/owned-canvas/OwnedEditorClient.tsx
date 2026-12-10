@@ -23,6 +23,7 @@ import { ownedConversationSelectedIds } from "./owned-conversation-decisions";
 import { selectedOwnedConversationReferences } from "./owned-conversation-references";
 import { OwnedBrandMaterialsDrawer } from "./OwnedBrandMaterialsDrawer";
 import { detailPartId, checkSolDetailPage, placeSolDesign, solDetailFrameId, solDetailPageIssueText } from "./sol-design-placement";
+import { measureMemoryLayout } from "../../lib/sol-memory-layout";
 import { SolPosterBriefPanel } from "./SolPosterBriefPanel";
 import { locateArchivedWork } from "./sol-poster-work";
 import { isSolImageLayer, matchesSolImageLayer, solLayerArchive } from "./sol-layer-edit";
@@ -1177,6 +1178,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-4">
           {solBriefEnabled && panel !== "tasks" && <SolPosterBriefPanel key={JSON.stringify([workspaceId,projectId,userId])}
             workspaceId={workspaceId} projectId={projectId} userId={userId} readOnly={!canEdit}
+            readLayout={target=>saveState==="saved" && view && selectedIds.length===1 && selectedIds[0]===target.shapeId ? measureMemoryLayout(document,target,view.revision) : null}
             onOpenTask={id => void openExistingTask("STUDIO_GENERATION", id, true).catch(error => setNotice(messageOf(error)))} onGeneration={task => {
               setGenerations(current => mergeTask(current, task, value => value.requestId));
               generationPoll.resume(); setPollPaused(false);
@@ -1210,6 +1212,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
               if (problems) throw new Error("详情页暂不能导出 · " + problems + "。");
               await exportDocument("png", { frameId: solDetailFrameId(briefId) }, "-detail-" + briefId);
             }}
+            canvasRevision={view?.revision}
             onApplyCanvas={async (row,command,expectedRevision)=>{
               const doc=docRef.current;
               if(!doc || !alive.current || !writableRef.current || saveBlocked.current || saveBusy.current || pendingSave.current ||
@@ -1219,7 +1222,9 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
               const next=placeSolDesign(doc,workspaceId,row,command);
               if(next===doc)return;
               changeDocument(next);
-              if(!await save())throw new Error("请重新打开项目核对保存结果。");
+              const updated=await save();
+              if(!updated)throw new Error("请重新打开项目核对保存结果。");
+              return updated.revision;
             }}
             onReadTasks={async ids => {
               const api=apiRef.current;

@@ -50,6 +50,7 @@ const transportFetch = globalThis.fetch;
 const limit=Number(process.env.SOL_DSH_CALL_BUDGET ?? 8);
 if(!Number.isInteger(limit) || limit<1 || limit>8)throw new Error("Invalid inference budget");
 let remaining = limit;
+let researchNeedsFinalOutput = false;
 let budgetDenied = false;
 const model = process.env.SOL_DSH_MODEL;
 const repairOnly = process.env.SOL_REPAIR_ONLY === "1";
@@ -78,10 +79,21 @@ globalThis.fetch = async (input, init) => {
   }
   remaining--;
   const request = new Request(input, {...init, redirect:"error"});
-  const outbound = lunaEndpoint === target.href ? await lunaToolRequest(request) : request;
+  let outbound = lunaEndpoint === target.href ? await lunaToolRequest(request) : request;
+  // Keep the DSH history and tool schemas, including the provider's tool-history
+  // validation. The last prepaid inference can only complete the current turn.
+  const finalOutput = (researchNeedsFinalOutput || remaining === 0) && !summarizing && outbound.method === "POST" && target.pathname.endsWith("/chat/completions");
+  if (finalOutput) {
+    const body = await outbound.clone().json();
+    if (body.tools?.length) {
+      const headers = new Headers(outbound.headers);
+      headers.delete("content-length");
+      outbound = new Request(outbound, {headers,body:JSON.stringify({...body,tool_choice:"none"})});
+    }
+  }
   requireLiveMediaWindow();
   const call = limit - remaining;
-  const purpose = summarizing ? {purpose:"compaction"} : {};
+  const purpose = summarizing ? {purpose:"compaction"} : finalOutput ? {purpose:"final_output"} : {};
   const clientRequestId = process.env.SOL_STREAM_EVIDENCE === "1" ? randomUUID() : undefined;
   if (clientRequestId) {
     await peer.request("sol/evidence", {kind:"model_dispatch",call,clientRequestId,...purpose});
@@ -153,7 +165,7 @@ await mount("dsh-tool-skill");
 const tools = {
   read_reference: "Read the authorized images, individual observations, source and design methods of a search result by its ref. When a card has a matchedImageId, read the ref to see that picture and its evidence first, or pass imageId to inspect one picture explicitly. imageMatchBasis observation_text comes from that picture's recorded observation. Compare two references with compareWith. Use offset for the next page. Distinguish image observations from your suggestions.",
   search_design_memory: "Recall confirmed preferences or project experience relevant to this brief. Read only the current project and designer scope. Cite source and version when used. Preferences defer to current instructions and brand rules.",
-  search_references: "Search authorized design references. Load design-research first. Use exact with the original title. Keep keywords supplied by the designer in query. Use fuzzy to explore style, composition or use. Use structured to browse authorized brand history if there is no search term, or to use literal keywords and filters. When seeking an Omni photo with specific required visible details, put up to three short literal phrases for those details in requiredPhotoDetails. They must all be recorded for one photo. Read the observations to check what they actually say. If photo_details_unproven, explain what you could not verify and label any returned cases as leads. For a known reference image, pass imageRef and imageId together with kind inspiration and mode fuzzy. Use imageUse appearance (the default) when the designer wants similar colors and coarse lightness across the frame. Combine it with requiredPhotoDetails when the same candidate photo must also show specific details. Use imageUse reference_only when borrowing composition, rhythm or storytelling, or when replacing colors. These results are ranked by text. An alternative result is only a candidate for the designer to choose.",
+  search_references: "Search authorized design references. Load design-research first. For a plain Omni fuzzy text topic choose researchDepth fast for keywords or deep for a reusable background evidence search. A finishTurn receipt means report its status immediately; resume that topic on a later turn. Use exact with the original title. Keep keywords supplied by the designer in query. Use fuzzy to explore style, composition or use. Use structured to browse authorized brand history if there is no search term, or to use literal keywords and filters. When seeking an Omni photo with specific required visible details, put up to three short literal phrases for those details in requiredPhotoDetails. They must all be recorded for one photo. Read the observations to check what they actually say. If photo_details_unproven, explain what you could not verify and label any returned cases as leads. For a known reference image, pass imageRef and imageId together with kind inspiration and mode fuzzy. Use imageUse appearance (the default) when the designer wants similar colors and coarse lightness across the frame. Combine it with requiredPhotoDetails when the same candidate photo must also show specific details. Use imageUse reference_only when borrowing composition, rhythm or storytelling, or when replacing colors. These results are ranked by text. An alternative result is only a candidate for the designer to choose.",
   prepare_edit: "Inspect whether the designer authorizes preparing an edit of the selected work; execution requires a separate confirmation.",
   prepare_generation: "Inspect whether a design generation proposal is allowed. Final approval and billing occur only in Studio.",
   observe_canvas: "Read the saved canvas selection and revision.",
@@ -165,7 +177,7 @@ const tools = {
   get_project_context: "Read the current project's audience and visual requirements."
 };
 for (const [name, description] of Object.entries(tools)) {
-  const parameters = name==="search_references" ? {kind:{type:"string",required:true},mode:{type:"string"},query:{type:"string"},year:{type:"number"},brand:{type:"string"},product:{type:"string"},campaignType:{type:"string"},imageRef:{type:"string"},imageId:{type:"string"},imageUse:{type:"string",enum:["appearance","reference_only"]},
+  const parameters = name==="search_references" ? {researchDepth:{type:"string",enum:["fast","deep"]},kind:{type:"string",required:true},mode:{type:"string"},query:{type:"string"},year:{type:"number"},brand:{type:"string"},product:{type:"string"},campaignType:{type:"string"},imageRef:{type:"string"},imageId:{type:"string"},imageUse:{type:"string",enum:["appearance","reference_only"]},
     requiredPhotoDetails:{type:"array",items:{type:"string"},description:"One to three short phrases for details that must be recorded for the same Omni photo."}} :
     name==="read_reference" ? {ref:{type:"string",required:true},compareWith:{type:"string"},query:{type:"string"},imageId:{type:"string"},offset:{type:"number"}} :
     name==="search_design_memory" ? {query:{type:"string",required:true},category:{type:"string"}} : name==="read_skill_reference" ? {
@@ -174,11 +186,13 @@ for (const [name, description] of Object.entries(tools)) {
     output: { schema: {type:"string"}, render: (_args, text)=>[{type:"text",text}] },
     async execute(args, exec) {
       const data = await peer.request("sol/read", { name, args, sessionId:String(exec.agent.session.id) });
+      if(name==="search_references" && data?.status==="research_paused" && data.finishTurn===true)researchNeedsFinalOutput=true;
       return JSON.stringify(data);
     }
   }));
 }
-if (repairOnly) ctx.tools.guard(() => "Output correction cannot execute tools");
+ctx.tools.guard(() => repairOnly ? "Output correction cannot execute tools" :
+  researchNeedsFinalOutput || remaining === 0 ? "Final response cannot execute tools" : undefined);
 const schemas = ctx.tools.schemas().map(s=>s.name).sort();
 if (JSON.stringify(schemas) !== JSON.stringify([...Object.keys(tools),"skill"].sort()))
   throw new Error("Unexpected model tool surface");
@@ -191,7 +205,7 @@ peer.onRequest(async (method, params) => {
     for (const name of ["get_selected_product","get_brand_context","get_project_context"]) {
       snapshot[name] = await peer.request("sol/read", {name,args:{},sessionId:params.sessionId,source:"snapshot"});
     }
-    const content = [{type:"text",text:"当前商品资料 " + JSON.stringify(snapshot)}, ...params.contentBlocks];
+    const content = [{type:"text",text:`本轮最多 ${limit} 次模型调用，末次只提交技能要求的 JSON。以下是本轮已核准的商品、品牌和项目资料，可直接使用；如需技能或额外证据，请尽量在同一步并行读取。\n` + JSON.stringify(snapshot)}, ...params.contentBlocks];
     params = {...params,contentBlocks:content};
   }
   const result = await server.handleRequest(method, params);

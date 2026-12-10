@@ -21,10 +21,11 @@ export default async function SolTracePage({searchParams}:{searchParams:Promise<
       <p>{turn.when.toISOString()} · {turn.id}</p>
       <p>完整规划回执中的文字调用 {turn.calls??"未知"} · 文字预算占用 {turn.reserved??"未知"} · 最终回复记录的 token {turn.tokens??"未知"}</p>
       {turn.textRequests && <p>收到 HTTP 回应 {turn.textRequests.responded} 次 · 待核对发送记录 {turn.textRequests.missingResponse} 条</p>}
+      <p>供应商费用尚未取得逐请求账单核实。</p>
       {!!turn.evidence.length && <details><summary>查看执行记录</summary>
         <ol>{turn.evidence.map(({at,event,repair},j)=><li key={j}>{at} · {repair?"文字纠错":"规划"} · {
-          event.kind==="model_dispatch" ? <>准备发送第 {event.call} 次文字请求{event.purpose==="compaction" && "（历史摘要）"}{event.clientRequestId && <> · 客户端请求号 {event.clientRequestId}</>}</> :
-          event.kind==="model_response" ? <>第 {event.call} 次请求{event.purpose==="compaction" && "（历史摘要）"}收到 HTTP {event.status}{event.clientRequestId && <> · 客户端请求号 {event.clientRequestId}</>}
+          event.kind==="model_dispatch" ? <>准备发送第 {event.call} 次文字请求{event.purpose && {compaction:"（历史摘要）",final_output:"（本轮最后一次，仅输出）"}[event.purpose]}{event.clientRequestId && <> · 客户端请求号 {event.clientRequestId}</>}</> :
+          event.kind==="model_response" ? <>第 {event.call} 次请求{event.purpose && {compaction:"（历史摘要）",final_output:"（本轮最后一次，仅输出）"}[event.purpose]}收到 HTTP {event.status}{event.clientRequestId && <> · 客户端请求号 {event.clientRequestId}</>}
             {event.providerRequestId && <> · 网关回执号 {event.providerRequestId}</>}</> :
           event.kind==="context_compaction" ? ({pruned:"已为模型裁短工具历史",started:"开始整理对话历史",summarized:"已生成历史摘要",completed:"历史摘要已保存到会话",failed:"本次历史摘要未完成"}[event.phase]) :
           event.kind==="tool_result" ? "工具 "+event.tool+(event.skill?" / "+event.skill:"")+(event.outcome?" · "+event.outcome:event.error===null?" 已返回":event.error?" 失败":" 已完成") :
@@ -36,7 +37,7 @@ export default async function SolTracePage({searchParams}:{searchParams:Promise<
           event.kind==="invalid_output" ? "答复校验失败 · "+event.detail :
           "收到文字答复 · "+event.bytes+" 字节"
         }</li>)}</ol></details>}
-      {turn.passes.map((p,j)=><p key={j}>第 {j+1} 次规划 · {p.model} · {p.calls} 次调用 · {p.skills.join(" → ")} · 工具 {p.tools.join(" → ")||"无"}</p>)}
+      {turn.passes.map((p,j)=><p key={j}>第 {j+1} 次规划 · {p.model} · {p.calls} 次调用{p.reviewBudget && " · 已核验复核依据（"+({saved_layer:"保存的拆分图层",returned_archive:"交付回读",selected_archive:"已选归档版本"})[p.reviewBudget]+"）"} · {p.skills.join(" → ")} · 工具 {p.tools.join(" → ")||"无"}</p>)}
       {!turn.passes.length && !!turn.legacySkills.length && <p>历史回执 · {turn.legacySkills.join(" → ")} · 工具 {turn.legacyTools.join(" → ")||"未记录"}</p>}
       {turn.stop && <p>停止或失败原因 · {turn.stop}</p>}
       {turn.visualEvidence && <p>审阅记录含对应版本的视觉证据。</p>}

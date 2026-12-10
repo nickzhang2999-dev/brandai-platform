@@ -39,7 +39,7 @@ async function requireMemoryProject(workspaceId: string, projectId: string, user
 
 const memoryFields = {
   id: true, revision: true, previousId: true, projectId: true, authorId: true, category: true, note: true, createdAt: true,
-  productAssetId: true,
+  productAssetId: true, layoutSide:true,
 } satisfies Prisma.SolDesignMemorySelect;
 
 async function currentMemories(db: MemoryDb, workspaceId: string, projectId: string, userId: string, product?: SolMemoryProduct) {
@@ -52,7 +52,7 @@ async function currentMemories(db: MemoryDb, workspaceId: string, projectId: str
     const scope = row.productAssetId ? "商品经验" : row.projectId ? "项目经验" : "个人偏好";
     return SolMemoryEntry.parse({
       id: row.id, version: row.revision, previousId: row.previousId, scope, mine, category: row.category, note: row.note,
-      confirmedAt: row.createdAt.toISOString(),
+      ...(row.layoutSide && {layoutSide:row.layoutSide}), confirmedAt: row.createdAt.toISOString(),
       source: row.productAssetId ? (mine ? "你为这张商品图确认" : "成员为这张商品图确认") :
         row.projectId ? (mine ? "你在本项目确认" : "成员在本项目确认") : "你在当前品牌确认的个人偏好",
     });
@@ -193,7 +193,7 @@ export async function designMemories(workspaceId: string, projectId: string, use
       const entry = await tx.solDesignMemory.findFirst({ where: { ...owned, id: input.id } });
       if (!entry) throw new ApiException(404, "这条经验不可用。");
       if (!entry.withdrawnAt)
-        await tx.solDesignMemory.update({ where: { id: entry.id }, data: { withdrawnAt: new Date(), note: "" } });
+        await tx.solDesignMemory.update({ where: { id: entry.id }, data: { withdrawnAt: new Date(), note: "", layoutSide:null } });
       return;
     }
     const id = createHash("sha256").update(JSON.stringify([workspaceId, projectId, userId, input.mutationId])).digest("hex");
@@ -210,11 +210,14 @@ export async function designMemories(workspaceId: string, projectId: string, use
       throw new ApiException(422, "请先选择本项目中已验证的商品图。");
     }
     if (product) await requireMemoryProduct(tx, workspaceId, projectId, product);
+    if(input.layoutSide && (!product || input.category!=="构图"))
+      throw new ApiException(422,"画框位置条件仅适用于这张商品图的构图经验。");
+    const layoutSide=input.layoutSide??null;
     const productScope = productFields(product);
     const version = input.action === "revise" ? input.expectedVersion + 1 : 1;
     const replay = await tx.solDesignMemory.findUnique({ where: { id } });
     if (replay) {
-      if (replay.withdrawnAt || replay.note !== input.note || replay.category !== input.category ||
+      if (replay.withdrawnAt || replay.note !== input.note || replay.layoutSide !== layoutSide || replay.category !== input.category ||
         replay.projectId !== scopeProject || replay.revision !== version || replay.previousId !== (previous?.id ?? null) ||
         replay.productAssetId !== productScope.productAssetId || replay.productAssetSha256 !== productScope.productAssetSha256)
         throw new ApiException(409, "这次确认已处理，请刷新后核对。");
@@ -223,14 +226,14 @@ export async function designMemories(workspaceId: string, projectId: string, use
     if (previous && input.action === "revise") {
       if (previous.withdrawnAt || previous.revision !== input.expectedVersion)
         throw new ApiException(409, "这版经验已修订或撤回，请刷新后核对。");
-      await tx.solDesignMemory.update({ where: { id: previous.id }, data: { withdrawnAt: new Date(), note: "" } });
+      await tx.solDesignMemory.update({ where: { id: previous.id }, data: { withdrawnAt: new Date(), note: "", layoutSide:null } });
     } else {
       const inScope = { workspaceId, projectId: scopeProject, withdrawnAt: null, ...productScope, ...(!scopeProject && { authorId: userId }) };
       if (await tx.solDesignMemory.count({ where: inScope }) >= maxScopeMemories)
         throw new ApiException(409, "该范围已保存 32 条经验，请先撤回过期内容。");
     }
     await tx.solDesignMemory.create({
-      data: { id, workspaceId, authorId: userId, projectId: scopeProject, ...productScope, category: input.category, note: input.note,
+      data: { id, workspaceId, authorId: userId, projectId: scopeProject, ...productScope, layoutSide, category: input.category, note: input.note,
         revision: version, previousId: previous?.id },
     });
   });

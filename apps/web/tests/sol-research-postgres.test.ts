@@ -1,3 +1,6 @@
+import {agentCaseResearch,processResearch,latestResearch,requestResearch} from "../src/lib/sol-case-research";
+import {GET as researchGet,POST as researchPost} from "../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-case-research/route";
+import type {Page} from "playwright";
 import { prepareSolGenerationPrompt } from "../src/lib/sol-generation-input";
 import { randomUUID } from "node:crypto";
 import { prisma } from "@brandai/db";
@@ -92,6 +95,82 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     }
     expect(await claimSnapshotImageMeasurement(library.id,receiver.origin)).toBeNull();
     await receive(manifest,input.parts);
+    vi.stubEnv("DEEPFLARE_V2_ENABLED","1");
+    vi.stubEnv("DEEPFLARE_V2_WORKSPACE_IDS",workspace);
+    const researchScope={workspaceId:workspace,projectId:project,authorId:owner};
+    const nativeTool=()=>createReferenceTool(async()=>{},async(query,image,details,depth)=>{
+      const sources=await searchPosterSources(workspace,project,query,undefined,image,details,depth);
+      return {sources,cards:(await sourceView(prisma,workspace,project,sources)).candidates};
+    },"",{background:query=>agentCaseResearch(researchScope,query),read:(refs,query,imageId,offset,options)=>
+      readReferenceEvidence(prisma,workspace,project,refs,query,imageId,offset,undefined,options)});
+    const deepTopic={kind:"inspiration",mode:"fuzzy",query:"侧光",researchDepth:"deep"};
+    const pendingTool=nativeTool();
+    expect(await pendingTool.search(deepTopic)).toMatchObject({state:"queued",finishTurn:true,remaining:0});
+    expect(await pendingTool.search(deepTopic)).toMatchObject({status:"research_paused",finishTurn:true});
+    expect(await nativeTool().search(deepTopic)).toMatchObject({state:"queued"});
+    expect(await prisma.solCaseResearch.count({where:researchScope})).toBe(1);
+    const pendingId=(await latestResearch(researchScope))!.id;
+    await requestResearch(researchScope,{action:"cancel",id:pendingId});
+    expect(await nativeTool().search(deepTopic)).toMatchObject({state:"cancelled",finishTurn:true});
+    expect(await nativeTool().search({...deepTopic,researchDepth:"fast"})).toMatchObject({researchDepth:"fast",status:"selected"});
+    expect(await nativeTool().search({...deepTopic,brand:"限品牌"})).toMatchObject({status:"unsupported_filter"});
+    const first={action:"start" as const,mode:"fast" as const,query:"侧光",requestId:randomUUID()};
+    await requestResearch(researchScope,first);
+    await requestResearch(researchScope,first);
+    const queued=await latestResearch(researchScope);
+    expect(queued?.state).toBe("queued");
+    await expect(requestResearch(researchScope,{...first,requestId:randomUUID()})).rejects.toMatchObject({status:409});
+    await expect(requestResearch({...researchScope,authorId:outsider},{action:"cancel",id:queued!.id})).rejects.toMatchObject({status:404});
+    await requestResearch(researchScope,{action:"cancel",id:queued!.id});
+    expect(await processResearch()).toBe(false);
+    expect(await latestResearch(researchScope)).toMatchObject({state:"cancelled",cases:[]});
+    await requestResearch(researchScope,{...first,requestId:randomUUID()});
+    expect(await processResearch()).toBe(true);
+    expect(await latestResearch(researchScope)).toMatchObject({mode:"fast",state:"complete",fast:[{id:"synthetic-000004"}]});
+    if(process.env.TEST_CHROME){
+      vi.stubEnv("AUTH_URL","http://127.0.0.1:26490");
+      login.mockResolvedValue({user:{id:owner}});
+      await require("./sol-panel-browser.cjs")({workspaceId:workspace,projectId:project,userId:owner,scope:{target:{shapeId:"shape:p",assetSha256:"a".repeat(64)}},
+        endpoint:"/api/workspaces/"+workspace+"/projects/"+project+"/sol-poster-brief",
+        handler:()=>Response.json([],{headers:{"X-Sol-Conversation":"1"}}),
+        researchHandler:(r:Request)=>(r.method==="GET"?researchGet:researchPost)(r,{params:Promise.resolve({wsId:workspace,projectId:project})}),
+        exercise:async(page:Page)=>{
+          await page.getByText("Omni 案例研究",{exact:true}).click();
+          await page.getByLabel("研究主题").fill("侧光");
+          await page.getByLabel("检索方式").selectOption("deep");
+          await page.getByRole("button",{name:"开始案例研究"}).click();
+          await page.getByRole("button",{name:"取消研究"}).click();
+          await page.getByText(/深度研究 · 已取消/).waitFor();
+          await page.getByRole("button",{name:"开始案例研究"}).click();
+          await page.getByText(/深度研究 · 排队中/).waitFor();
+          const researchUrl="**/sol-case-research";
+          await page.route(researchUrl, route=>route.fulfill({status:503,body:"temporary"}),{times:1});
+          await page.getByText("暂时无法读取最新状态，将自动重试。").waitFor();
+          await page.getByText(/深度研究 · 排队中/).waitFor();
+          expect(await processResearch()).toBe(true);
+          await page.getByRole("link",{name:"打开案例",exact:true}).waitFor();
+          expect(await page.getByRole("link",{name:"打开案例",exact:true}).getAttribute("href")).toContain("revision=1");
+          await page.getByText(/侧光勾出瓶身轮廓/).waitFor();
+          await page.context().grantPermissions(["clipboard-read","clipboard-write"],{origin:"http://127.0.0.1:26490"});
+          await page.getByRole("button",{name:"复制案例引用"}).click();
+          await page.getByText(/已复制「/).waitFor();
+          const citation=await page.evaluate(()=>navigator.clipboard.readText());
+          expect(citation).toContain("侧光勾出瓶身轮廓");
+          expect(citation).toContain("https://example.invalid/matched-image");
+          await page.reload();
+          await page.locator("summary").first().click();
+          await page.getByText("Omni 案例研究",{exact:true}).click();
+          await page.getByText(/深度研究 · 已完成/).waitFor();
+          await page.route(researchUrl,route=>route.fulfill({status:403,body:"denied"}),{times:1});
+          await page.getByRole("button",{name:"刷新研究记录"}).click();
+          await page.getByText("当前账号已无法读取这项研究。").waitFor();
+          expect(await page.getByRole("link",{name:"打开案例",exact:true}).count()).toBe(0);
+        }});
+    }else{
+      await requestResearch(researchScope,{...first,requestId:randomUUID(),mode:"deep"});
+      expect(await processResearch()).toBe(true);
+    }
+    expect(await latestResearch(researchScope)).toMatchObject({state:"complete",mode:"deep",cases:[{images:[{sourceId:"source"}]}]});
     const targets=input.parts.flatMap(part=>part.records.map(record=>({
       caseId:record.case_id,revision:1,imageId:record.case.images[0]!.image_id,
     })));
@@ -112,6 +191,11 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     await finishSnapshotImageMeasurement(library.id,receiver.origin,recovered!,pixels);
     expect([...((await readSnapshotImageMeasurements(library.id,targets)).keys())].sort()).toEqual(["synthetic-000000","synthetic-000004"]);
     expect(await claimSnapshotImageMeasurement(library.id,receiver.origin)).toBeNull();
+    const resumedTool=nativeTool();
+    const completed=await resumedTool.search(deepTopic);
+    expect(completed).toMatchObject({state:"complete",researchDepth:"deep",cards:[{title:"茶饮包装"}]});
+    expect(await resumedTool.read({ref:"selected"})).toMatchObject({status:"read",cases:[{images:[{sourceId:"source",evidence:[{kind:"visual_observation"}]}]}]});
+    expect(resumedTool.sources?.consulted?.[0]?.claimIds).toContain("claim");
     expect(await lookup().search(missingTitle)).toMatchObject({status:"empty",cards:[]});
     const privateWorkspace = await prisma.brandWorkspace.create({data:{name:"受限参考",ownerId:outsider}});
     try {
@@ -223,6 +307,8 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
 
     await prisma.inspirationState.update({ where: { libraryId: library.id }, data: { withdrawn: ["synthetic-000004"], withdrawalSequence: 1 } });
     expect([...((await readSnapshotImageMeasurements(library.id,targets)).keys())]).toEqual(["synthetic-000000"]);
+    expect(await nativeTool().search(deepTopic)).toMatchObject({state:"withdrawn",finishTurn:true});
+    expect(await latestResearch(researchScope)).toMatchObject({withdrawn:true,fast:[],cases:[]});
     expect(await compare.read({...request,query:"撤回后复查"})).toMatchObject({status:"stale"});
     expect(await sourceView(prisma,workspace,project,compare.sources!)).toMatchObject({stale:true,research:[]});
     expect(await sourceView(prisma,workspace,project,withEvidence)).toMatchObject({stale:true,research:[],selected:{id:"synthetic-000000"}});
@@ -280,4 +366,4 @@ it.skipIf(!database)("reads signed Omni cases through Sol's project search and i
     await prisma.brandWorkspace.deleteMany({ where: { id: workspace } });
     await prisma.user.deleteMany({ where: { id: {in:[owner,outsider]} } });
   }
-}, 20_000);
+}, 45_000);

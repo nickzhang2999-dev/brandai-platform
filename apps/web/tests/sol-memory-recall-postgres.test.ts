@@ -1,3 +1,6 @@
+import {measureMemoryLayout,describeLayout} from "../src/lib/sol-memory-layout";
+import {emptyOwnedDocument,parseOwnedDocument,serializeOwnedDocument} from "../src/lib/owned-canvas-model";
+import {placeSolDesign} from "../src/components/owned-canvas/sol-design-placement";
 import { createHash, randomUUID } from "node:crypto";
 import type { SolMemoryProduct } from "@brandai/contracts";
 import { prisma } from "@brandai/db";
@@ -132,7 +135,7 @@ it.skipIf(!isolated)("binds memory recall and resume to the verified product ima
     const a = await productFixture(ws, project, owner), b = await productFixture(ws, project, owner);
     const foreign = await productFixture(ws, nextProject, owner);
     const projectMemory = confirmation("包装摄影强调轮廓");
-    const memoryA = confirmation("包装摄影保留左侧反光", "product");
+    const memoryA = {...confirmation("包装摄影保留左侧反光，商品靠右", "product"),layoutSide:"right"};
     const memoryB = confirmation("包装摄影增加留白", "product");
     expect((await call(owner, projectMemory)).status).toBe(200);
     expect((await call(owner, memoryA)).status).toBe(422);
@@ -148,7 +151,22 @@ it.skipIf(!isolated)("binds memory recall and resume to the verified product ima
     expect(JSON.stringify(readB)).not.toContain(memoryA.note);
     const entryA = readA.find((entry:{note:string})=>entry.note===memoryA.note);
     const entryB = readB.find((entry:{note:string})=>entry.note===memoryB.note);
-    expect(entryA.scope).toBe("商品经验");
+    const doc=emptyOwnedDocument(), target={shapeId:"shape:product",assetSha256:a.assetSha256};
+    const base={x:0,y:0,rotation:0,opacity:1,parentId:doc.pageId};
+    doc.items.push({...base,id:"shape:frame",kind:"frame",w:1000,h:600},
+      {...base,id:target.shapeId,kind:"image",...a,w:120,h:120,frameId:"shape:frame",url:"/api/workspaces/"+ws+"/assets/"+a.assetId+"/raw"});
+    const before=measureMemoryLayout(doc,target,1);
+    expect(describeLayout(entryA.layoutSide,a,before)).toContain("未达到");
+    const moved=placeSolDesign(doc,ws,{id:"layout-test",target},{kind:"layer",change:{kind:"frame-layout",left:0.55,top:0.2,width:0.4}});
+    const reopened=parseOwnedDocument(serializeOwnedDocument(moved));
+    const after=measureMemoryLayout(reopened,target,2);
+    expect(after?.centerX).toBe(0.75);
+    expect(describeLayout(entryA.layoutSide,a,after)).toContain("符合已确认的右半区");
+    expect(describeLayout(entryA.layoutSide,b,after)).toContain("请选择");
+    expect(measureMemoryLayout(reopened,{...target,shapeId:"shape:other"},2)).toBeNull();
+    expect(reopened.items[0]).toMatchObject(doc.items[0]!);
+    expect(entryA).toMatchObject({scope:"商品经验",layoutSide:"right"});
+    expect((await call(owner,{...memoryA,layoutSide:"left"},ws,project,a)).status).toBe(409);
     expect((await call(owner, memoryA, ws, project, b)).status).toBe(409);
     expect((await (await call(editor,undefined,ws,project,b)).json()).map((entry:{id:string})=>entry.id)).toContain(entryB.id);
 

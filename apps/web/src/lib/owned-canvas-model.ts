@@ -6,7 +6,7 @@ export type OwnedCanvasItem = {
   shape?: "rect" | "ellipse" | "triangle" | "star" | "line" | "arrow";
   text?: string; fontSize?: number; points?: { x: number; y: number }[];
   fontFamily?: "sans" | "serif" | "mono"; fontWeight?: "normal" | "bold";
-  fontStyle?: "normal" | "italic"; textAlign?: "left" | "center" | "right"; lineHeight?: number;
+  fontStyle?: "normal" | "italic"; textAlign?: "left" | "center" | "right"; lineHeight?: number; letterSpacing?: number;
   /** Crop is normalized against the original image, before either flip. */
   crop?: { x: number; y: number; w: number; h: number }; flipX?: boolean; flipY?: boolean;
   /** Frame membership uses world coordinates; parentId remains the page. */
@@ -96,7 +96,7 @@ function readItem(value: RecordValue): OwnedCanvasItem | null {
     || !finite(value.opacity ?? 1) || Number(value.opacity ?? 1) < 0 || Number(value.opacity ?? 1) > 1
     || unsupportedEffects(value, props, ownedV2 && value.type === "c-image")) return null;
   const owned = props.novartVersion === 1 || ownedV2;
-  if (!ownedV2 && (["fontFamily", "fontWeight", "fontStyle", "textAlign", "lineHeight"].some(key => props[key] !== undefined)
+  if (!ownedV2 && (["fontFamily", "fontWeight", "fontStyle", "textAlign", "lineHeight", "letterSpacing"].some(key => props[key] !== undefined)
     || ["line", "arrow"].includes(String(props.novartShape)))) return null;
   let kind: OwnedCanvasItem["kind"];
   if (value.type === "c-image") kind = "image";
@@ -105,7 +105,7 @@ function readItem(value: RecordValue): OwnedCanvasItem | null {
   else if ((value.type === "text" || value.type === "c-text") && typeof props.text === "string" && finite(props.fontSize)) kind = "text";
   else return null;
   if (kind !== "image" && (ownedMeta.imageNumber !== undefined || ownedMeta.sourceShapeId !== undefined)) return null;
-  if (kind !== "text" && ["fontFamily", "fontWeight", "fontStyle", "textAlign", "lineHeight"].some(key => props[key] !== undefined)) return null;
+  if (kind !== "text" && ["fontFamily", "fontWeight", "fontStyle", "textAlign", "lineHeight", "letterSpacing"].some(key => props[key] !== undefined)) return null;
   // Native symbolic fonts/colors/fills and rich labels are not guessed. Preserve
   // their full records and block writes until an exact adapter exists.
   if (!owned && kind !== "image") {
@@ -146,7 +146,7 @@ function readItem(value: RecordValue): OwnedCanvasItem | null {
     if (kind === "stroke") { if (!Array.isArray(props.novartPoints)) return null; item.points = props.novartPoints as OwnedCanvasItem["points"]; }
     if (ownedV2 && kind === "shape" && props.novartPoints !== undefined) item.points = props.novartPoints as OwnedCanvasItem["points"];
     if (ownedV2 && kind === "text") {
-      for (const key of ["fontFamily", "fontWeight", "fontStyle", "textAlign", "lineHeight"] as const) {
+      for (const key of ["fontFamily", "fontWeight", "fontStyle", "textAlign", "lineHeight", "letterSpacing"] as const) {
         if (props[key] !== undefined) Object.assign(item, { [key]: props[key] });
       }
     }
@@ -178,6 +178,7 @@ function validateItem(item: OwnedCanvasItem) {
   for (const [key, allowed] of [["fontFamily", ["sans", "serif", "mono"]], ["fontWeight", ["normal", "bold"]], ["fontStyle", ["normal", "italic"]], ["textAlign", ["left", "center", "right"]]] as const) {
     if (item[key] !== undefined && (item.kind !== "text" || !(allowed as readonly string[]).includes(item[key]!))) throw fail("文字样式无效。");
   }
+  if (item.letterSpacing !== undefined && (item.kind !== "text" || !finite(item.letterSpacing) || item.letterSpacing < -4 || item.letterSpacing > 32)) throw fail("文字字距无效。");
   if (item.lineHeight !== undefined && (item.kind !== "text" || !finite(item.lineHeight) || item.lineHeight < 0.5 || item.lineHeight > 5)) throw fail("文字行距无效。");
   if (item.kind === "text" && (typeof item.text !== "string" || item.text.length > 100_000
     || !finite(item.fontSize ?? 24) || (item.fontSize ?? 24) < 1 || (item.fontSize ?? 24) > 4096)) throw fail("文字内容或字号无效。");
@@ -301,7 +302,7 @@ export function serializeOwnedDocument(doc: OwnedCanvasDocument): RecordValue {
     const previous = record(store[item.id]), props = { ...record(previous.props) }, meta = { ...record(previous.meta) };
     const named = item.imageNumber !== undefined || item.sourceShapeId !== undefined;
     const advanced = [2, 3].includes(props.novartVersion as number) || named || [item.hidden, item.locked, item.groupId, item.frameId, item.fontFamily, item.fontWeight, item.fontStyle,
-      item.textAlign, item.lineHeight, item.crop, item.flipX, item.flipY].some(value => value !== undefined) || ["line", "arrow"].includes(item.shape ?? "");
+      item.textAlign, item.lineHeight, item.letterSpacing, item.crop, item.flipX, item.flipY].some(value => value !== undefined) || ["line", "arrow"].includes(item.shape ?? "");
     props.w = item.w; props.h = item.h;
     if (advanced) {
       props.novartVersion = named ? 3 : 2;
@@ -328,7 +329,7 @@ export function serializeOwnedDocument(doc: OwnedCanvasDocument): RecordValue {
       if (item.kind === "shape") props.novartShape = item.shape ?? "rect";
       if (item.kind === "text") {
         props.text = item.text; props.fontSize = item.fontSize ?? 24;
-        if (advanced) for (const key of ["fontFamily", "fontWeight", "fontStyle", "textAlign", "lineHeight"] as const) {
+        if (advanced) for (const key of ["fontFamily", "fontWeight", "fontStyle", "textAlign", "lineHeight", "letterSpacing"] as const) {
           if (item[key] !== undefined) props[key] = item[key]; else delete props[key];
         }
       }

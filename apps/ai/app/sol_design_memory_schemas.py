@@ -20,8 +20,16 @@ class SolMemoryProduct(BaseModel):
 class _MemoryChange(BaseModel):
     model_config = {"extra": "forbid"}
     category: SolMemoryCategory
+    layoutSide: Literal["left", "right"] | None = None
     note: MemoryNote
     mutationId: MemoryMutationId
+
+    @field_validator("layoutSide", mode="before")
+    @classmethod
+    def layout_side_if_supplied(cls, value):
+        if value is None:
+            raise ValueError("Omit an unspecified layoutSide")
+        return value
 
 
 class SolMemoryConfirm(_MemoryChange):
@@ -70,12 +78,37 @@ class SolMemoryEntry(BaseModel):
     scope: Literal["项目经验", "个人偏好", "商品经验"]
     mine: Annotated[bool, Field(strict=True)]
     category: SolMemoryCategory
+    layoutSide: Literal["left", "right"] | None = None
     note: MemoryNote
     source: str
     confirmedAt: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z$")]
+
+    @field_validator("layoutSide", mode="before")
+    @classmethod
+    def layout_side_if_supplied(cls, value):
+        if value is None:
+            raise ValueError("Omit an unspecified layoutSide")
+        return value
 
     @field_validator("confirmedAt")
     @classmethod
     def valid_date(cls, value):
         datetime.fromisoformat(value[:-1] + "+00:00")
         return value
+
+
+class SolCaseResearchStart(BaseModel):
+    model_config = {"extra": "forbid"}
+    action: Literal["start"]
+    requestId: MemoryMutationId
+    query: Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=256)]
+    mode: Literal["fast", "deep"]
+
+
+class SolCaseResearchCancel(BaseModel):
+    model_config = {"extra": "forbid"}
+    action: Literal["cancel"]
+    id: MemoryId
+
+
+SolCaseResearchCommand = Annotated[SolCaseResearchStart | SolCaseResearchCancel, Field(discriminator="action")]

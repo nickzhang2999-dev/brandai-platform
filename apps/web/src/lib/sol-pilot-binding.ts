@@ -3,7 +3,7 @@ import { ApiException } from "./api-exception";
 import { isDeepFlareV2Enabled } from "./deepflare-v2/feature";
 
 export type PilotOperation = "text" | "vision" | "generate" | "edit";
-export type PilotScope = { workspaceId: string; userId: string; bindingId: string };
+export type PilotScope = { workspaceId: string; userId: string; bindingId: string; projectId?: string };
 export type PilotModel = {
   baseUrl: string; model: string; apiKey: string;
   dispatchWindow?: { expiresAt?: number; verifyBeforeDispatch: () => void };

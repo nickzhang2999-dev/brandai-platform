@@ -7,6 +7,8 @@ metadata:
 
 使用 search_references 查 Omni 或品牌历史项目。用户点名作品时以原名 exact 查询。用户给了关键词时保留原词；自由探索时自行选择关键词、行业或设计手法。没有活动名称时可用 structured 浏览当前品牌历史。给出多个合适案例时可自主挑选比较；点名的作品存在歧义或只有 alternative 备选时，请用户确认目标。denied 表示权限不足，unavailable 表示读取失败。资料确实不足时说明欠缺的依据。
 
+对不带筛选条件的 Omni 文字主题，可在 search_references 里选 researchDepth。fast 立即按关键词召回；deep 启动或复用当前项目、本人、同主题的后台研究。看到 finishTurn 后立刻用文字说明当前状态，不再轮询或承诺研究结论。工作台「Omni 案例研究」可查看进度或取消。设计师回来继续时，用同一主题和 deep 查结果，然后 read_reference 核对引用。已取消、失败或来源撤回时说明现状，重新开始可在工作台操作。
+
 search_references 返回 library_not_ready 时，当前工作区的案例库尚未就绪，改关键词无法解决。可按用户的资料范围查其他获准来源，或说明缺少的依据。empty 表示本次查询没有匹配项，可以调整检索线索。
 
 search_references 的 remaining 为 0 或返回 limit 时，使用已取得的证据完成本轮答复。点名资料仍未查实时说明缺什么，再请设计师选择。只有需要补齐某个已找到案例的关键信息时才调用 read_reference。

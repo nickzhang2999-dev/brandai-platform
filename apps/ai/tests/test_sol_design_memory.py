@@ -1,7 +1,7 @@
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from app.schemas import SolMemoryCommand, SolMemoryEntry, SolMemoryProduct, SolMemorySearch
+from app.schemas import SolCaseResearchCommand, SolMemoryCommand, SolMemoryEntry, SolMemoryProduct, SolMemorySearch
 
 
 def test_memory_search_and_human_changes_have_separate_contracts():
@@ -27,3 +27,16 @@ def test_memory_reference_requires_version_origin_and_a_valid_confirmation_time(
         SolMemoryEntry.model_validate({**entry, "confirmedAt": "2026-02-31T00:00:00Z"})
     with pytest.raises(ValidationError):
         SolMemoryEntry.model_validate({key: value for key, value in entry.items() if key != "previousId"})
+
+
+def test_case_research_command_and_confirmed_layout():
+    body = {"action": "start", "requestId": "f1658b6f-3e59-4460-ad30-fcf945fe3130", "query": " 侧光 ", "mode": "deep"}
+    adapter = TypeAdapter(SolCaseResearchCommand)
+    assert adapter.validate_python(body).query == "侧光"
+    with pytest.raises(ValidationError):
+        adapter.validate_python({**body, "userId": "another-user"})
+    assert adapter.validate_python({"action": "cancel", "id": "a" * 64}).action == "cancel"
+    memory = {"action": "confirm", "scope": "product", "category": "构图", "note": "商品靠右", "layoutSide": "right", "mutationId": body["requestId"]}
+    assert TypeAdapter(SolMemoryCommand).validate_python(memory).layoutSide == "right"
+    with pytest.raises(ValidationError):
+        TypeAdapter(SolMemoryCommand).validate_python({**memory, "layoutSide": None})

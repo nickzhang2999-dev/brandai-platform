@@ -385,7 +385,7 @@ export async function runGenerateJob(
     })();
   }
   const controller = new AbortController();
-  const solPilot = studio && job.data.solPilotBindingId ? {workspaceId:studio.workspaceId,userId:studio.userId,bindingId:job.data.solPilotBindingId} : undefined;
+  const solPilot = studio && job.data.solPilotBindingId ? {workspaceId:studio.workspaceId,userId:studio.userId,projectId:studio.projectId,bindingId:job.data.solPilotBindingId} : undefined;
   const transport = { ...(solPilot && {solPilot}), signal: controller.signal, ...(studio ? { maxResponseBytes: 48 * 1024 * 1024, requireRealImageProvider: true, requestId: studio.id, deadlineAt: studio.expiresAt.getTime() } : {}) };
   const { workspaceId, generationId, versionCount } = job.data;
   const attemptToken = job.data.generationAttemptToken;

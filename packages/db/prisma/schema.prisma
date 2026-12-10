@@ -111,6 +111,7 @@ enum ReviewStatus {
 }
 
 model User {
+  solCaseResearch SolCaseResearch[]
   solDesignMemories SolDesignMemory[]
   solSessionCheckpoints SolSessionCheckpoint[]
   id            String           @id @default(cuid())
@@ -198,6 +199,7 @@ model Membership {
 }
 
 model BrandWorkspace {
+  solCaseResearch SolCaseResearch[]
   solDesignMemories SolDesignMemory[]
   solSessionCheckpoints SolSessionCheckpoint[]
   legacyInspirationState LegacyInspirationState?
@@ -469,6 +471,7 @@ model ComplianceTerm {
 // Project = BrandAI **Campaign** 的物理底座（保留表名以零成本复用迁移过来的
 // 路由/worker/lib）。下列 BrandAI 业务字段 frozen-additive。
 model Project {
+  solCaseResearch SolCaseResearch[]
   solDesignMemories SolDesignMemory[]
   solSessionCheckpoints SolSessionCheckpoint[]
   deepflareWorkOrders DeepFlareWorkOrder[]
@@ -515,6 +518,25 @@ model Project {
 // V0.0.13d — 工作台开放画布服务端持久化（对齐 prd_agent image_master_canvases）。
 // 只存可编辑结构化状态（元素引用/布局/相机/已删版本集），图片字节走 Asset 存储；
 // 刷新/换端后画布完整恢复（§0.7 服务端权威，禁 localStorage 双事实源）。
+model SolCaseResearch {
+  id String @id
+  workspaceId String
+  projectId String
+  authorId String
+  workspace BrandWorkspace @relation(fields:[workspaceId], references:[id], onDelete:Cascade)
+  project Project @relation(fields:[projectId], references:[id], onDelete:Cascade)
+  author User @relation(fields:[authorId], references:[id], onDelete:Cascade)
+  query String
+  mode String
+  state String @default("queued")
+  fast Json?
+  deep Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([workspaceId, projectId, authorId, createdAt])
+  @@index([state, updatedAt])
+}
+
 model SolDesignMemory {
   id String @id
   workspaceId String
@@ -522,6 +544,7 @@ model SolDesignMemory {
   projectId String?
   productAssetId String?
   productAssetSha256 String?
+  layoutSide String?
   workspace BrandWorkspace @relation(fields:[workspaceId], references:[id], onDelete:Cascade)
   author User @relation(fields:[authorId], references:[id], onDelete:Cascade)
   project Project? @relation(fields:[projectId], references:[id], onDelete:Cascade)

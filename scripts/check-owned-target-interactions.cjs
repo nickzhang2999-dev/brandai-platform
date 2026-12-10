@@ -418,13 +418,34 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
   }
   const closed=page.getByText('文字规划尚未启用，可以查看已有方案。',{exact:true});
   const posts=[];
-  let mayLayout=true, currentReceipt=receipt;
+  let mayLayout=true, agentAvailable=false, suggestedLayout=null, currentReceipt=receipt;
   const endpoint=`**/api/workspaces/${fixture.workspaceId}/projects/${fixture.projectId}/sol-poster-brief`;
   await page.route(endpoint,route=>{
     const req=route.request();
-    if(req.method()==='GET')return route.fulfill({headers:{'X-Sol-Pilot':'0','X-Sol-Agent':'0','X-Sol-Appearance':'0',
-      'X-Sol-Conversation':'1','X-Sol-Detail-Layout':mayLayout?'1':'0'},json:[currentReceipt]});
-    posts.push(req.postDataJSON());
+    if(req.method()==='GET')return route.fulfill({headers:{'X-Sol-Pilot':agentAvailable?'1':'0','X-Sol-Agent':agentAvailable?'1':'0','X-Sol-Appearance':'0',
+      'X-Sol-Conversation':'1','X-Sol-Detail-Layout':mayLayout?'1':'0'},json:suggestedLayout?[suggestedLayout,currentReceipt]:[currentReceipt]});
+    const body=req.postDataJSON();
+    if(body.conversation?.detailSelection){
+      assert.deepEqual(body.conversation.detailSelection,{briefId:id,indices:[0,1]});
+      assert.equal(body.conversation.message,'让两屏的左边距一致');
+      assert.equal(body.conversation.nativeCanvasOnly,true);
+      suggestedLayout={...receipt,id:'spb_'+'7'.repeat(64),mutationId:body.mutationId,documentRevision:body.documentRevision,
+        target:body.target,deliveries:undefined,design:undefined,planningRecord:{...receipt.planningRecord,skill:'targeted-revision/v1'},
+        review:{recommendation:'两屏标题与配图沿同一左边线排版。',editInstruction:null,versionId:null,checkedHash:null,
+          evidence:[],detailLayoutProposal:{briefId:id,indices:[0,1],mode:'align-left'}}};
+      return route.fulfill({json:suggestedLayout});
+    }
+    if(body.detailLayout){
+      const layout=body.detailLayout;
+      assert.deepEqual(layout,{indices:[0,1],mode:'align-left'});
+      assert.equal(body.briefId,id);
+      if(suggestedLayout)assert.equal(body.layoutProposalId,suggestedLayout.id);
+      assert.equal(body.documentRevision,state().revision);
+      return route.fulfill({json:{kind:'detail-layout',layout,modules:layout.indices.map(index=>{
+        const {assetId,assetSha256,versionId}=detail.modules[index].image;return {index,assetId,assetSha256,versionId};
+      })}});
+    }
+    posts.push(body);
     const change = currentReceipt.review?.layerChange;
     return route.fulfill({json:change ? {kind:'layer',change} : detail});
   });
@@ -450,6 +471,30 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     assert.equal(await input().inputValue(),'已有草稿，排版时保留');
 
     const otherImages=[shape('shape:target-a'),shape('shape:target-b')];
+    await page.getByText('调整多个模块的排版',{exact:true}).click();
+    const group=page.getByRole('group',{name:'选择一起移动的模块'});
+    await group.getByLabel('第 1 屏 · 商品外观').check();
+    assert.equal(await group.getByRole('button').isDisabled(),true);
+    await group.getByLabel('第 2 屏 · 商品使用场景').check();
+    await group.getByRole('button',{name:'确认左对齐第 1、2 屏'}).click();
+    await page.getByText('这些模块已经符合所选排版。',{exact:true}).waitFor();
+    assert.equal(state().writes,startWrites+1);
+    agentAvailable=true;
+    await page.getByRole('button',{name:'刷新记录',exact:true}).click();
+    await group.getByLabel('希望改善什么（选填）').fill('让两屏的左边距一致');
+    await group.getByRole('button',{name:'请 Sol 为所选模块提议排版'}).click();
+    const suggestion=page.getByRole('region',{name:'所选模块的排版方案'});
+    if(process.env.NOVART_DETAIL_PROPOSAL_SCREENSHOT){
+      await suggestion.scrollIntoViewIfNeeded();
+      await page.screenshot({path:process.env.NOVART_DETAIL_PROPOSAL_SCREENSHOT});
+    }
+    await suggestion.getByRole('button',{name:'确认左对齐所选模块'}).click();
+    await page.getByText('这些模块已经符合所选排版。',{exact:true}).waitFor();
+    assert.equal(state().writes,startWrites+1);
+    assert.equal(await followUp.inputValue(),'还在编辑的 Sol 草稿');
+    suggestedLayout=null;agentAvailable=false;
+    await page.getByRole('button',{name:'刷新记录',exact:true}).click();
+    await closed.waitFor();
     const initialDownload=await downloadDetailPage();
     await page.getByRole('button',{name:'适合画布',exact:true}).click();
     const title=page.locator(`[data-owned-id="${titleId}"]`);
@@ -575,7 +620,21 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
         shape(frameId+'_title_1').props.textAlign===change.value);
       await canvasSaved();
     }
+    const beforeBatch = state().writes;
+    const change = {kind:'batch',changes:[
+      {kind:'module-title-letter-spacing',value:3},
+      {kind:'module-title-color',value:'#224466'},
+      {kind:'module-title-weight',value:'bold'},
+    ]};
+    currentReceipt = {...currentReceipt,documentRevision:state().revision,review:{...currentReceipt.review,layerChange:change}};
+    await page.getByRole('button',{name:'刷新记录',exact:true}).click();
+    await page.getByRole('button',{name:'确认应用这 3 项画布修改',exact:true}).click();
+    await fixtureSettled(()=>shape(frameId+'_title_1')?.props.letterSpacing===3);
+    await canvasSaved();
+    assert.equal(state().writes,beforeBatch+1);
     await page.reload();await ready();await canvasSaved();
+    assert.equal(shape(frameId+'_title_1').props.letterSpacing,3);
+    assert.equal(shape(frameId+'_title_1').props.fontWeight,'bold');
     const moved = shape(imageId);
     assert.equal(moved.x, frame.x + .55 * frame.props.w);
     assert.equal(moved.y, frame.y + .2 * frame.props.h);
@@ -585,6 +644,11 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     assert.deepEqual(shape(firstImageId), sibling);
     assert.equal(state().conversationPosts.length,0);
     assert.equal(shape(frameId+'_title_1').props.text,'面料与尺寸');
+    if(process.env.NOVART_DETAIL_EXPORT_FILE){
+      currentReceipt=receipt;mayLayout=true;
+      await opener.click();
+      fs.writeFileSync(process.env.NOVART_DETAIL_EXPORT_FILE,await downloadDetailPage());
+    }
     check('sol-closed-detail-layout-saves-editable-archives-without-changing-selection');
   } finally {
     await page.unroute(endpoint);

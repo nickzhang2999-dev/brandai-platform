@@ -1,5 +1,6 @@
 import { taskExecutionJournal } from "./sol-execution-journal";
 import { completeDelivery, requestedQuantity, reviseOneDirection, singleDirectionRevision } from "./sol-delivery-goal";
+import { agentCaseResearch } from "./sol-case-research";
 import { createReferenceTool, userReferenceIntent } from "./sol-reference-tool";
 import { referenceLookupNotice } from "./sol-reference-notice";
 import { readDesignMemoryScope } from "./sol-memory";
@@ -7,7 +8,7 @@ import { referencesCurrent, requireSessionKnowledge, sessionKnowledge, sessionKn
 import { iterationInstruction, iterationOrigin, locateDelivery, matchGrant, readDelivery, requireIteration, type IterationOrigin } from "./sol-iteration";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
-import { SolDesignPlan, SolHistoricalSkill, SolSkillName, SolSkillVersion, SolImageSet, type SolImageRole, type SolMemoryProduct, SolPosterConfirm, SolPosterInput, SolPosterModelInput, SolPosterModelReply, SolPosterReceipt, StudioGenerationInput, StudioGenerationView } from "@brandai/contracts";
+import { SolDetailLayoutCommand,SolDetailLayout, SolDesignPlan, SolHistoricalSkill, SolSkillName, SolSkillVersion, SolImageSet, type SolImageRole, type SolMemoryProduct, SolPosterConfirm, SolPosterInput, SolPosterModelInput, SolPosterModelReply, SolPosterReceipt, StudioGenerationInput, StudioGenerationView } from "@brandai/contracts";
 import { acceptStudioGeneration, readStudioGeneration, expireStudioGenerations, runStudioGenerationIntake } from "./studio-generation";
 import { hashStudioPayload, requireStudioGenerationServices } from "./studio-generation-policy";
 import { lockStudioIntake } from "./studio-intake-lock";
@@ -33,6 +34,8 @@ import { PosterSources, asSourceKey, searchPosterSources, sourceView, readRefere
 import { planSessionBrief, requireSolSessionLog, SessionBinding, SolSessionReplyError, type SolTextSkill } from "./sol-brief-session";
 import { captureSolCheckpoint, requireSolCheckpointKey, restoreSolCheckpoint, type SolCheckpointScope } from "./sol-session-checkpoint";
 import type { selectedLayerFacts } from "./sol-canvas-layer";
+import { decodeOwnedCanvas } from "./owned-canvas-codec";
+import { observeDetailLayout,placeSolDesign } from "../components/owned-canvas/sol-design-placement";
 import { savedLayerFacts } from "./sol-saved-layer";
 import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, sessionWork, resultIds } from "./sol-agent-work";
 import { confirmedSolEditPrompt, requireSolEditComparison, assertSolEditComparisonCurrent } from "./sol-edit-comparison";
@@ -42,7 +45,7 @@ import { StudioConversationPixels,SolReadTool, SolConfirmEdit, SolPosterStop, SO
 import { assertStudioToolMaskHeader, solMaskedEditAvailable } from "./studio-image-tools";
 import { rasterizeSolEditMask, SolEditLocation, SolLocatedEdit } from "./sol-edit-mask";
 
-import { reservePilotCalls, releaseUnusedPilotText } from "./sol-pilot-budget";
+import { reservePilotCalls, releaseUnusedPilotText, protectedReviewText, reviewBudgetEvidence } from "./sol-pilot-budget";
 import { pilotAccount, pilotCallLimit, pilotModel, pilotScope } from "./sol-pilot-binding";
 
 const kind = SOL_TASK_KIND;
@@ -60,6 +63,7 @@ class SolBriefPending extends ApiException {
 
 const Stored = z.object({ userId: z.string(), pilotBindingId:z.string().optional(), input: SolPosterInput, assetId: z.string(), facts: SolPosterModelInput,
   layerTarget:SolDecompositionTarget.optional(),
+  layoutArchives:SolDetailLayoutCommand.shape.modules.optional(),
   editLocation:SolEditLocation.optional(),
   productCopyMatched:z.boolean().optional(),
   comparisonParents: comparisonParents.optional(), confirmedComparison: confirmedComparison.optional(),
@@ -558,8 +562,10 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       memory.seenLayers=[...(memory.seenLayers??[]),layerTarget];
       if (memory.seenLayers.length>8) throw new ApiException(409,"本轮已引用八个图层版本，请开始新任务。");
     }
+    const selected = input.conversation?.detailSelection;
+    const layoutArchives = selected ? (await inspectRequestedLayout(tx,workspaceId,projectId,userId,input,selected,doc.canvas)).modules : undefined;
     return tx.asyncTask.create({ data: { id, jobId: id, kind, workspaceId, refId: projectId,
-      inputJson: { userId, pilotBindingId:pilot.bindingId, input:acceptedInput, assetId,...(layerTarget && {layerTarget}),productCopyMatched:matched,...memory,...(inheritedComparisons && {comparisonParents:inheritedComparisons}),...(origin && {iterationOrigin:origin}),...(returnedRequests && {returnedRequests}), facts: parsed.data, ...(planner!=="dsh" && {skill:"brand-poster/v1"}), ...(inheritedSources && {inheritedSources}), brandRulesHash,
+      inputJson: { userId, pilotBindingId:pilot.bindingId, input:acceptedInput, assetId,...(layoutArchives && {layoutArchives}),...(layerTarget && {layerTarget}),productCopyMatched:matched,...memory,...(inheritedComparisons && {comparisonParents:inheritedComparisons}),...(origin && {iterationOrigin:origin}),...(returnedRequests && {returnedRequests}), facts: parsed.data, ...(planner!=="dsh" && {skill:"brand-poster/v1"}), ...(inheritedSources && {inheritedSources}), brandRulesHash,
         ...(sessionParentId && {sessionParentId}),
         ...(style && {styleHash: style.assetSha256}), ...(session && planner && {session, planner}) }, expiresAt: new Date(+now + waitMs) } });
   });
@@ -821,7 +827,7 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
     await requireSessionKnowledge(tx,workspaceId,projectId,userId,row.inputJson);
     const saved=Stored.parse(row.inputJson);
     if(!saved.session || (requiredSession && !saved.iterationOrigin) || saved.planner!=="dsh" ||
-      saved.input.conversation?.access!=="prepare-edit" || !view.review?.editInstruction || view.withdrawnAt)
+      saved.input.conversation?.nativeCanvasOnly || saved.input.conversation?.access!=="prepare-edit" || !view.review?.editInstruction || view.withdrawnAt)
       throw new ApiException(409,"本轮没有可确认的修改建议。");
     if (saved.input.reworkReview) await requireCurrentRework(tx, { workspaceId, projectId, userId }, saved.input, saved.assetId, saved.session.id);
     const editScope = saved.input.reworkReview ? { ...scope, ...ownedBriefFilter(userId, saved.session.id) } : scope;
@@ -879,13 +885,41 @@ export async function confirmSolEdit(workspaceId:string,projectId:string,userId:
   return read(accepted.id);
 }
 
+const prepareCanvasInput = SolPosterConfirm.omit({action:true,returnResult:true,iteration:true}).extend({
+  action:z.literal("prepare-canvas"),detailLayout:SolDetailLayout.optional(),layoutProposalId:SolPosterConfirm.shape.briefId.optional(),
+}).strict().refine(cmd=>!cmd.layoutProposalId || !!cmd.detailLayout);
+
+function bindLayoutArchives(indices:number[],modules:{image:{assetId:string;assetSha256:string;versionId:string}}[]) {
+  return indices.map(index=>{
+    const archivedModule=modules[index];
+    if(!archivedModule)throw new ApiException(409,"所选模块不存在。");
+    const {assetId,assetSha256,versionId}=archivedModule.image;
+    return {index,assetId,assetSha256,versionId};
+  });
+}
+
+async function inspectRequestedLayout(tx:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,
+  input:SolPosterInput,selection:{briefId:string;indices:number[]},canvas:string) {
+  const result=await prepareCanvasTransaction(tx,workspaceId,projectId,userId,{action:"prepare-canvas",briefId:selection.briefId,
+    target:input.target,documentRevision:input.documentRevision,contextRevision:input.contextRevision});
+  if(result.kind!=="detail")throw new ApiException(409,"请选择完成归档的详情页。");
+  const modules=bindLayoutArchives(selection.indices,result.modules);
+  const command={kind:"detail-layout" as const,layout:{mode:"align-left" as const,indices:selection.indices},modules};
+  try {
+    return {modules,observation:observeDetailLayout(await decodeOwnedCanvas(canvas),workspaceId,selection.briefId,command)};
+  } catch (err) {throw new ApiException(409,err instanceof Error ? err.message : "详情页对象已变化。");}
+}
+
 /** Prepare an explicit local canvas command using fresh, scoped receipts. The editor
  * applies it through the same revision-checked save path as a manual edit. */
 export async function prepareSolCanvas(workspaceId:string,projectId:string,userId:string,raw:unknown){
   if(!pilotAccount(workspaceId,userId))throw new ApiException(403,"此账号未获 Sol 试点调用权限。");
-  const cmd=SolPosterConfirm.omit({action:true,returnResult:true,iteration:true}).extend({action:z.literal("prepare-canvas")}).strict().parse(raw);
+  const cmd=prepareCanvasInput.parse(raw);
   await requireStudioMaterialProject(workspaceId,userId,projectId,true);
-  return prisma.$transaction(async tx=>{
+  return prisma.$transaction(tx=>prepareCanvasTransaction(tx,workspaceId,projectId,userId,cmd));
+}
+
+async function prepareCanvasTransaction(tx:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,cmd:z.infer<typeof prepareCanvasInput>) {
     await requireArtifactWrite(tx,workspaceId,projectId,userId);
     const scope={kind,workspaceId,refId:projectId,inputJson:{path:["userId"],equals:userId}};
     const row=await tx.asyncTask.findFirst({where:{...scope,id:cmd.briefId}});
@@ -895,6 +929,7 @@ export async function prepareSolCanvas(workspaceId:string,projectId:string,userI
     const layerChange=view.planningRecord?.skill==="targeted-revision/v1" && stored.input.conversation?.access==="prepare-edit"
       ? view.review?.layerChange
       : undefined;
+    if(cmd.detailLayout && !detail) throw new ApiException(409,"请选择已归档的详情页。");
     if(!detail && !layerChange){
       pilotScope(workspaceId,userId);
       permit(workspaceId,true);
@@ -929,8 +964,25 @@ export async function prepareSolCanvas(workspaceId:string,projectId:string,userI
       if(archive.resultState!=="READY" || archive.results.length!==1)throw new ApiException(409,"详情页模块尚未完整归档或已不可用。");
       return {title:design.items[i]!.title,image:StudioGenerationView.innerType().shape.results.element.parse(archive.results[0])};
     }));
+    if (cmd.detailLayout) {
+      const signed = bindLayoutArchives(cmd.detailLayout.indices,modules);
+      if(cmd.layoutProposalId) {
+        const latest=await tx.asyncTask.findFirst({where:scope,orderBy:[{createdAt:"desc"},{id:"desc"}]});
+        if(latest?.id!==cmd.layoutProposalId || latest.status!=="SUCCEEDED")throw new ApiException(409,"请重新读取最新排版建议。");
+        const proposal=receipt(latest), frozen=Stored.parse(latest.inputJson), advice=proposal.review?.detailLayoutProposal;
+        if(!frozen.session || proposal.sessionStopped || proposal.withdrawnAt || proposal.documentRevision!==cmd.documentRevision ||
+          proposal.contextRevision!==cmd.contextRevision || proposal.target.shapeId!==cmd.target.shapeId || proposal.target.assetSha256!==cmd.target.assetSha256 ||
+          !advice || advice.briefId!==row.id || advice.mode!==cmd.detailLayout.mode || advice.indices.join()!==cmd.detailLayout.indices.join() ||
+          JSON.stringify(frozen.layoutArchives)!==JSON.stringify(signed) || (await sessionWork(tx,workspaceId,projectId,userId,frozen.session.id)).stopped)
+          throw new ApiException(409,"排版建议的版本、素材或所选模块已变化。");
+        await requireSessionKnowledge(tx,workspaceId,projectId,userId,frozen);
+      }
+      const command = {kind:"detail-layout" as const,layout:cmd.detailLayout,modules:signed};
+      try { placeSolDesign(await decodeOwnedCanvas(doc.canvas),workspaceId,view,command); }
+      catch (err) { throw new ApiException(409,err instanceof Error ? err.message : "详情页对象已变化。"); }
+      return command;
+    }
     return {kind:"detail" as const,modules};
-  });
 }
 
 export async function stopPosterWork(workspaceId: string, projectId: string, userId: string, raw: unknown) {
@@ -1153,8 +1205,8 @@ export async function runPosterBrief(id: string) {
   const claim = await prisma.asyncTask.updateMany({ where: { ...live, status: "PENDING" }, data: { status: "RUNNING" } });
   if (!claim.count) return;
   try {
-    const { userId, pilotBindingId, input, facts, assetId, session, sessionParentId, layerTarget, planner = "dsh", styleHash, inheritedSources, comparisonParents:parentPairs, returnedRequests, iterationOrigin:origin } = Stored.parse(row.inputJson);
-    const pilot=pilotScope(row.workspaceId,userId);
+    const { userId, pilotBindingId, input, facts, assetId, session, sessionParentId, layerTarget, layoutArchives, planner = "dsh", styleHash, inheritedSources, comparisonParents:parentPairs, returnedRequests, iterationOrigin:origin } = Stored.parse(row.inputJson);
+    const pilot={...pilotScope(row.workspaceId,userId),projectId};
     if(pilot.bindingId!==pilotBindingId) throw new ApiException(503,"原简报的试点模型绑定不可用。");
     const checkpointScope:SolCheckpointScope|undefined=session && planner==="dsh"
       ? {sessionId:session.id,taskId:id,workspaceId:row.workspaceId,projectId,userId,bindingId:pilot.bindingId}
@@ -1167,6 +1219,7 @@ export async function runPosterBrief(id: string) {
     };
     let layerFacts: ReturnType<typeof selectedLayerFacts>;
     let observedCanvas = false;
+    let layoutFacts:ReturnType<typeof observeDetailLayout>|undefined;
     const knowledge=sessionKnowledgeTools(id,row.workspaceId,projectId,userId,row.inputJson,
       input.conversation?.message??"",()=>validate());
     const validate = async () => {
@@ -1197,6 +1250,12 @@ export async function runPosterBrief(id: string) {
           catch { /* Historic canvas formats may have no editable-layer metadata. */ }
         }
         const returning = returnedRequests?.length && input.conversation?.access === "review" && !input.conversation.inspectImage;
+        if (input.conversation?.detailSelection && doc?.revision === input.documentRevision) {
+          const selected=input.conversation.detailSelection;
+          const checked=await prisma.$transaction(tx=>inspectRequestedLayout(tx,row.workspaceId,projectId,userId,input,selected,doc.canvas));
+          if(JSON.stringify(checked.modules)!==JSON.stringify(layoutArchives))throw new ApiException(409,"所选模块归档已变化。");
+          layoutFacts=checked.observation;
+        }
         if(!doc || doc.workspaceId!==row.workspaceId || (!origin && !compareEditFor && !returning && doc.revision!==input.documentRevision) ||
           ((layerTarget && await selectedSolLayer(prisma,{workspaceId:row.workspaceId,projectId,userId},input,doc.canvas,layerTarget))
             ?? await resolveStudioSelectedMaterial(prisma,row.workspaceId,projectId,input.target,doc.canvas)).assetId!==assetId)
@@ -1212,13 +1271,17 @@ export async function runPosterBrief(id: string) {
     if (+expiresAt <= Date.now()) throw new Error("expired");
     const signal = AbortSignal.timeout(Math.max(1, Math.min(90_000, +expiresAt - Date.now())));
     let sources=inheritedSources;
-    const referenceTool=createReferenceTool(validate,async (query,image,requiredDetails)=>{
-      const found=await searchPosterSources(row.workspaceId,projectId,query,row.createdAt,image,requiredDetails);
+    const referenceTool=createReferenceTool(validate,async (query,image,requiredDetails,depth)=>{
+      const found=await searchPosterSources(row.workspaceId,projectId,query,row.createdAt,image,requiredDetails,depth);
       const view=await sourceView(prisma,row.workspaceId,projectId,found);
       if(view.stale || view.candidates.length!==found.candidates.length)throw new ApiException(409,"参考已变更");
       await knowledge.rememberReferences(found.candidates);
       return {sources:found,cards:view.candidates};
-    },input.conversation?.message,{previous:inheritedSources,read:(keys,query,imageId,offset,options)=>
+    },input.conversation?.message,{previous:inheritedSources,background:async query=>{
+      const job=await agentCaseResearch({workspaceId:row!.workspaceId,projectId,authorId:userId},query);
+      if(job.state==="complete")await knowledge.rememberReferences(job.sources.candidates);
+      return job;
+    },read:(keys,query,imageId,offset,options)=>
       readReferenceEvidence(prisma,row.workspaceId,projectId,keys,query,imageId,offset,undefined,options)});
     if(referenceTool.hasTarget){
       if(input.conversation?.reference)throw new ApiException(422,referenceConflict);
@@ -1276,7 +1339,7 @@ export async function runPosterBrief(id: string) {
           await requireSolSessionLog(session);
         }
       }
-      async function reserveModelSteps(){
+      async function reserveModelSteps(minimum:number,review:ReturnType<typeof reviewBudgetEvidence>){
         return prisma.$transaction(async tx=>{
           await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${row!.workspaceId}))::text`;
           const chain=await sessionWork(tx,row!.workspaceId,projectId,userId,session!.id);
@@ -1284,14 +1347,15 @@ export async function runPosterBrief(id: string) {
           if(!current || chain.stopped || chain.withdrawn)throw new ApiException(409,"设计任务已终止或有方案已撤回。");
           const spent=(value:unknown)=>z.object({modelSteps:z.number().int().nonnegative().default(0)}).parse(value).modelSteps;
           const remaining=32-chain.rows.reduce((sum,item)=>sum+spent(item.inputJson),0);
-          const reserved=await reservePilotCalls(tx,pilot,"text",Math.min(remaining,8));
-          if(reserved<1)throw new ApiException(429,"这项任务的模型调用预算已用完。");
+          const taskRemaining=Math.min(remaining,8-spent(current.inputJson));
+          if(taskRemaining<1)throw new ApiException(429,"这项任务的模型调用预算已用完。");
+          const reserved=await reservePilotCalls(tx,pilot,"text",taskRemaining,minimum,review);
           await tx.asyncTask.update({where:{id},data:{inputJson:{...(current.inputJson as Prisma.JsonObject),modelSteps:spent(current.inputJson)+reserved}}});
           return reserved;
         });
       }
       const observation=planner==="dsh" ? await observeSolWork(row.workspaceId,projectId,userId,session.id,assetId,{
-        shapeId:input.target.shapeId,assetSha256:input.target.assetSha256,name:facts.product,revision:input.documentRevision,...(layerFacts && {layer:layerFacts})},returnedRequests) : null;
+        shapeId:input.target.shapeId,assetSha256:input.target.assetSha256,name:facts.product,revision:input.documentRevision,...(layoutFacts && {detailLayout:layoutFacts}),...(layerFacts && {layer:layerFacts})},returnedRequests) : null;
       const focusedReview=turn.inspectImage && !origin && !compareEditFor && !turn.locateEditRegion &&
         (turn.access==="prepare-edit" || turn.access==="review");
       if(observation && turn.inspectImage && (focusedReview || origin || compareEditFor || turn.locateEditRegion || !observation.vision.checkedHash)){
@@ -1332,7 +1396,16 @@ export async function runPosterBrief(id: string) {
       const ordinal=singleDirectionRevision(turn.message);
       const designNotes=session.designNotes ?? turn.message;
       const approvedCopy=posterCopyPolicy(designNotes,facts.approvedCopy).copy;
+      // validate() verified the actor, saved target and precise layer version; observation
+      // contains only the current actor's confirmed session work and published files.
+      const reviewBudget=planner==="dsh" && protectedReviewText(pilot) && observation ? reviewBudgetEvidence({
+        reviewRequested:turn.access==="review" || !!origin,
+        researchRequested:!!referenceTool.hasTarget || (!!turn.reference && turn.reference!=="current-only"),
+        selectedLayerVersion:layerTarget?.fileVersion,iterationVersion:origin?.versionId,
+        returnedRequests,work:observation.work,selectedVersion:observation.vision.versionId,targetSha256:input.target.assetSha256,
+      }) : undefined;
       async function plan(referenceStyle:string[]|undefined, referencePlanning:boolean, resume = session!.resume) {
+        if(reviewBudget || turn.detailSelection)referencePlanning=false;
         const request=SolPosterModelInput.parse({...facts,approvedCopy,audience:session!.audience,designNotes,
           referencePlanning,referenceDate:row!.createdAt.toISOString().slice(0,10),referenceStyle});
         if(planner==="company"){
@@ -1345,7 +1418,7 @@ export async function runPosterBrief(id: string) {
             ordinal===undefined ? {assetId,sha256:input.target.assetSha256} : undefined))?.textSkill
           : undefined;
         if(resume)await requireSolSessionLog({...session!,resume});
-        const budget=await reserveModelSteps();
+        const budget=await reserveModelSteps(previousTextSkill ? 1 : 2,reviewBudget);
         const abort=new AbortController();
         let checking=false;
         const monitor=setInterval(async()=>{
@@ -1355,19 +1428,19 @@ export async function runPosterBrief(id: string) {
           catch{abort.abort();}finally{checking=false;}
         },1000);
         const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal,textModel,referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,validate),!!returnedRequests?.length,
-          {readReference:referencePlanning?referenceTool.read:undefined,searchMemory:knowledge.recall,previousTextSkill})
+          {readReference:referencePlanning?referenceTool.read:undefined,searchMemory:reviewBudget || turn.detailSelection ? undefined : knowledge.recall,previousTextSkill})
           .finally(()=>clearInterval(monitor));
         const unused=budget-dsh.audit.providerCalls;
         await prisma.$transaction(async tx=>{
           await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${row!.workspaceId}))::text`;
           const current=await tx.asyncTask.findFirst({where:{id,status:"RUNNING"}});
           if(current){
-            await releaseUnusedPilotText(tx,pilot,unused);
+            await releaseUnusedPilotText(tx,pilot,unused,reviewBudget);
             const data=current.inputJson as Prisma.JsonObject;
             const passes=Array.isArray(data.tracePasses)?data.tracePasses:[];
             const tools=dsh.audit.reads.filter(read=>read.source==="agent").map(read=>read.name);
             await tx.asyncTask.update({where:{id},data:{inputJson:{...data,modelSteps:Number(data.modelSteps)-unused,
-              tracePasses:[...passes,{skills:dsh.audit.skills,tools,calls:dsh.audit.providerCalls,model:dsh.model,
+              tracePasses:[...passes,{...(reviewBudget && {reviewBudget}),skills:dsh.audit.skills,tools,calls:dsh.audit.providerCalls,model:dsh.model,
                 ...(dsh.audit.historicalSkill && {historicalSkill:dsh.audit.historicalSkill})}]}}});}
         });
         if(dsh.kind==="review")return {review:dsh.review,model:dsh.model,audit:dsh.audit,search:dsh.search};
@@ -1376,6 +1449,15 @@ export async function runPosterBrief(id: string) {
       }
       const chosen=sources?.selected ? await requireSelectedSource(prisma,row.workspaceId,projectId,sources) : null;
       let pass=await plan(chosen?.style, !sources?.currentOnly);
+      if(referenceTool.backgroundMessage){
+        const model=pass.review?pass.model:pass.reply.model;
+        await validate();
+        await recordUsage({workspaceId:row.workspaceId,userId,kind,status:"SUCCEEDED",model});
+        const pendingResearch=ReviewResult.parse({review:{recommendation:referenceTool.backgroundMessage,editInstruction:null,
+          evidence:[],versionId:null,checkedHash:null},model,audit:pass.audit});
+        await saveResult(pendingResearch as Prisma.InputJsonObject);
+        return;
+      }
       if (compareEditFor && !pass.review) throw new SolSessionReplyError("两版作品的对照已保存，尚未收到相应的文字建议");
       async function saveReview(pass:Extract<Awaited<ReturnType<typeof plan>>,{review:unknown}>){
         await validate();
@@ -1414,7 +1496,7 @@ export async function runPosterBrief(id: string) {
           if(compareEditFor)throw new SolSessionReplyError("两版作品的对照已保存，尚未收到相应的文字建议");
         }
       }
-      if(referenceTool.hasTarget && !sources && !pass.review?.question)
+      if(!turn.detailSelection && referenceTool.hasTarget && !sources && !pass.review?.question)
         throw new SolSessionReplyError("缺少本轮指定参考的检索记录");
       if(pass.review){await saveReview(pass);return;}
       result=pass.reply;

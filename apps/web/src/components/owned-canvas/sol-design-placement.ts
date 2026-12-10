@@ -1,10 +1,11 @@
-import { SolLayerChange, StudioGenerationView, type SolPosterReceipt } from "@brandai/contracts";
+import { SolDetailLayoutCommand, SolDetailLayoutMode, SolLayerChange, StudioGenerationView, type SolLayerOperation, type SolPosterReceipt } from "@brandai/contracts";
 import { z } from "zod";
 import { solDetailFrameId, detailPartId, editableModuleTitle, layoutFrame } from "../../lib/sol-canvas-layer";
-import { getSceneFlags } from "../../lib/owned-canvas-operations";
+import { alignItems, distributeItems, duplicateItems, groupItems, reorderItems, getSceneFlags } from "../../lib/owned-canvas-operations";
 import { assertOwnedDocumentWritable, validateOwnedCanvasItems, type OwnedCanvasItem, type OwnedCanvasDocument } from "../../lib/owned-canvas-model";
 
 export const SolCanvasCommand = z.discriminatedUnion("kind", [
+  SolDetailLayoutCommand,
   z.object({kind:z.literal("layer"),change:SolLayerChange}).strict(),
   z.object({kind:z.literal("detail"),modules:z.array(z.object({
     title:z.string().min(1).max(60),image:StudioGenerationView.innerType().shape.results.element
@@ -77,49 +78,178 @@ export function solDetailPageIssueText(check: SolDetailPageCheck) {
   return [...check.missing.map(name => `缺少${name}`), ...check.blocked].join("、");
 }
 
+type TitleChange = Extract<SolLayerOperation, {kind:`module-title-${string}`}>;
+const titleFields = {
+  "module-title-align":"textAlign", "module-title-text":"text", "module-title-size":"fontSize",
+  "module-title-weight":"fontWeight", "module-title-style":"fontStyle", "module-title-family":"fontFamily",
+  "module-title-color":"fill", "module-title-line-height":"lineHeight", "module-title-letter-spacing":"letterSpacing",
+} as const satisfies Record<TitleChange["kind"], keyof OwnedCanvasItem>;
+
+function isTitleChange(change:SolLayerOperation):change is TitleChange {
+  return Object.hasOwn(titleFields, change.kind);
+}
+
+function applyLayerOperation(doc:OwnedCanvasDocument, targetId:string, receiptId:string, change:SolLayerOperation):OwnedCanvasDocument {
+  const target = doc.items.find(item => item.id === targetId)!;
+  const flags = getSceneFlags(doc.items).get(targetId);
+  if (!flags || flags.hidden || flags.locked || target.groupId) throw new Error("请选择单独显示且已解锁的图层。");
+  if (change.kind === "layer-duplicate") {
+    const id = "shape:sol_duplicate_" + receiptId;
+    const previous = doc.items.find(item => item.id === id);
+    if (previous) {
+      if (previous.sourceShapeId === target.id && previous.assetId === target.assetId && previous.assetSha256 === target.assetSha256) return doc;
+      throw new Error("副本位置已被其他对象占用。");
+    }
+    const {items,selectedIds} = duplicateItems(doc.items,[target.id],{x:change.dx,y:change.dy});
+    if (selectedIds.length !== 1) throw new Error("只能复制当前选中的图片。");
+    const copy = items.find(item => item.id === selectedIds[0])!;
+    if (target.frameId) {
+      const frame = layoutFrame(doc,target);
+      if (!frame || copy.x < frame.x || copy.y < frame.y || copy.x+copy.w > frame.x+frame.w || copy.y+copy.h > frame.y+frame.h)
+        throw new Error("复制后图片会超出画框或无法核准位置。");
+    }
+    return {...doc,items:[...doc.items,{...copy,id}]};
+  }
+  if (change.kind === "module-stack" || change.kind === "module-group") {
+    const title = editableModuleTitle(doc,target);
+    if (!title) throw new Error("请选择带独立标题的已归档模块图片。");
+    if (change.kind === "module-group") {
+      const grouped = groupItems(doc.items,[title.id,target.id]);
+      if (!grouped.groupId || grouped.selectedIds.length !== 2) throw new Error("无法单独组合标题和图片。");
+      return {...doc,items:grouped.items};
+    }
+    const a = doc.items.indexOf(title), b = doc.items.indexOf(target);
+    const front = change.value === "title-front" ? title : target;
+    if (doc.items[Math.max(a,b)] === front) return doc;
+    if (Math.abs(a-b) !== 1) throw new Error("标题与图片之间还有其他对象，请在图层面板中确认层级。");
+    return {...doc,items:reorderItems(doc.items,[front.id],"forward")};
+  }
+  if (isTitleChange(change)) {
+    const title = editableModuleTitle(doc, target);
+    if (!title) throw new Error("这张图没有可编辑的配套模块标题。");
+    const key = titleFields[change.kind];
+    if (title[key] === change.value || (key === "textAlign" && !title.textAlign && change.value === "left")) return doc;
+    return {...doc,items:doc.items.map(item => item === title ? {...title,[key]:change.value} : item)};
+  }
+  let replacement: OwnedCanvasItem;
+  if (change.kind === "frame-layout") {
+    const frame = layoutFrame(doc,target);
+    if (!frame) throw new Error("请选择未旋转画框中的独立正向图片。");
+    const w = frame.w * change.width, h = w * target.h / target.w;
+    if (w < 1 || h < 1 || change.left + change.width > 1 + 1e-9 || change.top + h/frame.h > 1 + 1e-9)
+      throw new Error("图片会超出画框或小于一个像素，请调整排版。");
+    const x = frame.x + frame.w * change.left, y = frame.y + frame.h * change.top;
+    if (x === target.x && y === target.y && w === target.w && Math.abs(h-target.h) < 1e-9) return doc;
+    replacement = { ...target, x, y, w, h };
+  } else if (change.kind === "rotation") {
+    const rotation = change.value * Math.PI / 180;
+    if (target.rotation === rotation) return doc;
+    // The canvas rotates around the top left. Keep the visual centre fixed.
+    const cosDiff = Math.cos(target.rotation) - Math.cos(rotation);
+    const sinDiff = Math.sin(target.rotation) - Math.sin(rotation);
+    replacement = { ...target, rotation,
+      x: target.x + (target.w * cosDiff - target.h * sinDiff) / 2,
+      y: target.y + (target.w * sinDiff + target.h * cosDiff) / 2 };
+  } else if (change.kind === "crop") {
+    const {x,y,w,h} = change;
+    const current = target.crop ?? {x:0,y:0,w:1,h:1};
+    if (current.x === x && current.y === y && current.w === w && current.h === h) return doc;
+    replacement = {...target, crop: x === 0 && y === 0 && w === 1 && h === 1 ? undefined : {x,y,w,h}};
+  } else if (change.kind === "layer-lock") {
+    replacement = {...target,locked:true};
+  } else {
+    if ((change.kind === "opacity" ? target.opacity : !!target.flipX) === change.value) return doc;
+    replacement = change.kind === "opacity" ? { ...target, opacity: change.value } : { ...target, flipX: change.value };
+  }
+  return {...doc,items:doc.items.map(item => item === target ? replacement : item)};
+}
+
+/** Move each checked title and its own archived image together, using the editor's
+ * native alignment math. The temporary grouping never enters the saved document. */
+function detailLayoutInputs(doc:OwnedCanvasDocument, workspaceId:string, briefId:string, command:SolDetailLayoutCommand) {
+  const {layout,modules} = SolDetailLayoutCommand.parse(command);
+  const frameId = solDetailFrameId(briefId);
+  const byId = new Map(doc.items.map(item => [item.id,item]));
+  const flags = getSceneFlags(doc.items);
+  const editable = (item:OwnedCanvasItem) => !flags.get(item.id)?.hidden && !flags.get(item.id)?.locked &&
+    !item.groupId && item.rotation === 0 && item.opacity > 0;
+  const frame = byId.get(frameId);
+  if (!isPlaced(doc,briefId) || frame?.kind !== "frame" || frame.frameId || !editable(frame))
+    throw new Error("详情页画框不可排版，请检查归属、锁定和旋转状态。");
+  if (layout.indices.length !== modules.length || modules.some((mod,i) => mod.index !== layout.indices[i]))
+    throw new Error("请选择与归档一致的详情页模块。");
+  const inside = (item:OwnedCanvasItem) => item.x >= frame.x-1e-7 && item.y >= frame.y-1e-7 &&
+    item.x+item.w <= frame.x+frame.w+1e-7 && item.y+item.h <= frame.y+frame.h+1e-7;
+  const units = modules.flatMap(({index,assetId,assetSha256,versionId}) => {
+    const title = byId.get(detailPartId(frameId,"title",index)), image = byId.get(detailPartId(frameId,"image",index));
+    if (title?.kind !== "text" || image?.kind !== "image" || image.assetId !== assetId ||
+      image.assetSha256 !== assetSha256 || image.versionId !== versionId ||
+      image.url !== "/api/workspaces/"+encodeURIComponent(workspaceId)+"/assets/"+encodeURIComponent(assetId)+"/raw")
+      throw new Error(`第 ${index+1} 个模块的标题或原配图已变化，请重新核对归档。`);
+    return [title,image].map(item => {
+      if (item.frameId !== frameId || !editable(item) || !inside(item))
+        throw new Error(`第 ${index+1} 个模块存在受保护、旋转或超出画框的对象。`);
+      return {...item,frameId:undefined,groupId:"group:module_"+index};
+    });
+  });
+  return {units,inside,flags,frameId,frame};
+}
+
+export function observeDetailLayout(doc:OwnedCanvasDocument,workspaceId:string,briefId:string,command:SolDetailLayoutCommand) {
+  assertOwnedDocumentWritable(doc);
+  const {units,frame} = detailLayoutInputs(doc,workspaceId,briefId,command);
+  const modes = SolDetailLayoutMode.options.filter(mode => {
+    try {
+      arrangeDetailModules(doc,workspaceId,briefId,{...command,layout:{...command.layout,mode}});
+      return true;
+    } catch { return false; }
+  });
+  return {modes,frame:{width:frame.w,height:frame.h},members:units.map((item,i)=>({
+    module:command.modules[Math.floor(i/2)]!.index+1,part:item.kind,x:item.x-frame.x,y:item.y-frame.y,w:item.w,h:item.h,
+  }))};
+}
+
+function arrangeDetailModules(doc:OwnedCanvasDocument,workspaceId:string,briefId:string,command:SolDetailLayoutCommand) {
+  const {units,inside,flags,frameId} = detailLayoutInputs(doc,workspaceId,briefId,command);
+  const {layout} = command;
+  const ids = units.map(item => item.id);
+  const arranged = layout.mode === "distribute-vertical" ? distributeItems(units,ids,"vertical") :
+    alignItems(units,ids,layout.mode === "align-left" ? "left" : layout.mode === "align-right" ? "right" : "center");
+  const positions = new Map(arranged.map(item => [item.id,item]));
+  const moved = doc.items.filter(item => {
+    const next = positions.get(item.id);
+    return next && (Math.abs(next.x-item.x) > 1e-7 || Math.abs(next.y-item.y) > 1e-7);
+  });
+  if (!moved.length) return doc;
+  for (const item of moved) {
+    const next = positions.get(item.id)!;
+    if (!inside(next)) throw new Error("排版后有对象超出详情页画框。");
+    for (const other of doc.items) {
+      if (other.id === frameId || flags.get(other.id)?.hidden || !other.opacity) continue;
+      const neighbour = positions.get(other.id);
+      if (neighbour?.groupId === next.groupId) continue;
+      if (intersectsFrame(neighbour ?? other,next)) throw new Error("排版后与其他对象重叠，请调整选区或预留空间。");
+    }
+  }
+  const items = doc.items.map(item => {
+    const next = positions.get(item.id);
+    return next && (next.x !== item.x || next.y !== item.y) ? {...item,x:next.x,y:next.y} : item;
+  });
+  validateOwnedCanvasItems(items);
+  return {...doc,items};
+}
+
 export function placeSolDesign(doc:OwnedCanvasDocument, workspaceId:string, row:Pick<SolPosterReceipt,"id"|"target">, command:z.infer<typeof SolCanvasCommand>) {
   assertOwnedDocumentWritable(doc);
   const target=doc.items.find(item=>item.id===row.target.shapeId);
   if(target?.kind!=="image" || target.assetSha256!==row.target.assetSha256)throw new Error("所选作品已变化，请重新选择。");
-  if(command.kind==="layer"){
-    const flags=getSceneFlags(doc.items).get(target.id);
-    if(!flags || flags.hidden || flags.locked)throw new Error("请先显示并解锁所选图层。");
-    const change = command.change;
-    if (change.kind === "module-title-align" || change.kind === "module-title-text") {
-      const title = editableModuleTitle(doc, target);
-      if (!title) throw new Error("这张图没有可编辑的配套模块标题。");
-      const current = change.kind === "module-title-text" ? title.text : title.textAlign ?? "left";
-      if (current === change.value) return doc;
-      const updated = change.kind === "module-title-text" ? { ...title, text: change.value } : { ...title, textAlign: change.value };
-      const items = doc.items.map(item => item === title ? updated : item);
-      validateOwnedCanvasItems(items);
-      return { ...doc, items };
-    }
-    let replacement: OwnedCanvasItem;
-    if (change.kind === "frame-layout") {
-      const frame = layoutFrame(doc,target);
-      if (!frame) throw new Error("请选择未旋转画框中的独立正向图片。");
-      const w = frame.w * change.width, h = w * target.h / target.w;
-      if (w < 1 || h < 1 || change.left + change.width > 1 + 1e-9 || change.top + h/frame.h > 1 + 1e-9)
-        throw new Error("图片会超出画框或小于一个像素，请调整排版。");
-      const x = frame.x + frame.w * change.left, y = frame.y + frame.h * change.top;
-      if (x === target.x && y === target.y && w === target.w && Math.abs(h-target.h) < 1e-9) return doc;
-      replacement = { ...target, x, y, w, h };
-    } else if (change.kind === "rotation") {
-      const rotation = change.value * Math.PI / 180;
-      if (target.rotation === rotation) return doc;
-      // The canvas rotates around the top left. Keep the visual centre fixed.
-      const cosDiff = Math.cos(target.rotation) - Math.cos(rotation);
-      const sinDiff = Math.sin(target.rotation) - Math.sin(rotation);
-      replacement = { ...target, rotation,
-        x: target.x + (target.w * cosDiff - target.h * sinDiff) / 2,
-        y: target.y + (target.w * sinDiff + target.h * cosDiff) / 2 };
-    } else {
-      replacement = change.kind === "opacity" ? { ...target, opacity: change.value } : { ...target, flipX: change.value };
-    }
-    const items=doc.items.map(item=>item===target?replacement:item);
-    validateOwnedCanvasItems(items);
-    return {...doc,items};
+  if (command.kind === "detail-layout") return arrangeDetailModules(doc,workspaceId,row.id,command);
+  if (command.kind === "layer") {
+    const proposal = SolLayerChange.parse(command.change);
+    const changes = proposal.kind === "batch" ? proposal.changes : [proposal];
+    const next = changes.reduce((snapshot, change) => applyLayerOperation(snapshot, target.id, row.id, change), doc);
+    validateOwnedCanvasItems(next.items);
+    return next;
   }
   const frameId = solDetailFrameId(row.id);
   const existing = doc.items.find(item => item.id === frameId);

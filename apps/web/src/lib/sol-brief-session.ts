@@ -6,7 +6,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { executionEvent, SOL_CONTEXT_RESUME_MESSAGE, SOL_CONTEXT_WINDOW_MESSAGE, SOL_MODEL_OUTPUT_LIMIT_MESSAGE, type ExecutionEvent, type ExecutionJournal } from "./sol-execution-evidence";
 import { PilotMediaPostNotSent, type PilotModel } from "./sol-pilot-binding";
 import { z } from "zod";
-import { SolLayerChange,SolSkillName, SolSkillVersion, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolEditRegionSummary, type SolPosterModelInput, type SolPosterInput, type SolHistoricalSkill } from "@brandai/contracts";
+import { SolDetailLayoutMode,SolLayerChange,SolSkillName, SolSkillVersion, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolEditRegionSummary, type SolPosterModelInput, type SolPosterInput, type SolHistoricalSkill } from "@brandai/contracts";
 
 export const SessionBinding = z.object({
   id:z.string().regex(/^[a-f0-9]{64}$/), affinity:z.string(), rootAffinity:z.string().optional(), resume:z.boolean(), audience:z.string().max(1000),
@@ -26,7 +26,7 @@ const reply = z.object({
 });
 
 export type SolObservation = {
-  canvas:{shapeId:string;assetSha256:string;name:string;revision:number;layer?:ReturnType<typeof import("./sol-canvas-layer").selectedLayerFacts>};
+  canvas:{shapeId:string;assetSha256:string;name:string;revision:number;detailLayout?:ReturnType<typeof import("../components/owned-canvas/sol-design-placement").observeDetailLayout>;layer?:ReturnType<typeof import("./sol-canvas-layer").selectedLayerFacts>};
   work:{
     requestId:string;briefId:string;kind:"initial"|"revision";draftNumber:number|null;requestedRatio:string|null;
     status:string;archive:string[];archiveState:string;versions:string[];
@@ -151,6 +151,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   const prompt = [
     "本轮设计需求（仅作设计参考）：" + turn.message,
     turn.compareEditFor ? `本轮授权对照改稿与它实际使用的原稿。inspect_visual 含同一次检查的变更、保留项和不确定项。根据这些观察在 ${SolReview.shape.recommendation.maxLength} 字以内给出建议，人工签认由设计师完成。` : "",
+    turn.detailSelection ? "使用 targeted-revision 并读取 observe_canvas。detailLayout 提供所选模块各对象相对画框的位置、尺寸和可安全执行的 modes。结合本轮需求在可用方式中自主选择，返回 {recommendation:选择理由,detailLayoutMode:所选方式}；资料不足时返回 {question:需要确认的问题}。仅建议，不调用 prepare_edit。":turn.nativeCanvasOnly ? "用户仅授权原生画布操作。读取所选对象的实际参数，提出可确认的 layerChange；无法用现有图层完成时说明原因。可以使用已批准的布局经验。完成后由画布数据验证。" : "",
     (turn.locateEditRegion || observation.vision.editRegion) ? "inspect_visual 的 editRegion 给出当前原稿的选区状态。只有状态为 located 时，才说明选区已准备。需要核对时，请指出缺少的区域或边界信息；可留下手工标注后使用的简短改图指令。" : "",
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
     turn.audience ? "用户对上次受众问题的答复：" + turn.audience : "",
@@ -293,6 +294,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     delete output.primarySkill;
     const skills=inherited ? [inherited.name] : r.skills;
     const skill=primary ?? skills.at(-1)!;
+    if(turn.nativeCanvasOnly && skill!=="targeted-revision")throw new SolSessionReplyError("本轮仅允许准备所选对象的原生画布操作。");
     if(expectedSkill && expectedSkill!==skill)throw new SolSessionReplyError("纠错答复更换了原技能");
     if(!skills.includes(skill))throw new SolSessionReplyError("答复指定了本轮未加载的技能");
     const called=(tool:z.infer<typeof SolReadTool>)=>r.reads.some(read=>read.source==="agent" && read.name===tool);
@@ -316,6 +318,14 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       if(!clarification.success)throw formatError(skill,"待确认问题格式无效",clarification.error.issues);
       const {question}=clarification.data;
       return {kind:"review" as const,review:SolReview.parse({...prose(question),question}),search:undefined,model:r.model,audit:trace};
+    }
+    if (turn.detailSelection) {
+      const observed = observation.canvas.detailLayout;
+      const choice = z.object({recommendation:SolReview.shape.recommendation,detailLayoutMode:SolDetailLayoutMode}).strict().safeParse(output);
+      if (!called("observe_canvas") || called("prepare_edit") || called("prepare_generation") || !observed || !choice.success || !observed.modes.includes(choice.data.detailLayoutMode))
+        throw new SolSessionReplyError("请先读取选定模块的画布参数，再从可执行的排版方式中选择，或向设计师提问。");
+      return {kind:"review" as const,review:SolReview.parse({...prose(choice.data.recommendation),
+        detailLayoutProposal:{...turn.detailSelection,mode:choice.data.detailLayoutMode}}),model:r.model,audit:trace};
     }
     if (turn.compareEditFor && (!called("inspect_visual") || !observation.vision.comparison ||
         observation.vision.comparison.outputSha256 !== observation.canvas.assetSha256))
@@ -365,19 +375,27 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         const reason=field==="directions" ? "创意方向字段不符合交付格式" : field==="recommendation" ? "缺少有效的文字建议或建议超过长度限制" : "审阅答复字段不符合格式";
         throw formatError(skill,reason,proposal.error.issues,parsed);
       }
+      if (turn.nativeCanvasOnly && proposal.data.editInstruction)
+        throw new SolSessionReplyError("请改用原生画布操作，或说明当前对象无法执行的原因。");
       // The paired inspection already proved which selected canvas output was read above.
       // Other canvas advice still needs the selected object, and pixel advice needs a visual read.
       const layerOnly=skill==="targeted-revision" && !!proposal.data.layerChange;
-      if (proposal.data.layerChange?.kind === "frame-layout" && !observation.canvas.layer?.frameLayout)
-        throw new SolSessionReplyError("这张图片没有可用于定位的独立画框，请重新观察排版对象。");
-      if (proposal.data.layerChange?.kind === "rotation" && !observation.canvas.layer)
-        throw new SolSessionReplyError("未读到所选图层的当前角度，请重新核对图层。");
-      if (proposal.data.layerChange?.kind === "module-title-text" && !turn.message.includes(proposal.data.layerChange.value))
-        throw new SolSessionReplyError("请使用用户在本轮给出的标题原文。");
-      if ((proposal.data.layerChange?.kind === "module-title-align" || proposal.data.layerChange?.kind === "module-title-text") && !observation.canvas.layer?.moduleTitle)
-        throw new SolSessionReplyError("选中的图片没有可编辑的配套模块标题，请核对观察结果。");
+      const layerChange = proposal.data.layerChange;
+      const changes = layerChange?.kind === "batch" ? layerChange.changes : layerChange ? [layerChange] : [];
+      for (const change of changes) {
+        if (change.kind === "frame-layout" && !observation.canvas.layer?.frameLayout)
+          throw new SolSessionReplyError("这张图片没有可用于定位的独立画框，请重新观察排版对象。");
+        if (change.kind === "rotation" && !observation.canvas.layer)
+          throw new SolSessionReplyError("未读到所选图层的当前角度，请重新核对图层。");
+        if (change.kind === "module-title-text" && !turn.message.includes(change.value))
+          throw new SolSessionReplyError("请使用用户在本轮给出的标题原文。");
+        if ((change.kind.startsWith("module-title-") || change.kind==="module-stack" || change.kind==="module-group") && !observation.canvas.layer?.moduleTitle)
+          throw new SolSessionReplyError("选中的图片没有可编辑的配套模块标题，请核对观察结果。");
+        if ((layerChange?.kind === "batch" || change.kind === "crop" || change.kind === "layer-duplicate" || change.kind === "layer-lock") && !observation.canvas.layer)
+          throw new SolSessionReplyError("请先核对当前画布中的独立可编辑图层。");
+      }
       const needed=research?["get_project_context"]:guidance?["get_brand_context","get_selected_product"]:
-        turn.compareEditFor ? [] : ["observe_canvas",...(layerOnly?[]:["inspect_visual"])];
+        turn.compareEditFor ? [] : ["observe_canvas",...(layerOnly || turn.nativeCanvasOnly?[]:["inspect_visual"])];
       for(const name of needed){
         const available=(research || guidance) ? r.reads.some(read=>read.name===name) : called(SolReadTool.parse(name));
         if(!available)throw new SolSessionReplyError("缺少必要的资料读取："+name);

@@ -37,7 +37,15 @@ export function SolResearchEvidence({ cases,selected:selectedCard }: { cases: So
   const [chosen,setChosen]=useState<string[]>([]);
   const [copyStatus,setCopyStatus]=useState("");
   async function copyCitation(item:SolResearchCase) {
-    const citation = [item.title, item.url, ...item.images.map(picture => picture.title+" · "+picture.url)].join("\n");
+    const url=(value:string)=>new URL(value,window.location.origin).href;
+    const sourceById=new Map(item.sources.map(source=>[source.sourceId,url(source.url)]));
+    const cite=(claim:SolResearchCase["statements"][number])=>{
+      const sources=claim.sourceIds.map(id=>sourceById.get(id));
+      return sources.length && sources.every(Boolean) ? [kinds[claim.kind]+" · "+claim.text,...sources] : [];
+    };
+    const citation=[item.title,url(item.url),...item.statements.flatMap(cite),
+      ...item.images.flatMap(pic=>[pic.title+" · "+url(pic.url),...(pic.sourceId && sourceById.has(pic.sourceId)?[sourceById.get(pic.sourceId)]:[]),
+        ...pic.evidence.flatMap(cite)])].join("\n");
     try {
       await navigator.clipboard.writeText(citation);
       setCopyStatus("已复制「"+item.title+"」的案例出处与引用图片链接。");

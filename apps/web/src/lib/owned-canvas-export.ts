@@ -173,7 +173,7 @@ function shapeMarkup(item: OwnedCanvasItem, index: number, image?: string): stri
   else if (item.kind === "text") {
     const layout = getOwnedTextLayout(item);
     const lines = layout.lines.map(line => `<tspan x="${line.x}" y="${line.y}">${escape(line.text)}</tspan>`).join("");
-    body = `<defs><clipPath id="owned-text-${index}"><rect width="${item.w}" height="${item.h}"/></clipPath></defs><text clip-path="url(#owned-text-${index})" xml:space="preserve" font-family="${escape(layout.fontFamily)}" font-size="${layout.fontSize}" font-weight="${layout.fontWeight}" font-style="${layout.fontStyle}" text-anchor="${layout.anchor}" fill="${fill}">${lines}</text>`;
+    body = `<defs><clipPath id="owned-text-${index}"><rect width="${item.w}" height="${item.h}"/></clipPath></defs><text clip-path="url(#owned-text-${index})" xml:space="preserve" font-family="${escape(layout.fontFamily)}" font-size="${layout.fontSize}" font-weight="${layout.fontWeight}" font-style="${layout.fontStyle}"${layout.letterSpacing === undefined ? "" : ` letter-spacing="${layout.letterSpacing}"`} text-anchor="${layout.anchor}" fill="${fill}">${lines}</text>`;
   } else if (item.kind === "stroke") {
     body = item.points!.length === 1 ? `<circle cx="${item.points![0]!.x}" cy="${item.points![0]!.y}" r="${sw / 2}" fill="${stroke}"/>`
       : `<polyline points="${item.points!.map(point => `${point.x},${point.y}`).join(" ")}" fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/>`;

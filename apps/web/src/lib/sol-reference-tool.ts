@@ -8,11 +8,15 @@ import { researchBasis,researchSelection,searchCardBasis,SOL_IMAGE_EVIDENCE_LIMI
 import type { SolImageQuery } from "./inspiration/sol-retrieval";
 
 type Card = {title:string; style:string[]; date:string|null};
-type Lookup = (query:SolReferenceLookup,image?:SolImageQuery,requiredDetails?:readonly string[])=>
+type Lookup = (query:SolReferenceLookup,image?:SolImageQuery,requiredDetails?:readonly string[],depth?:"fast")=>
   Promise<{sources:PosterSources;cards:Card[];imageMatches?:PosterImageMatch[]}>;
 type Research = {
   read:(keys:SolReferenceKey[],query?:string,imageId?:string,offset?:number,options?:ReferenceEvidenceReadOptions)=>Promise<SolResearchCase[]>;
   previous?:PosterSources;
+  background?:(query:string)=>Promise<
+    {state:"queued"|"researching"|"reranking"|"busy"|"cancelled"|"failed"|"withdrawn"} |
+    {state:"complete";sources:PosterSources;cards:Card[]}
+  >;
 };
 export function referenceHandle(key:SolReferenceKey) {
   return "R-"+createHash("sha256").update(JSON.stringify([key.kind,key.libraryId??null,key.id,key.version])).digest("hex").slice(0,24);
@@ -114,6 +118,7 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
     return {...state,imageMatches:imageMatches.length?imageMatches:undefined};
   }
   let latest:PosterSources|undefined;
+  let backgroundMessage:string|undefined;
   let issue:SolReferenceLookupIssue|undefined;
   function resolveReference(ref:string){
     const state=latest??(target?undefined:previous);
@@ -123,17 +128,20 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
   return {
     hasTarget:!!target,
     get sources(){return latest;},
+    get backgroundMessage(){return backgroundMessage;},
     get issue(){return issue;},
     async search(args:unknown){
       await validate();
+      if(backgroundMessage)return {status:"research_paused",finishTurn:true,guidance:backgroundMessage};
       const parsed=SolReferenceLookup.extend({query:SolReferenceLookup.shape.query.default(""),year:SolReferenceLookup.shape.year.default(null),
         imageRef:handle.optional(),imageId:z.string().min(1).max(128).optional(),
+        researchDepth:z.enum(["fast","deep"]).optional(),
         imageUse:z.enum(["appearance","reference_only"]).optional(),
         requiredPhotoDetails:z.array(z.string().trim().min(1).max(60).regex(/[\p{L}\p{N}]/u))
           .min(1).max(SOL_IMAGE_EVIDENCE_LIMIT).optional(),
       }).safeParse(args);
       if(!parsed.success)return {status:"invalid_query"};
-      const {imageRef,imageId,imageUse,requiredPhotoDetails,...query}=parsed.data;
+      const {imageRef,imageId,imageUse,requiredPhotoDetails,researchDepth,...query}=parsed.data;
       if(!!imageRef!==!!imageId || (imageUse && !imageRef))return {status:"invalid_query"};
       if(imageRef && imageId && searchRequired && !latest)return searchRequired;
       const seed=imageRef?resolveReference(imageRef):null;
@@ -155,7 +163,10 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         return {status:"unsupported_filter"};
       if(referenceOnly && !/[\p{L}\p{N}]/u.test(query.query))return {status:"invalid_query"};
       if(!query.query && !seed && !(query.kind==="campaign" && query.mode==="structured"))return {status:"invalid_query"};
-      const key=JSON.stringify({...query,query:query.query.toLowerCase(),imageRef:seed?referenceHandle(seed):undefined,imageId,
+      if(researchDepth && (query.kind!=="inspiration" || query.mode!=="fuzzy" || query.brand || imageRef || requiredPhotoDetails))
+        return {status:"unsupported_filter",guidance:"快速和后台深度研究支持 Omni 文字主题。如需指定作品、图片或结构化筛选，保留原查法并省略 researchDepth。"};
+      if(researchDepth==="deep" && !research?.background)return {status:"unavailable"};
+      const key=JSON.stringify({...query,researchDepth,query:query.query.toLowerCase(),imageRef:seed?referenceHandle(seed):undefined,imageId,
         imageUse:seed?imageUse??"appearance":undefined,requiredPhotoDetails});
       if(seen.size>=3)return {status:"limit",remaining:0,
         guidance:latest?.selected ? "已有选中案例，请依据已读资料完成答复。" :
@@ -187,15 +198,27 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
             image={key:seed,imageId,measurements:original.measurements};
           }
         }
-        const found=requiredPhotoDetails ? await lookup(query,image,requiredPhotoDetails) :
-          image ? await lookup(query,image) : await lookup(query);
+        const background=researchDepth==="deep" ? await research!.background!(query.query) : undefined;
+        await validate();
+        if(background && background.state!=="complete"){
+          const messages={
+            queued:"等待研究，后台已排队。",researching:"等待研究，正在召回案例。",reranking:"等待研究，正在深度排序。",
+            busy:"本项目已有其他案例研究在运行，本次主题尚未排队。",cancelled:"这次深度研究已取消。",
+            failed:"这次深度研究失败。",withdrawn:"这次研究的引用已撤回或更新。"
+          };
+          backgroundMessage="「"+query.query+"」"+messages[background.state]+"可在「Omni 案例研究」查看或重新开始，在本会话用同一主题继续查阅。";
+          return {status:"research_paused",state:background.state,finishTurn:true,guidance:backgroundMessage,remaining:0};
+        }
+        const found=background??(researchDepth==="fast"? await lookup(query,undefined,undefined,"fast"):
+          requiredPhotoDetails ? await lookup(query,image,requiredPhotoDetails) :
+          image ? await lookup(query,image) : await lookup(query));
         await validate();
         issue=undefined;
         const direct=matchesTarget(query) && (query.mode==="exact" || (target?.mode==="keyword" && query.mode==="structured"));
         const alternative=!!(target && found.cards.length && !direct);
         const result:PosterSources=alternative?{...found.sources,selected:null,alternative:true}:found.sources;
         result.candidates.forEach(k=>available.set(referenceHandle(k),k));
-        const hits=found.sources.imageMatches??found.imageMatches??[];
+        const hits=found.sources.imageMatches??("imageMatches" in found?found.imageMatches:undefined)??[];
         const imageMatches=new Map<string,PosterImageMatch>();
         for(const match of hits){
           if(!match.observationId && (!image || referenceOnly || requiredPhotoDetails))continue;
@@ -220,6 +243,7 @@ export function createReferenceTool(validate:()=>Promise<void>, lookup:Lookup, u
         latest=retainMatches({...(keepEarlier?current:result),...(consulted.length&&{consulted})});
         const unproven=!!requiredPhotoDetails && !imageMatches.size;
         return {status:unproven?"photo_details_unproven":result.selected?"selected":result.candidates.length?"choose":"empty",
+          ...(researchDepth && {researchDepth,...(background && {state:"complete"})}),
           ...(alternative && {alternative:true}),
           ...(requiredPhotoDetails && {photoEvidence:unproven?"required_details_unverified":"observation_terms_present"}),
           ...(found.cards.length>0 && {basis:searchCardBasis}),

@@ -5,10 +5,13 @@ import { z } from "zod";
 import { SolCanvasCommand, solDetailPageIssueText, type SolDetailPageCheck } from "./sol-design-placement";
 import { SolDesignMemory, SolMemoryEvidence } from "./SolDesignMemory";
 import { SolGenerationInputAudit } from "./SolGenerationInputAudit";
+import { SolCaseResearch } from "./SolCaseResearch";
+import type { MeasuredLayout } from "../../lib/sol-memory-layout";
 import { SolResearchEvidence } from "./SolResearchEvidence";
 import { referenceLookupNotice } from "../../lib/sol-reference-notice";
 import { SolBudgetSummary, readCanvasBudget, pilotActionAvailable, pilotActionUnavailableReason, SolIterationComparison, SolIterationPermission, type IterationDraft, type SolCanvasBudget } from "./SolTaskAuthorization";
-import { SolLayerChange, SolPosterStop } from "@brandai/contracts";
+import { SolDetailLayoutControls } from "./SolDetailLayoutControls";
+import { SolLayerChange, SolPosterStop, type SolDetailLayout } from "@brandai/contracts";
 import type { ReworkReceipt } from "./OwnedEditReview";
 import { designDeliveryEdit, posterFollowUp, posterRoles, posterRoleLabels, posterTaskLabel } from "./sol-poster-work";
 import { matchesSolImageLayer, solLayerArchive } from "./sol-layer-edit";
@@ -24,7 +27,9 @@ type Props = {
   onOpenProjectMaterials: () => void;
   onGeneration: (task: z.infer<typeof StudioGenerationView>) => void;
   generations: z.infer<typeof StudioGenerationView>[];
-  onApplyCanvas:(row:SolPosterReceipt,command:z.infer<typeof SolCanvasCommand>,revision:number)=>Promise<void>;
+  canvasRevision?:number;
+  readLayout?: (target:SolPosterInput["target"])=>MeasuredLayout|null;
+  onApplyCanvas:(row:SolPosterReceipt,command:z.infer<typeof SolCanvasCommand>,revision:number)=>Promise<number | void>;
   checkDetailPage: (briefId: string, moduleCount: number) => SolDetailPageCheck | null;
   onEditDetailTitle?: (briefId: string, index: number) => void;
   canDownloadDetailPage: boolean;
@@ -43,8 +48,21 @@ const list = z.array(SolPosterReceipt);
 const active = (r: SolPosterReceipt) => r.status === "PENDING" || r.status === "RUNNING";
 const errorText = (e: unknown) => e instanceof Error ? e.message : "暂时无法读取简报。";
 const wholeImageEditNotice=(reason:string)=>`整图改图暂不可用 · ${reason}。可查看已有作品，或选择「只看作品，给建议」。`;
-function layerChangeLabel(change: z.infer<typeof SolLayerChange>) {
+function layerChangeLabel(change: z.infer<typeof SolLayerChange>):string {
   switch (change.kind) {
+    case "batch": return "应用这 "+change.changes.length+" 项画布修改";
+    case "crop": return "裁剪至原图 "+Math.round(change.w*100)+"% 宽 × "+Math.round(change.h*100)+"% 高（左 "+Math.round(change.x*100)+"%，上 "+Math.round(change.y*100)+"%）";
+    case "module-title-size": return "设置标题字号 "+change.value+" px";
+    case "module-title-weight": return change.value==="bold"?"将标题加粗":"将标题设为常规字重";
+    case "module-title-color": return "设置标题颜色 "+change.value;
+    case "module-title-line-height": return "设置标题行高 "+change.value+" 倍";
+    case "module-title-family": return "设置标题字体为"+({sans:"无衬线",serif:"衬线",mono:"等宽"}[change.value]);
+    case "module-title-style": return change.value==="italic"?"将标题设为斜体":"将标题设为正体";
+    case "module-title-letter-spacing": return "设置标题字距 "+change.value+" px";
+    case "module-group": return "组合所选模块的标题和图片";
+    case "module-stack": return change.value==="title-front"?"将模块标题放在配图前方":"将模块配图放在标题前方";
+    case "layer-duplicate": return "复制所选图片（水平偏移 "+change.dx+" px，垂直偏移 "+change.dy+" px）";
+    case "layer-lock": return "锁定所选图层";
     case "frame-layout":
       return `按画框排版 · 左距 ${Math.round(change.left * 100)}% · 顶距 ${Math.round(change.top * 100)}% · 宽 ${Math.round(change.width * 100)}%`;
     case "module-title-text":
@@ -126,6 +144,7 @@ export function SolPosterBriefPanel(props: Props) {
   const endpoint = projectApi+"/sol-poster-brief", memoryEndpoint=projectApi+"/sol-design-memory";
   const journal = "sol-brief/v1/" + JSON.stringify([props.userId, props.workspaceId, props.projectId]);
   const [open,setOpen] = useState(false), [rows,setRows] = useState<SolPosterReceipt[]>([]);
+  const [composerOpen,setComposerOpen]=useState(true);
   const disclosure=useRef<HTMLDetailsElement>(null);
   const [older,setOlder] = useState<SolPosterReceipt[]>([]), [historyEnd,setHistoryEnd] = useState(false);
   const visibleRows=[...rows,...older.filter(old=>!rows.some(current=>current.id===old.id))];
@@ -152,7 +171,7 @@ export function SolPosterBriefPanel(props: Props) {
   const selectingEdit=useRef(0);
   const [resolvingEdit,setResolvingEdit]=useState(false);
   const [unresolvedSelection,setUnresolvedSelection]=useState<"edit"|"compare"|null>(null);
-  const [access,setAccess]=useState<"suggest"|"review"|"prepare-edit">("suggest");
+  const [access,setAccess]=useState<"suggest"|"review"|"prepare-edit"|"canvas">("suggest");
   const [sessionMode,setSessionMode] = useState(false), [message,setMessage]=useState(""), [audience,setAudience]=useState("");
   const [remembered,setRemembered]=useState<string|null>(null);
   const [reuse,setReuse]=useState(false);
@@ -184,12 +203,13 @@ export function SolPosterBriefPanel(props: Props) {
     compareTarget.assetId===props.selectionAssetId && compareTarget.assetSha256===props.selectionHash;
   const comparisonCurrent=compareTarget && visibleRows.some(row=>row.id===compareTarget.briefId && matchesComparison(row,compareTarget.requestId,compareTarget.versionId));
   const comparisonReady=!!(sessionMode && agentMode && canInspect && comparisonSelected && comparisonCurrent);
-  const requestedDelivery = !props.layerSelection && sessionMode && access!=="review" && !pending && !startFresh && (latest?.design || (agentMode && !latest?.imageSet))
+  const nativeCanvas=access==="canvas";
+  const requestedDelivery = !nativeCanvas && !props.layerSelection && sessionMode && access!=="review" && !pending && !startFresh && (latest?.design || (agentMode && !latest?.imageSet))
     ? designDeliveryEdit(message,latest?.design?.items ?? [],latest?.deliveries ?? []) : null;
-  const followUp = compareTarget || props.layerSelection ? {kind:"plan" as const} : (!pinnedEditSelected ? requestedDelivery : null) ?? (!pinnedEditSelected && (!agentMode || intent.kind==="status" || intent.kind==="stop" || (intent.kind==="edit" && access!=="review")) && !pending && !startFresh && sessionMode && latest && (latest.imageSet || intent.kind==="stop" || intent.kind==="status")
+  const followUp = nativeCanvas || compareTarget || props.layerSelection ? {kind:"plan" as const} : (!pinnedEditSelected ? requestedDelivery : null) ?? (!pinnedEditSelected && (!agentMode || intent.kind==="status" || intent.kind==="stop" || (intent.kind==="edit" && access!=="review")) && !pending && !startFresh && sessionMode && latest && (latest.imageSet || intent.kind==="stop" || intent.kind==="status")
     ? intent : { kind: "plan" as const });
   const preparingWholeImageEdit=!props.layerSelection && !compareTarget && (pending
-    ? pending.conversation?.access==="prepare-edit"
+    ? pending.conversation?.access==="prepare-edit" && !pending.conversation.nativeCanvasOnly
     : followUp.kind==="edit" || followUp.kind==="edit-delivery" ||
       (followUp.kind==="plan" && sessionMode && agentMode && access==="prepare-edit"));
   const maySubmitLayer=canPrepareLayer && (pending ? pendingTargetMatches : !!message.trim() && !rows.some(active));
@@ -198,11 +218,12 @@ export function SolPosterBriefPanel(props: Props) {
   const maySubmitWork=!resolvingEdit && !unresolvedSelection && !(preparingWholeImageEdit && editUnavailableReason) &&
     (pilotReady || followUp.kind==="status" || followUp.kind==="stop") && (pending || followUp.kind!=="plan" || !planBlocked);
   const [notice, setNotice] = useState("");
+  const [applied,setApplied]=useState<{id:string;revision:number}|null>(null);
   useEffect(()=>{
     if (!props.rework || !disclosure.current) return;
     selectingEdit.current++;
     setResolvingEdit(false); setUnresolvedSelection(null); setError(""); setNotice("");
-    disclosure.current.open=true; setOpen(true);
+    disclosure.current.open=true; setOpen(true);setComposerOpen(true);
   },[props.rework]);
   useEffect(()=>{setAudience(""); setStyleChoice(null); setSourceChoice(undefined); setInspectImage(false);setLocateEditRegion(false);setReturnFor(null);setIteration(null);setReuse(false);},[props.selectionId,props.selectionHash]);
   useEffect(()=>{
@@ -378,7 +399,9 @@ export function SolPosterBriefPanel(props: Props) {
     revision.current++; setRows(old=>[row,...old.filter(r=>r.id!==row.id)]);setInspectImage(false);
     localStorage.removeItem(journal); setPending(null);setCompareTarget(null);setEditTarget(null);setRefresh(v=>v+1);
     if (request.reworkReview) props.onCloseRework?.();
-    else if (!request.conversation?.compareEditFor) {setMessage("");setSourceChoice(undefined);setAudience("");setReuse(false);setStartFresh(false);}
+    else if (!request.conversation?.compareEditFor && !request.conversation?.detailSelection) {
+      setMessage("");setSourceChoice(undefined);setAudience("");setReuse(false);setStartFresh(false);
+    }
   }
   async function submit() {
     const scope = lifetime.current;
@@ -452,15 +475,15 @@ export function SolPosterBriefPanel(props: Props) {
         ...(props.layerSelection ? {conversation:{access:"prepare-edit",message:message.trim()}} :
           comparison ? {conversation:{access:"review",inspectImage:true,compareEditFor:comparison.briefId,message:comparisonRequest}} : {
           ...(selectedStyleId && {styleAssetId: selectedStyleId}),
-          ...(sessionMode && {conversation:{...(agentMode && {access,...(inspectImage && {inspectImage:true}),
+          ...(sessionMode && {conversation:{...(agentMode && {access:nativeCanvas?"prepare-edit":access,...(nativeCanvas ? {nativeCanvasOnly:true} : inspectImage ? {inspectImage:true} : {}),
             ...(locate && {locateEditRegion:true})}),message:message.trim() || (sourceChoice ? "按选定的资料更新简报。" : "为选中的商品规划一张推广海报。"),
-            parentId:startFresh ? undefined : editTarget?editTarget.parentId:last?.id, reference:startFresh?undefined:sourceChoice, direction:carry, audience:asksAudience && !startFresh ? audience.trim() || undefined : undefined}}),
+            parentId:startFresh ? undefined : editTarget?editTarget.parentId:nativeCanvas?lastForProduct?.id:last?.id, reference:startFresh?undefined:sourceChoice, direction:carry, audience:asksAudience && !startFresh ? audience.trim() || undefined : undefined}}),
         }) });
       if (scope.signal.aborted) return;
       const pinned = comparison ?? (!pending && access==="prepare-edit" ? editTarget : null);
       if (pinned && (request.target.shapeId!==pinned.shapeId || request.target.assetSha256!==pinned.assetSha256 || props.selectionAssetId!==pinned.assetId))
         throw new Error("画布选区或图片版本已变化，请重新选择作品。");
-      if(!props.layerSelection && request.conversation?.access==="prepare-edit")requireWholeImageEdit();
+      if(!props.layerSelection && request.conversation?.access==="prepare-edit" && !request.conversation.nativeCanvasOnly)requireWholeImageEdit();
       await sendPreparedRequest(request,scope);
     } catch(e) { if (!scope.signal.aborted) setError(errorText(e)); }
     finally { locked.current=false; if (!scope.signal.aborted) setBusy(false); }
@@ -529,6 +552,20 @@ export function SolPosterBriefPanel(props: Props) {
       row.status==="SUCCEEDED" && row.planningRecord?.skill==="product-detail/v1" &&
       !!row.design && row.deliveries?.length===row.design.items.length;
   }
+  async function suggestDetailLayout(row:SolPosterReceipt,indices:number[],goal:string) {
+    const scope=lifetime.current;
+    if(!scope || scope.signal.aborted || locked.current || pending || rows.some(active) || !canText || !agentMode || !canPlaceDetail(row))return;
+    locked.current=true;setBusy(true);setError("");setNotice("");
+    try{
+      const prepared=await props.prepare(row.target);
+      if(scope.signal.aborted)return;
+      await sendPreparedRequest(SolPosterInput.parse({...prepared,mutationId:crypto.randomUUID(),conversation:{
+        access:"prepare-edit",nativeCanvasOnly:true,detailSelection:{briefId:row.id,indices},
+        message:goal || "请根据这些已选模块的实际布局，建议对齐或等距分布方式，并说明理由。如果已经合适，可以说明现状。"
+      }}),scope);
+    }catch(e){if(!scope.signal.aborted)setError(errorText(e));}
+    finally{locked.current=false;if(!scope.signal.aborted)setBusy(false);}
+  }
   function detailPageControls(row: SolPosterReceipt) {
     if (row.planningRecord?.skill !== "product-detail/v1" || row.withdrawnAt || !row.design) return null;
     const moduleCount = row.design.items.length;
@@ -542,6 +579,10 @@ export function SolPosterBriefPanel(props: Props) {
         {(!page || page.missing.length > 0) && <button type="button" className="ml-2 underline" disabled={!canPlaceDetail(row)} onClick={() => void applyCanvas(row, "detail")}>
           {page ? "从本单归档补回缺件" : "将已归档模块排成可编辑详情页"}
         </button>}
+        {page && !problems && moduleCount>=2 && <SolDetailLayoutControls key={row.id+"/"+props.canvasRevision}
+          titles={row.design.items.map(item=>item.title)} disabled={!canPlaceDetail(row)}
+          onSuggest={agentMode && canText && !pending && !rows.some(active) ? (indices,goal)=>void suggestDetailLayout(row,indices,goal) : undefined}
+          onConfirm={layout=>void applyCanvas(row,"detail-layout",layout)}/>}
         {page && props.onEditDetailTitle && <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="编辑详情页标题">
           {row.design.items.map((_, index) => <button key={index} type="button" className="rounded border border-border px-2 py-1"
             onClick={() => { try { props.onEditDetailTitle?.(row.id, index); } catch (e) { setError(errorText(e)); } }}>
@@ -550,22 +591,26 @@ export function SolPosterBriefPanel(props: Props) {
       </>}
     </>;
   }
-  async function applyCanvas(row:SolPosterReceipt, kind:"detail"|"layer") {
+  async function applyCanvas(row:SolPosterReceipt, kind:"detail"|"layer"|"detail-layout",layout?:z.infer<typeof SolDetailLayout>,proposal?:SolPosterReceipt) {
     const scope=lifetime.current;
-    const allowed=kind==="detail" ? canPlaceDetail(row) : row.id===latest?.id && canConfirm(row);
+    const allowed=kind!=="layer" ? (proposal ? detailLayoutReady && ready && !busy && !props.readOnly && !proposal.withdrawnAt && !proposal.sessionStopped && !stale(proposal) && proposal.status==="SUCCEEDED" && proposal.id===latest?.id : canPlaceDetail(row)) : row.id===latest?.id && canConfirm(row);
     if(!scope || scope.signal.aborted || locked.current || !allowed)return;
     locked.current=true;setBusy(true);setError("");setNotice("");
     try {
-      const prepared=await props.prepare(kind==="detail" ? row.target : undefined);
+      const prepared=await props.prepare(kind!=="layer" ? row.target : undefined);
+      if(scope.signal.aborted)return;
+      if(proposal && proposal.documentRevision!==prepared.documentRevision)throw new Error("画布已更新，请基于当前模块重新准备排版。");
       const response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json","X-Novart-User":props.userId},
-        body:JSON.stringify({...prepared,action:"prepare-canvas",briefId:row.id}),signal:AbortSignal.any([scope.signal,AbortSignal.timeout(15000)])});
+        body:JSON.stringify({...prepared,action:"prepare-canvas",briefId:proposal?.review?.detailLayoutProposal?.briefId??row.id,...(layout && {detailLayout:layout}),...(proposal && {layoutProposalId:proposal.id})}),signal:AbortSignal.any([scope.signal,AbortSignal.timeout(15000)])});
       const value=await response.json();
       if(!response.ok)throw new Error(value.error || "无法读取画布操作。");
       if(scope.signal.aborted)return;
       const command=SolCanvasCommand.parse(value);
-      if(command.kind!==kind)throw new Error("画布操作已变化，请重新读取方案。");
-      await props.onApplyCanvas(row,command,prepared.documentRevision);
-      if(!scope.signal.aborted)setNotice(command.kind==="detail"?"详情页已保存，可分别编辑标题、移动或替换模块图。":"图层修改已保存。");
+      if(command.kind!==kind || (command.kind==="detail-layout" && (!layout || layout.mode!==command.layout.mode || layout.indices.join()!==command.layout.indices.join())))throw new Error("画布操作已变化，请重新读取方案。");
+      const original=proposal?.review?.detailLayoutProposal;
+      const savedRevision=await props.onApplyCanvas(original ? {...row,id:original.briefId} : row,command,prepared.documentRevision);
+      if(!scope.signal.aborted && typeof savedRevision==="number")setApplied({id:row.id,revision:savedRevision});
+      if(!scope.signal.aborted)setNotice(command.kind==="detail"?"详情页已保存，可分别编辑标题、移动或替换模块图。":command.kind==="detail-layout"?(typeof savedRevision==="number"?"所选模块的排版已保存。":"这些模块已经符合所选排版。"):"图层修改已保存。");
     } catch(e){if(!scope.signal.aborted)setError(errorText(e));}
     finally{locked.current=false;if(!scope.signal.aborted)setBusy(false);}
   }
@@ -681,6 +726,9 @@ export function SolPosterBriefPanel(props: Props) {
       {ready && !pilotReady && <p>{bindingUnavailable
         ? "试点模型绑定暂不可用。请联系试点管理员核对配置，然后点「刷新记录」查看文字规划、初稿生成、定向改图和视觉检查的可用状态。已有方案仍可查看。"
         : "文字规划尚未启用，可以查看已有方案。"}</p>}
+      <button type="button" className="underline" aria-expanded={composerOpen} aria-controls="sol-brief-composer"
+        onClick={()=>setComposerOpen(value=>!value)}>{composerOpen?"收起需求，查看工作记录":"展开需求，继续设计"}</button>
+      <div id="sol-brief-composer" hidden={!composerOpen} className="space-y-2">
       {(budget || pilotReady) && <SolBudgetSummary value={budget}/>}
       {rework ? <section aria-label="返工交接" className="space-y-1 rounded border p-2">
         <p>原稿 · {rework.source.versionId ?? "原始素材"} · {rework.source.sha256.slice(0,12)}</p>
@@ -695,6 +743,7 @@ export function SolPosterBriefPanel(props: Props) {
         <textarea aria-label="设计需求" className="block w-full rounded border p-2" maxLength={600} value={message}
           onChange={e=>setMessage(e.target.value)} placeholder="描述只改这一层的内容，例如把这层配色改暖。"/>
       </label> : !props.layerSelection && (sessionMode ? <>
+        <SolCaseResearch endpoint={projectApi+"/sol-case-research"} userId={props.userId} readOnly={props.readOnly}/>
         <SolDesignMemory key={journal} endpoint={memoryEndpoint} userId={props.userId} readOnly={props.readOnly}
           product={props.selectionAssetId && props.selectionHash ? {assetId:props.selectionAssetId, assetSha256:props.selectionHash} : undefined}
           onChanged={()=>setRefresh(v=>v+1)}
@@ -713,14 +762,15 @@ export function SolPosterBriefPanel(props: Props) {
         <button type="button" className="underline" onClick={props.onOpenProjectMaterials}>在项目资料中添加风格参考</button>
         {agentMode && !compareTarget && <>
           <label className="block">这次要 Sol 做什么
-            <select className="block w-full rounded border p-2" value={access} onChange={e=>{setAccess(e.target.value as typeof access);setEditTarget(null);setUnresolvedSelection(null);}}>
+            <select className="block w-full rounded border p-2" value={access} onChange={e=>{setAccess(e.target.value as typeof access);if(e.target.value==="canvas"){setInspectImage(false);setLocateEditRegion(false);}setEditTarget(null);setUnresolvedSelection(null);}}>
               <option value="suggest">根据需求选择技能</option><option value="review">只看作品，给建议</option>
+              <option value="canvas">调整所选对象的排版与图层</option>
               <option value="prepare-edit" disabled={!!editUnavailableReason}>准备所选作品的改稿，确认后执行</option>
             </select>
           </label>
-          {editUnavailableReason && <p>{wholeImageEditNotice(editUnavailableReason)}</p>}
+          {nativeCanvas ? <p>Sol 将读取所选对象的位置和样式，使用文字额度准备操作。你可以核对每项修改后一次确认。</p> : editUnavailableReason && <p>{wholeImageEditNotice(editUnavailableReason)}</p>}
         </>}
-        {agentMode && !compareTarget && <label className="flex gap-2"><input type="checkbox" disabled={!canInspect && !inspectImage} checked={inspectImage} onChange={e=>setInspectImage(e.target.checked)}/>缺少视觉报告时，允许模型检查本次选中的图片一次</label>}
+        {agentMode && !compareTarget && !nativeCanvas && <label className="flex gap-2"><input type="checkbox" disabled={!canInspect && !inspectImage} checked={inspectImage} onChange={e=>setInspectImage(e.target.checked)}/>缺少视觉报告时，允许模型检查本次选中的图片一次</label>}
         {agentMode && !compareTarget && !props.layerSelection && inspectImage && access==="prepare-edit" && (maskReady || locateEditRegion) &&
           <label className="flex gap-2"><input type="checkbox" checked={locateEditRegion} onChange={e=>setLocateEditRegion(e.target.checked)}/>让 Sol 找到局部修改选区</label>}
         {inspectImage && !canInspect && <p>当前无法执行已选的视觉检查。取消勾选后可继续提交文字需求。</p>}
@@ -764,6 +814,7 @@ export function SolPosterBriefPanel(props: Props) {
       <button type="button" className="rounded-xl bg-primary px-3 py-2 text-primary-foreground disabled:opacity-40"
          disabled={props.readOnly || !ready || busy || (rework ? !reworkReady : !(props.layerSelection ? maySubmitLayer : maySubmitWork))} onClick={()=>void submit()}>
          {busy ? "提交中…" : rework ? "请 Sol 准备返工方案" : pending ? "确认上次提交" : props.layerSelection ? "准备图层改稿" : compareTarget ? "确认使用 1 次视觉检查" : followUp.kind==="edit" || followUp.kind==="edit-delivery" ? "准备修改这张图" : followUp.kind==="status" ? "查看本组进度" : followUp.kind==="stop" ? "选择要取消的任务" : followUp.kind==="clarify" || followUp.kind==="choose-delivery" ? "核对修改对象" : agentMode ? "发送给 Sol" : "生成海报简报"}</button>
+      </div>
       <button type="button" className="ml-2 underline" onClick={()=>{setOlder([]);setHistoryEnd(false);setRefresh(v=>v+1);}}>刷新记录</button>
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
@@ -801,7 +852,7 @@ export function SolPosterBriefPanel(props: Props) {
         {row.references?.selected && <p>风格依据 · <a className="text-primary underline" target="_blank" rel="noreferrer" href={row.references.selected.url}>{row.references.selected.title}</a>
           {row.references.selected.style.length ? " · "+row.references.selected.style.join("、") : ""}。文案沿用当前项目。</p>}
         {row.styleReference && <p>风格参考 · {row.styleReference.name}</p>}
-        {!!row.memoryEvidence?.length && <SolMemoryEvidence key={journal+"/"+refresh} entries={row.memoryEvidence}
+        {!!row.memoryEvidence?.length && <SolMemoryEvidence key={journal+"/"+refresh} entries={row.memoryEvidence} measured={props.readLayout?.(row.target)}
           endpoint={memoryEndpoint} userId={props.userId} product={row.memoryProduct}/>}
         {!row.withdrawnAt && row.references && !row.references.stale && (row.references.selected || !!row.references.research?.length) &&
           <SolResearchEvidence cases={row.references.research??[]} selected={row.references.selected}/>}
@@ -846,8 +897,19 @@ export function SolPosterBriefPanel(props: Props) {
            <p>{row.review.comparison ? "机器建议" : "建议"} · {row.review.recommendation}</p>
           {row.planningRecord?.skill==="design-research/v1" && row.references && !row.references.research?.length && <div className="grid grid-cols-2 gap-2">{row.references.candidates.map(c=><a key={c.id} href={c.url} target="_blank" rel="noreferrer">
             {c.thumbnail && <img src={c.thumbnail} alt={c.title} loading="lazy"/>}{c.title}<p>{c.style.join("、")}</p></a>)}</div>}
+          {row.review.detailLayoutProposal && <section aria-label="所选模块的排版方案" className="space-y-1 rounded border p-2">
+            <p>第 {row.review.detailLayoutProposal.indices.map(i=>i+1).join("、")} 屏 · 画布版本 {row.documentRevision}</p>
+            <button type="button" className="underline" disabled={!detailLayoutReady || props.readOnly || !ready || busy || !!row.withdrawnAt || !!row.sessionStopped || row.id!==latest?.id}
+              onClick={()=>{const {indices,mode}=row.review!.detailLayoutProposal!;void applyCanvas(row,"detail-layout",{indices,mode},row);}}>
+              确认{{"align-left":"左对齐","align-center":"居中对齐","align-right":"右对齐","distribute-vertical":"垂直等距分布"}[row.review.detailLayoutProposal.mode]}所选模块</button>
+          </section>}
           {row.review.layerChange && <section aria-label="画布图层修改" className="my-2 space-y-1 rounded border border-border p-2">
-            <p className="text-xs text-muted-foreground">仅调整所选图层 · 无需生成新图</p>
+            <p className="font-medium">{row.product} · 画布版本 {row.documentRevision}</p>
+            {row.review.layerChange.kind==="batch" && <ol className="list-decimal space-y-1 pl-5">
+              {row.review.layerChange.changes.map(change=><li key={change.kind}>{layerChangeLabel(change)}</li>)}
+            </ol>}
+            <p className="text-xs text-muted-foreground">以下操作在一次保存中生效，保留原始素材。</p>
+            {applied?.id===row.id && <p role="status">已写入画布版本 {applied.revision}</p>}
             <button type="button" className="font-medium underline" disabled={!canConfirm(row) || row.id!==rows[0]?.id} onClick={()=>void applyCanvas(row,"layer")}>
               确认{layerChangeLabel(row.review.layerChange)}
             </button>

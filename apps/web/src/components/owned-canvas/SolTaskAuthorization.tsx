@@ -8,7 +8,7 @@ import { posterRoles, posterRoleLabels } from "./sol-poster-work";
 const count=z.number().int().nonnegative();
 const blockedStates=z.enum(["disabled","unconfigured","requires_text","requires_storage"]);
 const quota=z.union([
-  z.object({limit:count,used:count,remaining:count.optional(),state:z.union([z.enum(["available","exhausted"]),blockedStates]).optional()}),
+  z.object({limit:count,used:count,remaining:count.optional(),generalRemaining:count.optional(),reviewOnlyRemaining:count.optional(),state:z.union([z.enum(["available","exhausted"]),blockedStates]).optional()}),
   z.object({limit:z.null(),used:count,remaining:z.null(),state:z.literal("available")}),
   z.object({limit:z.null(),used:count,remaining:z.literal(0),state:blockedStates}),
 ]);
@@ -25,7 +25,7 @@ export function SolBudgetSummary({value}:{value:SolCanvasBudget | null}) {
   const labels={text:"文字规划",generate:"初稿生成",edit:"定向改图",vision:"视觉检查"};
   return <details><summary>查看试点额度</summary>{value?<dl className="grid grid-cols-2 gap-x-2">
     {(Object.keys(labels) as (keyof typeof labels)[]).map(key=><div key={key}>
-      <dt>{labels[key]}</dt><dd>{quotaLabel(value[key])}</dd></div>)}</dl>:<p>额度暂时无法读取。</p>}</details>;
+      <dt>{labels[key]}</dt><dd>{quotaLabel(value[key])}{key==="text" && "generalRemaining" in value.text && <> · 常规可用 {value.text.generalRemaining} · 仅复核可用 {value.text.reviewOnlyRemaining}</>}</dd></div>)}</dl>:<p>额度暂时无法读取。</p>}</details>;
 }
 function quotaLabel({state,used,limit,remaining}:z.infer<typeof quota>) {
   if(state && state!=="available" && state!=="exhausted"){

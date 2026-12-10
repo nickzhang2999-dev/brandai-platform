@@ -22,7 +22,7 @@ async function handle(req: Request, ctx: Context) {
       if(pilotAccount(wsId,user.id)) {
         try {
           const scope = pilotScope(wsId,user.id);
-          budget = await readPilotBudget(scope);
+          budget = await readPilotBudget({...scope,projectId});
           maskedEdit = budget.edit.state === "available" && solMaskedEditAvailable(scope);
         }
         catch (error) {

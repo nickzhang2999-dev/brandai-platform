@@ -4,7 +4,7 @@ import { resolveLibrary } from "./library";
 import { InspirationLibraryNotReady, SolReferenceImageUnavailable } from "./library-scope";
 import { currentCases } from "./service";
 import { inspirationEnabled } from "./config";
-import { caseEmbeddingText } from "./catalog";
+import { caseEmbeddingText, catalogKeywordScore } from "./catalog";
 import { designEvidenceScore,paletteAndLightSimilarity } from "./sol-case-knowledge";
 import { addKnownImageMeasurements,measurementKey } from "./sol-image-measurements";
 import { readSnapshotImageMeasurements } from "./snapshot-image-measurements";
@@ -163,11 +163,14 @@ async function searchableCases(...scope:Parameters<typeof currentCases>) {
   return cases;
 }
 export async function findDesignCases(ws:string,query:string,expanded:string,brand:string|undefined,exact=false,image?:SolImageQuery,
-  requiredDetails?:readonly string[]):Promise<DesignCaseHit[]> {
+  requiredDetails?:readonly string[], depth?:"fast"|"deep"):Promise<DesignCaseHit[]> {
   if(!inspirationEnabled())throw new InspirationLibraryNotReady();
   const library=await resolveLibrary(ws);
   const eligible=(c:InspirationCaseCard)=>c.libraryId===library.id && c.analysisAllowed && (!brand||c.brandOrTeam.toLowerCase()===brand.toLowerCase());
   const lexical=image&&!query?[]:(await searchableCases(ws,undefined,undefined,{query:expanded,exactTitle:exact?query:undefined,brand})).filter(eligible);
+  if(depth==="fast")return lexical.map(card=>({card,score:catalogKeywordScore(card,expanded)}))
+    .filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score || a.card.caseId.localeCompare(b.card.caseId))
+    .slice(0,6).map(hit=>hit.card);
   if(exact){
     const named=lexical.filter(c=>c.title.toLowerCase()===query.toLowerCase()).sort((a,b)=>a.caseId.localeCompare(b.caseId)).slice(0,6);
     return requiredDetails?.length ? rankTextDesignCases(named,query,expanded,6,undefined,requiredDetails) : named;

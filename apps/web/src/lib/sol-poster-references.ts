@@ -50,7 +50,7 @@ export function sameSource(a:z.infer<typeof SolReferenceKey>,b:z.infer<typeof So
 }
 // The caller has checked active workspace membership. Only public-facing project metadata and active case tags are projected.
 export async function searchPosterSources(ws:string, projectId:string, search:SolReferenceLookup, now=new Date(),image?:SolImageQuery,
-  requiredDetails?:readonly string[]):Promise<PosterSources> {
+  requiredDetails?:readonly string[], depth?:"fast"|"deep"):Promise<PosterSources> {
   let cards:SolReferenceCard[];
   const imageMatches:PosterImageMatch[]=[];
   if(search.kind==="campaign"){
@@ -96,7 +96,7 @@ export async function searchPosterSources(ws:string, projectId:string, search:So
     const term=search.query.trim();
     const terms=search.mode==="fuzzy"?referenceSearchTerms(term):[term];
     const expanded=[...new Set([...terms,...(requiredDetails??[])])].join(" ");
-    cards=(await findDesignCases(ws,term,expanded,search.brand,search.mode==="exact",image,requiredDetails)).map(c=>{
+    cards=(await findDesignCases(ws,term,expanded,search.brand,search.mode==="exact",image,requiredDetails,depth)).map(c=>{
       const card=inspirationCard(ws,c);
       if(c.matchedImageId)imageMatches.push({
         key:asSourceKey(card),imageId:c.matchedImageId,...(c.matchedObservationId&&{observationId:c.matchedObservationId}),

@@ -39,7 +39,9 @@ class ModelProtocol(BaseHTTPRequestHandler):
         step = 1 + sum(m["role"]=="tool" for m in req["messages"][max(i for i,m in enumerate(req["messages"]) if m["role"]=="user")+1:])
         calls = [("skill", {"name":"design-critique"}), ("observe_canvas",{}), ("read_work_result",{}), ("inspect_visual",{}), ("read_skill_reference",{"skill":"design-critique","scene":"visual-review"})]
         loop_test=any(m["role"]=="user" and "BUDGET_LOOP" in str(m.get("content")) for m in req["messages"])
-        answered = not loop_test and step == len(calls)+1
+        final_only = req.get("tool_choice") == "none"
+        respects_final = any(m["role"]=="user" and "FINAL_OUTPUT" in str(m.get("content")) for m in req["messages"])
+        answered = (loop_test and respects_final and final_only) or (not loop_test and step == len(calls)+1)
         if step==6: assert "visual-review" in req["messages"][-1]["content"]
         if step==2: assert '<skill_content name="design-critique">' in req["messages"][-1]["content"]
         if step==4:
@@ -202,7 +204,8 @@ def run():
             def invoke(**overrides):
                 job = {"sessionId": sid, "prompt": "Check brand", "facts": {"brand": "protocol-brand","work":[{"draftNumber":2,"requestedRatio":"16:9",
                     "files":[{"versionId":"archived-second","width":1280,"height":720}]}]}, **overrides}
-                return subprocess.run([env["SOL_DSH_EXECUTABLE"]], env=env, input=json.dumps(job), text=True,
+                wire=json.dumps(job)+"\n"+("true\n"*120 if job.get("streamEvidence") else "")
+                return subprocess.run([env["SOL_DSH_EXECUTABLE"]], env=env, input=wire, text=True,
                                       capture_output=True, timeout=35, encoding="utf-8")
             first = invoke()
             assert first.returncode == 0, first.stderr
@@ -221,7 +224,17 @@ def run():
             assert missing.returncode != 0 and len(seen) == 6
             cap = invoke(sessionId=secrets.token_hex(32),prompt="BUDGET_LOOP",callBudget=2)
             assert cap.returncode != 0 and len(seen)==8,(cap.returncode,len(seen))
-            print(json.dumps({"loopBudgetStopsAt":2,"scriptedProviderTurns":6,"loadedSkill":"design-critique",
+            assert seen[-1]["tool_choice"]=="none" and "model turn budget exhausted" in cap.stderr
+            final = invoke(sessionId=secrets.token_hex(32),prompt="BUDGET_LOOP FINAL_OUTPUT",callBudget=2,streamEvidence=True)
+            assert final.returncode==0, final.stderr
+            lines=[json.loads(line) for line in final.stdout.splitlines()]
+            receipt=lines[-1]
+            marked=[item["item"] for item in lines[:-1] if item["item"].get("purpose")=="final_output"]
+            assert [e["kind"] for e in marked]==["model_dispatch","model_response"]
+            assert all(e["call"]==2 for e in marked) and marked[0]["clientRequestId"]==marked[1]["clientRequestId"]
+            assert receipt["providerCalls"]==2 and receipt["text"]=="READ_OK" and receipt["skills"]==["design-critique"]
+            assert len(seen)==10 and seen[-2].get("tool_choice")!="none" and seen[-1]["tool_choice"]=="none"
+            print(json.dumps({"finalOnlyDeliveredAt":2,"loopBudgetStopsAt":2,"scriptedProviderTurns":6,"loadedSkill":"design-critique",
                               "visibleTools": sorted(TOOLS), "restoreProviderCalls": 0, "unknownSessionRejected": True}))
     finally:
         server.shutdown()

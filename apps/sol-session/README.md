@@ -17,6 +17,27 @@ Sol 可以按需要调用已加载技能中的只读工具。已查询的案例�
 3. 滚动更新相关服务后，用原试点账号进完整画布查看 Sol 的用量。文字可用并已配置存储时，已开通的初稿能力才能派发；改稿和视觉检查分别显示各自的状态。从另一账号核对隔离，再以新简报提交已确认的稿件。历史限额批次继续按其原记录对账。
 4. 暂停新派发时使用现有的调度暂停设置，并同步更新相关服务。恢复试用沿用同一计费标识。撤销某项模型的绑定后，核对该操作已停用，已经归档的作品可从原任务找回。
 
+## 同一短时窗口的多任务评测
+
+每个评测任务使用一个独立 Studio 项目。服务端从已认领的简报或生成请求读取项目 ID，任务内多轮对话、预检、出图、改图和视觉检查共用该项目的四项分额。确认未用的文字预留同时退回项目与窗口。缺回执的调用继续占用两边的额度。
+
+在建立**新窗口**前，从现有授权决定各项目的 `text`、`generate`、`edit`、`vision` 非负整数。按以下方法生成一个绑定 ID，Web、普通 Worker 和生成 Worker 使用同一份服务端配置。每种操作的分额总和须在窗口该项授权之内。六项评测填六个不同的项目 ID；计算示例的输入变量 `entries` 为这些分配对象，`yyyymmdd` 为窗口日期。
+
+```js
+import { createHash } from "node:crypto";
+
+const plan = entries.map(({projectId, text, generate, edit, vision, reviewText}) =>
+  ({projectId, text, generate, edit, vision, ...(reviewText !== undefined && {reviewText})})).sort((a,b) =>
+  a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0);
+const config = JSON.stringify(plan); // SOL_PILOT_PROJECT_ALLOWANCES
+const digest = createHash("sha256").update(config).digest("hex").slice(0,32);
+const bindingId = `sol-product-${yyyymmdd}-media-alloc-${digest}`;
+```
+
+可在项目分额中附加 `reviewText`（1 或 2，包含在 `text` 内，且不得大于它）。普通规划和生图预检合计最多占用 `text - reviewText`。同一用户和项目授权下，交付后复核须对应已归档的当前会话作品或经核验的已保存拆分图层。核验通过的复核可以用项目文字余额，此时不开放案例与经验检索。仅余一次时还须能沿用已有技能；需要重新加载技能的复核至少留两次。省略该字段沿用原分额及哈希。
+
+用该绑定 ID 按现有媒体窗口流程配置模型、授权和到期时间。每个项目的画布会展示对应项目的余量。总账沿用绑定 ID，项目账本以同一 ID 加冒号和项目 ID 区分。旧窗口使用原来的总账。管理页文字请求的“本轮最后一次，仅输出”标识该次请求保留给答复，最终交付仍须通过技能与产物校验。
+
 ## 本机验证
 
 1. 按工作区说明启动独立测试 Web、数据库、队列与 Worker，使用测试品牌和测试用户。公司模型配置由独立预览管理。
