@@ -1,7 +1,8 @@
+import { readEditorDocument } from "./editor-document-codec";
 import { createHash } from "node:crypto";
-import { gunzipSync } from "node:zlib";
+
 import { type Prisma } from "@brandai/db";
-import { CreateGenerationInput, EDITOR_DOCUMENT_PREFIX, EDITOR_DOCUMENT_MAX_DECODED_BYTES, StudioGenerationInput, StudioWorkflowSaveInput, resolveGenerationSize } from "@brandai/contracts";
+import { CreateGenerationInput, StudioGenerationInput, StudioWorkflowSaveInput, resolveGenerationSize } from "@brandai/contracts";
 import { pilotModel, type PilotScope } from "./sol-pilot-binding";
 import { ApiException } from "./api";
 import { getEffectiveAiSettings, getEffectiveStorage } from "./settings";
@@ -96,7 +97,7 @@ export async function prepareStudioGeneration(db: Prisma.TransactionClient, ws: 
     if (!await resolveSolDecompositionTarget(db,{workspaceId:ws,projectId:input.projectId,userId:user},workflow.target,{expected:layer,documentRevision:input.documentRevision}))
       throw new ApiException(409,"已选图层被替换，请重新确认。");
   } else if (workflowIssues({ ...workflow, references: workflow.references.filter(ref => !accepted || ref.shapeId !== null) }, view.assets).some(issue => issue.blocking)) throw new ApiException(422, "参与生成的素材已删除、替换或不可用，请重新选择。");
-  const store = document?.canvas && (active.length || modifying) ? JSON.parse(gunzipSync(Buffer.from(document.canvas.slice(EDITOR_DOCUMENT_PREFIX.length), "base64"), { maxOutputLength: EDITOR_DOCUMENT_MAX_DECODED_BYTES }).toString("utf8")).tldrawSnapshot.document.store : {};
+  const store = document?.canvas && (active.length || modifying) ? readEditorDocument(document.canvas).store : {};
   if (accepted?.imageTool && (!modifying || active.length)) throw new ApiException(422, "图片工具只能操作明确的一张原图，不能携带其他参考。");
   const edit = layer ? {snapshot:{assetId:layer.assetId,shapeId:layer.shapeId,sha256:layer.assetSha256,width:layer.width,
     height:layer.height,recipeHash:layer.fileVersion,decomposition:layer},postprocess:null} : modifying ? accepted?.imageTool
@@ -106,7 +107,9 @@ export async function prepareStudioGeneration(db: Prisma.TransactionClient, ws: 
   const exactReferences: Array<{ shapeId: string; assetId: string; sha256: string; width: number; height: number }> = [];
   const selected = active.map((ref, order) => {
     const shape = ref.shapeId ? view.assets.find(item => item.shapeId === ref.shapeId) : view.assets.find(item => item.assetSha256 === ref.assetSha256);
-    const url = shape ? store[shape.shapeId]?.props?.url : null;
+    const record = shape && store[shape.shapeId];
+    const props = record && typeof record === "object" && "props" in record ? record.props : null;
+    const url = props && typeof props === "object" && "url" in props ? props.url : null;
     const acceptedRef = accepted?.references.find(item => item.shapeId === (ref.shapeId ?? undefined) && item.assetSha256 === ref.assetSha256);
     const candidates = [...new Map(materials.filter(item => item.sha256 === ref.assetSha256 && (acceptedRef ? item.assetId === acceptedRef.assetId && (!ref.shapeId || item.url === url) : item.url === url)).map(item => [item.assetId, item])).values()];
     if (candidates.length !== 1) throw new ApiException(422, "素材关联不明确，请重新选择画布图片。");

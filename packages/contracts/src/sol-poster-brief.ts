@@ -85,6 +85,7 @@ export const SolLayerChange = z.discriminatedUnion("kind", [
     width:z.number().positive().max(1)}).strict(),
   z.object({kind: z.literal("opacity"), value: z.number().min(0.05).max(1)}).strict(),
   z.object({kind: z.literal("flip-horizontal"), value: z.boolean()}).strict(),
+  z.object({kind: z.literal("module-title-text"), value:z.string().trim().min(1).max(60)}).strict(),
   z.object({kind: z.literal("module-title-align"), value: z.enum(["left", "center", "right"])}).strict(),
   z.object({kind: z.literal("rotation"), value: z.number().finite().min(-180).max(180)}).strict(),
 ]);

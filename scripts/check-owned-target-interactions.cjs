@@ -563,6 +563,18 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     await canvasSaved();
     assert.deepEqual(posts[2],{action:'prepare-canvas',briefId:currentReceipt.id,target:currentTarget,
       documentRevision:revision,contextRevision:0});
+    for (const [change,label] of [
+      [{kind:'module-title-align',value:'right'},'确认将模块标题右对齐'],
+      [{kind:'module-title-text',value:'面料与尺寸'},'确认将模块标题改为「面料与尺寸」'],
+    ]) {
+      currentReceipt = {...currentReceipt,documentRevision:state().revision,
+        review:{...currentReceipt.review,layerChange:change}};
+      await page.getByRole('button',{name:'刷新记录',exact:true}).click();
+      await page.getByRole('button',{name:label,exact:true}).click();
+      await fixtureSettled(()=>change.kind==='module-title-text' ? shape(frameId+'_title_1').props.text===change.value :
+        shape(frameId+'_title_1').props.textAlign===change.value);
+      await canvasSaved();
+    }
     await page.reload();await ready();await canvasSaved();
     const moved = shape(imageId);
     assert.equal(moved.x, frame.x + .55 * frame.props.w);
@@ -572,6 +584,7 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     assert.deepEqual(moved.meta, original.meta);
     assert.deepEqual(shape(firstImageId), sibling);
     assert.equal(state().conversationPosts.length,0);
+    assert.equal(shape(frameId+'_title_1').props.text,'面料与尺寸');
     check('sol-closed-detail-layout-saves-editable-archives-without-changing-selection');
   } finally {
     await page.unroute(endpoint);

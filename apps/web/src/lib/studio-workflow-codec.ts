@@ -1,7 +1,5 @@
-import { gunzipSync } from "node:zlib";
-import { EDITOR_DOCUMENT_PREFIX, EDITOR_DOCUMENT_MAX_DECODED_BYTES } from "@brandai/contracts";
 import { StudioWorkflowAssets, StudioWorkflowIssue, StudioWorkflowSaveInput } from "../../../../packages/contracts/src/studio-workflow";
-import { inspectEditorDocument } from "./editor-document-codec";
+import { readEditorDocument } from "./editor-document-codec";
 import { studioOwnedLayerHidden } from "./studio-owned-visibility";
 
 /** This list must come from authenticated, project-scoped persistent records. */
@@ -9,9 +7,7 @@ export type WorkflowMaterial = { sha256: string; url: string; mimeType: string }
 export function workflowAssets(projectId: string, canvas: string, materials: WorkflowMaterial[]): StudioWorkflowAssets {
   const assets: StudioWorkflowAssets["assets"] = [], issues: StudioWorkflowIssue[] = [];
   if (!canvas) return StudioWorkflowAssets.parse({ projectId, assets, issues });
-  inspectEditorDocument(canvas);
-  const document = JSON.parse(gunzipSync(Buffer.from(canvas.slice(EDITOR_DOCUMENT_PREFIX.length), "base64"),
-    { maxOutputLength: EDITOR_DOCUMENT_MAX_DECODED_BYTES }).toString("utf8"));
+  const { store } = readEditorDocument(canvas);
   const byUrl = new Map<string, WorkflowMaterial | null>();
   for (const material of materials) {
     const prior = byUrl.get(material.url);
@@ -20,7 +16,7 @@ export function workflowAssets(projectId: string, canvas: string, materials: Wor
     } else byUrl.set(material.url, material);
   }
   const dimension = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
-  for (const [id, value] of Object.entries(document.tldrawSnapshot.document.store)) {
+  for (const [id, value] of Object.entries(store)) {
     const shape = value as { id?: unknown; typeName?: unknown; type?: unknown; props?: Record<string, unknown>; meta?: Record<string, unknown> } | null;
     if (!shape || shape.typeName !== "shape" || shape.type !== "c-image") continue;
     if (shape.id !== id || id.length > 200 || !/^shape:[\x21-\x7e]+$/.test(id) || id.includes("\n")
@@ -33,7 +29,7 @@ export function workflowAssets(projectId: string, canvas: string, materials: Wor
     const owned = shape.meta?.novartOwned;
     const imageNumber = owned && typeof owned === "object" && !Array.isArray(owned) ? (owned as Record<string, unknown>).imageNumber : undefined;
     const imageName = props.novartVersion === 3 && Number.isSafeInteger(imageNumber) && Number(imageNumber) > 0 ? `图片${imageNumber}` : null;
-    const hidden = studioOwnedLayerHidden(document.tldrawSnapshot.document.store, shape);
+    const hidden = studioOwnedLayerHidden(store, shape);
     const material = typeof props.url === "string" ? byUrl.get(props.url) : undefined;
     if (!material) {
       issues.push({ code: material === null ? "AMBIGUOUS_MATERIAL" : "UNVERIFIED_MATERIAL", scope: "asset", shapeId: id, assetSha256: null,

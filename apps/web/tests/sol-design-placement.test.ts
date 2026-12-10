@@ -88,6 +88,11 @@ it("observes the matched module and aligns just its editable title, including af
   expect(reopened.items.find(i=>i.id===titleId)?.text).toBe("第二屏");
   expect(result.items.filter(i=>i.id!==titleId)).toEqual(page.items.filter(i=>i.id!==titleId));
   const locked = {...page,items:page.items.map(i=>i.id===titleId?{...i,locked:true}:i)};
+  const rename = SolCanvasCommand.parse({kind:"layer",change:{kind:"module-title-text",value:"材料说明"}});
+  const renamed = placeSolDesign(page,"ws",{...row,target:photo},rename);
+  expect(parseOwnedDocument(serializeOwnedDocument(renamed)).items.find(i=>i.id===titleId)?.text).toBe("材料说明");
+  expect(renamed.items.filter(i=>i.id!==titleId)).toEqual(page.items.filter(i=>i.id!==titleId));
+  expect(()=>placeSolDesign(locked,"ws",{...row,target:photo},rename)).toThrow("没有可编辑");
   expect(selectedLayerFacts(locked,photo)?.moduleTitle).toBeUndefined();
   expect(()=>placeSolDesign(locked,"ws",{...row,target:photo},command)).toThrow("没有可编辑");
   expect(()=>placeSolDesign(page,"ws",row,command)).toThrow("没有可编辑");

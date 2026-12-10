@@ -47,6 +47,8 @@ function layerChangeLabel(change: z.infer<typeof SolLayerChange>) {
   switch (change.kind) {
     case "frame-layout":
       return `按画框排版 · 左距 ${Math.round(change.left * 100)}% · 顶距 ${Math.round(change.top * 100)}% · 宽 ${Math.round(change.width * 100)}%`;
+    case "module-title-text":
+      return `将模块标题改为「${change.value}」`;
     case "module-title-align":
       return "将模块标题" + { left: "左对齐", center: "居中", right: "右对齐" }[change.value];
     case "rotation":

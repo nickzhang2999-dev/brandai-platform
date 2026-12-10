@@ -1,5 +1,7 @@
 # 2.0 接口合同 v1
 
+原生模块标题替换使用 `module-title-text`，只接受用户本轮给出的原文，并经版本和选中模块确认。见[原生模块修改与读取审计](logs/2026-12-10-native-canvas-execution.md)。
+
 画布观察的可选 `layer.frameLayout` 描述独立图像所在画框的宽高和相对位置。`frame-layout` 命令接收相对左距、顶距和宽度，保留高宽比，写入时重新校验作品与边界。详见[已保存图层的读取与相对排版](logs/2026-12-09-native-canvas-layout.md)。
 
 代码事实源：`packages/contracts/src/deepflare-v2.ts` 与 `apps/ai/app/deepflare_v2_schemas.py`。协议修改两边同步，共享 fixtures 也要同步。

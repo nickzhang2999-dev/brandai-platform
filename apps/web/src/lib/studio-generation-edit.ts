@@ -1,8 +1,9 @@
+import { readEditorDocument } from "./editor-document-codec";
 import { createHash } from "node:crypto";
-import { gunzipSync } from "node:zlib";
+
 import { z } from "zod";
 import { prisma, type Prisma } from "@brandai/db";
-import { BrandRule, EDITOR_DOCUMENT_MAX_DECODED_BYTES, EDITOR_DOCUMENT_PREFIX, StudioWorkflowTarget, WatermarkOverlayInput } from "@brandai/contracts";
+import { BrandRule, StudioWorkflowTarget, WatermarkOverlayInput } from "@brandai/contracts";
 import { ApiException } from "./api";
 import { workflowAssets } from "./studio-workflow-codec";
 import { studioOwnedLayerHidden } from "./studio-owned-visibility";
@@ -207,7 +208,7 @@ export async function resolveStudioSelectedMaterial(db: Db, workspaceId: string,
   const materials = await listStudioProjectMaterials(db, workspaceId, projectId);
   const view = workflowAssets(projectId, canvas, materials);
   if (!view.assets.some(item => item.shapeId === target.shapeId && item.assetSha256 === target.assetSha256 && item.valid)) throw fail("TARGET_NOT_FOUND");
-  const store = JSON.parse(gunzipSync(Buffer.from(canvas.slice(EDITOR_DOCUMENT_PREFIX.length), "base64"), { maxOutputLength: EDITOR_DOCUMENT_MAX_DECODED_BYTES }).toString("utf8")).tldrawSnapshot.document.store as Record<string, unknown>;
+  const store = readEditorDocument(canvas).store;
   const url = object(object(store[target.shapeId]).props).url;
   const candidates = [...new Set(materials.filter(material => material.url === url && material.sha256 === target.assetSha256).map(material => material.assetId))];
   if (candidates.length !== 1) throw fail("TARGET_MATERIAL_AMBIGUOUS", "修改目标关联到多个素材，请重新插入目标图片。");

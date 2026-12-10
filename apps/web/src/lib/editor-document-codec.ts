@@ -20,7 +20,7 @@ const object = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 
 /** Decode to inspect, store the original string to preserve every native field. */
-export function inspectEditorDocument(canvas: string) {
+export function readEditorDocument(canvas: string) {
   const invalid = () => new EditorDocumentError(422, "INVALID_DOCUMENT", "画布文档无法读取，请保留当前内容后重试。");
   if (!canvas.startsWith(EDITOR_DOCUMENT_PREFIX) || Buffer.byteLength(canvas) > EDITOR_DOCUMENT_MAX_BYTES) throw invalid();
   const encoded = canvas.slice(EDITOR_DOCUMENT_PREFIX.length);
@@ -55,7 +55,12 @@ export function inspectEditorDocument(canvas: string) {
     else if (object(value)) for (const [childKey, item] of Object.entries(value)) stack.push({ value: item, depth: depth + 1, key: childKey });
   }
   if (urls.size > 2000) throw invalid();
-  return { checksum: createHash("sha256").update(canvas).digest("hex"), urls: [...urls] };
+  return { store: snapshot.store, schema: snapshot.schema, urls: [...urls] };
+}
+
+export function inspectEditorDocument(canvas: string) {
+  const { urls } = readEditorDocument(canvas);
+  return { checksum: createHash("sha256").update(canvas).digest("hex"), urls };
 }
 
 export function assertDocumentReferences(urls: string[], allowed: Set<string>) {

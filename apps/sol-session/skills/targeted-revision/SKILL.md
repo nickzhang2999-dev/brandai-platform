@@ -14,3 +14,5 @@ metadata:
 选中的是已拆分的透明图片图层时，换颜色、改纹理等要求也可以准备改稿。用 editInstruction 描述这一层可见内容的改动和保留项。原稿、其他图层和画布位置由产品保留。设计师能对照归档的两版，并决定是否替换。local-edit 和 layer-edit 可用 read_skill_reference 按需查阅。
 
 当 observe_canvas 返回 layer.frameLayout 时，可按用户要求移动并等比缩放独立图片。frameWidth、frameHeight 是画框尺寸，left、top 是图片左上角相对画框宽、高的比例，width、height 是图片占画框的比例。返回例如 `{"kind":"frame-layout","left":0.55,"top":0.2,"width":0.4}` 作为 layerChange。使用所观察到的尺寸检查四边均在画框内。如果照片里的主体与背景已合成一个图层，移动整张照片也会移动背景。用户要求保留背景时，应寻找已有独立商品层或说明所缺选区。编辑后回读位置，再判断是否满足要求。
+
+当用户给出替换标题的原文，且所选模块图片的观察结果含 moduleTitle，可提议 layerChange 为 {"kind":"module-title-text","value":"用户给出的标题原文"}。使用画布确认入口，保留其他标题、图片和文字样式。

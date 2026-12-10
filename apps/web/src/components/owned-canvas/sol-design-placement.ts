@@ -85,11 +85,13 @@ export function placeSolDesign(doc:OwnedCanvasDocument, workspaceId:string, row:
     const flags=getSceneFlags(doc.items).get(target.id);
     if(!flags || flags.hidden || flags.locked)throw new Error("请先显示并解锁所选图层。");
     const change = command.change;
-    if (change.kind === "module-title-align") {
+    if (change.kind === "module-title-align" || change.kind === "module-title-text") {
       const title = editableModuleTitle(doc, target);
       if (!title) throw new Error("这张图没有可编辑的配套模块标题。");
-      if ((title.textAlign ?? "left") === change.value) return doc;
-      const items = doc.items.map(item => item === title ? { ...item, textAlign: change.value } : item);
+      const current = change.kind === "module-title-text" ? title.text : title.textAlign ?? "left";
+      if (current === change.value) return doc;
+      const updated = change.kind === "module-title-text" ? { ...title, text: change.value } : { ...title, textAlign: change.value };
+      const items = doc.items.map(item => item === title ? updated : item);
       validateOwnedCanvasItems(items);
       return { ...doc, items };
     }

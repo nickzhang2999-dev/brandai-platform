@@ -1,5 +1,7 @@
 # 2.0 验证记录
 
+2026-12-10 · [原生模块修改与读取审计](logs/2026-12-10-native-canvas-execution.md)。包括真实 Chromium 操作与隔离回执。
+
 2026-12-09 · [已保存图层的读取与相对排版](logs/2026-12-09-native-canvas-layout.md)。已用真实 Chromium 核对选中图的最终坐标与另一屏配图。
 
 2026-12-09 · [图层扶正、模块标题对齐与标题重开](logs/2026-12-09-canvas-revision-experience.md)。验收范围为本地。

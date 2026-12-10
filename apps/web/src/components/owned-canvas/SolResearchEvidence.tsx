@@ -35,6 +35,16 @@ function ImageEvidence({ item, picture }: { item: SolResearchCase; picture: Pict
 
 export function SolResearchEvidence({ cases,selected:selectedCard }: { cases: SolResearchCase[]; selected?:SolReferenceCard|null }) {
   const [chosen,setChosen]=useState<string[]>([]);
+  const [copyStatus,setCopyStatus]=useState("");
+  async function copyCitation(item:SolResearchCase) {
+    const citation = [item.title, item.url, ...item.images.map(picture => picture.title+" · "+picture.url)].join("\n");
+    try {
+      await navigator.clipboard.writeText(citation);
+      setCopyStatus("已复制「"+item.title+"」的案例出处与引用图片链接。");
+    } catch {
+      setCopyStatus("浏览器未允许复制，请使用「打开案例」或「查看原图」复制链接。");
+    }
+  }
   const images=cases.flatMap(item=>item.images.map(picture=>({
     id:JSON.stringify([item.key.kind,item.key.libraryId,item.key.id,item.key.version,picture.imageId]), item,picture,
   })));
@@ -48,6 +58,7 @@ export function SolResearchEvidence({ cases,selected:selectedCard }: { cases: So
     });
   }
   return <section aria-label="案例图片与出处" className="space-y-2">
+    <p role="status" className="text-xs text-muted-foreground">{copyStatus}</p>
     {cardOnly && <p data-sol-evidence-scope={selectedCard.kind==="campaign"?"campaign-metadata-only":"metadata-only"} className="text-muted-foreground">
       {selectedCard.title} · {searchCardBasis}
     </p>}
@@ -57,6 +68,7 @@ export function SolResearchEvidence({ cases,selected:selectedCard }: { cases: So
       <summary className="cursor-pointer font-medium">{item.title} · {item.images.length===item.imageCount
         ? item.images.length+" 张参考图" : "本次引用 "+item.images.length+" 张，案例共 "+item.imageCount+" 张"}</summary>
       <a href={item.url} className="text-primary underline" target="_blank" rel="noreferrer">打开案例</a>
+      <button type="button" className="ml-3 text-primary underline" onClick={()=>void copyCitation(item)}>复制案例引用</button>
       {item.summary && <p>{item.summary}</p>}
       <p className="text-muted-foreground" data-sol-evidence-scope={basis.scope}>{basis.note}</p>
       {!!item.statements.length && <ul>{item.statements.map(claim=><ClaimEvidence key={claim.claimId} item={item} claim={claim}/>)}</ul>}

@@ -372,7 +372,9 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         throw new SolSessionReplyError("这张图片没有可用于定位的独立画框，请重新观察排版对象。");
       if (proposal.data.layerChange?.kind === "rotation" && !observation.canvas.layer)
         throw new SolSessionReplyError("未读到所选图层的当前角度，请重新核对图层。");
-      if (proposal.data.layerChange?.kind === "module-title-align" && !observation.canvas.layer?.moduleTitle)
+      if (proposal.data.layerChange?.kind === "module-title-text" && !turn.message.includes(proposal.data.layerChange.value))
+        throw new SolSessionReplyError("请使用用户在本轮给出的标题原文。");
+      if ((proposal.data.layerChange?.kind === "module-title-align" || proposal.data.layerChange?.kind === "module-title-text") && !observation.canvas.layer?.moduleTitle)
         throw new SolSessionReplyError("选中的图片没有可编辑的配套模块标题，请核对观察结果。");
       const needed=research?["get_project_context"]:guidance?["get_brand_context","get_selected_product"]:
         turn.compareEditFor ? [] : ["observe_canvas",...(layerOnly?[]:["inspect_visual"])];

@@ -1,3 +1,7 @@
+## 2026-12-10 · 原生画布操作与共享读取
+
+[工具变更和验收边界](../deepflare-2.0/logs/2026-12-10-native-canvas-execution.md)。
+
 ## 2026-12-09 · Sol 读取已保存的画布并移动独立图层
 
 [实现与本地验收](../deepflare-2.0/logs/2026-12-09-native-canvas-layout.md)。
