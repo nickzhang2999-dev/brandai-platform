@@ -220,6 +220,50 @@ async function verifyViewport(browser,spec,origin) {
     const inbox=(await measure(page,['.np-task-inbox']))['.np-task-inbox'];assert.ok(inbox.x>=0&&inbox.right<=spec.width+1&&inbox.y>=0&&inbox.bottom<=spec.height+1,'Task popover must remain inside the viewport');
     await page.keyboard.press('Escape');
     const shot = reportPath.replace(/\.json$/i,'')+'-'+spec.name+'.png';await page.screenshot({path:shot});
+    const priorEditor=page.frames().find(f=>new URL(f.url()).pathname==='/studio-editor');
+    await priorEditor.evaluate(()=>{
+      window.fixtureDraft='同一个会话';
+      window.frameActivity=[];
+      addEventListener('message',e=>{ if(e.source===parent && e.data.action==='frame-active') window.frameActivity.push(e.data.active); });
+    });
+    await page.getByTestId('studio-nav-projects').click();
+    const canvasEntry=page.locator('#ns-project-library [data-action="open-canvas"]');
+    await canvasEntry.waitFor();
+    const canvasLink=new URL(await canvasEntry.getAttribute('href'),origin);
+    const projectCard=page.locator('#ns-project-library [data-project-id="layout-project"]');
+    if (spec.width===1440 || spec.width===390) {
+      const cardShot=reportPath.replace(/\.json$/i,'')+'-'+spec.name+'-card.png';
+      await projectCard.screenshot({path:cardShot});
+    }
+    assert.equal(canvasLink.searchParams.get('workspaceId'),context.workspaceId);
+    assert.equal(canvasLink.searchParams.get('canvasProjectId'),project.projectId);
+    await canvasEntry.click();
+    await priorEditor.waitForFunction(()=>window.panelReceipts.at(-1)?.panel==='canvas');
+    assert.equal(await priorEditor.evaluate(()=>window.fixtureDraft),'同一个会话');
+    assert.deepEqual(await priorEditor.evaluate(()=>window.frameActivity),[false,true]);
+    assert.equal(await page.locator('#ns-frames iframe').count(),1,'Each project gets only one live editor');
+    assert.equal(ctx.pages().length,1);
+    assert.equal(new URL(page.url()).searchParams.get('canvasProjectId'),project.projectId);
+    const focused=await measure(page,['.ns-sidebar','#ns-frames']);
+    assert.equal(focused['.ns-sidebar'].display,'none');
+    assert.equal(focused['#ns-frames'].x,0);
+    assert.equal(focused['#ns-frames'].width,spec.width);
+    assert.equal(focused['#ns-frames'].height,spec.height);
+    await priorEditor.evaluate(()=>parent.postMessage({type:'nv-studio',action:'navigate',route:'projects',projectId},location.origin));
+    await canvasEntry.waitFor();
+    assert.equal(new URL(page.url()).searchParams.has('canvasProjectId'),false);
+    assert.equal(await page.locator('.ns-sidebar').isVisible(),true);
+    if(spec.width===1440){
+      await page.goto(canvasLink.href);
+      await page.waitForFunction(()=>document.querySelector('#ns-frames iframe')?.contentWindow?.panelReceipts?.[0]?.panel==='canvas');
+      const direct=page.frames().find(f=>new URL(f.url()).pathname==='/studio-editor');
+      assert.equal(new URL(direct.url()).searchParams.get('surface'),'canvas');
+      assert.equal(new URL(direct.url()).searchParams.get('projectId'),project.projectId);
+      assert.equal(await page.locator('.ns-sidebar').isVisible(),false);
+      await direct.evaluate(()=>parent.postMessage({type:'nv-studio',action:'navigate',route:'projects',projectId},location.origin));
+      await canvasEntry.waitFor();
+      assert.equal(new URL(page.url()).hash,'#/projects','A deep link must never infer home as its source project card');
+    }
     // The old upload deep link must immediately open the owned materials
     // panel, retaining server workspace/build context. No synthetic click may
     // launch a file picker across navigation or wait for retired SDK controls.
@@ -235,7 +279,7 @@ async function verifyViewport(browser,spec,origin) {
     await ownedFrame.evaluate(()=>parent.postMessage({type:'nv-studio',action:'ready',projectId},location.origin));await page.waitForTimeout(100);
     assert.equal(await ownedFrame.evaluate(()=>window.panelReceipts.length),1,'Repeated ready cannot repeat the consumed upload command');
     assert.equal(fileChoosers,0,'Navigation opens a panel; only a real user upload click can open the picker');
-    check(spec.name,{viewport:spec,dpr:spec.dpr||1,modeAppearance:{image:imageModeAppearance,copywriting:copyModeAppearance},homeMeasurements:home,measurements:values,screenshot:shot,uploadDeepLink:'owned-materials-panel-once-with-retained-workspace'});
+    check(spec.name,{viewport:spec,dpr:spec.dpr||1,modeAppearance:{image:imageModeAppearance,copywriting:copyModeAppearance},homeMeasurements:home,measurements:values,screenshot:shot,canvasPage:focused,uploadDeepLink:'owned-materials-panel-once-with-retained-workspace'});
   } finally {await ctx.close();}
 }
 async function verifyModeRecovery(browser,origin) {

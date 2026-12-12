@@ -6,7 +6,7 @@ const {chromium}=require("playwright");
 const web=path.resolve(__dirname,"..");
 const fromWeb=createRequire(path.join(web,"package.json"));
 const fromVite=createRequire(createRequire(fromWeb.resolve("vitest/package.json")).resolve("vite/package.json"));
-module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,objectPanel=false,memoryHandler,researchHandler,editTargets={},generations=[],styleOptions=[],readOnly=false,maskSource,exercise}){
+module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,handoff=false,objectPanel=false,memoryHandler,researchHandler,editTargets={},generations=[],styleOptions=[],readOnly=false,maskSource,exercise}){
   const entry=(objectPanel ? [
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolObjectPanel} from "./src/components/owned-canvas/SolObjectPanel";',
@@ -21,6 +21,7 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
   ] : [
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolPosterBriefPanel} from "./src/components/owned-canvas/SolPosterBriefPanel";',
+    handoff ? 'import {SolObjectPanel} from "./src/components/owned-canvas/SolObjectPanel";' : '',
     detail ? 'import {OwnedCanvas} from "./src/components/owned-canvas/OwnedCanvas";' : '',
     'import {OwnedImageMask} from "./src/components/owned-canvas/OwnedImageMask";',
     'import {checkSolDetailPage,placeSolDesign} from "./src/components/owned-canvas/sol-design-placement";',
@@ -33,12 +34,15 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     'const [selected,setSelected]=React.useState(config.scope.target);',
     'const [paint,setPaint]=React.useState(null);',
     'const [heading,setHeading]=React.useState(null);',
-    'return <><SolPosterBriefPanel {...config} name="测试作品" selectionId={selected.shapeId} selectionAssetId={selected.assetId} selectionHash={selected.assetSha256}',
+    handoff ? 'const [show,setShow]=React.useState(false),[source,setSource]=React.useState(),[focusBrief,setFocus]=React.useState();' : '',
+    handoff ? 'return <><div hidden={show}><SolPosterBriefPanel {...config} activePanel={!show} focusBrief={focusBrief} onContinueCanvas={(briefId,goal,revision)=>{setSource({briefId,goal,revision});setShow(true);}}' : 'return <><SolPosterBriefPanel {...config}',
+    ' name="测试作品" selectionId={selected.shapeId} selectionAssetId={selected.assetId} selectionHash={selected.assetSha256}',
     'maskOpen={!!paint} onPaintEdit={config.maskSource && (async (row,instruction,submit)=>setPaint({row,instruction,submit}))}',
     'prepare={async archiveTarget=>{await window.beforeSolPrepare?.();return {...config.scope,target:archiveTarget??{shapeId:selected.shapeId,assetSha256:selected.assetSha256}};}}',
     'onReadTasks={async ids=>{window.readTasks=ids;}} onEditTask={async (id,version)=>{const target=config.editTargets[id]??{...config.scope.target,assetId:"archived",versionId:"v1",requestId:id};window.editTarget=id;window.attemptedVersion=version;setSelected(target);return target;}}',
     'checkDetailPage={(id,count)=>checkSolDetailPage(readCanvas(),id,count)} onEditDetailTitle={(id,i)=>setHeading("shape:sol_detail_"+id+"_title_"+i)} canDownloadDetailPage={true} onDownloadDetailPage={async id=>{window.downloadedBriefId=id;}}',
     'onApplyCanvas={applyCanvas} onGeneration={t=>window.accepted=t.requestId} onOpenTask={id=>window.opened=id}/>',
+    handoff ? '</div><div hidden={!show}><SolObjectPanel {...config} activePanel={show} source={source} onOpenBrief={briefId=>{setFocus({briefId});setShow(false);}} selectedIds={[selected.shapeId]} revision={config.scope.documentRevision} prepare={async()=>({revision:config.scope.documentRevision,selectedIds:[selected.shapeId]})}/></div>' : '',
     detail ? '{heading && <div style={{height:500,width:700}}><OwnedCanvas document={readCanvas()} focusImageId={heading} editFocusedTitle onChange={doc=>{localStorage.detail=JSON.stringify(serializeOwnedDocument(doc));window.headings=doc.items.filter(i=>i.kind==="text").map(i=>i.text);}} /></div>}' : '',
     '{paint && <OwnedImageMask source={config.maskSource} name="测试作品" readOnly={config.readOnly} title="涂抹要修改的区域" initialInstruction={paint.instruction} fixedInstruction confirmLabel="确认局部改图一次" onSubmit={paint.submit} onClose={()=>setPaint(null)} />}</>;',
     '}',

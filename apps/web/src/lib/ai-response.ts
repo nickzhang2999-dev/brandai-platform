@@ -7,6 +7,8 @@ export interface AiCallOptions {
   /** Original Studio deadline (Unix milliseconds), shared with image retention. */
   deadlineAt?: number;
   verifyReceiptRead?: () => Promise<void>;
+  /** Verify the authorized canvas immediately before sending its rendered image. */
+  verifyVisualPost?: () => Promise<void>;
   beforeStudioImagePost?: (base: string, recoveryKey: string) => Promise<void>;
   signal?: AbortSignal;
   maxResponseBytes?: number;

@@ -94,7 +94,8 @@
   const updated = p => new Date(p.updatedAt).getTime() || 0;
   const project = id => projects.find(p => p.projectId === id);
   const routePath = () => route.page === 'workspace' ? '/workspace/' + encodeURIComponent(route.projectId) : '/' + route.page;
-  const studioURL = (id, panel) => '/studio?workspaceId=' + encodeURIComponent(window.__NOVART_PRODUCT__.workspaceId) + (panel ? '&panel=' + encodeURIComponent(panel) : '') + '#/workspace/' + encodeURIComponent(id);
+  const studioURL = (id, panel) => '/studio?workspaceId=' + encodeURIComponent(window.__NOVART_PRODUCT__.workspaceId)
+    + (panel === 'canvas' ? '&canvasProjectId=' + encodeURIComponent(id) : panel ? '&panel=' + encodeURIComponent(panel) : '') + '#/workspace/' + encodeURIComponent(id);
   function parseRoute() { const text = location.hash.slice(1) || '/home'; if (/^\/(home|projects|resources|brand|settings)$/.test(text)) return {page: text.slice(1)}; const match = text.match(/^\/workspace\/([^/]+)$/); if (match) { try { const id = decodeURIComponent(match[1]); if (/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return {page: 'workspace', projectId: id}; } catch (_) {} } return {page: 'home'}; }
   const navigationKey = 'novart-m24-navigation', navigationStateKey = 'novartM24Navigation';
   let navigationSession = '', navigationIndex = 0, navigationMax = 0, lastActivatedPath = '';
@@ -115,11 +116,14 @@
     } else { navigationSession = crypto.randomUUID(); navigationIndex = 0; navigationMax = 0; markNavigation(); }
     navigationButtons();
   }
-  function go(path, preserveFormOrigins = false) {
+  function go(path, preserveFormOrigins = false, canvasProjectId = '') {
     if (currentPath() === path) { activateRoute(); lastActivatedPath = path; return; }
     navigationIndex += 1; navigationMax = navigationIndex;
     const previous = history.state && typeof history.state === 'object' ? history.state : {};
-    history.pushState({...previous, [navigationStateKey]: {session: navigationSession, index: navigationIndex, route: path, formOrigins: preserveFormOrigins ? {settings: settingsOrigin, brand: brandOrigin} : null}}, '', location.pathname + location.search + '#' + path);
+    const address = new URL(location.href);
+    if (canvasProjectId) address.searchParams.set('canvasProjectId', canvasProjectId);
+    else address.searchParams.delete('canvasProjectId');
+    history.pushState({...previous, [navigationStateKey]: {session: navigationSession, index: navigationIndex, route: path, formOrigins: preserveFormOrigins ? {settings: settingsOrigin, brand: brandOrigin} : null}}, '', address.pathname + address.search + '#' + path);
     rememberNavigation(); activateRoute(); lastActivatedPath = path;
   }
   function onNavigation() {
@@ -242,7 +246,7 @@
       return;
     }
     if (panel) { const cached = frames.get(id); if (cached) cached.pendingPanel = panel; else pendingPanels.set(id, panel); }
-    go('/workspace/' + encodeURIComponent(id));
+    go('/workspace/' + encodeURIComponent(id), false, panel === 'canvas' ? id : '');
   }
   let libraryScope = 'active', archiveBusy = false, archiveTarget = null, renameBusy = false, renameTarget = null, renameComposing = false, renameReturn = null;
   const readOnlyBrand = () => window.__NOVART_PRODUCT__?.readOnly === true || window.__NOVART_PRODUCT__?.workspaces?.find(value => value.id === window.__NOVART_PRODUCT__?.workspaceId)?.role === 'VIEWER';
@@ -295,7 +299,7 @@
   $('ns-rename-dialog').addEventListener('close', () => { renameTarget = null; renameComposing = false; if (renameReturn?.isConnected) renameReturn.focus({preventScroll:true}); else $('ns-current-project-actions').querySelector('summary')?.focus({preventScroll:true}); });
   function showArchivedProject(id) {
     const p = project(id); if (!p) return;
-    frames.forEach(entry => { entry.slot.dataset.active = 'false'; entry.slot.style.visibility = 'hidden'; entry.slot.inert = true; entry.frame.setAttribute('aria-hidden', 'true'); });
+    frames.forEach(entry => showFrame(entry, false));
     activeId = ''; $('ns-current-workspace').hidden = lastWorkspaceId === id;
     const panel = node('div', 'pl-archive-view'); panel.dataset.testid = 'archived-project-view';
     panel.append(node('span', 'pl-archive-label', '已归档'), node('h2', '', p.projectName || '未命名项目'), node('p', '', '画布、需求和素材仍在。恢复项目后，就能从这里继续创作。'));
@@ -410,6 +414,17 @@
       if (focused) actions.querySelector('summary')?.focus({preventScroll:true});
     }
   }
+  function showFrame(entry, active) {
+    entry.slot.dataset.active = String(active);
+    entry.slot.style.visibility = active ? 'visible' : 'hidden';
+    entry.slot.inert = !active;
+    entry.frame.setAttribute('aria-hidden', String(!active));
+    // A cached editor keeps unsent drafts but must release single-use consent while hidden.
+    if (entry.ready && entry.reportedActive !== active) {
+      entry.frame.contentWindow.postMessage({type: 'nv-studio', action: 'frame-active', projectId: entry.id, active}, location.origin);
+      entry.reportedActive = active;
+    }
+  }
   function workspaceStartupFailed(entry, reason = 'timeout') {
     if (frames.get(entry.id) !== entry || (entry.ready && reason !== 'native-error')) return;
     if (entry.ready) entry.failedAfterReady = true;
@@ -449,16 +464,20 @@
     }
     if (!entry) {
       if (frames.size >= 3) { activeId = ''; cacheFull(id, pendingPanels.get(id)); return; }
-      const slot = node('div', 'ns-frame-slot'), frame = node('iframe'); frame.dataset.testid = 'studio-canvas-frame'; frame.dataset.projectId = id; slot.dataset.projectId = id; slot.dataset.active = 'false'; slot.inert = true; frame.title = (project(id).projectName || '未命名项目') + ' — 画布编辑器'; frame.allow = 'clipboard-read; clipboard-write'; frame.src = '/studio-editor?' + new URLSearchParams({projectId: id, workspaceId: window.__NOVART_PRODUCT__.workspaceId}); slot.append(frame); $('ns-frames').append(slot);
+      const slot = node('div', 'ns-frame-slot'), frame = node('iframe'); frame.dataset.testid = 'studio-canvas-frame'; frame.dataset.projectId = id; slot.dataset.projectId = id; slot.dataset.active = 'false'; slot.inert = true; frame.title = (project(id).projectName || '未命名项目') + ' — 画布编辑器'; frame.allow = 'clipboard-read; clipboard-write';
       const surfaceQuery = new URLSearchParams(location.search);
-      if (surfaceQuery.get('surfaceProjectId') === id && ['canvas', 'writing'].includes(surfaceQuery.get('surface'))) {
-        const frameUrl = new URL(frame.src); frameUrl.searchParams.set('surface', surfaceQuery.get('surface')); frame.src = frameUrl.pathname + frameUrl.search;
+      const editorQuery = new URLSearchParams({projectId: id, workspaceId: window.__NOVART_PRODUCT__.workspaceId});
+      if (route.canvasPage) editorQuery.set('surface', 'canvas');
+      else if (surfaceQuery.get('surfaceProjectId') === id && ['canvas', 'writing'].includes(surfaceQuery.get('surface'))) {
+        editorQuery.set('surface', surfaceQuery.get('surface'));
       }
-      entry = {id, frame, slot, ready: false, pendingPanel: pendingPanels.get(id) || '', timer: 0}; frames.set(id, entry); pendingPanels.delete(id);
+      frame.src = '/studio-editor?' + editorQuery;
+      slot.append(frame); $('ns-frames').append(slot);
+      entry = {id, frame, slot, ready: false, pendingPanel: pendingPanels.get(id) || (route.canvasPage ? 'canvas' : ''), timer: 0}; frames.set(id, entry); pendingPanels.delete(id);
       const params = new URLSearchParams(location.search); if (!entry.pendingPanel && ['requirements', 'materials', 'upload'].includes(params.get('panel'))) { entry.pendingPanel = params.get('panel'); params.delete('panel'); const query = params.toString(); history.replaceState(history.state, '', '/studio' + (query ? '?' + query : '') + location.hash); }
       entry.timer = setTimeout(() => workspaceStartupFailed(entry), 22000);
     }
-    frames.forEach(item => { const active = item.id === id; item.slot.dataset.active = String(active); item.slot.style.visibility = active ? 'visible' : 'hidden'; item.slot.inert = !active; item.frame.setAttribute('aria-hidden', String(!active)); });
+    frames.forEach(item => showFrame(item, item.id === id));
     updateWorkspaceNav(id);
     $('ns-workspace-status').textContent = entry.ready ? '' : '正在打开画布…';
     if (entry.startupError) workspaceStartupFailed(entry, entry.startupError);
@@ -492,12 +511,14 @@
     if (route.page === 'resources' && next.page !== 'resources') cancelResourceReturn();
     if (next.page !== route.page || next.projectId !== route.projectId) previousRoute = old;
     route = next; document.body.dataset.page = route.page;
+    route.canvasPage = route.page === 'workspace' && new URLSearchParams(location.search).get('canvasProjectId') === route.projectId;
+    document.body.dataset.canvasPage = String(route.canvasPage);
     document.querySelectorAll('section[data-page]').forEach(section => { section.hidden = section.dataset.page !== route.page; });
     document.querySelectorAll('[data-route]').forEach(link => { if (link.dataset.route === route.page) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current'); });
     const labels = {home: '首页', projects: '项目库', resources: '素材库', brand: '品牌规范', settings: '个人偏好', workspace: '工作台'}; $('ns-page-label').textContent = labels[route.page]; document.title = (route.page === 'workspace' ? project(route.projectId)?.projectName || '工作台' : labels[route.page]) + ' · DeepFlare';
     $('ns-settings-return').querySelector('span').textContent = settingsOrigin.startsWith('/workspace/') ? '返回来源工作台' : '返回来源页面';
     $('ns-brand-return').textContent = brandOrigin.startsWith('/workspace/') ? '‹ 返回来源工作台' : brandOrigin === '/resources' ? '‹ 返回素材库' : '‹ 返回来源页面';
-    frames.forEach(entry => { entry.slot.dataset.active = 'false'; entry.slot.style.visibility = 'hidden'; entry.slot.inert = true; entry.frame.setAttribute('aria-hidden', 'true'); });
+    frames.forEach(entry => { if (entry.id !== route.projectId) showFrame(entry, false); });
     activeId = '';
     if (route.page === 'workspace') { ensureWorkspace(route.projectId); const entry = frames.get(route.projectId); if (entry?.ready) updateWorkspaceReturn(entry); }
     if (route.page === 'home' || route.page === 'projects') { renderProjects(); loadProjects(); }
@@ -518,9 +539,11 @@
       if (activeId === entry.id) { const query = new URLSearchParams(location.search); query.set('surface', data.surface); query.set('surfaceProjectId', entry.id); history.replaceState(history.state, '', location.pathname + '?' + query + location.hash); }
       entry.frame.title = (project(entry.id)?.projectName || '未命名项目') + (data.surface === 'writing' ? ' — 文案工作台' : ' — 画布编辑器');
     }
-    else if (data.action === 'ready') { entry.ready = true; delete entry.startupError; delete entry.failedAfterReady; entry.frame.dataset.ready = 'true'; clearTimeout(entry.timer); trackWorkspaceInput(entry); prefsToFrame(entry); if (activeId === entry.id && route.page === 'workspace') $('ns-workspace-status').textContent = ''; panelCommand(entry); restoreWorkspaceInput(entry); updateWorkspaceReturn(entry); completeBlankRecovery(entry); homeStart.resume(entry); }
+    else if (data.action === 'ready') { entry.ready = true; delete entry.startupError; delete entry.failedAfterReady; entry.frame.dataset.ready = 'true'; clearTimeout(entry.timer); showFrame(entry, activeId === entry.id && route.page === 'workspace'); trackWorkspaceInput(entry); prefsToFrame(entry); if (activeId === entry.id && route.page === 'workspace') $('ns-workspace-status').textContent = ''; panelCommand(entry); restoreWorkspaceInput(entry); updateWorkspaceReturn(entry); completeBlankRecovery(entry); homeStart.resume(entry); }
     else if (entry.ready && activeId === entry.id && data.action === 'navigate' && ['home', 'projects', 'resources', 'brand', 'settings'].includes(data.route)) {
-      const origin = data.route === 'projects' ? workspaceOrigins.get(entry.id) : null;
+      const previous = data.route === 'projects' ? workspaceOrigins.get(entry.id) : null;
+      // A direct canvas link has no previous card. Its return action always points at the project library.
+      const origin = route.canvasPage && previous?.path !== '/projects' ? null : previous;
       libraryReturnFocus = origin?.focus || null; go(origin?.path || '/' + data.route);
       if (route.page !== 'resources' && libraryReturnFocus) { restoreCardFocus(libraryReturnFocus); libraryReturnFocus = null; }
     }
@@ -744,6 +767,18 @@
     const preview = node('div', 'ns-project-preview'), placeholder = node('span', 'ns-preview-placeholder'); placeholder.append(icon('canvas'), node('span', '', p.hasCanvas ? '已保存画布' : '一张空白画布')); preview.append(placeholder);
     const info = node('div', 'ns-project-info'); info.title = p.projectName || '未命名项目'; info.append(node('strong', '', p.projectName || '未命名项目'), node('small', '', (p.hasCanvas ? '已保存画布' : '空白项目') + ' · ' + dateText(p.updatedAt))); open.append(preview, info);
     const favorite = button('', 'ns-favorite', () => toggleFavorite(p.projectId)); favorite.dataset.action = 'favorite'; favorite.setAttribute('aria-label', (favoriteDraft.includes(p.projectId) ? '取消收藏：' : '收藏项目：') + (p.projectName || '未命名项目')); favorite.setAttribute('aria-pressed', String(favoriteDraft.includes(p.projectId))); favorite.setAttribute('aria-disabled', String(!metaLoaded || metaBusy || stateLoading || metaConflict || metaUncertain)); favorite.append(icon('star')); card.append(open, favorite);
+    if (!p.archivedAt) {
+      const canvas = node('a', 'ns-project-canvas', '进入画布');
+      canvas.dataset.action = 'open-canvas';
+      canvas.setAttribute('aria-label', '进入画布：' + (p.projectName || '未命名项目'));
+      canvas.href = studioURL(p.projectId, 'canvas');
+      canvas.addEventListener('click', event => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        openProject(p.projectId, 'canvas');
+      });
+      card.append(canvas);
+    }
     addProjectActions(card, p);
     if (p.archivedAt) { card.dataset.archived = 'true'; info.querySelector('small').textContent = '已归档 · ' + dateText(p.archivedAt); }
     if (p.hasCanvas) previewProject(p.projectId, preview, placeholder); return card;

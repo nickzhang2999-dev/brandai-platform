@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { SolVisualExecutionReceipt } from "./ai";
+import { SolSkillName, SolReadTool, SolPosterConfirm } from "./sol-poster-brief";
 import { StudioWorkflowTarget } from "./studio-workflow";
 
 const objectId = StudioWorkflowTarget.shape.shapeId;
@@ -30,17 +31,22 @@ export const SolCanvasInspection=z.discriminatedUnion("scope",[
   z.object({scope:z.literal("rendered_canvas")}).strict(),
 ]);
 export type SolCanvasInspection=z.infer<typeof SolCanvasInspection>;
+export const SolCanvasTaskId=z.string().regex(/^sco_[a-f0-9]{64}$/);
+export const SolCanvasBriefId=SolPosterConfirm.shape.briefId;
+const parentTaskId=z.union([SolCanvasTaskId,SolCanvasBriefId]);
 const canvasTask=z.object({action:z.literal("plan-objects"),mutationId:z.string().uuid(),revision:z.number().int().nonnegative(),
   selectedIds:SolObjectSelection,message:z.string().trim().min(1).max(600),
+  parentTaskId:parentTaskId.optional(),candidateId:objectId.optional(),requery:z.literal(true).optional(),
 }).strict();
 export const SolCanvasTaskRequest=canvasTask.extend({inspect:SolCanvasInspection.optional()})
+  .refine(r=>!r.requery || (!!r.parentTaskId && !r.candidateId),"请按新版本重新查找，不能指定旧候选")
+  .refine(r=>!r.candidateId || SolCanvasTaskId.safeParse(r.parentTaskId).success,"请从原任务选择候选对象")
   .refine(({inspect,selectedIds})=>inspect?.scope!=="rendered_frame" ||
     (selectedIds.length===1 && selectedIds[0]===inspect.frameId),"审稿画框必须匹配当前单选画框");
 // Previous rows used {} for a whole canvas. Read those receipts without granting a new dispatch.
 export const SolStoredCanvasTaskRequest=SolCanvasTaskRequest.or(
   canvasTask.extend({inspect:z.object({frameId:objectId.optional()}).strict()}));
 
-export const SolCanvasTaskId=z.string().regex(/^sco_[a-f0-9]{64}$/);
 export const SolCanvasReadback=z.object({
   id:objectId,kind,parentId:z.string(),label:z.string(),x:z.number(),y:z.number(),width:z.number(),height:z.number(),
   degrees:z.number(),opacity:z.number(),text:z.string().optional(),size:z.number().optional(),align:z.string().optional(),
@@ -53,6 +59,15 @@ export const SolCanvasPreview=z.object({
 export const SolCanvasExecution=z.object({revision:z.number().int().nonnegative(),objects:z.array(SolCanvasReadback).max(32)});
 export const SolCanvasTaskView=z.object({
   id:SolCanvasTaskId,mutationId:z.string().uuid().optional(),revision:z.number(),status:z.enum(["PENDING","RUNNING","FAILED","SUCCEEDED"]),
+  message:canvasTask.shape.message.optional(),goal:z.string().max(600).optional(),
+  parentTaskId:parentTaskId.optional(),sourceBriefId:SolCanvasBriefId.optional(),candidateId:objectId.optional(),
+  requery:z.literal(true).optional(),question:z.string().max(320).optional(),
+  trace:z.object({skills:z.array(SolSkillName).max(12),toolReads:z.array(SolReadTool).max(24),
+    libraryRevision:z.string().regex(/^[a-f0-9]{64}$/)}).optional(),
+  memoryCount:z.number().int().min(0).max(12).optional(),
+  candidates:z.array(SolCanvasReadback.pick({id:true,kind:true,parentId:true,label:true}).extend({
+    x:z.number().optional(),y:z.number().optional(),frameId:objectId.nullable().optional(),
+  })).max(16).optional(),
   error:z.string().nullable(),recommendation:z.string().optional(),preview:SolCanvasPreview.optional(),execution:SolCanvasExecution.optional(),
   visual:z.object({scope:z.enum(["rendered_canvas","rendered_frame"]),revision:z.number(),frameId:z.string().nullish(),
     renderSha256:z.string(),width:z.number(),height:z.number(),evidence:z.array(z.string())}).optional(),

@@ -162,6 +162,78 @@ it.skipIf(!process.env.TEST_CHROME)("binds one visual consent to the selection a
       expect(followups[3]?.inspect).toEqual({ scope: "rendered_canvas" });
       expect(followups[4]).toEqual(followups[3]);
       expect(await consent.isChecked()).toBe(false);
+
+      await page.reload();
+      await page.evaluate(() => (window as ObjectFixture).reviseFixture(12));
+      await consent.check();
+      await page.getByRole("button",{name:"沿用目标，在新版本重新查找"}).click();
+      await page.getByText(/沿用原目标，在版本 12 重新查找/).waitFor();
+      expect(await consent.isChecked()).toBe(false);
+      await send();
+      expect(followups[5]).toMatchObject({parentTaskId:task.id,revision:12,requery:true});
+      expect(followups[5]?.inspect).toBeUndefined();
+      expect(followups[5]?.candidateId).toBeUndefined();
     },
   });
 }, 30_000);
+
+it.skipIf(!process.env.TEST_CHROME)("links an explicit conversation and reopens ordered candidates without carrying visual consent",async()=>{
+  const briefId="spb_"+"b".repeat(64),goal="给通勤水杯设计两处标题";
+  const id="sco_"+"a".repeat(64),question="要改哪处标题？";
+  const second={...heading,id:"shape:subtitle",label:"随行杯"};
+  const brief={id:briefId,mutationId:randomUUID(),target:{shapeId:product.id,assetSha256:"a".repeat(64)},
+    product:"通勤水杯",brand:"测试品牌",contextRevision:1,documentRevision:7,status:"SUCCEEDED",error:null,
+    createdAt:new Date().toISOString(),result:null,
+    planningRecord:{skill:"targeted-revision/v1",planner:"dsh",parentId:null,lastSequence:1,toolReads:[]},
+    conversation:{message:goal,audience:"通勤族",question:null,resumed:false,reusedDirection:false}};
+  let current:SolCanvasTaskView|null=null;
+  const seen:string[]=[];
+  await require("./sol-panel-browser.cjs")({
+    workspaceId,projectId,userId,endpoint,handoff:true,scope:{target:brief.target,documentRevision:7},
+    handler:async(req:Request)=>{
+      const params=new URL(req.url).searchParams;
+      if(req.method==="GET"){
+        if(params.has("canvasSource"))return Response.json(brief);
+        if(!params.has("canvasTask"))return Response.json([brief],{headers:{"X-Sol-Agent":"1","X-Sol-Conversation":"1"}});
+        seen.push(params.toString());
+        if(params.has("canvasBrief"))expect(params.get("canvasBrief")).toBe(briefId);
+        return Response.json(current);
+      }
+      const body=SolCanvasTaskRequest.parse(await req.json());
+      current=SolCanvasTaskView.parse({...task,id:body.candidateId?task.id:id,mutationId:body.mutationId,goal,
+        sourceBriefId:briefId,status:"SUCCEEDED",message:body.message,parentTaskId:body.parentTaskId,
+        ...(body.candidateId?{recommendation:"已定位第二处标题"}:{question,candidates:[heading,second]})});
+      return Response.json(current);
+    },
+    exercise:async(page:Page,requests:Array<ReturnType<typeof SolCanvasTaskRequest.parse>>)=>{
+      const enter=page.getByRole("button",{name:"在画布中继续"});
+      await enter.click();
+      const panel=page.getByRole("region",{name:"Sol 画布设计"});
+      await panel.getByText(goal).waitFor();
+      await panel.getByLabel("画布设计要求").fill("调整标题");
+      const submit=panel.getByRole("button",{name:"准备画布操作"});
+      await submit.click();
+      await panel.getByText("Sol 待确认 · "+question).waitFor();
+      expect(requests[0]).toMatchObject({parentTaskId:briefId,selectedIds:[product.id],revision:7});
+      expect(requests[0]?.inspect).toBeUndefined();
+      await panel.getByRole("checkbox").check();
+      await panel.getByRole("button",{name:"查看原对话"}).click();
+      await enter.waitFor();
+      await page.waitForFunction(()=>document.activeElement?.getAttribute("data-brief-id")!==null);
+      await page.reload();
+      await page.locator("summary").first().click();
+      await enter.click();
+      const candidate=panel.getByRole("button",{name:/2\. 随行杯/});
+      await candidate.waitFor();
+      expect(await panel.getByRole("checkbox").isChecked()).toBe(false);
+      await candidate.click();
+      await panel.getByText(/已指定 随行杯/).waitFor();
+      await submit.click();
+      await panel.getByText("已定位第二处标题").waitFor();
+      expect(requests).toHaveLength(2);
+      expect(requests[1]).toMatchObject({parentTaskId:id,candidateId:second.id});
+      expect(requests[1]?.inspect).toBeUndefined();
+      expect(seen.some(q=>q.includes("canvasBrief="+briefId))).toBe(true);
+    },
+  });
+},30_000);

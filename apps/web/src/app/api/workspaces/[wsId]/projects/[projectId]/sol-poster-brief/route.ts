@@ -2,7 +2,7 @@ import { ApiException, requireUser } from "@/lib/api";
 import { approveSolObjects, readSolObjects, submitSolObjects } from "@/lib/sol-object-task";
 import { isWorkbenchSameOrigin } from "@/lib/workbench-origin";
 import { readWorkbenchJson } from "@/lib/workbench-request";
-import { posterBriefPage, inspectPosterDrafts, createPosterBrief, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, prepareSolCanvas, stopPosterWork } from "@/lib/sol-poster-brief";
+import { readCanvasBrief, posterBriefPage, inspectPosterDrafts, createPosterBrief, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, prepareSolCanvas, stopPosterWork } from "@/lib/sol-poster-brief";
 import { ZodError } from "zod";
 import { nativeDispatchEnabled, posterPlanner } from "@/lib/deepflare-v2/feature";
 import { pilotAccount, pilotScope, PilotBindingUnavailable } from "@/lib/sol-pilot-binding";
@@ -16,8 +16,11 @@ async function handle(req: Request, ctx: Context) {
     if (req.headers.get("X-Novart-User") !== user.id) throw new ApiException(409, "账号已切换，请刷新。");
     const { wsId, projectId } = await ctx.params;
     if (req.method === "GET") {
-      const canvas=new URL(req.url).searchParams.get("canvasTask");
-      if(canvas!==null)return Response.json(await readSolObjects(wsId,projectId,user.id,canvas || undefined),{headers:{"Cache-Control":"no-store"}});
+      const params=new URL(req.url).searchParams;
+      const original=params.get("canvasSource");
+      if(original!==null)return Response.json(await readCanvasBrief(wsId,projectId,user.id,original),{headers:{"Cache-Control":"no-store"}});
+      const canvas=params.get("canvasTask");
+      if(canvas!==null)return Response.json(await readSolObjects(wsId,projectId,user.id,canvas || undefined,params.get("canvasBrief")??undefined,params.get("canvasMutation")??undefined),{headers:{"Cache-Control":"no-store"}});
       const {rows,canArrangeDetail}=await posterBriefPage(wsId, projectId, user.id, new URL(req.url).searchParams.get("before"));
       let budget;
       let maskedEdit = false;

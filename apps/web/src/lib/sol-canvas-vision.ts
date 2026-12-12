@@ -18,7 +18,8 @@ import type { SolVisualExecution } from "./sol-visual-receipt";
 
 /** No raw pixel buffer or externally supplied URL survives this path to the model. */
 export async function inspectSavedCanvas(workspaceId:string, projectId:string, userId:string,
-  input:{revision:number;inspect:SolCanvasInspection;question:string}, signal:AbortSignal, pilot:PilotScope, receipt?:SolVisualExecution) {
+  input:{revision:number;inspect:SolCanvasInspection;question:string}, signal:AbortSignal, pilot:PilotScope, receipt:SolVisualExecution,
+  validateTask?:()=>Promise<void>) {
   if(pilot.workspaceId!==workspaceId || pilot.userId!==userId || (pilot.projectId && pilot.projectId!==projectId))
     throw new ApiException(403,"画布不在本次视觉检查授权内。");
   pilotModel(pilot,"vision");
@@ -92,7 +93,15 @@ export async function inspectSavedCanvas(workspaceId:string, projectId:string, u
       expected:input.question||"检查构图、对齐、内容层级和可读性。",strength:"soft",source:"user"}]});
   const request=ComplianceCheckRequest.parse({imageUrl:"data:image/png;base64,"+data.toString("base64"),
     brandRules,termLib,referenceImages:[],visualFidelityPlan:plan,outputSha256:renderSha256,providerRetryPolicy:"never"});
-  const {report}=await runSolVisualInspection(request,signal,{...pilot,projectId},receipt);
+  // Discovery, the recovery checkpoint and quota reservation all yield to other workers.
+  // Recheck the task and the exact raster source at the transport boundary.
+  const verifyVisualPost=async()=>{
+    signal.throwIfAborted();
+    await validateTask?.();
+    if((await current()).checksum!==saved.checksum)
+      throw new ApiException(409,"画布内容变化，请重新审稿。");
+  };
+  const {report}=await runSolVisualInspection(request,signal,{...pilot,projectId},receipt,false,verifyVisualPost);
   const review=reviewFidelity({revision:plan.revision,inputSha256:plan.inputSha256,plan,unavailableReason:null,
     editSource:null,imageTool:false,referenceImages:[]},renderSha256,report.visualFidelityReport,true);
   const finding=review?.checkPerformed ? review.checks.find(check=>check.id==="review") : undefined;

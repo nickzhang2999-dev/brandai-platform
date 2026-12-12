@@ -81,11 +81,22 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
   const imageToolJournal = `deepflare:image-tool-pending:${JSON.stringify([userId, workspaceId, projectId])}`;
   const readOnlyRef = useRef(readOnly); readOnlyRef.current = readOnly;
   const initialTaskKind = initialTask?.kind, initialTaskId = initialTask?.id;
-  const [panel, setPanel] = useState<"generate" | "objects" | "materials" | "tasks" | "layers" | "settings" | null>("generate");
+  type CreativeTab = "generate" | "objects" | "tasks";
+  const [panel, setPanel] = useState<CreativeTab | "materials" | "layers" | "settings" | null>("generate");
+  const [collapsedTab, setCollapsedTab] = useState<CreativeTab>("generate");
+  const [objectsOpened, setObjectsOpened] = useState(false);
+  const [frameActive, setFrameActive] = useState(true);
+  const solScope = JSON.stringify([workspaceId, projectId, userId]);
+  const [handoff, setHandoff] = useState<{ scope: string; canvasSource?: { briefId: string; goal?: string; revision?: number }; focusBrief?: { briefId: string } }>();
+  const { canvasSource, focusBrief } = handoff?.scope === solScope ? handoff : {};
+  const showCanvasDesign = useCallback(() => {
+    if (solBriefEnabled) setObjectsOpened(true);
+    setPanel(solBriefEnabled ? "objects" : "generate");
+  }, [solBriefEnabled]);
   const [projectContentOpen, setProjectContentOpen] = useState(false);
   const toolDialog = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (!panel || panel === "generate" || panel === "tasks") return;
+    if (!panel || panel === "generate" || panel === "tasks" || panel === "objects") return;
     const previous = window.document.activeElement as HTMLElement | null;
     const node = toolDialog.current;
     const focusable = () => Array.from(node?.querySelectorAll<HTMLElement>('button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex="0"]') ?? []).filter(item => item.getClientRects().length);
@@ -102,7 +113,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const [generations, setGenerations] = useState<GenerationTask[]>([]);
   const [briefTask, setBriefTask] = useState<GenerationTask | null>(null);
-  useEffect(() => { if (panel !== "tasks") setBriefTask(null); }, [panel]);
+  useEffect(() => { if (panel && panel !== "tasks") setBriefTask(null); }, [panel]);
   const [workflowState, setWorkflowState] = useState<WorkflowSessionState | null>(null);
   const [projectContextState, setProjectContextState] = useState<ProjectContextState | null>(null);
   const [useProjectContext, setUseProjectContext] = useState<boolean | null>(null);
@@ -188,7 +199,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
 
   const openWriting = useCallback(async (ids: string[] = []) => {
     setWritingExpanded(false);
-    setPanel("generate");
+    setPanel(current => current === "objects" || current === "tasks" ? current : "generate");
     showSurface("writing");
     const deadline = Date.now() + 20000;
     while (alive.current && !writingRef.current?.ready()) {
@@ -265,20 +276,20 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
     const hasLayer = solBriefEnabled && !!layerSelection(ids);
     const hadLayer = solBriefEnabled && !!layerSelection(selectedForBrief.current);
     selectedForBrief.current = ids;
-    if (ids.length !== 1 || hasLayer || hadLayer) {
+    if (ids.length !== 1 || hasLayer || hadLayer || !panel || panel === "objects") {
       targetChoice.current++;
       setTargetResolving(false); targetSendBlocked.current = hasLayer; setTargetError("");
     }
     setSelectedIds(ids);
   }
 
-  const chooseCanvasTarget = useCallback(async (target: string | { requestId: string; versionId?: string }) => {
+  const chooseCanvasTarget = useCallback(async (target: string | { requestId: string; versionId?: string }, reveal = true) => {
     const choice = ++targetChoice.current, api = apiRef.current;
     if (!api || !docRef.current || !writableRef.current) return;
     targetSendBlocked.current = true;
     setTargetError("");
     if (solBriefEnabled && typeof target === "string" && docRef.current.items.some(item => item.id === target && isSolImageLayer(item))) {
-      setTargetResolving(false); setPanel("generate");
+      setTargetResolving(false); if (reveal) setPanel("generate");
       return;
     }
     setTargetResolving(true);
@@ -302,7 +313,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       if (materials) setMaterials(materials);
       if (task) { setFocusImageId(id); setFocusRequest(n=>n+1); }
       targetSendBlocked.current = false;
-      setPanel("generate");
+      if (reveal) setPanel("generate");
       return { shapeId:id, assetSha256:reference.assetSha256, ...(task && asset && {requestId:task.requestId,assetId:asset.assetId,versionId:asset.versionId}) };
     } catch (error) {
       if (alive.current && apiRef.current === api && choice === targetChoice.current) {
@@ -372,11 +383,13 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
   // Recover unplaced durable results too; the saved ledger prevents repeated
   // insertion after refresh or an intentional undo/delete.
   const watchedGenerations = useRef(new Set<string>()), placedGenerations = useRef(new Set<string>());
-  useEffect(() => { watchedGenerations.current = new Set(); placedGenerations.current = new Set(); failedPlacements.current.clear(); setPlacementFailed(false); }, [workspaceId, projectId, userId]);
+  // Looking up an old receipt must not add its image to the current scene.
+  const viewedArchives = useRef(new Set<string>());
+  useEffect(() => { watchedGenerations.current = new Set(); placedGenerations.current = new Set(); viewedArchives.current.clear(); failedPlacements.current.clear(); setPlacementFailed(false); }, [workspaceId, projectId, userId]);
   useEffect(() => {
     if (!canEdit || placementBusy.current) return;
     const context = apiRef.current;
-    const ready = takeReadyGenerationImages(generations.filter(task => task.projectId === projectId && !task.layerEdit), watchedGenerations.current, placedGenerations.current, docRef.current).filter(value => !failedPlacements.current.has(value.task.requestId));
+    const ready = takeReadyGenerationImages(generations.filter(task => task.projectId === projectId && !task.layerEdit && !viewedArchives.current.has(task.requestId)), watchedGenerations.current, placedGenerations.current, docRef.current).filter(value => !failedPlacements.current.has(value.task.requestId));
     if (!ready.length) return;
     void (async () => {
       placementBusy.current = true;
@@ -479,6 +492,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       return saved.revision;
     } });
     projectContextRef.current = contextSession; const stopContext = contextSession.subscribe(setProjectContextState); setUseProjectContext(null);
+    setHandoff(undefined); setObjectsOpened(false); setPanel("generate"); setCollapsedTab("generate");
     setRework(null); setGenerations([]); setBriefTask(null); setMaterials([]); setUploads([]); setLayerTasks([]);
     setSaveState("loading"); setSaveError(""); setDocument(null); setView(null); docRef.current = null; viewRef.current = null; sequence.current = 0; savedSequence.current = 0;
     pendingSave.current = null; saveBlocked.current = false;
@@ -554,6 +568,9 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
         void openExistingTask(data.kind, data.taskId).then(opened => { if (opened) reply(true); }).catch(error => reply(false, messageOf(error))); return;
       }
       if (event.origin !== location.origin || event.source !== parent || !data || data.type !== "nv-studio" || data.projectId !== projectId) return;
+      if (data.action === "frame-active" && parent !== window && typeof data.active === "boolean") {
+        setFrameActive(data.active); return;
+      }
       if (data.action === "project-renamed" && typeof data.projectName === "string" && data.projectName.trim().length >= 1 && data.projectName.trim().length <= 200) {
         setVisibleName(data.projectName.trim()); return;
       }
@@ -641,7 +658,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       }
       if (data.action === "preferences" && ["system", "reduce"].includes(data.motion)) window.document.documentElement.dataset.nvStudioMotion = data.motion;
       if (data.action !== "open-panel") return;
-      if (!["requirements", "materials", "upload"].includes(data.panel) || data.panel === "upload" && !writableRef.current) {
+      if (!["requirements", "canvas", "materials", "upload"].includes(data.panel) || data.panel === "upload" && !writableRef.current) {
         send("panel-result", { panel: data.panel, status: "unavailable" }); return;
       }
       void (async () => {
@@ -652,7 +669,8 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
           }
           if (!alive.current) return;
           showSurface("canvas");
-          if (data.panel === "requirements") setPanel("generate");
+          if (data.panel === "canvas") showCanvasDesign();
+          else if (data.panel === "requirements") setPanel("generate");
           else if (data.panel === "materials") setPanel("materials");
           else if (writableRef.current) uploadInput.current?.click();
           else throw new Error("当前项目不能上传素材。");
@@ -664,7 +682,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
     };
     window.addEventListener("beforeunload", preventLoss); window.addEventListener("keydown", keyboard); window.addEventListener("message", command);
     return () => { window.removeEventListener("beforeunload", preventLoss); window.removeEventListener("keydown", keyboard); window.removeEventListener("message", command); };
-  }, [workspaceId, userId, projectId, saveSettled, save, send, openExistingTask, flushDraft, draftConfirmed, insertImage, openWriting, showSurface]);
+  }, [workspaceId, userId, projectId, saveSettled, save, send, openExistingTask, flushDraft, draftConfirmed, insertImage, openWriting, showSurface, showCanvasDesign]);
 
   useEffect(() => {
     if (!hasActiveGeneration || pollPaused || generationPollTimedOut) return;
@@ -1121,10 +1139,15 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       if (draft.dirty || draft.ready && !draft.blocked) await draft.flush();
       await conversationRef.current?.flush();
       if (workflowRef.current?.snapshot().dirty) await workflowRef.current.save();
-      if (sequence.current !== savedSequence.current || pendingSave.current) {
-        await save();
-        if (sequence.current !== savedSequence.current || pendingSave.current) throw new Error("修改尚未保存，请先确认保存或导出当前内容。");
+      if (sequence.current !== savedSequence.current || pendingSave.current || saveBusy.current) await saveSettled();
+      if (sequence.current !== savedSequence.current || pendingSave.current || saveBusy.current || saveBlocked.current)
+        throw new Error("修改尚未保存，请先确认保存或导出当前内容。");
+      if (projectContextRef.current?.snapshot().dirty) {
+        setProjectContentOpen(true);
+        throw new Error("项目内容还有未保存的修改。请展开「项目资料」核对并保存，再返回项目库。");
       }
+      if (workflowRef.current?.snapshot().dirty || (conversationRef.current && !conversationRef.current.confirmed()))
+        throw new Error("需求或素材有新的修改，请先确认保存。");
       if (parent !== window) send("navigate", { route: "projects" });
       else location.assign("/studio?workspaceId=" + encodeURIComponent(workspaceId) + "#/projects");
     } catch (error) { setNotice(messageOf(error)); }
@@ -1159,7 +1182,9 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       <span className="max-w-24 shrink-0 truncate text-xs text-muted-foreground sm:max-w-none" title={saveLabel} role="status" data-testid="owned-save-status">{saveLabel}</span>
       {canEdit && <button type="button" className={headerButton} disabled={saveState === "saving" || saveState === "saved"} onClick={() => void save().catch(() => undefined)}>{saveState === "error" ? "确认保存" : "保存"}</button>}
       <button type="button" className={headerButton} onClick={() => setProjectContentOpen(value => !value)} aria-expanded={projectContentOpen} aria-label="项目内容">项目内容</button>
-      {!panel && <button type="button" className={headerButton} onClick={() => setPanel("generate")}>展开对话</button>}
+      {!panel && <button type="button" className={headerButton} onClick={() => setPanel(collapsedTab)}>
+        {collapsedTab === "objects" ? "展开画布设计" : collapsedTab === "tasks" ? "展开任务记录" : "展开对话"}
+      </button>}
       <details className="relative"><summary className={headerButton + " cursor-pointer list-none"}>导出</summary><div className="absolute right-0 top-full z-30 flex gap-2 rounded-2xl border border-border bg-card p-3 shadow-lg">{pngExportControl}{selectedIds.length === 1 && document?.items.find(item => item.id === selectedIds[0] && item.kind === "image" && item.assetId) && <a className={button} href={`/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(document.items.find(item => item.id === selectedIds[0])!.assetId!)}/raw`} download="图片原文件">下载原文件</a>}{(["png", "svg", "json"] as const).map(format => <button key={format} className={button} disabled={!document || !!document.warnings.length} onClick={() => void exportDocument(format).catch(() => undefined)}>{format.toUpperCase()}</button>)}</div></details>
     </header>
     {!!saveError && <div role="alert" className="border-b border-border bg-accent-soft px-4 py-2 text-xs">{saveError}{saveState === "conflict" && " 当前内容仍在本页，请先导出副本再重新打开。"}{!document && <button type="button" className="ml-3 underline" onClick={() => location.reload()}>重新打开</button>}</div>}
@@ -1167,7 +1192,11 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
     {(readOnly || view?.readOnly) && <div className="border-b border-border px-4 py-2 text-xs text-muted-foreground">当前项目为只读，可查看与导出。</div>}
     <div className="relative flex min-h-0 flex-1">
       {projectContentOpen && <OwnedProjectSidebar document={document} selectedIds={selectedIds} materials={materials} readOnly={!canEdit}
-        onClose={() => setProjectContentOpen(false)} onChooseImage={id => { setFocusImageId(undefined); requestAnimationFrame(() => setFocusImageId(id)); void chooseCanvasTarget(id); }}
+        onClose={() => setProjectContentOpen(false)} onChooseImage={id => {
+          setFocusImageId(undefined);
+          requestAnimationFrame(() => setFocusImageId(id));
+          if (panel && panel !== "objects") void chooseCanvasTarget(id, false);
+        }}
         onUpload={() => uploadInput.current?.click()} onOpenLibrary={() => setPanel("materials")} onReference={addMaterialReference}
         projectContext={{ state: projectContextState, readOnly: !canEdit,
           masterName: materials.find(value => value.assetId === projectContextState?.draft?.master?.assetId)?.fileName || projectContextState?.server?.master?.name,
@@ -1177,7 +1206,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
           onResolveConflict: choice => { try { projectContextRef.current?.resolveConflict(choice); } catch (error) { setNotice(messageOf(error)); } } }}
         onInsert={material => insertImage(material)} onNotice={setNotice} onBrandRules={() => { setPanel("settings"); if (!workflowRef.current?.snapshot().dirty) void refreshWorkflow(); }} />}
       <main className="relative min-h-0 min-w-0 flex-1">
-        {document ? <OwnedCanvas key={projectId} document={document} focusImageId={focusImageId} focusRequest={focusRequest} editFocusedTitle={!!titleFocus && titleFocus.id === focusImageId && titleFocus.request === focusRequest} clipboardScope={`${userId}:${workspaceId}:${projectId}`} onChange={changeDocument} readOnly={!canEdit || placingSolLayer} onUploadFiles={uploadFiles} onOpenMaterials={() => setPanel("materials")} onReplaceImage={replaceImage} pngExportControl={pngExportControl} originalDownloadUrl={item => item.assetId ? `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(item.assetId)}/raw` : undefined} onExport={(format, scope) => exportDocument(format, scope)} onSelectionChange={onCanvasSelection} onImageSelect={id => void chooseCanvasTarget(id)} onImageAction={(action, ids) => void imageAction(action, ids)} imageTools={imageTools} selectSolLayersIndividually={solBriefEnabled} /> : <div className="grid h-full place-content-center text-sm text-muted-foreground">{saveError ? "画布未能打开，原数据没有被修改。" : "正在读取项目…"}</div>}
+        {document ? <OwnedCanvas key={projectId} document={document} focusImageId={focusImageId} focusRequest={focusRequest} editFocusedTitle={!!titleFocus && titleFocus.id === focusImageId && titleFocus.request === focusRequest} clipboardScope={`${userId}:${workspaceId}:${projectId}`} onChange={changeDocument} readOnly={!canEdit || placingSolLayer} onUploadFiles={uploadFiles} onOpenMaterials={() => setPanel("materials")} onReplaceImage={replaceImage} pngExportControl={pngExportControl} originalDownloadUrl={item => item.assetId ? `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(item.assetId)}/raw` : undefined} onExport={(format, scope) => exportDocument(format, scope)} onSelectionChange={onCanvasSelection} onImageSelect={panel && panel !== "objects" ? id => void chooseCanvasTarget(id, false) : undefined} onImageAction={(action, ids) => void imageAction(action, ids)} imageTools={imageTools} selectSolLayersIndividually={solBriefEnabled} /> : <div className="grid h-full place-content-center text-sm text-muted-foreground">{saveError ? "画布未能打开，原数据没有被修改。" : "正在读取项目…"}</div>}
         {resizingImage && document && <OwnedImageResize document={document} item={resizingImage} readOnly={!canEdit} onClose={() => setResizingImage(null)} onStore={async (file, sourceShapeId) => { if (!writableRef.current || uploadOperation.current || uploadBusy.current) throw new Error("请先确认正在上传的图片。"); uploadOperation.current = { file, sourceShapeId, mutationId: crypto.randomUUID() }; setPendingUpload(true); const completed = await runUpload(); if (!completed) throw new Error("上传结果尚未确认，图片文件仍保留，请在任务中继续读取。"); }} />}
         {maskingImage && <OwnedImageMask key={`${maskingImage.item.id}:${maskingImage.material.assetSha256}:${maskingImage.sol?.briefId ?? maskingImage.decompositionRequestId ?? "general"}`} source={maskingImage.material} name={`图片${maskingImage.item.imageNumber ?? ""}`} readOnly={!canEdit}
           {...(maskingImage.sol ? { title: "涂抹要修改的区域", initialInstruction: maskingImage.sol.instruction, fixedInstruction: true,
@@ -1193,13 +1222,24 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
           <button role="tab" aria-selected={panel !== "tasks" && panel !== "objects"} className={"min-w-0 flex-1 border-b-2 px-3 py-4 text-xs font-medium " + (panel !== "tasks" && panel !== "objects" ? "border-primary text-primary" : "border-transparent text-muted-foreground")} onClick={() => setPanel("generate")}>对话改图</button>
           {solBriefEnabled && <button role="tab" aria-selected={panel === "objects"}
             className={"min-w-0 flex-1 border-b-2 px-2 py-4 text-xs font-medium " + (panel==="objects"?"border-primary text-primary":"border-transparent text-muted-foreground")}
-            onClick={()=>setPanel("objects")}>画布设计</button>}
+            onClick={showCanvasDesign}>画布设计</button>}
           <button role="tab" aria-selected={false} aria-label="AI 文案" className="min-w-0 flex-1 border-b-2 border-transparent px-3 py-4 text-xs font-medium text-muted-foreground" onClick={() => void openWriting(selectedIds).catch(error => setNotice(messageOf(error)))}>文案</button>
           <button role="tab" aria-selected={panel === "tasks"} aria-label="任务记录" className={"min-w-0 flex-1 border-b-2 px-3 py-4 text-xs font-medium " + (panel === "tasks" ? "border-primary text-primary" : "border-transparent text-muted-foreground")} onClick={() => setPanel("tasks")}>记录{generations.some(activeGeneration) || uploads.some(task => ["PENDING", "RUNNING"].includes(task.status)) ? " ·" : ""}</button>
-          <button className="px-2 text-muted-foreground" aria-label="收起面板" onClick={() => setPanel(null)}>×</button>
+          <button className="px-2 text-muted-foreground" aria-label="收起面板" onClick={() => {
+            setCollapsedTab(panel === "objects" || panel === "tasks" ? panel : "generate");
+            setPanel(null);
+          }}>×</button>
         </div>
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-4">
-          {solBriefEnabled && panel==="objects" && <SolObjectPanel key={JSON.stringify([workspaceId,projectId,userId])}
+          {/* Tab and focus changes must keep the draft, selection and pending request in this document. */}
+          {solBriefEnabled && objectsOpened && <div className={panel === "objects" ? "contents" : "hidden"}>
+          <SolObjectPanel key={solScope} activePanel={frameActive && panel === "objects" && surface === "canvas"}
+            generations={generations.filter(task => task.projectId === projectId)}
+            onOpenTask={id => {
+              if (!generations.some(task => task.requestId === id)) viewedArchives.current.add(id);
+              void openExistingTask("STUDIO_GENERATION", id, true).catch(error => setNotice(messageOf(error)));
+            }}
+            source={canvasSource} onOpenBrief={briefId => { setHandoff({ scope: solScope, canvasSource, focusBrief: { briefId } }); setPanel("generate"); }}
             workspaceId={workspaceId} projectId={projectId} userId={userId} readOnly={!canEdit} revision={view?.revision}
             selectedIds={selectedIds}
             frameId={selectedIds.length===1 && document?.items.some(item=>item.id===selectedIds[0] && item.kind==="frame")?selectedIds[0]:undefined}
@@ -1209,9 +1249,15 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
               if(JSON.stringify(ids)!==JSON.stringify(selectedForBrief.current))throw new Error("已选对象发生变化，请重新提交。");
               return {revision:saved.revision,selectedIds:ids,
                 frameId:ids.length===1 && saved.document.items.some(item=>item.id===ids[0] && item.kind==="frame")?ids[0]:undefined};
-            }} refresh={refreshSolObjects}/>}
-          {panel!=="objects" && <>
-          {solBriefEnabled && panel !== "tasks" && <SolPosterBriefPanel key={JSON.stringify([workspaceId,projectId,userId])}
+            }} refresh={refreshSolObjects}/>
+          </div>}
+          <div className={panel === "objects" ? "hidden" : "contents"}>
+          {solBriefEnabled && <div className={panel === "tasks" ? "hidden" : "contents"}>
+          <SolPosterBriefPanel key={solScope} activePanel={frameActive && panel === "generate" && surface === "canvas"}
+            focusBrief={focusBrief} onContinueCanvas={(briefId, goal, revision) => {
+              setHandoff({ scope: solScope, canvasSource: { briefId, goal, revision }, focusBrief });
+              showCanvasDesign();
+            }}
             workspaceId={workspaceId} projectId={projectId} userId={userId} readOnly={!canEdit}
             readLayout={target=>saveState==="saved" && view && selectedIds.length===1 && selectedIds[0]===target.shapeId ? measureMemoryLayout(document,target,view.revision) : null}
             onOpenTask={id => void openExistingTask("STUDIO_GENERATION", id, true).catch(error => setNotice(messageOf(error)))} onGeneration={task => {
@@ -1276,7 +1322,8 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
             }}
             styleOptions={projectContextState?.server?.materials.filter(item => item.role === "STYLE" && item.assetId !== briefImage?.assetId) ?? []}
             onOpenProjectMaterials={() => setProjectContentOpen(true)}
-            selectionId={briefImage?.id} selectionHash={briefImage?.assetSha256} selectionAssetId={briefImage?.assetId} name={briefImage ? ownedImageName(briefImage) : undefined} prepare={preparePosterBrief} />}
+            selectionId={briefImage?.id} selectionHash={briefImage?.assetSha256} selectionAssetId={briefImage?.assetId} name={briefImage ? ownedImageName(briefImage) : undefined} prepare={preparePosterBrief} />
+          </div>}
           {targetResolving && <p role="status" className="text-xs text-muted-foreground">正在读取选中图片，确认后可发送修改…</p>}
           {targetError && <div role="alert" className="text-xs">{targetError} 请重新选择图片，或<button type="button" className="underline" onClick={() => {
             targetSendBlocked.current = false; setTargetError("");
@@ -1288,7 +1335,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
             blocked: projectContextEnabled && (projectContextState?.status !== "ready" || !!projectContextState?.busy || !!projectContextState?.dirty || !!projectContextState?.server?.issues.length),
             onChange: setUseProjectContext, onOpen: () => setProjectContentOpen(true), prepare: prepareProjectContext }} selectedReferenceIds={references => ownedConversationSelectedIds(docRef.current, selectedIds, references)} onAddReference={() => setPanel("materials")} onAdvancedSettings={() => { setPanel("settings"); if (!workflowRef.current?.snapshot().dirty) void refreshWorkflow(); }} activity={layerTasks.map(task => <button key={task.requestId} className="flex w-full items-center justify-between rounded-2xl border border-border px-3 py-3 text-xs" onClick={() => setPanel("layers")}><span>图片分层 · {task.layerMode === "AUTO" ? "按内容" : `${task.layerCount} 层`}</span><span>{task.status === "SUCCEEDED" ? "查看图层" : task.status === "FAILED" ? "未完成 · 查看" : "处理中…"}</span></button>)} onNotice={setNotice} onGeneration={task => { setGenerations(current => mergeTask(current, task, value => value.requestId)); generationPoll.resume(); setPollPaused(false); }} onInsert={(image, sourceShapeId) => insertImage(image, undefined, undefined, sourceShapeId, true)} onInsertLayers={insertLayers} /></fieldset>
           {panel === "tasks" && <section aria-label="项目任务记录" className="min-h-0 flex-1 space-y-3 overflow-y-auto">{taskHistory}</section>}
-          </>}
+          </div>
         </div>
       </aside>
       {<div hidden={!panel || panel === "generate" || panel === "tasks" || panel === "objects"} style={{ display: !panel || panel === "generate" || panel === "tasks" || panel === "objects" ? "none" : "flex" }} className="absolute inset-0 z-40 items-center justify-center bg-foreground/15 p-3" onPointerDown={event => event.stopPropagation()}>
@@ -1343,7 +1390,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
           setPanel("generate"); showSurface("canvas");
         }} />
     </div>}
-    {notice && (surface === "writing" || !panel || panel === "generate" || panel === "tasks") && <div role="status" data-testid="owned-notice" className="fixed bottom-20 left-4 z-30 flex max-w-[min(460px,80vw)] gap-3 rounded-2xl border border-border bg-card px-4 py-3 text-xs shadow-lg"><span>{notice}</span><button aria-label="关闭提示" onClick={() => setNotice("")}>×</button></div>}
+    {notice && (surface === "writing" || !panel || panel === "generate" || panel === "objects" || panel === "tasks") && <div role="status" data-testid="owned-notice" className="fixed bottom-20 left-4 z-30 flex max-w-[min(460px,80vw)] gap-3 rounded-2xl border border-border bg-card px-4 py-3 text-xs shadow-lg"><span>{notice}</span><button aria-label="关闭提示" onClick={() => setNotice("")}>×</button></div>}
     <input ref={uploadInput} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" aria-label="选择图片" onChange={event => { const files = Array.from(event.target.files || []); event.target.value = ""; if (files.length) void uploadFiles(files); }} />
   </div>;
 }

@@ -1,7 +1,8 @@
 "use client";
 
+import { useCanvasBrief } from "./useCanvasBrief";
 import { SolVisualReceiptDetails } from "./SolVisualReceiptDetails";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { SolCanvasCommand, solDetailPageIssueText, type SolDetailPageCheck } from "./sol-design-placement";
 import { SolDesignMemory, SolMemoryEvidence } from "./SolDesignMemory";
@@ -29,6 +30,8 @@ type Props = {
   onGeneration: (task: z.infer<typeof StudioGenerationView>) => void;
   generations: z.infer<typeof StudioGenerationView>[];
   canvasRevision?:number;
+  activePanel?:boolean;focusBrief?:{briefId:string};
+  onContinueCanvas?:(briefId:string,goal?:string,revision?:number)=>void;
   readLayout?: (target:SolPosterInput["target"])=>MeasuredLayout|null;
   onApplyCanvas:(row:SolPosterReceipt,command:z.infer<typeof SolCanvasCommand>,revision:number)=>Promise<number | void>;
   checkDetailPage: (briefId: string, moduleCount: number) => SolDetailPageCheck | null;
@@ -219,6 +222,33 @@ export function SolPosterBriefPanel(props: Props) {
   const maySubmitWork=!resolvingEdit && !unresolvedSelection && !(preparingWholeImageEdit && editUnavailableReason) &&
     (pilotReady || followUp.kind==="status" || followUp.kind==="stop") && (pending || followUp.kind!=="plan" || !planBlocked);
   const [notice, setNotice] = useState("");
+  const [focusId,setFocusId]=useState<string>();
+  const [refresh,setRefresh] = useState(0);
+  const sourceId=props.focusBrief?.briefId;
+  const pinnedReceipt=useCanvasBrief(endpoint,props.userId,open && ready && props.activePanel!==false &&
+    !visibleRows.some(row=>row.id===sourceId)?sourceId:undefined,refresh);
+  const focusedReceipt=pinnedReceipt?.receipt;
+  const displayRows=focusedReceipt ? [...visibleRows,focusedReceipt] : visibleRows;
+  // A cached project remains mounted. A later return cannot revive a pending visual authorization.
+  const panelEpoch=useRef(0);
+  useLayoutEffect(()=>{
+    panelEpoch.current++;
+    if(props.activePanel!==false)return;
+    selectingEdit.current++;
+    setInspectImage(false);setLocateEditRegion(false);setReturnFor(null);setIteration(null);setCompareTarget(null);setResolvingEdit(false);
+  },[props.activePanel,props.readOnly,props.selectionId,props.selectionHash]);
+  useEffect(()=>{
+    if(!props.focusBrief || !disclosure.current)return;
+    disclosure.current.open=true;setOpen(true);setComposerOpen(false);setFocusId(props.focusBrief.briefId);
+  },[props.focusBrief]);
+  useEffect(()=>{
+    if(!open || !focusId || props.activePanel===false || !ready)return;
+    const target=Array.from(disclosure.current?.querySelectorAll<HTMLElement>("[data-brief-id]")??[])
+      .find(item=>item.dataset.briefId===focusId);
+    if(target){
+      target.scrollIntoView({block:"nearest"});target.tabIndex=-1;target.focus({preventScroll:true});setFocusId(undefined);
+    }
+  },[open,focusId,rows,older,ready,props.activePanel,focusedReceipt]);
   const [applied,setApplied]=useState<{id:string;revision:number}|null>(null);
   useEffect(()=>{
     if (!props.rework || !disclosure.current) return;
@@ -236,7 +266,6 @@ export function SolPosterBriefPanel(props: Props) {
   useEffect(()=>{
     try {setRemembered(sessionStorage.getItem(styleKey));}catch{setRemembered(null);}
   },[styleKey]);
-  const [refresh,setRefresh] = useState(0);
   const read = useCallback(async (signal: AbortSignal) => {
     const token = ++revision.current;
     const res = await fetch(endpoint, { headers: { "X-Novart-User": props.userId }, cache:"no-store",
@@ -283,7 +312,7 @@ export function SolPosterBriefPanel(props: Props) {
     return () => { ctrl.abort(); };
   },[]);
   useEffect(() => {
-    if (!open) return;
+    if (!open || props.activePanel===false) return;
     const ctrl = new AbortController();
     let timer: ReturnType<typeof setTimeout>|undefined, failures = 0, reading=false, again=false;
     function wake() {
@@ -316,7 +345,7 @@ export function SolPosterBriefPanel(props: Props) {
     document.addEventListener("visibilitychange",reopen);window.addEventListener("focus",reopen);window.addEventListener("pageshow",reopen);
     wake();
     return () => { ctrl.abort(); clearTimeout(timer); document.removeEventListener("visibilitychange",reopen);window.removeEventListener("focus",reopen);window.removeEventListener("pageshow",reopen); };
-  },[read,open,refresh]);
+  },[read,open,refresh,props.activePanel]);
 
   function requireWholeImageEdit(){
     const reason=pilotActionUnavailableReason(latestBudget.current,"edit");
@@ -405,6 +434,7 @@ export function SolPosterBriefPanel(props: Props) {
     }
   }
   async function submit() {
+    const epoch=panelEpoch.current;
     const scope = lifetime.current;
     if (!scope || scope.signal.aborted || locked.current || props.readOnly || !ready || resolvingEdit || unresolvedSelection) return;
     locked.current = true; setBusy(true); setError("");
@@ -481,6 +511,9 @@ export function SolPosterBriefPanel(props: Props) {
             parentId:startFresh ? undefined : editTarget?editTarget.parentId:nativeCanvas?lastForProduct?.id:last?.id, reference:startFresh?undefined:sourceChoice, direction:carry, audience:asksAudience && !startFresh ? audience.trim() || undefined : undefined}}),
         }) });
       if (scope.signal.aborted) return;
+      if(request.conversation?.inspectImage && (epoch!==panelEpoch.current || props.activePanel===false ||
+         request.target.shapeId!==props.selectionId || request.target.assetSha256!==props.selectionHash))
+        throw new Error("审稿范围已变化，请核对原任务与当前选区。");
       const pinned = comparison ?? (!pending && access==="prepare-edit" ? editTarget : null);
       if (pinned && (request.target.shapeId!==pinned.shapeId || request.target.assetSha256!==pinned.assetSha256 || props.selectionAssetId!==pinned.assetId))
         throw new Error("画布选区或图片版本已变化，请重新选择作品。");
@@ -492,11 +525,13 @@ export function SolPosterBriefPanel(props: Props) {
   async function confirmAppearance(row: SolPosterReceipt, set=false) {
     const scope = lifetime.current;
     if (!scope || scope.signal.aborted || locked.current || !canProduce(row,set)) return;
+    const epoch=panelEpoch.current;
     locked.current = true; setBusy(true); setError("");
     try {
       const grant=iteration?.briefId===row.id?{index:iteration.index,change:iteration.change.trim(),preserve:iteration.preserve.trim(),maxVision:iteration.checkAfter?2:1,maxEdits:1}:undefined;
       const input = SolPosterConfirm.parse({ ...await props.prepare(), ...(agentMode && {returnResult:!!grant || returnFor===row.id,...(grant && {iteration:grant})}),action: set ? "confirm-set" : "confirm-appearance", briefId: row.id });
       if (scope.signal.aborted) return;
+      if(epoch!==panelEpoch.current || props.activePanel===false)throw new Error("画布或选区已切换，请重新确认出图。");
       const response = await fetch(endpoint, { method: "POST", cache: "no-store",
         headers: { "Content-Type": "application/json", "X-Novart-User": props.userId },
         body: JSON.stringify(input), signal: AbortSignal.any([scope.signal, AbortSignal.timeout(20000)]) });
@@ -520,7 +555,9 @@ export function SolPosterBriefPanel(props: Props) {
     }
     locked.current=true;setBusy(true);setError("");
     try{
+      const epoch=panelEpoch.current;
       const prepared=await props.prepare(mask ? row.target : undefined);
+      if(epoch!==panelEpoch.current || props.activePanel===false)throw new Error("画布或选区已切换，请重新确认改图。");
       if(scope.signal.aborted)throw new Error("项目已切换，请重新核对修改建议。");
       if(!row.layerEdit)requireWholeImageEdit();
       if (row.layerEdit) setSubmittedLayers(ids=>[...ids,row.id]);
@@ -821,7 +858,9 @@ export function SolPosterBriefPanel(props: Props) {
       {notice && <p role="status">{notice}</p>}
       {agentMode && latest && !props.layerSelection && !latest.layerEdit && ((canReturnAfterImage && (canGenerate || canEdit)) || returnFor===latest.id) && !stale(latest) && !latest.withdrawnAt &&
         <label className="flex gap-2"><input type="checkbox" checked={returnFor===latest.id} onChange={e=>setReturnFor(e.target.checked?latest.id:null)}/>确认出图时，让 Sol 在结果返回后再审阅一轮（使用本任务文字额度）</label>}
-      {visibleRows.map(row=>stale(row)?<article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
+      {focusId && ready && !displayRows.some(row=>row.id===focusId) && <p role="status">
+        {pinnedReceipt?.error??"正在读取原对话…"}</p>}
+      {displayRows.map(row=>stale(row)?<article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
         <h4 className="font-semibold">{row.product} · {row.brand}</h4>
         {row.memoryHistory
           ? <><p>设计经验已更新。可以回看当时的建议，继续设计时请重新确认。</p>
@@ -833,6 +872,10 @@ export function SolPosterBriefPanel(props: Props) {
         {sessionStopButton(row.id)}
       </article>:<article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
         <h4 className="font-semibold">{row.product} · {row.brand}</h4>
+        {props.onContinueCanvas && row.status==="SUCCEEDED" && row.planningRecord?.planner==="dsh" &&
+          row.conversation && !row.sessionStopped && !row.withdrawnAt && !row.layerEdit && !props.readOnly &&
+          <button type="button" className="rounded-full border border-border px-3 py-1.5" disabled={busy || !!pending || resolvingEdit}
+            onClick={()=>props.onContinueCanvas?.(row.id,row.conversation?.message,row.documentRevision)}>在画布中继续</button>}
         {row.goalStatus && <p>{({waiting_user:"等待你补充或确认信息",partial:"已有建议，目标完成情况待确认",delivered:"已交付本轮设计方案"})[row.goalStatus]}</p>}
         {row.deliveryCount && <p>要求 {row.deliveryCount.requested} 项 · 已列出 {row.deliveryCount.provided} 项</p>}
         {row.returnState && <p>{{waiting:"等待任务回执后继续审阅",waiting_canvas:"等待将归档作品加入画布",reviewing:"正在审阅已授权的作品",editing:"已提交本次定向改图",complete:"本轮自动审阅已结束",queued:"结果已交回 Sol，请查看后续审阅记录",attention:"自动回读已停止，可选中作品继续询问"}[row.returnState]}</p>}

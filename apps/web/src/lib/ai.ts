@@ -179,31 +179,42 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
     ...(recovery || options?.solPilot ? { redirect: "error" } : {}),
     signal,
   };
+  const verifyCanvas = requireVisualCheck ? options?.verifyVisualPost : undefined;
+  if (verifyCanvas) {
+    if (!visual || visual.operation!=="canvas" || visual.current.serviceDispatch!=="not_sent" ||
+      visual.current.localReservation!=="unreserved") throw new Error("请核对原画布审稿回执。");
+    await withinAiDeadline(verifyCanvas(), signal);
+    signal.throwIfAborted();
+  }
   if (visual && options?.beforeStudioImagePost) {
     if (!recovery) throw new Error("视觉服务未启用可恢复回执，本次未提交。");
     await withinAiDeadline(options.beforeStudioImagePost(service.base, recovery["X-Novart-Recovery-Key"]), signal);
     signal.throwIfAborted();
   }
-  if (options?.solPilot && pilotPost) {
-    pilotPost.verifyBeforeDispatch?.();
-    await reservePilotPost(options.solPilot,pilotPost.operation);
-    await visual?.record({localReservation:"reserved"});
-    signal.throwIfAborted();
-  }
-  if (!visual && recovery && options?.beforeStudioImagePost) {
-    await withinAiDeadline(options.beforeStudioImagePost(service.base, recovery["X-Novart-Recovery-Key"]), signal);
-    signal.throwIfAborted();
-  }
-  // The authorization belongs to this POST. Awaited setup, accounting and
-  // receipt checkpointing must finish while the exact window still applies.
-  // Write the unknown boundary before any network I/O. Reading the existing
-  // receipt is safe if the transport fails, resubmitting the POST is not.
-  await visual?.record({state:"unknown",serviceDispatch:"attempted"});
+  let cancelBeforeSend:(()=>Promise<void>)|void=undefined;
   try {
+    if (options?.solPilot && pilotPost) {
+      pilotPost.verifyBeforeDispatch?.();
+      if (verifyCanvas && visual) {
+        cancelBeforeSend=await reservePilotPost(options.solPilot,pilotPost.operation,visual);
+      } else await reservePilotPost(options.solPilot,pilotPost.operation);
+      await visual?.record({localReservation:"reserved"});
+      signal.throwIfAborted();
+    }
+    if (!visual && recovery && options?.beforeStudioImagePost) {
+      await withinAiDeadline(options.beforeStudioImagePost(service.base, recovery["X-Novart-Recovery-Key"]), signal);
+      signal.throwIfAborted();
+    }
+    // Persist uncertainty before I/O. No asynchronous work may separate the
+    // final scope check and the POST.
+    await visual?.record({state:"unknown",serviceDispatch:"attempted"});
+    if (verifyCanvas) await withinAiDeadline(verifyCanvas(), signal);
     signal.throwIfAborted();
     pilotPost?.verifyBeforeDispatch?.();
   } catch(error) {
-    await visual?.record({state:"not_sent",serviceDispatch:"not_sent"});
+    // Only this branch proves fetch was never invoked. Never undo a transport failure.
+    if(cancelBeforeSend)await cancelBeforeSend();
+    await visual?.record({state:"not_sent",serviceDispatch:"not_sent",...(cancelBeforeSend && {localReservation:"unreserved"})});
     throw error;
   }
   let res: Response;

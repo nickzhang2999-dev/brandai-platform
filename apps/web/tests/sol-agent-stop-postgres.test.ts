@@ -58,7 +58,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       await prisma.generation.deleteMany({where:{workspaceId:ws}});
       await prisma.solSessionCheckpoint.deleteMany({where:{workspaceId:ws}});
       await prisma.solCaseResearch.deleteMany({where:{workspaceId:ws,authorId:owner}});
-      await prisma.asyncTask.deleteMany({where:{workspaceId:ws,kind:"SOL_POSTER_BRIEF_V1"}});
+      await prisma.asyncTask.deleteMany({where:{workspaceId:ws,kind:{in:["SOL_POSTER_BRIEF_V1","SOL_CANVAS_OBJECTS_V1"]}}});
     }
   });
 
@@ -679,8 +679,26 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     let namedReferenceReceipts:string[]=[];
     let modelRequests=0;
     let sawLibraryNotReady=false, sawResearchPause=false;
+    let canvasTurn=false;
+    const canvasObservations:string[]=[];
+    const operations=[{id:scope.target.shapeId,action:"move",dx:32,dy:0}];
     if(skill==="brand-guidance"){
       const {saveStudioProjectContext}=await import("../src/lib/studio-project-context");
+      const {saveEditorDocument}=await import("../src/lib/editor-documents");
+      const {emptyOwnedDocument}=await import("../src/lib/owned-canvas-model");
+      const {encodeOwnedCanvas}=await import("../src/lib/owned-canvas-codec");
+      // A trusted sibling with the very same SHA must not inherit this product's context.
+      const sibling=await designProject();
+      await prisma.projectAsset.create({data:{projectId:p.id,assetId:sibling.assetId,kind:"MEMBER",usageMode:"REFERENCE"}});
+      const doc=emptyOwnedDocument();
+      doc.items=[assetId,sibling.assetId].map((assetId,i)=>({
+        id:i?"shape:sibling":scope.target.shapeId,kind:"image",assetId,assetSha256,url:"/api/workspaces/"+ws+"/assets/"+assetId+"/raw",
+        x:240*i,y:0,w:100,h:100,opacity:1,rotation:0,
+      }));
+      doc.items.push({id:"shape:copy",kind:"text",text:"保留原文",fontSize:24,x:0,y:130,w:250,h:40,rotation:0,opacity:1});
+      const saved=await saveEditorDocument(ws,p.id,owner,{revision:scope.documentRevision,format:"novart-native-v1",
+        mutationId:randomUUID(),canvas:await encodeOwnedCanvas(doc)});
+      scope.documentRevision=saved.revision;
       await saveStudioProjectContext(ws,owner,p.id,{mutationId:randomUUID(),expectedRevision:scope.contextRevision,master:null,
         facts:{goal:"",audience:"办公人群",visualRequirements:"",approvedCopy:allowed+"\n"+excluded},materials:[{role:"PRODUCT",assetId,assetSha256}]});
       scope.contextRevision++;
@@ -747,12 +765,21 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         steps.push(["skill",{name:"design-research"}],["search_references",{kind:"inspiration",mode:"fuzzy",query:"光影陈列",researchDepth:"deep"}]);
         if(toolReceipts.some(receipt=>receipt.includes("research_paused") && receipt.includes("queued")))sawResearchPause=true;
       }
+      if(canvasTurn){
+        steps.length=0;
+        steps.push(["skill",{name:"targeted-revision"}],["observe_canvas",{}],["get_selected_product",{}],
+          ["preview_objects",{operations:[...operations,{id:"shape:copy",action:"text",value:excluded}]}],
+          ["preview_objects",{operations}]);
+        if(i>=2 && i<=4)canvasObservations.push(toolReceipts.at(-1)!);
+      }
       const step=steps[i];
       const appliedBothNotes = skill === "design-research" && !onlyOmni &&
         toolReceipts.some(receipt => layoutNotes.every(note => receipt.includes(note)));
       const items=[{title:"第一项",direction:"商品正面，保留标志",scene,ratio:"4:5"},{title:"第二项",direction:"细节特写",scene,ratio:"16:9"}];
       const layoutFact=toolReceipts.some(receipt=>receipt.includes("members") && receipt.includes("align-center") && receipt.includes("frame"));
-      const result=layoutTurn ? (layoutFact ? {primarySkill:"targeted-revision",recommendation:"模块轮廓适合居中。",detailLayoutMode:"align-center"} : {question:"缺少模块尺寸。"}):
+      const result=canvasTurn ? {primarySkill:"targeted-revision",recommendation:"只移动原商品。",
+        previewId:toolReceipts.at(-1)?.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/)?.[0]}:
+        layoutTurn ? (layoutFact ? {primarySkill:"targeted-revision",recommendation:"模块轮廓适合居中。",detailLayoutMode:"align-center"} : {question:"缺少模块尺寸。"}):
         reviewing?{recommendation:"两份已归档，尚未视觉核验",editInstruction:null}:
         revising?{recommendation:"核对墙色与主体",editInstruction:"只改动第二项的墙色，保留商品"}:
         produced?{primarySkill:skill,design:{items},...(skill==="brand-campaign" && {search:{kind:"campaign",query:term,year:null}})}:{primarySkill:skill,recommendation:appliedBothNotes?layoutAdvice:"检查留白与主体关系",editInstruction:null,
@@ -789,6 +816,52 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         expect(userPackets[0]).toContain(instruction);
         expect(productResults.length).toBeGreaterThan(0);
         for(const read of productResults){expect(read).toContain(allowed);expect(read).not.toContain(excluded);}
+
+        const {submitSolObjects,readSolObjects,runSolObjects,approveSolObjects}=await import("../src/lib/sol-object-task");
+        const {readCanvasBrief}=await import("../src/lib/sol-poster-brief");
+        expect((await readCanvasBrief(ws,p.id,owner,row.id)).id).toBe(row.id);
+        await expect(readCanvasBrief(ws,p.id,owner,"spb_"+"a".repeat(64))).rejects.toMatchObject({status:404});
+        const request={action:"plan-objects",mutationId:randomUUID(),parentTaskId:row.id,revision:scope.documentRevision,
+          selectedIds:[scope.target.shapeId],message:"沿用简报，把商品向右移动 32 像素"};
+        const ledger=()=>prisma.solPilotUsage.findMany({where:{bindingId:owner},orderBy:{operation:"asc"}});
+        const before=await ledger(),issued=modelRequests;
+        for(const selectedIds of [["shape:sibling"],[scope.target.shapeId,"shape:sibling"]])
+          await expect(submitSolObjects(ws,p.id,owner,{...request,selectedIds})).rejects.toMatchObject({status:409});
+        expect(await readSolObjects(ws,p.id,owner)).toBeNull();
+        const queued=await submitSolObjects(ws,p.id,owner,request);
+        await expect(submitSolObjects(ws,p.id,owner,{...request,message:"移动另一张图"})).rejects.toMatchObject({status:409});
+        expect(await ledger()).toEqual(before);
+        expect(modelRequests).toBe(issued);
+
+        canvasTurn=true;
+        await runSolObjects(queued.id);
+        const preview=await readSolObjects(ws,p.id,owner,queued.id);
+        expect(preview,preview?.error??"brief to canvas").toMatchObject({status:"SUCCEEDED",parentTaskId:row.id,
+          sourceBriefId:row.id,goal:expect.stringContaining(term),preview:{operations}});
+        expect(preview?.execution).toBeUndefined();
+        expect(preview?.visualReceipt).toBeUndefined();
+        expect((await readSolObjects(ws,p.id,owner,undefined,row.id))?.id).toBe(queued.id);
+        expect(canvasObservations).toHaveLength(3);
+        for(const value of ["continuation",row.id,term,instruction])expect(canvasObservations[0]).toContain(value);
+        expect(canvasObservations[0]).not.toMatch(/lastExecution|previewId|visualReceipt/);
+        // The negative instruction belongs to the goal. It must never be promoted to approved copy.
+        expect(canvasObservations[1]).toContain("approvedCopy");
+        expect(canvasObservations[1]).toContain(allowed);
+        expect(canvasObservations[1]).not.toContain(excluded);
+        expect(canvasObservations[2]).toContain("excluded_copy");
+        expect(canvasObservations[2]).not.toContain("previewId");
+
+        // Withdrawal must invalidate an existing preview and both paths back to this brief.
+        const spent=await ledger(),sent=modelRequests;
+        expect(spent).toEqual([{bindingId:owner,operation:"text",used:sent}]);
+        await stopPosterWork(ws,p.id,owner,{action:"withdraw-brief",briefId:row.id});
+        await expect(approveSolObjects(ws,p.id,owner,{action:"approve-objects",id:queued.id,previewId:preview!.preview!.previewId}))
+          .rejects.toMatchObject({status:409});
+        for(const parentTaskId of [row.id,queued.id])
+          await expect(submitSolObjects(ws,p.id,owner,{...request,parentTaskId,mutationId:randomUUID()})).rejects.toMatchObject({status:409});
+        expect(await prisma.editorDocument.findUniqueOrThrow({where:{projectId:p.id}})).toMatchObject({revision:scope.documentRevision});
+        expect(await ledger()).toEqual(spent);
+        expect(modelRequests).toBe(sent);
       }
       if(skill==="design-research"){
         expect(row.references?.selected?.title).toBe(term);

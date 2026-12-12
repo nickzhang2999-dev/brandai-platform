@@ -6,6 +6,8 @@
 
 [总工程待办](https://chatgpt.com/space/page_6ea8e6ff08c88191849334dba5847d70)按 DF-01 至 DF-16 跟踪能力和完成条件。[阶段看板](https://chatgpt.com/space/page_f02185bbd75c8191a495252875e04dc0)记录当前阻碍及决策。[架构规划](https://chatgpt.com/space/page_d0226e736a3c81918acfab992b6bfe45)解释方案取舍。本分支按 [TODO](TODO.md) 执行，详情看[验证记录](verification.md)。旧条目保留其原日期和适用范围。
 
+当前本地阶段见[画布续作与独立复核](logs/2026-12-12-sol-canvas-continuation.md)。GitHub 上供评审的提交是 [`219672f6`](https://github.com/nickzhang2999-dev/brandai-platform/tree/219672f6571fb10fb7c66a87c85de2454fb638f1)，本地后续不在该提交内。
+
 ## 初期背景
 
 更新：2026-11-20。当前代号 **DF-2 Sol**，优先交付 Agent 编排与一句话创作。见[研发蓝图](blueprint.md)。此目录是 2.0 的工程入口；原始方案和视觉材料一并保存在 references，离开聊天记录也能接手。

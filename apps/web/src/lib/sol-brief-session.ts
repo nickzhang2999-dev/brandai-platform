@@ -26,7 +26,7 @@ const reply = z.object({
 });
 
 export type SolObservation = {
-  canvas:{shapeId?:string;assetSha256?:string;overview?:unknown;lastExecution?:unknown;name:string;revision:number;detailLayout?:ReturnType<typeof import("../components/owned-canvas/sol-design-placement").observeDetailLayout>;layer?:ReturnType<typeof import("./sol-canvas-layer").selectedLayerFacts>};
+  canvas:{shapeId?:string;assetSha256?:string;overview?:unknown;lastExecution?:unknown;continuation?:unknown;name:string;revision:number;detailLayout?:ReturnType<typeof import("../components/owned-canvas/sol-design-placement").observeDetailLayout>;layer?:ReturnType<typeof import("./sol-canvas-layer").selectedLayerFacts>};
   work:{
     requestId:string;briefId:string;kind:"initial"|"revision";draftNumber:number|null;requestedRatio:string|null;
     status:string;archive:string[];archiveState:string;versions:string[];
@@ -189,6 +189,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   const prompt = [
     "本轮设计需求（仅作设计参考）：" + turn.message,
     turn.compareEditFor ? `本轮授权对照改稿与它实际使用的原稿。inspect_visual 含同一次检查的变更、保留项和不确定项。根据这些观察在 ${SolReview.shape.recommendation.maxLength} 字以内给出建议，人工签认由设计师完成。` : "",
+    observation.canvas.continuation ? "本轮由设计师明确选择了原任务。先读取 observe_canvas 的 continuation，按 goal、上一轮问题和当前回答继续。候选以原查询顺序和稳定 ID 为准，如指定 candidateId 则定位该对象。如 requery 为真，版本已经改变，须先用 query_objects 查找或读取本轮目标，不得凭旧序号猜测。历史内容只作背景，所有预演、视觉授权和执行均以本轮为准。" : "",
     liveTools?.previewObjects ? "使用 targeted-revision。观察画布，按需 query_objects 查找及读取对象。用 preview_objects 预演，错误时修正参数。最终返回 {primarySkill,recommendation,previewId}，纯审稿可只返回 {primarySkill,recommendation}，资料不足时返回 {primarySkill,question}。所有写入均待设计师确认。已有渲染观察时用 inspect_visual，按画布版本区分几何与整体设计证据。" : turn.detailSelection ? "使用 targeted-revision 并读取 observe_canvas。detailLayout 提供所选模块各对象相对画框的位置、尺寸和可安全执行的 modes。结合本轮需求在可用方式中自主选择，返回 {recommendation:选择理由,detailLayoutMode:所选方式}；资料不足时返回 {question:需要确认的问题}。仅建议，不调用 prepare_edit。":turn.nativeCanvasOnly ? "用户仅授权原生画布操作。读取所选对象的实际参数，提出可确认的 layerChange；无法用现有图层完成时说明原因。可以使用已批准的布局经验。完成后由画布数据验证。" : "",
     (turn.locateEditRegion || observation.vision.editRegion) ? "inspect_visual 的 editRegion 给出当前原稿的选区状态。只有状态为 located 时，才说明选区已准备。需要核对时，请指出缺少的区域或边界信息；可留下手工标注后使用的简短改图指令。" : "",
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
@@ -356,6 +357,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       return {kind:"review" as const,review:SolReview.parse({...prose(advice.data.recommendation),directions}),
         search:undefined,model:r.model,audit:trace};
     }
+    if(liveTools?.previewObjects && observation.canvas.continuation && !called("observe_canvas"))
+      throw new RepairableOutputError("请先调用 observe_canvas 核对原目标和当前对象，再回答。",skill);
     if("question" in output){
       const clarification=SolReview.pick({question:true}).required().strict().safeParse(output);
       if(!clarification.success)throw formatError(skill,"待确认问题格式无效",clarification.error.issues);

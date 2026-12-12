@@ -346,6 +346,43 @@ async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:st
     conversation:r.conversation && {...r.conversation,designNotes:undefined,question:null,questionKind:undefined}};
 }
 
+/** Resolve an explicit brief link from business facts. Never resume its DSH checkpoint or copy a grant. */
+export async function requireCanvasBrief(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,
+  briefId:string,bindingId:string,revision:number,fromCanvas=false,requery=false) {
+  const row=await db.asyncTask.findFirst({where:{kind,workspaceId,refId:projectId,id:briefId,status:"SUCCEEDED",...ownedBriefFilter(userId)}});
+  const unavailable=()=>new ApiException(409,"原对话已变化或不适用于当前画布，请核对商品后重新开始。");
+  if(!row)throw unavailable();
+  const stored=Stored.parse(row.inputJson);
+  const {input,session,assetId}=stored;
+  if(!session || stored.planner!=="dsh" || stored.pilotBindingId!==bindingId || stored.layerTarget ||
+    stored.sessionStopped || stored.withdrawnAt || !input.conversation ||
+    (!fromCanvas && (requery ? input.documentRevision>=revision : input.documentRevision!==revision)))throw unavailable();
+  const chain=await sessionWork(db,workspaceId,projectId,userId,session.id);
+  if(chain.withdrawn || chain.stopped)throw unavailable();
+  await requireSessionKnowledge(db,workspaceId,projectId,userId,stored);
+  await requireSelectedSource(db,workspaceId,projectId,savedSources(row));
+  const doc=await db.editorDocument.findUnique({where:{projectId},select:{workspaceId:true,revision:true,canvas:true}});
+  if(!doc || doc.workspaceId!==workspaceId || doc.revision!==revision)throw unavailable();
+  const selected=await resolveStudioSelectedMaterial(db,workspaceId,projectId,input.target,doc.canvas);
+  if(selected.assetId!==assetId)throw unavailable();
+  if(hashBrandRules(await getConfirmedRules(workspaceId,{respectKitAvailability:true,client:db}))!==stored.brandRulesHash)
+    throw new ApiException(409,"品牌规范已更新，请重新核对设计需求。");
+  const view=receipt(row);
+  return {contextRevision:input.contextRevision,product:{assetId,assetSha256:input.target.assetSha256},
+    excludedCopy:posterCopyPolicy(session.designNotes??input.conversation.message,stored.facts.approvedCopy).excluded,
+    goal:input.conversation.message,question:view.conversation?.question ?? view.review?.question ?? undefined};
+}
+
+/** A direct return to an older source must not move the project history cursor. */
+export async function readCanvasBrief(workspaceId:string,projectId:string,userId:string,rawId:string){
+  permit(workspaceId,false);
+  await requireStudioMaterialProject(workspaceId,userId,projectId);
+  const id=SolPosterConfirm.shape.briefId.parse(rawId);
+  const row=await prisma.asyncTask.findFirst({where:{kind,workspaceId,refId:projectId,id,...ownedBriefFilter(userId)}});
+  if(!row)throw new ApiException(404,"原对话已不可用。");
+  return liveReceipt(row,workspaceId,projectId,userId);
+}
+
 export async function listPosterBriefs(workspaceId: string, projectId: string, userId: string, before?: string | null) {
   return (await posterBriefPage(workspaceId,projectId,userId,before)).rows;
 }

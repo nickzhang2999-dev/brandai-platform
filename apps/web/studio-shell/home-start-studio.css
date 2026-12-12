@@ -67,6 +67,14 @@ body[data-page=home] .ns-preview-label{display:none}
 body[data-page=home] .ns-shell-top{justify-content:flex-end}
 body[data-page=workspace]{--ns-sidebar:64px}
 #ns-frames{left:64px}
+/* The dedicated canvas uses the same live editor as the regular project. */
+body[data-page=workspace][data-canvas-page=true]{--ns-sidebar:0px}
+body[data-page=workspace][data-canvas-page=true] .ns-sidebar{display:none}
+body[data-page=workspace][data-canvas-page=true] #ns-frames{left:0}
+.ns-project-canvas{position:absolute;top:16px;right:16px;z-index:1;display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:0 12px;border:1px solid var(--ns-border);border-radius:999px;background:var(--ns-surface);box-shadow:var(--ns-panel-shadow);color:var(--ns-text);font-size:12px;font-weight:550;text-decoration:none}
+.ns-project-canvas:hover,.ns-project-canvas:focus-visible{background:var(--ns-purple-soft);border-color:var(--ns-purple)}
+.ns-project-canvas:focus-visible{outline:2px solid var(--ns-purple);outline-offset:2px}
+@media(max-width:650px){.ns-project-canvas{top:10px;right:10px;padding:0 9px;min-height:32px;font-size:11px}}
 body[data-page=workspace] .ns-sidebar{padding-left:10px;padding-right:10px}
 body[data-page=workspace] .ns-sidebar .ns-nav a{width:44px;min-height:44px;padding:0}
 body[data-page=workspace] .ns-sidebar .np-brand-trigger{width:44px;min-height:44px}

@@ -74,6 +74,7 @@ jobs:
           apps/ai/.venv/bin/python scripts/export-novart-studio.py
           apps/ai/.venv/bin/python -B scripts/test-novart-studio-export.py
           apps/ai/.venv/bin/python -B scripts/test-novart-ci-branches.py
+          apps/ai/.venv/bin/python -B scripts/test-deepflare-v2-isolation.py
           node scripts/test-novart-canvas-ready.cjs
       - name: Owned shell and homepage protocol checks
         run: |
@@ -182,6 +183,10 @@ jobs:
               'sol-closed-detail-layout-saves-editable-archives-without-changing-selection',
               'sol-receipt-exports-only-its-edited-detail-frame-after-reload-without-model-access',
               'sol-closed-layer-change-saves-and-reopens-the-same-shape',
+              'sol-canvas-select-collapse-restore-clears-visual-consent-and-preserves-both-composers',
+              'sol-cached-editor-reentry-keeps-unsubmitted-text-without-reinstating-visual-consent',
+              'sol-canvas-dirty-project-blocks-return-with-recoverable-save-instructions',
+              'sol-canvas-open-archived-delivery-without-auto-placement-or-model-submit',
           }
           sol_layer_edit_checks = {
               'real-layer-list-preserves-group-and-selects-one-png-without-model-access',
@@ -346,7 +351,7 @@ jobs:
             --outputFile="$RUNNER_TEMP/sol-browser.json" \
             tests/sol-object-panel-browser.test.ts tests/sol-design-canvas-browser.test.ts
           node -e 'const r = require(process.argv[1])
-            if (!r.success || r.numPassedTests < 26 || r.numPassedTests !== r.numTotalTests)
+            if (!r.success || r.numPassedTests < 27 || r.numPassedTests !== r.numTotalTests)
               throw Error("Incomplete Sol browser suite")' "$RUNNER_TEMP/sol-browser.json"
       - name: Verify complete project delivery ZIPs against PostgreSQL
         run: SOL_AGENT_TEST_DB="$DATABASE_URL" pnpm -F web exec vitest run tests/project-delivery-integrity-postgres.test.ts
@@ -531,11 +536,11 @@ jobs:
           export DATABASE_URL="${DATABASE_URL%/*}/sol_agent_test"
           export SOL_AGENT_TEST_DB="$DATABASE_URL"
           pnpm -F @brandai/db exec prisma migrate deploy
-          pnpm -F web exec vitest run tests/sol-pilot-budget-postgres.test.ts tests/sol-continuous-pilot-postgres.test.ts
+          pnpm -F web exec vitest run tests/sol-pilot-budget-postgres.test.ts tests/sol-continuous-pilot-postgres.test.ts tests/sol-object-product-postgres.test.ts
           docker run --rm --network host --entrypoint pnpm \
             -e DATABASE_URL -e SOL_AGENT_TEST_DB -e AUTH_SECRET "$WEB_IMAGE" \
             -F web exec vitest run tests/sol-agent-stop-postgres.test.ts \
-              -t 'inspection text hold protects|reads per-draft delivery receipts|keeps a clarification and selective text revision|bounded iteration (finished|verified-pair|inconclusive-pair|lost-pair)$'
+              -t 'runs the native brand-guidance skill|inspection text hold protects|reads per-draft delivery receipts|keeps a clarification and selective text revision|bounded iteration (finished|verified-pair|inconclusive-pair|lost-pair)$'
       - name: Verify Sol canvas, visual recovery and budgets in the DSH image
         if: github.ref == 'refs/heads/df-2-sol'
         shell: bash
@@ -559,7 +564,7 @@ jobs:
             tests/sol-object-postgres.test.ts tests/sol-visual-recovery-postgres.test.ts \
             tests/sol-delivery-budget-postgres.test.ts
           node -e 'const r = require("/tmp/sol-protocol.json")
-            if (!r.success || r.numPassedTests < 9 || r.numPassedTests !== r.numTotalTests)
+            if (!r.success || r.numPassedTests < 13 || r.numPassedTests !== r.numTotalTests)
               throw Error("Incomplete Sol PostgreSQL/DSH suite")'
           SH
       - name: Validate Garage storage image and durable permissions

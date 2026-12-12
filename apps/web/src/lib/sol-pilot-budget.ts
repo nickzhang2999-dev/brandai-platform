@@ -209,8 +209,33 @@ export async function reservePilotCalls(tx: Prisma.TransactionClient, scope:Pilo
   return count;
 }
 
-export async function reservePilotPost(scope:PilotScope, operation:PilotOperation) {
+export async function reservePilotPost(scope:PilotScope, operation:PilotOperation,
+  canvas?:import("./sol-visual-receipt").SolVisualExecution):Promise<void|(()=>Promise<void>)> {
+  if(canvas && (operation!=="vision" || canvas.operation!=="canvas" || !scope.projectId))
+    throw new Error("Invalid canvas reservation");
+  const allocation=canvas ? projectAllowance(scope) : undefined;
   await prisma.$transaction(tx=>reservePilotCalls(tx,scope,operation,1,1,undefined,"post"));
+  if(!canvas)return;
+  const {taskId,current:{requestId}}=canvas;
+  const ledgers=[scope.bindingId,...(allocation?[allocation.ledger]:[])];
+  // A local pre-dispatch failure can occur after the task expires. Consume the
+  // unique ticket and undo only this charge, even when normal task writes are closed.
+  return async()=>prisma.$transaction(async tx=>{
+    const removed=await tx.solVisualCheckpoint.deleteMany({where:{taskId,requestId}});
+    if(removed.count!==1)throw new Error("Canvas reservation no longer cancellable");
+    const receipt={...canvas.current,serviceDispatch:"not_sent",state:"not_sent",
+      localReservation:"unreserved",updatedAt:new Date().toISOString()};
+    const reset=await tx.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{visualReceipt}',${JSON.stringify(receipt)}::jsonb)
+      WHERE id=${taskId} AND kind='SOL_CANVAS_OBJECTS_V1' AND "workspaceId"=${scope.workspaceId} AND "refId"=${scope.projectId}
+        AND "inputJson"->>'userId'=${scope.userId} AND "inputJson"->>'bindingId'=${scope.bindingId}
+        AND "inputJson"->'visualReceipt'->>'requestId'=${requestId}
+        AND NOT ("inputJson"->'visualReceipt' ?| ARRAY['provider','recoveredAt','serviceHttpStatus'])`;
+    if(reset!==1)throw new Error("Canvas receipt changed before cancellation");
+    for(const bindingId of ledgers){
+      const released=await tx.solPilotUsage.updateMany({where:{bindingId,operation:"vision",used:{gte:1}},data:{used:{decrement:1}}});
+      if(released.count!==1)throw new Error("Invalid canvas reservation");
+    }
+  });
 }
 
 export async function releaseUnusedPilotText(tx:Prisma.TransactionClient,scope:PilotScope,unused:number,review?:ReviewEvidence) {

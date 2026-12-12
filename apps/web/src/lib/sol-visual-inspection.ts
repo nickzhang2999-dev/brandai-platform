@@ -6,11 +6,11 @@ import type { SolVisualExecution } from "./sol-visual-receipt";
 
 export async function runSolVisualInspection(
   request:ComplianceCheckRequest, signal:AbortSignal, pilot:PilotScope, execution?:SolVisualExecution,
-  ignoreMalformedFidelity=false,
+  ignoreMalformedFidelity=false, verifyVisualPost?:()=>Promise<void>,
 ){
   let verifyReceiptRead:(()=>Promise<void>)|undefined;
   const raw=await ai.complianceCheck(request,{signal,maxResponseBytes:4*1024*1024,requireRealVlmProvider:true,
-    solPilot:pilot,visualExecution:execution,
+    solPilot:pilot,visualExecution:execution,verifyVisualPost,
     beforeStudioImagePost:execution ? async(base,key)=>{
       const {saveVisualCheckpoint}=await import("./sol-visual-recovery");
       verifyReceiptRead=await saveVisualCheckpoint(execution,pilot,request,base,key);

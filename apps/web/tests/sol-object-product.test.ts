@@ -1,0 +1,113 @@
+import type { Prisma } from "@brandai/db";
+import type { StudioProjectContextSnapshot } from "@brandai/contracts";
+import { beforeEach, expect, it, vi } from "vitest";
+import { emptyOwnedDocument, type OwnedCanvasItem } from "../src/lib/owned-canvas-model";
+import { ApiException } from "../src/lib/api-exception";
+import { matchesSolObjectImpact, requireSolObjectProduct, resolveSolObjectProduct } from "../src/lib/sol-object-product";
+
+const { trust, lock, list } = vi.hoisted(() => ({ trust: vi.fn(), lock: vi.fn(), list: vi.fn() }));
+vi.mock("../src/lib/studio-brand-materials", () => ({ requireTrustedStudioBrandProjectMaterial: trust }));
+vi.mock("../src/lib/studio-project-materials", () => ({ listStudioProjectMaterials: list }));
+vi.mock("../src/lib/studio-decomposition", () => ({ lockStudioLayerAsset: lock }));
+vi.mock("../src/lib/sol-decomposition-target", () => ({
+  isSolDecompositionItem: (item: OwnedCanvasItem) => item.id === "shape:layer",
+}));
+
+const db = {} as Prisma.TransactionClient;
+const a = { assetId: "assetA", assetSha256: "a".repeat(64) };
+const b = { ...a, assetId: "assetB" }; // Same bytes, distinct projects' product evidence.
+const raw = (id: string) => "/api/workspaces/ws/assets/" + id + "/raw";
+const product = { ...a, width: 200, height: 200, name: "台灯", role: "PRODUCT" as const, versionId: null };
+const context: StudioProjectContextSnapshot = {
+  projectId: "p", revision: 10, updatedAt: null, master: null, materials: [product],
+  facts: { goal: "展示台灯", audience: "学生", visualRequirements: "保留灯罩", approvedCopy: "柔和暖光" },
+};
+const neutral = { product: "当前设计画布", goal: "", audience: "", visualRequirements: "", approvedCopy: "" };
+const box = { x: 0, y: 0, w: 200, h: 200, rotation: 0, opacity: 1 };
+const image: OwnedCanvasItem = { ...box, ...a, id: "shape:a", kind: "image", url: raw(a.assetId) };
+const title: OwnedCanvasItem = { ...box, id: "shape:title", kind: "text", text: "标题" };
+const frame: OwnedCanvasItem = { ...box, id: "shape:frame", kind: "frame" };
+const badge: OwnedCanvasItem = { ...box, id: "shape:badge", kind: "shape", shape: "rect" };
+const clone = { ...image, id: "shape:clone" };
+const other = { ...clone, ...b, url: raw(b.assetId) };
+const doc = (...items: OwnedCanvasItem[]) => ({ ...emptyOwnedDocument(), items });
+const selected = (items: OwnedCanvasItem[], scope = context) =>
+  resolveSolObjectProduct(db, "ws", "p", doc(...items), items.map(item => item.id), scope);
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  trust.mockImplementation(async (_db, _ws, _project, id: string) => ({
+    fileName: id + ".png", url: raw(id), imageUrl: "https://files.example.invalid/photo", generationVersionId: null,
+  }));
+});
+
+it("uses one verified product for an explicit image, its duplicates, title and vector shapes", async () => {
+  const expected = { memoryProduct: a, product: "assetA.png", ...context.facts };
+  expect(await selected([image])).toEqual(expected);
+  trust.mockClear();
+  expect(await selected([title, clone, badge, image])).toEqual(expected);
+  expect(trust).toHaveBeenCalledTimes(1);
+  expect(trust).toHaveBeenCalledWith(db, "ws", "p", a.assetId, a.assetSha256);
+  expect(await resolveSolObjectProduct(db, "ws", "p", doc(image, title, other), [image.id, title.id], context)).toEqual(expected);
+});
+
+it("never infers a product from page contents, a mixed group, a frame or a partial selection", async () => {
+  const grouped = { ...image, groupId: "group:g" };
+  const nested = doc(frame, grouped, { ...other, frameId: frame.id, groupId: "group:g" }, title);
+  for (const ids of [[], [title.id], [frame.id], [image.id], [image.id, "shape:gone"]])
+    expect(await resolveSolObjectProduct(db, "ws", "p", nested, ids, context)).toEqual(neutral);
+  for (const invalid of [other, { ...clone, assetSha256: "e".repeat(64) }, { ...clone, assetId: undefined },
+    { ...clone, hidden: true }, { ...clone, locked: true }, { ...clone, id: "shape:layer" }])
+    expect(await selected([image, invalid, title])).toEqual(neutral);
+  expect(trust).not.toHaveBeenCalled();
+});
+
+it("allows only the selected asset's memory and withholds product-specific project facts when unmatched", async () => {
+  expect(await selected([other, title])).toEqual({ ...neutral, memoryProduct: b, product: "assetB.png" });
+  expect(await selected([image], { ...context, materials: [product, { ...product, ...b }] }))
+    .toEqual({ ...neutral, memoryProduct: a, product: "assetA.png" });
+  expect(await selected([title], { ...context, materials: [] }))
+    .toEqual({ ...neutral, goal: context.facts.goal, audience: context.facts.audience });
+  await expect(selected([image], { ...context, projectId: "other" })).rejects.toMatchObject({ status: 409 });
+});
+
+it("binds every displayed image to the same version and refuses ambiguous legacy file URLs", async () => {
+  expect(await selected([image, { ...clone, versionId: "old" }])).toEqual(neutral);
+  expect(await selected([image, { ...clone, url: other.url }])).toEqual(neutral);
+  const legacy = { ...clone, url: "https://files.example.invalid/photo" };
+  const row = { assetId: a.assetId, url: legacy.url, sha256: a.assetSha256 };
+  list.mockResolvedValueOnce([row, { ...row, assetId: b.assetId }]).mockResolvedValueOnce([row]);
+  expect(await selected([legacy])).toEqual(neutral);
+  expect(await selected([legacy, image])).toMatchObject({ memoryProduct: a });
+});
+
+it("applies a product's evidence to matching copies and text, never to a different or unverified image", () => {
+  const canvas = doc(image, clone, title, badge);
+  expect(matchesSolObjectImpact(canvas, [title.id, badge.id, clone.id], a, [image.id])).toBe(true);
+  expect(matchesSolObjectImpact(canvas, [image.id], a)).toBe(true);
+  expect(matchesSolObjectImpact(canvas, ["shape:missing"], a, [image.id])).toBe(false);
+  for (const target of [other, { ...clone, assetId: undefined }, { ...clone, assetSha256: "b".repeat(64) },
+    { ...clone, url: other.url }, { ...clone, versionId: "old" }, { ...clone, id: "shape:layer" }]) {
+    const nested = doc(frame, image, { ...target, frameId: frame.id });
+    const affected = [frame.id, target.id];
+    expect(matchesSolObjectImpact(nested, affected, a, [image.id])).toBe(false);
+    expect(matchesSolObjectImpact(nested, affected)).toBe(true);
+  }
+});
+
+it("revalidates project links on approval even without memory evidence, and does not hide permission or DB failures", async () => {
+  const approve = () => requireSolObjectProduct(db, "ws", "p", doc(image), [image.id], a, true);
+  await approve();
+  expect(lock).toHaveBeenCalledTimes(1);
+  expect(lock).toHaveBeenCalledWith(db, "ws", "p", a.assetId);
+  await expect(requireSolObjectProduct(db, "ws", "p", doc(other), [other.id], a)).rejects.toMatchObject({ status: 409 });
+  for (const status of [404, 409, 422]) {
+    trust.mockRejectedValue(new ApiException(status, "不可用"));
+    expect(await selected([image, title])).toEqual(neutral);
+    await expect(approve()).rejects.toMatchObject({ status: 409 });
+  }
+  for (const error of [new ApiException(403, "权限已撤回"), new Error("DB unavailable")]) {
+    trust.mockRejectedValue(error);
+    await expect(selected([image])).rejects.toBe(error);
+  }
+});

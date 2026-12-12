@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
-import { SolCanvasTaskApproval, SolCanvasTaskId, SolCanvasTaskRequest, SolStoredCanvasTaskRequest, SolCanvasTaskView, SolPosterModelInput } from "@brandai/contracts";
+import { SolCanvasBriefId, SolCanvasTaskApproval, SolCanvasTaskId, SolCanvasTaskRequest, SolStoredCanvasTaskRequest, SolCanvasTaskView, SolPosterModelInput } from "@brandai/contracts";
 import { ApiException } from "./api-exception";
 import { inspectSavedCanvas } from "./sol-canvas-vision";
 import { newSolVisualExecution, visualReceiptUpdate } from "./sol-visual-receipt";
@@ -13,9 +13,10 @@ import { taskExecutionJournal } from "./sol-execution-journal";
 import { previewSolObjects, querySolObjects, solObjectReadback } from "./sol-object-harness";
 import { pilotAccount, pilotModel, pilotScope } from "./sol-pilot-binding";
 import { SOL_FRESH_TURN_MINIMUM, releaseUnusedPilotText, reservePilotCalls } from "./sol-pilot-budget";
-import { requireSessionKnowledge, sessionKnowledgeTools } from "./sol-session-knowledge";
+import { requireSessionKnowledge, sessionKnowledge, sessionKnowledgeTools } from "./sol-session-knowledge";
 import { enqueueStudioCopywriting } from "./studio-copywriting-queue";
-import { requireTrustedStudioBrandProjectMaterial } from "./studio-brand-materials";
+import { matchesSolObjectImpact, requireSolObjectProduct, resolveSolObjectProduct } from "./sol-object-product";
+import { posterCopyPolicy } from "./sol-poster-copy";
 import { requireArtifactWrite } from "./studio-generation-artifacts";
 import { requireStudioMaterialProject } from "./studio-materials";
 import { freezeStudioProjectContext, readStudioProjectContext } from "./studio-project-context";
@@ -23,7 +24,7 @@ import { freezeStudioProjectContext, readStudioProjectContext } from "./studio-p
 const kind="SOL_CANVAS_OBJECTS_V1";
 const active=["PENDING","RUNNING"] as const;
 const expired="画布设计任务等待超时。视觉回执可能待核对，请查看原任务。";
-const resultSchema=SolCanvasTaskView.pick({recommendation:true,preview:true,execution:true,visual:true});
+const resultSchema=SolCanvasTaskView.pick({recommendation:true,question:true,candidates:true,preview:true,execution:true,visual:true,trace:true});
 const hash=(data:unknown)=>createHash("sha256").update(JSON.stringify(data)).digest("hex");
 
 function permit(workspaceId:string,userId:string){
@@ -36,9 +37,11 @@ function owner(workspaceId:string,projectId:string,userId:string):Prisma.AsyncTa
   return {workspaceId,kind,refId:projectId,inputJson:{path:["userId"],equals:userId}};
 }
 function taskView(row:{id:string;status:string;error:string|null;inputJson:unknown;resultJson:unknown}){
-  const stored=row.inputJson as {request:unknown;visualReceipt?:unknown};
+  const stored=row.inputJson as {request:unknown;visualReceipt?:unknown;goal?:string;sourceBriefId?:string};
   const saved=resultSchema.parse(row.resultJson??{}),request=SolStoredCanvasTaskRequest.parse(stored.request);
   return SolCanvasTaskView.parse({id:row.id,mutationId:request.mutationId,status:row.status,error:row.error,revision:request.revision,
+    message:request.message,parentTaskId:request.parentTaskId,candidateId:request.candidateId,
+    goal:stored.goal,sourceBriefId:stored.sourceBriefId,requery:request.requery,memoryCount:sessionKnowledge.parse(stored).memoryEvidence?.length,
     ...saved,visualReceipt:stored.visualReceipt});
 }
 async function scopeLock(tx:Prisma.TransactionClient,workspaceId:string){
@@ -50,6 +53,53 @@ async function savedCanvas(db:Db,workspaceId:string,projectId:string,revision:nu
   if((!row && revision!==0) || (row && (row.workspaceId!==workspaceId || row.revision!==revision || row.format!=="novart-native-v1")))
     throw new ApiException(409,"画布版本已变化，请刷新后重新预演。");
   return decodeOwnedCanvas(row?.canvas??"");
+}
+
+type CanvasRequest=ReturnType<typeof SolCanvasTaskRequest.parse>;
+type CanvasScope={workspaceId:string;projectId:string;userId:string;bindingId:string};
+const sourceChanged=()=>new ApiException(409,"原任务的版本、商品或授权已变化，请核对选区后重新发起。");
+
+// Only the named task supplies context. No other submission, model checkpoint or approval is inherited.
+async function resolveParent(db:Db,scope:CanvasScope,request:CanvasRequest,doc:Awaited<ReturnType<typeof savedCanvas>>){
+  const {workspaceId,projectId,userId,bindingId}=scope;
+  const {parentTaskId,candidateId,revision}=request;
+  if(!parentTaskId)return;
+  const fromCanvas=SolCanvasTaskId.safeParse(parentTaskId).success;
+  const previous=fromCanvas ? await db.asyncTask.findFirst({where:{...owner(workspaceId,projectId,userId),
+    id:parentTaskId,status:"SUCCEEDED"}}) : null;
+  if(fromCanvas && !previous)throw sourceChanged();
+  const parent=previous && taskView(previous);
+  const stored=previous?.inputJson as {bindingId:string;contextRevision:number;rulesHash:string;excludedCopy?:string[]}|undefined;
+  if(parent){
+    const priorRevision=parent.execution?.revision??parent.revision;
+    if(stored?.bindingId!==bindingId || (request.requery ? priorRevision>=revision : priorRevision!==revision))throw sourceChanged();
+  }
+  if(candidateId && (!parent?.question || !parent.candidates?.some(item=>item.id===candidateId)))throw sourceChanged();
+  const sourceBriefId=fromCanvas ? parent?.sourceBriefId : parentTaskId;
+  const brief=sourceBriefId ? await (await import("./sol-poster-brief")).requireCanvasBrief(
+    db,workspaceId,projectId,userId,sourceBriefId,bindingId,revision,fromCanvas,request.requery) : undefined;
+  const contextRevision=stored?.contextRevision??brief?.contextRevision;
+  if(contextRevision===undefined || (brief && contextRevision!==brief.contextRevision))throw sourceChanged();
+  const context=await freezeStudioProjectContext(db,workspaceId,projectId,contextRevision);
+  const {memoryProduct}=await resolveSolObjectProduct(db,workspaceId,projectId,doc,request.selectedIds,context);
+  if(stored){
+    if(ruleFingerprint(await getConfirmedRules(workspaceId,{respectKitAvailability:true,client:db}))!==stored.rulesHash)throw sourceChanged();
+    await requireSessionKnowledge(db,workspaceId,projectId,userId,stored);
+    const earlier=sessionKnowledge.parse(stored).memoryProduct;
+    if(earlier?.assetId!==memoryProduct?.assetId || earlier?.assetSha256!==memoryProduct?.assetSha256)throw sourceChanged();
+  }
+  if(brief && (brief.product.assetId!==memoryProduct?.assetId || brief.product.assetSha256!==memoryProduct?.assetSha256))
+    throw new ApiException(409,"请同时选中原对话的商品图片，可搭配文字和形状一起修改。");
+  const goal=brief?.goal??parent?.goal??parent?.message;
+  if(!goal)throw sourceChanged();
+  return {sourceBriefId,goal,excludedCopy:stored?.excludedCopy??brief?.excludedCopy??[],lastExecution:request.requery?undefined:parent?.execution,
+    continuation:{parentTaskId,revision,goal,...(request.requery ? {requery:true} : {
+      previousMessage:parent?.message??goal,question:parent ? parent.question : brief?.question,
+      candidates:parent?.candidates,candidateId})}};
+}
+
+function allowedText(operations:NonNullable<SolCanvasTaskView["preview"]>["operations"],excluded:string[]){
+  return !operations.some(op=>op.action==="text" && excluded.some(term=>term && op.value.includes(term)));
 }
 
 export async function submitSolObjects(workspaceId:string,projectId:string,userId:string,raw:unknown){
@@ -76,16 +126,20 @@ export async function submitSolObjects(workspaceId:string,projectId:string,userI
     const doc=await tx.editorDocument.findUnique({where:{projectId},select:{workspaceId:true,revision:true}});
     if((!doc && request.revision!==0) || (doc && (doc.workspaceId!==workspaceId || doc.revision!==request.revision)))
       throw new ApiException(409,"画布版本已变化，请刷新再提交。");
+    const parent=request.parentTaskId ? await resolveParent(tx,{workspaceId,projectId,userId,bindingId:pilot.bindingId},
+      request,await savedCanvas(tx,workspaceId,projectId,request.revision)) : undefined;
     return tx.asyncTask.create({data:{id,workspaceId,kind,refId:projectId,status:"PENDING",expiresAt:new Date(Date.now()+360_000),
-      inputJson:{userId,request,bindingId:pilot.bindingId}}});
+      inputJson:{userId,request,bindingId:pilot.bindingId,...(parent && {goal:parent.goal,sourceBriefId:parent.sourceBriefId})}}});
   });
   return taskView(row);
 }
 
-export async function readSolObjects(workspaceId:string,projectId:string,userId:string,rawId?:string){
+export async function readSolObjects(workspaceId:string,projectId:string,userId:string,rawId?:string,rawBrief?:string,mutationId?:string){
   await requireStudioMaterialProject(workspaceId,userId,projectId);
   if(!pilotAccount(workspaceId,userId))throw new ApiException(403,"当前账号尚未开放 Sol 画布设计。");
-  const row=await prisma.asyncTask.findFirst({where:{...owner(workspaceId,projectId,userId),...(rawId && {id:SolCanvasTaskId.parse(rawId)})},
+  const taskId=mutationId ? "sco_"+hash([workspaceId,projectId,userId,mutationId]) : rawId;
+  const row=await prisma.asyncTask.findFirst({where:{...owner(workspaceId,projectId,userId),...(taskId && {id:SolCanvasTaskId.parse(taskId)}),
+    ...(rawBrief && {AND:[{inputJson:{path:["sourceBriefId"],equals:SolCanvasBriefId.parse(rawBrief)}}]})},
     orderBy:[{createdAt:"desc"},{id:"desc"}]});
   return row ? taskView(row) : null;
 }
@@ -109,15 +163,20 @@ export async function approveSolObjects(workspaceId:string,projectId:string,user
     if(saved.execution)return taskView(row);
     const latest=await tx.asyncTask.findFirst({where:scope,orderBy:[{createdAt:"desc"},{id:"desc"}],select:{id:true}});
     if(latest?.id!==row.id)throw new ApiException(409,"请从最新任务审批画布操作。");
-    const stored=row.inputJson as {request:unknown;contextRevision:number;rulesHash:string};
-    const request=SolStoredCanvasTaskRequest.parse(stored.request);
+    const stored=row.inputJson as {request:unknown;contextRevision:number;rulesHash:string;bindingId:string;excludedCopy?:string[]};
+    if(pilotScope(workspaceId,userId).bindingId!==stored.bindingId)throw sourceChanged();
+    const request=SolCanvasTaskRequest.parse(stored.request);
     await requireSessionKnowledge(tx,workspaceId,projectId,userId,stored);
     await freezeStudioProjectContext(tx,workspaceId,projectId,stored.contextRevision);
     if(ruleFingerprint(await getConfirmedRules(workspaceId,{respectKitAvailability:true,client:tx}))!==stored.rulesHash)
       throw new ApiException(409,"品牌规范已更新，请重新预演。");
     const doc=await savedCanvas(tx,workspaceId,projectId,request.revision);
+    await requireSolObjectProduct(tx,workspaceId,projectId,doc,request.selectedIds,sessionKnowledge.parse(stored).memoryProduct,true);
+    await resolveParent(tx,{workspaceId,projectId,userId,bindingId:stored.bindingId},request,doc);
+    if(!allowedText(saved.preview.operations,stored.excludedCopy??[]))throw sourceChanged();
     const plan=previewSolObjects(doc,saved.preview.operations);
-    if(!plan.ok || JSON.stringify(plan.affected)!==JSON.stringify(saved.preview.changes.map(x=>x.after.id)))
+    if(!plan.ok || !matchesSolObjectImpact(doc,plan.affected,sessionKnowledge.parse(stored).memoryProduct,request.selectedIds) ||
+      JSON.stringify(plan.affected)!==JSON.stringify(saved.preview.changes.map(x=>x.after.id)))
       throw new ApiException(409,"画布影响范围已变化，请重新预演。");
     const document=plan.affected.length ? await saveEditorDocumentTransaction(tx,workspaceId,projectId,userId,{
       revision:request.revision,format:"novart-native-v1",mutationId:approval.previewId,canvas:await encodeOwnedCanvas(plan.document),
@@ -152,6 +211,7 @@ export async function runSolObjects(id:string){
     if(!parsed.success)throw new ApiException(422,"请求范围无效。请重新确认审稿范围。");
     const request=parsed.data;
     const pilot={...pilotScope(workspaceId,userId),projectId};
+    let recheck:(()=>Promise<void>)|undefined;
     async function validate(){
       signal.throwIfAborted();
       permit(workspaceId,userId);
@@ -164,6 +224,7 @@ export async function runSolObjects(id:string){
         throw new ApiException(409,"画布版本已变化，请刷新后继续。");
       if(!await prisma.asyncTask.count({where:{id,status:"RUNNING",expiresAt:{gt:new Date()}}}))
         throw new ApiException(409,"画布任务已结束。");
+      await recheck?.();
     }
     await validate();
     const doc=await savedCanvas(prisma,workspaceId,projectId,request.revision);
@@ -181,21 +242,22 @@ export async function runSolObjects(id:string){
       getConfirmedRules(workspaceId,{respectKitAvailability:true}),
     ]);
     const context=await freezeStudioProjectContext(prisma,workspaceId,projectId,project.revision);
-    const selected=request.selectedIds.length===1 ? doc.items.find(i=>i.id===request.selectedIds[0] && i.kind==="image") : undefined;
-    const material=selected?.assetId && selected.assetSha256 ? await requireTrustedStudioBrandProjectMaterial(
-      prisma,workspaceId,projectId,selected.assetId,selected.assetSha256).catch(error=>{
-        if(error instanceof ApiException && [404,409,422].includes(error.status))return null;
-        throw error;
-      }) : null;
-    const memoryProduct=material && selected?.assetId && selected.assetSha256 ? {assetId:selected.assetId,assetSha256:selected.assetSha256} : undefined;
-    const matched=!!memoryProduct && context.materials.filter(m=>m.role==="PRODUCT").length===1 && context.materials.some(m=>m.role==="PRODUCT" && m.assetId===memoryProduct.assetId && m.assetSha256===memoryProduct.assetSha256);
-    const facts=SolPosterModelInput.parse({brand:brand.name,product:material?.fileName??"当前设计画布",goal:context.facts.goal,
-      audience:context.facts.audience,visualRequirements:context.facts.visualRequirements,approvedCopy:matched?context.facts.approvedCopy:"",
+    const {memoryProduct,...productFacts}=await resolveSolObjectProduct(prisma,workspaceId,projectId,doc,request.selectedIds,context);
+    const scope={workspaceId,projectId,userId,bindingId:stored.bindingId};
+    const parent=await resolveParent(prisma,scope,request,doc);
+    recheck=async()=>{
+      await requireSolObjectProduct(prisma,workspaceId,projectId,doc,request.selectedIds,memoryProduct);
+      if(parent)await resolveParent(prisma,scope,request,doc);
+      else {
+        const current=await prisma.workbenchProjectState.findUnique({where:{projectId},select:{workspaceId:true,contextRevision:true}});
+        if((current && current.workspaceId!==workspaceId) || (current?.contextRevision??0)!==context.revision)throw sourceChanged();
+      }
+    };
+    const excludedCopy=[...new Set([...(parent?.excludedCopy??[]),...posterCopyPolicy(request.message,productFacts.approvedCopy).excluded])];
+    const approvedCopy=productFacts.approvedCopy.split(/\r?\n/).filter(line=>!excludedCopy.some(term=>term && line.includes(term))).join("\n");
+    const facts=SolPosterModelInput.parse({brand:brand.name,...productFacts,approvedCopy,
       rules:rules.map(rule=>rule.summary),...(rules.length && rules.every(rule=>rule.strength) && {ruleStrengths:rules.map(rule=>rule.strength)})});
-    const previous=await prisma.asyncTask.findFirst({where:{...owner(workspaceId,projectId,userId),status:"SUCCEEDED",
-      resultJson:{path:["execution","revision"],equals:request.revision}},orderBy:[{updatedAt:"desc"},{id:"desc"}],select:{resultJson:true}});
-    const lastExecution=previous ? resultSchema.parse(previous.resultJson).execution : undefined;
-    const metadata=JSON.stringify({contextRevision:context.revision,rulesHash:ruleFingerprint(rules),memoryProduct});
+    const metadata=JSON.stringify({contextRevision:context.revision,rulesHash:ruleFingerprint(rules),memoryProduct,excludedCopy});
     await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"="inputJson" || ${metadata}::jsonb WHERE id=${id} AND status='RUNNING'`;
     const knowledge=sessionKnowledgeTools(id,workspaceId,projectId,userId,{memoryProduct},request.message,validate);
     let visual:NonNullable<ReturnType<typeof taskView>["visual"]>|undefined;
@@ -214,7 +276,7 @@ export async function runSolObjects(id:string){
         await validate();
         try{
           const inspected=await inspectSavedCanvas(workspaceId,projectId,userId,
-            {revision:request.revision,inspect:request.inspect,question:request.message},signal,pilot,visualExecution);
+            {revision:request.revision,inspect:request.inspect,question:request.message},signal,pilot,visualExecution,validate);
           visual=resultSchema.shape.visual.unwrap().parse(inspected);
           await prisma.asyncTask.updateMany({where:{id,status:"RUNNING"},
             data:{resultJson:{visual:JSON.parse(JSON.stringify(visual))}}});
@@ -231,20 +293,39 @@ export async function runSolObjects(id:string){
       throw error;
     }
     let preview:NonNullable<ReturnType<typeof taskView>["preview"]>|undefined;
+    let candidates:SolCanvasTaskView["candidates"];
+    const observedIds=new Set<string>();
     const result=await planSessionBrief(facts,{message:request.message,access:"prepare-edit",nativeCanvasOnly:true},
       {id:hash([workspaceId,projectId,userId,id]),affinity:id,resume:false,audience:facts.audience},
-      85_000,{canvas:{name:"当前画布",revision:request.revision,overview,lastExecution},
+      85_000,{canvas:{name:"当前画布",revision:request.revision,overview,lastExecution:parent?.lastExecution,continuation:parent?.continuation},
         work:[],vision:{versionId:null,checkedHash:visual?.renderSha256??null,evidence:visual?.evidence??[],
           ...(request.inspect && {rendered:{...request.inspect,revision:request.revision,
             width:visual?.width??0,height:visual?.height??0,receiptState:visualState}})}},budget,signal,model,undefined,journal,false,{
         queryObjects:async args=>{
           await validate();
-          return {revision:request.revision,...querySolObjects(doc,args,request.selectedIds)};
+          const found=querySolObjects(doc,args,request.selectedIds);
+          if("items" in found && found.items){
+            candidates=found.items.map(item=>{
+              const target=doc.items.find(i=>i.id===item.id)!;
+              return {...item,x:target.x,y:target.y};
+            });
+            for(const item of found.items)observedIds.add(item.id);
+          }else if(found.status==="ok" && "id" in found && found.id)observedIds.add(found.id);
+          return {revision:request.revision,...found};
         },
         previewObjects:async args=>{
+          preview=undefined;
           await validate();
           const plan=previewSolObjects(doc,(args as {operations?:unknown}|null)?.operations);
           if(!plan.ok)return {status:plan.code,...plan};
+          if(request.requery && plan.operations.some(op=>!observedIds.has(op.id)))
+            return {status:"read_current_objects_first",ok:false};
+          if(!matchesSolObjectImpact(doc,plan.affected,memoryProduct,request.selectedIds))
+            return {status:"product_mismatch",ok:false};
+          if(!allowedText(plan.operations,excludedCopy))return {status:"excluded_copy",ok:false};
+          if(request.candidateId && (!plan.operations.some(op=>op.id===request.candidateId) ||
+            plan.operations.some(op=>op.id!==request.candidateId && parent && "candidates" in parent.continuation && parent.continuation.candidates?.some(item=>item.id===op.id))))
+            return {status:"candidate_mismatch",ok:false,candidateId:request.candidateId};
           const before=solObjectReadback(doc,plan.affected),after=solObjectReadback(plan.document,plan.affected);
           preview={previewId:randomUUID(),operations:plan.operations,changes:after.map((object,index)=>({before:before[index]!,after:object}))};
           return {status:"ok",revision:request.revision,approvalRequired:true,previewId:preview.previewId,changes:preview.changes};
@@ -255,7 +336,10 @@ export async function runSolObjects(id:string){
     await validate();
     await knowledge.check();
     if(result.kind!=="review")throw new SolSessionReplyError("画布任务只接受画布预演或澄清。");
-    const resultJson=resultSchema.parse({recommendation:result.review.question??result.review.recommendation,visual,
+    const trace=result.audit.libraryRevision ? {skills:result.audit.skills,libraryRevision:result.audit.libraryRevision,
+      toolReads:[...new Set(result.audit.reads.map(read=>read.name))]} : undefined;
+    const resultJson=resultSchema.parse({visual,trace,...(result.review.question
+      ? {question:result.review.question,candidates} : {recommendation:result.review.recommendation}),
       ...("objectPreviewId" in result && result.objectPreviewId && {preview})});
     await prisma.asyncTask.updateMany({where:{id,status:"RUNNING",expiresAt:{gt:new Date()}},data:{
       status:"SUCCEEDED",progress:100,resultJson:JSON.parse(JSON.stringify(resultJson)),
