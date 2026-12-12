@@ -1,7 +1,9 @@
-import { SolCanvasQuery, SolObjectBatch } from "@brandai/contracts";
+import { SolCanvasQuery, SolObjectBatch, type canvasEndState } from "@brandai/contracts";
 import { expandSelection, getSceneFlags, moveItems, type OwnedSceneFlags } from "./owned-canvas-operations";
 import { validateOwnedCanvasItems, type OwnedCanvasDocument, type OwnedCanvasItem } from "./owned-canvas-model";
 import { frameClipConflict } from "./sol-object-frame-impact";
+
+const degreesOf=(radians:number)=>Number((radians*180/Math.PI).toFixed(9));
 
 function summary(item:OwnedCanvasItem,page:string) {
   return {id:item.id,kind:item.kind,parentId:item.groupId ?? item.frameId ?? page,frameId:item.frameId ?? null,
@@ -39,7 +41,7 @@ export function querySolObjects(doc:OwnedCanvasDocument,raw:unknown,selectedIds:
   const scene=getSceneFlags(doc.items),flags=scene.get(i.id)!;
   const moveImpact=moveScope(doc.items,i.id,scene);
   const start=q.textOffset??0;
-  return {status:"ok",...summary(i,doc.pageId),...flags,stackIndex:doc.items.indexOf(i),moveImpact,x:i.x,y:i.y,width:i.w,height:i.h,rotationRadians:i.rotation,opacity:i.opacity,
+  return {status:"ok",...summary(i,doc.pageId),...flags,stackIndex:doc.items.indexOf(i),moveImpact,x:i.x,y:i.y,width:i.w,height:i.h,degrees:degreesOf(i.rotation),opacity:i.opacity,
     text:i.text?.slice(start,start+1024),nextTextOffset:i.text && start+1024<i.text.length?start+1024:null,
     fontSize:i.fontSize,fontFamily:i.fontFamily,fontWeight:i.fontWeight,fontStyle:i.fontStyle,textAlign:i.textAlign,
     letterSpacing:i.letterSpacing,lineHeight:i.lineHeight,fill:i.fill,stroke:i.stroke,strokeWidth:i.strokeWidth,shape:i.shape,
@@ -51,7 +53,7 @@ export function solObjectReadback(doc:OwnedCanvasDocument,ids:readonly string[])
   return ids.map(id=>{
     const i=byId.get(id);
     if(!i)throw new Error("画布回读缺少已保存对象。");
-    return {...summary(i,doc.pageId),x:i.x,y:i.y,width:i.w,height:i.h,degrees:i.rotation*180/Math.PI,
+    return {...summary(i,doc.pageId),x:i.x,y:i.y,width:i.w,height:i.h,degrees:degreesOf(i.rotation),
       opacity:i.opacity,text:i.text?.slice(0,120),size:i.fontSize,align:i.textAlign,weight:i.fontWeight,color:i.fill};
   });
 }
@@ -67,7 +69,36 @@ function netEdit(before:OwnedCanvasItem,after:OwnedCanvasItem) {
   return before;
 }
 
-export function previewSolObjects(doc:OwnedCanvasDocument,raw:unknown) {
+type Goals=ReturnType<typeof canvasEndState>;
+function center({x,y,w,h,rotation:r}:OwnedCanvasItem){
+  return {x:x+(w*Math.cos(r)-h*Math.sin(r))/2,y:y+(w*Math.sin(r)+h*Math.cos(r))/2};
+}
+
+// Compare the combined terminal result, including indirect group/frame changes.
+// Return bounded numeric feedback for one violation so DSH can correct in-budget.
+function goalConflict(before:OwnedCanvasItem[],after:OwnedCanvasItem[],ops:SolObjectBatch,affected:string[],goals:NonNullable<Goals>){
+  const conflict=(id:string,field:string,expected:unknown,actual:unknown)=>({
+    ok:false as const,code:"goal_mismatch" as const,id,field,expected,actual,
+    hint:"按最终状态修正整组操作。degrees 是绝对角度，move 是相对位移。无法满足时请澄清。"});
+  if(goals.onlyTargets){
+    const extra=[...ops.map(op=>op.id),...affected].find(id=>!goals.ids.includes(id));
+    if(extra)return conflict(extra,"onlyTargets",goals.ids,extra);
+  }
+  for(const id of goals.ids){
+    const old=before.find(item=>item.id===id),current=after.find(item=>item.id===id);
+    if(!old || !current)return conflict(id,"target","present","missing");
+    if(goals.degrees!==undefined && Math.abs(degreesOf(current.rotation)-goals.degrees)>1e-8)
+      return conflict(id,"degrees",goals.degrees,degreesOf(current.rotation));
+    if(goals.keepSize && (Math.abs(old.w-current.w)>1e-8 || Math.abs(old.h-current.h)>1e-8))
+      return conflict(id,"size",{width:old.w,height:old.h},{width:current.w,height:current.h});
+    if(goals.keepCenter){
+      const a=center(old),b=center(current);
+      if(Math.hypot(b.x-a.x,b.y-a.y)>1e-8)return conflict(id,"center",a,b);
+    }
+  }
+}
+
+export function previewSolObjects(doc:OwnedCanvasDocument,raw:unknown,goals?:Goals) {
   const parsed=SolObjectBatch.safeParse(raw);
   if(!parsed.success)return {ok:false as const,code:"invalid_parameters",paths:parsed.error.issues.map(x=>x.path)};
   if(doc.warnings.length)return {ok:false as const,code:"unsupported_document"};
@@ -122,6 +153,10 @@ export function previewSolObjects(doc:OwnedCanvasDocument,raw:unknown) {
   items=items.map((item,n)=>netEdit(doc.items[n]!,item));
   const affected=items.filter((i,n)=>i!==doc.items[n]).map(i=>i.id);
   if(affected.length>32)return {ok:false as const,code:"too_many_affected",count:affected.length};
+  if(goals){
+    const violation=goalConflict(doc.items,items,parsed.data,affected,goals);
+    if(violation)return violation;
+  }
   const conflict=frameClipConflict(doc.items,items,flags);
   if(conflict)return conflict;
   return {ok:true as const,document:{...doc,items},affected,operations:parsed.data};

@@ -27,6 +27,46 @@ const TOOLS: [&str; 15] = [
     "skill",
 ];
 
+// Only missing turn-local prerequisites are recoverable. Never turn a rejected read into
+// a successful observation, disclose a target, or let history authorize this turn.
+fn skill_gate(scope: &str, facts: &Value, loaded: &[String], p: &Value) -> Result<Option<Value>> {
+    if p["sessionId"] != scope {
+        return Err("read outside the admitted snapshot".into());
+    }
+    let name = p["name"].as_str().unwrap_or("");
+    if matches!(name, "prepare_generation" | "prepare_edit") && p["args"] != json!({}) {
+        return Err("read outside the admitted snapshot".into());
+    }
+    let choices: &[&str] = match name {
+        "prepare_generation" => &["brand-poster", "product-imagery", "product-detail", "brand-campaign"],
+        "prepare_edit" => &["design-critique", "targeted-revision"],
+        "read_reference" | "search_references" => &["design-research"],
+        "preview_objects" if facts["access"] != "prepare-edit" => {
+            return Ok(Some(json!({"status":"denied","code":"access_denied","recoverable":false})));
+        }
+        "preview_objects" => &["targeted-revision"],
+        "read_skill_reference" => {
+            let token = |s: &str| !s.is_empty() && s.len() <= 48 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+            let skill = p["args"]["skill"].as_str().unwrap_or("");
+            let scene = p["args"]["scene"].as_str().unwrap_or("");
+            if !token(skill) || !token(scene) {
+                return Err("scene outside the loaded skill".into());
+            }
+            &[skill]
+        }
+        "query_objects" | "search_design_memory" if loaded.is_empty() => {
+            return Ok(Some(json!({"status":"denied","code":"skill_required","recoverable":true,
+                "next":"本轮先用 skill 加载与任务相关的技能，再在原权限与剩余额度内重试。"})));
+        }
+        _ => return Ok(None),
+    };
+    if loaded.iter().any(|s| choices.contains(&s.as_str())) {
+        return Ok(None);
+    }
+    Ok(Some(json!({"status":"denied","code":"skill_required","recoverable":true,
+        "loadOneOf":choices,"next":"本轮先用 skill 加载所需技能之一，再在原权限与剩余额度内重试。"})))
+}
+
 fn scoped_read(scope: &str, facts: &Value, params: &Value) -> Result<Value> {
     if params["sessionId"] != scope || params["args"] != json!({}) {
         return Err("read outside the admitted snapshot".into());
@@ -78,6 +118,7 @@ struct Runtime {
     scope: String,
     facts: Value,
     calls: Vec<Value>,
+    read_attempts: usize,
     sequence: u64,
     events: Vec<Value>,
     answer: Option<String>,
@@ -112,17 +153,16 @@ impl Runtime {
     }
     fn read_tool(&mut self, p: &Value) -> Result<Value> {
         if self.repair { return Err("tools disabled during output repair".into()); }
-        if self.calls.len() >= 24 {
+        if self.read_attempts >= 24 {
             return Err("tool budget exceeded".into());
+        }
+        self.read_attempts += 1;
+        if let Some(denial) = skill_gate(&self.scope, &self.facts, &self.loaded, p)? {
+            return Ok(denial);
         }
         let name = p["name"].as_str().unwrap_or("");
         if matches!(name, "read_reference" | "search_references" | "search_design_memory" | "query_objects" | "preview_objects") {
             let research = matches!(name, "read_reference" | "search_references");
-            if name == "preview_objects" && (self.facts["access"] != "prepare-edit" || !self.loaded.iter().any(|s| s == "targeted-revision")) { return Ok(json!({"status":"denied"})); }
-            if p["sessionId"] != self.scope || self.loaded.is_empty() ||
-                (research && !self.loaded.iter().any(|s| s == "design-research")) {
-                return Ok(json!({"status":"denied"}));
-            }
             self.calls.push(json!({"name":name,"source":"agent"}));
             if research && self.facts["referencePlanning"] != true {
                 return Ok(json!({"status":"disabled"}));
@@ -135,12 +175,8 @@ impl Runtime {
             return Ok(serde_json::from_str(&line)?);
         }
         if p["name"] == "read_skill_reference" {
-            let token = |s: &str| !s.is_empty() && s.len() <= 48 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
             let skill = p["args"]["skill"].as_str().unwrap_or("");
             let scene = p["args"]["scene"].as_str().unwrap_or("");
-            if p["sessionId"] != self.scope || !token(skill) || !token(scene) || !self.loaded.iter().any(|s| s == skill) {
-                return Err("scene outside the loaded skill".into());
-            }
             let root = PathBuf::from(env::var("SOL_DSH_SIDECAR")?).canonicalize()?;
             let root = root.parent().ok_or("no skill root")?.join("skills").join(skill).join("references");
             let path = root.join(format!("{scene}.md")).canonicalize()?;
@@ -150,14 +186,6 @@ impl Runtime {
             let content = fs::read_to_string(path)?;
             self.calls.push(json!({"name":"read_skill_reference","source":"agent","skill":skill,"scene":scene}));
             return Ok(json!({"skill":skill,"scene":scene,"content":content}));
-        }
-        let allowed: &[&str] = match p["name"].as_str() {
-            Some("prepare_generation") => &["brand-poster", "product-imagery", "product-detail", "brand-campaign"],
-            Some("prepare_edit") => &["design-critique", "targeted-revision"],
-            _ => &[],
-        };
-        if !allowed.is_empty() && !self.loaded.iter().any(|skill| allowed.contains(&skill.as_str())) {
-            return Err("proposal outside the loaded skill".into());
         }
         let data = scoped_read(&self.scope, &self.facts, p)?;
         self.calls
@@ -191,31 +219,35 @@ impl Runtime {
             // The encrypted DSH log retains the surface. Only metadata belongs in the journal.
             self.evidence(json!({"kind":"context_compaction","phase":phase,"seq":seq}))?;
         }
-        if kind == "tool/call" {
+        let rewritten = e.pointer("/surfaceOp/op").and_then(Value::as_str) == Some("replace");
+        if kind == "tool/call" && !rewritten {
             if let (Some(id), Some(name)) = (e["data"]["callId"].as_str(), e["data"]["name"].as_str()) {
-                if TOOLS.contains(&name) { self.tool_names.insert(id.into(), name.into()); }
+                if TOOLS.contains(&name) {
+                    self.evidence(json!({"kind":"tool_start","tool":name,"seq":seq}))?;
+                    self.tool_names.insert(id.into(), name.into());
+                }
             }
         }
         // DSH re-emits a previously executed result when the pruner replaces its text.
         // A history rewrite cannot count as a new execution or grant skill access.
-        if kind == "tool/result" && e.pointer("/surfaceOp/op").and_then(Value::as_str) != Some("replace") {
+        if kind == "tool/result" && !rewritten {
             let msg = &e["data"]["message"];
             let name = msg["toolCallId"].as_str().and_then(|id| self.tool_names.remove(id)).unwrap_or_else(|| "unknown".into());
             let skill = msg["toolCallId"].as_str().and_then(|id| self.skill_calls.get(id));
-            let outcome = if matches!(name.as_str(), "search_references" | "read_reference" | "search_design_memory") {
+            let outcome = if matches!(name.as_str(), "search_references" | "read_reference" | "search_design_memory"
+                | "prepare_generation" | "prepare_edit" | "preview_objects" | "query_objects" | "read_skill_reference") {
                 msg.pointer("/content/0/text").and_then(Value::as_str)
                     .and_then(|s| serde_json::from_str::<Value>(s).ok())
                     .and_then(|v| v["status"].as_str().map(str::to_owned))
             } else { None };
             self.evidence(json!({"kind":"tool_result","tool":name,"skill":skill,"error":msg["isError"].as_bool(),"outcome":outcome,"seq":seq}))?;
-            if let Some(name) = msg["toolCallId"].as_str().and_then(|id| self.skill_calls.remove(id))
-            {
-                let prefix = format!("<skill_content name=\"{}\">", name);
-                if msg.pointer("/content/0/text")
+            if let Some(skill) = msg["toolCallId"].as_str().and_then(|id| self.skill_calls.remove(id)) {
+                let prefix = format!("<skill_content name=\"{}\">", skill);
+                if name == "skill" && msg["isError"] == false && msg.pointer("/content/0/text")
                     .and_then(Value::as_str)
                     .is_some_and(|text| text.starts_with(&prefix))
                 {
-                    self.loaded.push(name);
+                    self.loaded.push(skill);
                 }
             }
         }
@@ -268,6 +300,9 @@ impl Runtime {
                     self.send(&json!({"jsonrpc":"2.0","id":v["id"],"result":true}))?;
                 }
                 Some("sol/read") => {
+                    if !matches!(method, "session/prompt" | "session/wait") {
+                        return Err("read outside the admitted snapshot".into());
+                    }
                     let result = self.read_tool(&v["params"])?;
                     self.send(&json!({"jsonrpc":"2.0","id":v["id"],"result":result}))?;
                 }
@@ -353,6 +388,7 @@ fn run() -> Result<Value> {
         scope: scope.into(),
         facts: v["facts"].clone(),
         calls: vec![],
+        read_attempts: 0,
         sequence: 0,
         events: vec![],
         answer: None,
@@ -444,6 +480,65 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_skill_can_be_loaded_but_not_inherited_or_substituted() {
+        let facts = json!({"access":"prepare-edit", "canvas":{"id":"private"}});
+        for (tool, args, skill) in [
+            ("prepare_generation", json!({}), "brand-poster"),
+            ("prepare_edit", json!({}), "design-critique"),
+            ("preview_objects", json!({"operations":[]}), "targeted-revision"),
+            ("search_references", json!({"query":"test"}), "design-research"),
+            ("read_reference", json!({"ref":"R-test"}), "design-research"),
+            ("read_skill_reference", json!({"skill":"brand-poster","scene":"hero"}), "brand-poster"),
+        ] {
+            let p = json!({"sessionId":"current","name":tool,"args":args});
+            for loaded in [vec![], vec!["brand-guidance".into()]] {
+                let denied = skill_gate("current", &facts, &loaded, &p).unwrap().unwrap();
+                assert_eq!(denied["status"], "denied");
+                assert_eq!(denied["code"], "skill_required");
+                assert_eq!(denied["recoverable"], true);
+                assert!(denied["loadOneOf"].as_array().unwrap().contains(&json!(skill)));
+                assert!(denied.get("target").is_none() && denied.get("mayPropose").is_none());
+            }
+            assert!(skill_gate("current", &facts, &[skill.into()], &p).unwrap().is_none());
+            assert!(skill_gate("other", &facts, &[skill.into()], &p).is_err());
+        }
+    }
+
+    #[test]
+    fn loading_a_skill_cannot_grant_access_or_relax_arguments() {
+        let facts = json!({"access":"review"});
+        let p = json!({"sessionId":"s","name":"preview_objects","args":{}});
+        let denial = skill_gate("s", &facts, &["targeted-revision".into()], &p).unwrap().unwrap();
+        assert_eq!(denial["code"], "access_denied");
+        assert_eq!(denial["recoverable"], false);
+        for (tool, skill) in [
+            ("prepare_generation", "product-detail"),
+            ("prepare_generation", "brand-campaign"),
+            ("prepare_generation", "product-imagery"),
+            ("prepare_edit", "targeted-revision"),
+        ] {
+            let mut p = json!({"sessionId":"s","name":tool,"args":{}});
+            assert!(skill_gate("s", &facts, &[skill.into()], &p).unwrap().is_none());
+            assert_eq!(scoped_read("s", &facts, &p).unwrap()["mayPropose"], false);
+            p["args"] = json!({"projectId":"other"});
+            assert!(skill_gate("s", &facts, &[], &p).is_err());
+        }
+        let path = json!({"sessionId":"s","name":"read_skill_reference",
+            "args":{"skill":"brand-poster","scene":"../private"}});
+        assert!(skill_gate("s", &facts, &[], &path).is_err());
+    }
+
+    #[test]
+    fn project_reads_need_a_current_skill_without_forcing_a_specific_one() {
+        for tool in ["query_objects", "search_design_memory"] {
+            let p = json!({"sessionId":"s","name":tool,"args":{}});
+            assert_eq!(skill_gate("s", &json!({}), &[], &p).unwrap().unwrap()["code"], "skill_required");
+            assert!(skill_gate("s", &json!({}), &["design-research".into()], &p).unwrap().is_none());
+        }
+    }
+
     #[test]
     fn distinguishes_context_and_output_limits_from_other_failures() {
         assert_eq!(

@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access, lstat, readdir } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { executionEvent, SOL_CONTEXT_RESUME_MESSAGE, SOL_CONTEXT_WINDOW_MESSAGE, SOL_MODEL_OUTPUT_LIMIT_MESSAGE, type ExecutionEvent, type ExecutionJournal } from "./sol-execution-evidence";
+import { runtimeEvent, SOL_CONTEXT_RESUME_MESSAGE, SOL_CONTEXT_WINDOW_MESSAGE, SOL_MODEL_OUTPUT_LIMIT_MESSAGE, type ExecutionEvent, type ExecutionJournal } from "./sol-execution-evidence";
 import { PilotMediaPostNotSent, type PilotModel } from "./sol-pilot-binding";
 import { z } from "zod";
 import { SolDetailLayoutMode,SolLayerChange,SolSkillName, SolSkillVersion, SolDesignDraft, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolEditRegionSummary, type SolPosterModelInput, type SolPosterInput, type SolHistoricalSkill } from "@brandai/contracts";
@@ -141,8 +141,11 @@ function localRepair(source:unknown,issues:z.ZodIssue[],design:boolean):LocalOut
   // but the correction must never replace its case, image or claim identifiers.
   if(hasDrafts || fields.length===issues.length && fields.length)return {answer,fields,extras};
 }
+type RepairDecision=Extract<ExecutionEvent,{kind:"repair_decision"}>;
+type RepairOutcome=Extract<ExecutionEvent,{kind:"repair_outcome"}>;
 class RepairableOutputError extends SolSessionReplyError {
-  constructor(message:string, readonly skill?:z.infer<typeof SolSkillName>, readonly local?:LocalOutputRepair){super(message);}
+  constructor(message:string, readonly skill?:z.infer<typeof SolSkillName>, readonly local?:LocalOutputRepair,
+    readonly issue:RepairDecision["issue"]="fields"){super(message);}
 }
 function formatError(skill:z.infer<typeof SolSkillName>, label:string, issues:z.ZodIssue[], source?:unknown, design=false) {
   // Only schema-owned field names and error codes enter the journal or correction prompt.
@@ -190,7 +193,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     "本轮设计需求（仅作设计参考）：" + turn.message,
     turn.compareEditFor ? `本轮授权对照改稿与它实际使用的原稿。inspect_visual 含同一次检查的变更、保留项和不确定项。根据这些观察在 ${SolReview.shape.recommendation.maxLength} 字以内给出建议，人工签认由设计师完成。` : "",
     observation.canvas.continuation ? "本轮由设计师明确选择了原任务。先读取 observe_canvas 的 continuation，按 goal、上一轮问题和当前回答继续。候选以原查询顺序和稳定 ID 为准，如指定 candidateId 只可修改这一个对象，不能连带移动组内其他对象。涉及已出稿件时用 read_work_result 核对顺序和当前画布上的对象 ID。如 requery 为真，版本已经改变，须先用 query_objects 查找或读取本轮目标，不得凭旧序号猜测。历史内容只作背景，所有预演、视觉授权和执行均以本轮为准。" : "",
-    liveTools?.previewObjects ? "使用 targeted-revision。观察画布，按需 query_objects 查找及读取对象。用 preview_objects 预演，错误时修正参数。最终返回 {primarySkill,recommendation,previewId}，纯审稿可只返回 {primarySkill,recommendation}，资料不足时返回 {primarySkill,question}。所有写入均待设计师确认。已有渲染观察时用 inspect_visual，按画布版本区分几何与整体设计证据。" : turn.detailSelection ? "使用 targeted-revision 并读取 observe_canvas。detailLayout 提供所选模块各对象相对画框的位置、尺寸和可安全执行的 modes。结合本轮需求在可用方式中自主选择，返回 {recommendation:选择理由,detailLayoutMode:所选方式}；资料不足时返回 {question:需要确认的问题}。仅建议，不调用 prepare_edit。":turn.nativeCanvasOnly ? "用户仅授权原生画布操作。读取所选对象的实际参数，提出可确认的 layerChange；无法用现有图层完成时说明原因。可以使用已批准的布局经验。完成后由画布数据验证。" : "",
+    liveTools?.previewObjects ? "使用 targeted-revision。观察画布，按需 query_objects 查找及读取对象。读取 overview.endState 的目标约束。degrees 是绝对终值，扶正用 0。用 preview_objects 预演，错误时修正并重新预演。最终返回 {primarySkill,recommendation,previewId}，纯审稿可只返回 {primarySkill,recommendation}，资料不足时返回 {primarySkill,question}。所有写入均待设计师确认。已有渲染观察时用 inspect_visual，按画布版本区分几何与整体设计证据。" : turn.detailSelection ? "使用 targeted-revision 并读取 observe_canvas。detailLayout 提供所选模块各对象相对画框的位置、尺寸和可安全执行的 modes。结合本轮需求在可用方式中自主选择，返回 {recommendation:选择理由,detailLayoutMode:所选方式}；资料不足时返回 {question:需要确认的问题}。仅建议，不调用 prepare_edit。":turn.nativeCanvasOnly ? "用户仅授权原生画布操作。读取所选对象的实际参数，提出可确认的 layerChange；无法用现有图层完成时说明原因。可以使用已批准的布局经验。完成后由画布数据验证。" : "",
     (turn.locateEditRegion || observation.vision.editRegion) ? "inspect_visual 的 editRegion 给出当前原稿的选区状态。只有状态为 located 时，才说明选区已准备。需要核对时，请指出缺少的区域或边界信息；可留下手工标注后使用的简短改图指令。" : "",
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
     turn.audience ? "用户对上次受众问题的答复：" + turn.audience : "",
@@ -223,6 +226,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     if(dispatchWindow.expiresAt !== undefined) env.SOL_PILOT_MEDIA_EXPIRES_AT=String(dispatchWindow.expiresAt);
   }
   const deadline=Date.now()+timeout;
+  let repairDispatchRecorded=false;
   const invoke=async (repairPrompt?:string)=>{
     const repair=repairPrompt!==undefined;
     const framePayload={...payload,streamEvidence:!!journal,...(repair && {repairOnly:true,resume:true,callBudget:1,prompt:repairPrompt})};
@@ -230,6 +234,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     if(Date.now()>=deadline)throw new SolSessionReplyError("会话等待已中止");
     dispatchWindow?.verifyBeforeDispatch();
     let attempts=0, responses=0, hasAnswer=false;
+    let lastTool:Extract<ExecutionEvent,{kind:"tool_start"|"tool_result"}>|undefined;
     const raw=await new Promise<string>((resolve,reject)=>{
       const child=execFile(exe,[],{env,timeout:Math.max(1,deadline-Date.now()),signal,windowsHide:true,maxBuffer:256*1024,encoding:"utf8"},
         (error,stdout,stderr)=>{
@@ -240,6 +245,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
           // Only known runtime diagnoses are safe to show. Provider stderr may contain project data.
           const line = stderr?.trim().split("\n").at(-1);
           const reasons:Record<string,readonly [Extract<ExecutionEvent,{kind:"runtime_exit"}>["reason"], string]> = {
+            "proposal outside the loaded skill":["tool_scope","准备提案所需的技能未在本轮加载"],
             "scene outside the loaded skill":["tool_scope","所请求的场景未在当前技能内加载"],
             "read outside the admitted snapshot":["tool_scope","工具读取超出本轮资料范围"],
             "model context window exceeded":["context",binding.resume ? SOL_CONTEXT_RESUME_MESSAGE : SOL_CONTEXT_WINDOW_MESSAGE],
@@ -260,7 +266,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
             error.signal==="SIGSEGV" ? error.signal : null;
           const failure=new SolSessionReplyError(message);
           if(!journal)return reject(failure);
-          void journal.record({kind:"runtime_exit",reason,exitCode,signal:terminalSignal},repair)
+          void journal.record({kind:"runtime_exit",reason,exitCode,signal:terminalSignal,
+            ...(lastTool && {lastTool:lastTool.tool,lastToolEvent:lastTool.kind})},repair)
             .then(()=>reject(failure),()=>reject(failure));
         });
       child.stdin?.on("error",()=>{/* Completion callback owns the error. */});
@@ -278,11 +285,13 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         if(!["query_objects","preview_objects","search_references","search_design_memory","read_reference","evidence"].includes(frame?.op))return;
         const respond=async()=>{
           if(frame.op==="evidence" && journal){
-            const event=executionEvent.parse(frame.item);
+            const event=runtimeEvent.parse(frame.item);
             if(event.kind==="model_dispatch")dispatchWindow?.verifyBeforeDispatch();
             await journal.record(event,repair);
+            if(event.kind==="tool_start" || event.kind==="tool_result")lastTool=event;
             if(event.kind==="model_dispatch"){
               attempts++;
+              if(repair)repairDispatchRecorded=true;
               dispatchWindow?.verifyBeforeDispatch();
             }
             if(event.kind==="model_response")responses++;
@@ -327,9 +336,9 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       ? previous : undefined;
     if(!r.skills.length && !inherited)throw new SolSessionReplyError("答复缺少可验证的技能");
     let parsed: unknown;
-    try { parsed=readReplyJson(r.text); } catch { throw new RepairableOutputError("最终答复无法解析为 JSON"); }
+    try { parsed=readReplyJson(r.text); } catch { throw new RepairableOutputError("最终答复无法解析为 JSON",undefined,undefined,"json"); }
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new RepairableOutputError("最终答复应为一个 JSON 对象，请把已有内容放入所选技能规定的字段", inherited?.name ?? r.skills.at(-1));
+      throw new RepairableOutputError("最终答复应为一个 JSON 对象，请把已有内容放入所选技能规定的字段", inherited?.name ?? r.skills.at(-1),undefined,"shape");
     }
     const declared=z.object({primarySkill:SolSkillName.optional()}).safeParse(parsed);
     if(!declared.success)throw new SolSessionReplyError("答复格式或主技能标识无效");
@@ -358,7 +367,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         search:undefined,model:r.model,audit:trace};
     }
     if(liveTools?.previewObjects && observation.canvas.continuation && !called("observe_canvas"))
-      throw new RepairableOutputError("请先调用 observe_canvas 核对原目标和当前对象，再回答。",skill);
+      throw new RepairableOutputError("请先调用 observe_canvas 核对原目标和当前对象，再回答。",skill,undefined,"observation");
     if("question" in output){
       const clarification=SolReview.pick({question:true}).required().strict().safeParse(output);
       if(!clarification.success)throw formatError(skill,"待确认问题格式无效",clarification.error.issues);
@@ -368,9 +377,11 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     if(liveTools?.previewObjects){
       const plan=z.object({recommendation:SolReview.shape.recommendation,previewId:z.string().uuid().optional()}).strict().safeParse(output);
       if(!plan.success || (plan.data.previewId && (!called("preview_objects") || !liveTools.hasPreview?.(plan.data.previewId))) ||
+        (!plan.data.previewId && called("preview_objects")) ||
         (!plan.data.previewId && !(observation.vision.rendered && called("inspect_visual")) &&
           !called("query_objects") && !called("observe_canvas")))
-        throw new RepairableOutputError("请提交最后一次有效预演的 previewId 和 recommendation。",skill);
+        throw new RepairableOutputError("请提交最后一次有效预演的 previewId 和 recommendation。",skill,undefined,
+          !plan.success ? "preview_format" : plan.data.previewId || called("preview_objects") ? "preview_mismatch" : "observation");
       return {kind:"review" as const,objectPreviewId:plan.data.previewId,review:SolReview.parse(prose(plan.data.recommendation)),model:r.model,audit:trace};
     }
     if (turn.detailSelection) {
@@ -511,33 +522,75 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     if(!(error instanceof RepairableOutputError))throw error;
     await journal?.record({kind:"invalid_output",detail:error.message},false);
     const local=error.local;
-    signal.throwIfAborted();
-    if(!journal || (local && !local.fields.length) || first.providerCalls>=callBudget || Date.now()>=deadline || !await journal.claimRepair()){
-      return local ? applyLocal(local,first,error.skill) : validate(first,error.skill,undefined,true);
-    }
-    const fields=local?.fields.map(field=>field.name+(field.limit===undefined ? "" : "（最多 "+field.limit+" 字符）"));
-    const prompt=local?.extras.length ? "请按技能格式返回完整 JSON，清除未定义字段。只修正这些字段："+(fields?.join("、")||"未定义字段")+"。原有有效稿件与引用原样保留。勿调用工具。"
-      : fields?.length===1 && local?.fields[0]?.limit!==undefined
-      ? "上次答复只有该字段需要文字修正："+fields[0]+"。只返回 JSON 对象 {\"value\":\"修正后的文字\"}。保留设计含义，勿调用工具。"
-      : fields?.length
-        ? "只修正以下不合格的字段："+fields.join("、")+"。返回 JSON 对象 {\"fields\":{\"字段路径\":\"修正后的值\"}}。比例可用 1:1、4:5、9:16、16:9、3:4。其余内容原样保留。勿调用工具。"
-        : "上次文字答复的校验问题："+error.message+"。请结合本会话已有需求、已加载技能和已读取资料，自行修正后返回完整 JSON。本次只修正文稿，无工具执行权限。";
-    const second=await invoke(prompt);
-    if(second.libraryRevision!==first.libraryRevision || second.model!==first.model || second.seq<=first.seq)
-      throw new SolSessionReplyError("纠错回执与原会话不符");
-    const receipt={...second,skills:first.skills,reads:first.reads,providerCalls:first.providerCalls+second.providerCalls};
-    try {
-      if(!local)return validate(receipt,error.skill);
-      let corrected:unknown;
-      try { corrected=readReplyJson(second.text); } catch { /* The original still has the admitted fields. */ }
-      return applyLocal(local,receipt,error.skill,corrected);
-    } catch(again){
-      if(!(again instanceof RepairableOutputError))throw again;
-      await journal.record({kind:"invalid_output",detail:again.message},true);
+    const recoverLocally=()=>local ? applyLocal(local,first,error.skill) : validate(first,error.skill,undefined,true);
+    if(!journal){
       signal.throwIfAborted();
-      return again.local
-        ? applyLocal(again.local,receipt,error.skill)
-        : validate({...receipt,text:local?first.text:second.text},error.skill,undefined,true);
+      return recoverLocally();
     }
+    // This is a decision about a single bounded correction, not proof of a new request.
+    // Store only fixed categories and counters. Model text, identifiers and stderr stay out.
+    const decision=(reason:RepairDecision["reason"])=>journal.record({kind:"repair_decision",issue:error.issue,
+      reason,used:first.providerCalls,budget:callBudget,remainingMs:Math.max(0,deadline-Date.now())},false);
+    let reason:RepairDecision["reason"];
+    if(signal.aborted)reason="cancelled";
+    else if(local && !local.fields.length)reason="local_only";
+    else if(first.providerCalls>=callBudget)reason="budget";
+    else if(Date.now()>=deadline)reason="deadline";
+    else {
+      try { reason=await journal.claimRepair() ? "claimed" : "ticket_unavailable"; }
+      catch(failure){
+        await decision("claim_failed").catch(()=>{});
+        throw failure;
+      }
+    }
+    await decision(reason);
+    const finish=(result:RepairOutcome["result"])=>journal.record({kind:"repair_outcome",result,
+      dispatchRecorded:repairDispatchRecorded},reason==="claimed");
+    let phase:RepairOutcome["result"]="interrupted";
+    const recover=async()=>{
+      signal.throwIfAborted();
+      if(reason!=="claimed"){
+        phase="local";
+        return recoverLocally();
+      }
+      const fields=local?.fields.map(field=>field.name+(field.limit===undefined ? "" : "（最多 "+field.limit+" 字符）"));
+      const prompt=local?.extras.length ? "请按技能格式返回完整 JSON，清除未定义字段。只修正这些字段："+(fields?.join("、")||"未定义字段")+"。原有有效稿件与引用原样保留。勿调用工具。"
+        : fields?.length===1 && local?.fields[0]?.limit!==undefined
+        ? "上次答复只有该字段需要文字修正："+fields[0]+"。只返回 JSON 对象 {\"value\":\"修正后的文字\"}。保留设计含义，勿调用工具。"
+        : fields?.length
+          ? "只修正以下不合格的字段："+fields.join("、")+"。返回 JSON 对象 {\"fields\":{\"字段路径\":\"修正后的值\"}}。比例可用 1:1、4:5、9:16、16:9、3:4。其余内容原样保留。勿调用工具。"
+          : "上次文字答复的校验问题："+error.message+"。请结合本会话已有需求、已加载技能和已读取资料，自行修正后返回完整 JSON。本次只修正文稿，无工具执行权限。";
+      const second=await invoke(prompt);
+      phase="receipt_mismatch";
+      if(second.libraryRevision!==first.libraryRevision || second.model!==first.model || second.seq<=first.seq)
+        throw new SolSessionReplyError("纠错回执与原会话不符");
+      phase="accepted";
+      const receipt={...second,skills:first.skills,reads:first.reads,providerCalls:first.providerCalls+second.providerCalls};
+      try {
+        if(!local)return validate(receipt,error.skill);
+        let corrected:unknown;
+        try { corrected=readReplyJson(second.text); } catch { /* The original still has the admitted fields. */ }
+        const answer=applyLocal(local,receipt,error.skill,corrected);
+        if(answer.audit.creativeCorrection?.method!=="model")phase="local";
+        return answer;
+      } catch(again){
+        if(!(again instanceof RepairableOutputError))throw again;
+        await journal.record({kind:"invalid_output",detail:again.message},true);
+        signal.throwIfAborted();
+        phase="local";
+        return again.local
+          ? applyLocal(again.local,receipt,error.skill)
+          : validate({...receipt,text:local?first.text:second.text},error.skill,undefined,true);
+      }
+    };
+    const value=await recover().catch(async failure=>{
+      const failureKind=phase==="interrupted" || phase==="receipt_mismatch" ? phase
+        : failure instanceof RepairableOutputError ? "invalid" : "rejected";
+      // A revoked/stopped task may no longer accept evidence. Preserve its original error.
+      await finish(failureKind).catch(()=>{});
+      throw failure;
+    });
+    await finish(phase);
+    return value;
   }
 }

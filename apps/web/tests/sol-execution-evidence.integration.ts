@@ -103,6 +103,7 @@ async function run(){
           const rows=await evidence(id);
           assert.deepEqual(rows.at(-1)?.event,{kind:"model_dispatch",call:2,clientRequestId:clientRequestIds[1]});
           assert.equal(rows.filter(x=>x.event.kind==="model_response").length,1);
+          assert.equal(rows.filter(x=>x.event.kind==="tool_start" && x.event.tool==="skill").length,1);
           assert.equal(rows.filter(x=>x.event.kind==="tool_result").length,1);
           assert.equal(posts,2);
         }finally{clearTimeout(timer);}
@@ -126,6 +127,17 @@ async function run(){
         assert(rows.some(x=>x.event.kind==="tool_result" && x.event.skill==="design-research" && x.event.tool==="skill"));
         assert(rows.some(x=>x.event.kind==="answer_received" && !x.repair));
         assert(rows.some(x=>x.event.kind==="invalid_output" && x.event.detail.includes("recommendation")));
+        const start=rows.findIndex(x=>x.event.kind==="tool_start" && x.event.tool==="skill");
+        assert(start>=0 && start<rows.findIndex(x=>x.event.kind==="tool_result" && x.event.tool==="skill"));
+        const decisions=rows.flatMap(x=>x.event.kind==="repair_decision"?[x.event]:[]);
+        assert.equal(decisions.length,1);
+        assert.equal(decisions[0]!.reason,mode==="no-budget"?"budget":"claimed");
+        assert.equal(decisions[0]!.used,2);
+        const outcomes=rows.flatMap(x=>x.event.kind==="repair_outcome"?[x.event]:[]);
+        assert.equal(outcomes.length,1);
+        assert.equal(outcomes[0]!.dispatchRecorded,mode!=="no-budget");
+        if(mode==="tool")assert.notEqual(outcomes[0]!.result,"accepted");
+        else assert.equal(outcomes[0]!.result,mode==="repair"?"accepted":"invalid");
         if(mode!=="no-budget")assert.equal(await taskExecutionJournal(id,"test",async()=>{}).claimRepair(),false);
         if(mode==="tool")assert(rows.some(x=>x.repair && x.event.kind==="tool_result" && x.event.error===true));
       }

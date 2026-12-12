@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { SolCanvasTaskRequest, SolCanvasTaskView, type StudioGenerationView } from "@brandai/contracts";
+import { canvasEndState, type SolCanvasConstraints, SolCanvasTaskRequest, SolCanvasTaskView, type StudioGenerationView } from "@brandai/contracts";
 import type { z } from "zod";
 import { useCanvasBrief } from "./useCanvasBrief";
 import { SolCanvasDeliveries } from "./SolCanvasDeliveries";
@@ -31,6 +31,7 @@ function changes(before:ObjectReadback,after:ObjectReadback){
   const display=(field:keyof ObjectReadback,value:string|number|undefined)=>{
     if(value===undefined)return "默认";
     if(typeof value!=="number")return value || "空";
+    if(field==="degrees")return String(value)+"°";
     return field==="opacity"?`${Math.round(value*10_000)/100}%`:position(value);
   };
   return fields.filter(([field])=>before[field]!==after[field])
@@ -51,6 +52,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   const [row,setRow]=useState<SolCanvasTaskView|null>(null);
   const [message,setMessage]=useState("");
   const [visual,setVisual]=useState(false);
+  const [constraints,setConstraints]=useState<SolCanvasConstraints>();
   const [busy,setBusy]=useState(false);
   const [loaded,setLoaded]=useState(false);
   const [error,setError]=useState("");
@@ -60,6 +62,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   const [linked,setLinked]=useState<Props["source"]>();
   const [follow,setFollow]=useState<string>();
   const [candidateId,setCandidateId]=useState<string>();
+  const goals=canvasEndState({message,selectedIds,candidateId,constraints});
   const [requeryRevision,setRequeryRevision]=useState<number>();
   const pinned=useRef<string|undefined>(undefined);
   const parentTaskId=follow??linked?.briefId;
@@ -85,7 +88,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
 
   useLayoutEffect(()=>{
     const version=scopeVersion.current;
-    setVisual(false);
+    setConstraints(undefined);setVisual(false);
     if(pending.current)setRetryBlocked(true);
     return ()=>{scopeVersion.current=version+1;};
   },[consentKey]);
@@ -108,11 +111,11 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
           if(!result && id)throw new Error("这项任务已不可用，请刷新。");
           setRow(result);
           if(result)pinned.current=result.id;
-          if(linked && result?.status==="SUCCEEDED")setFollow(result.id);
+          if(linked && result && (result.status==="SUCCEEDED" || (result.recoveredFrom && result.execution)))setFollow(result.id);
           if(result && pending.current && result.mutationId===pending.current.mutationId){
             pending.current=undefined;
             setRetryBlocked(false);
-            setVisual(false);
+            setConstraints(undefined);setVisual(false);
             setMessage("");
           }
         }
@@ -133,32 +136,33 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         const before=scopeVersion.current;
         setVisual(false);
         const scope=await prepare();
-        if(before!==scopeVersion.current || (visual && (revision!==scope.revision || frameId!==scope.frameId ||
+        if(before!==scopeVersion.current || ((visual || goals) && (revision!==scope.revision || frameId!==scope.frameId ||
           JSON.stringify(selectedIds)!==JSON.stringify(scope.selectedIds))))
           throw new Error(visual?"画布版本或选区已变化，请重新确认审稿范围。":"画布版本或选区已变化，请重新提交。");
         if(parentTaskId && (requery ? requeryRevision!==scope.revision : parentRevision!==undefined && parentRevision!==scope.revision))
           throw new Error("原任务版本已变化，请从当前画布重新查找对象。");
         const inspect=frameId ? {scope:"rendered_frame",frameId} : {scope:"rendered_canvas"};
         pending.current=SolCanvasTaskRequest.parse({action:"plan-objects",mutationId:crypto.randomUUID(),
-          revision:scope.revision,selectedIds:scope.selectedIds,message,parentTaskId,candidateId,...(requery && {requery:true}),...(visual && {inspect})});
+          revision:scope.revision,selectedIds:scope.selectedIds,message,parentTaskId,candidateId,constraints,...(requery && {requery:true}),...(visual && {inspect})});
       }
       const result=await canvasRequest(base,userId,pending.current);
       pinned.current=result?.id;
-      setRow(result);pending.current=undefined;setRetryBlocked(false);setMessage("");setFollow(undefined);
+      setRow(result);pending.current=undefined;setRetryBlocked(false);setConstraints(undefined);setMessage("");setFollow(undefined);
       setCandidateId(undefined);setLinked(undefined);setRequeryRevision(undefined);setReload(n=>n+1);
     }catch(cause){
       setError(messageOf(cause));
     }finally{action.current=false;setBusy(false);}
   }
-  async function approve(){
-    if(!row?.preview || action.current || !activePanel || pending.current || readOnly)return;
+  async function reviewPreview(actionName:"approve-objects"|"recover-objects"){
+    const previewId=actionName==="recover-objects"?row?.recoverablePreviewId:row?.preview?.previewId;
+    if(!row || !previewId || action.current || !activePanel || pending.current || readOnly)return;
     action.current=true;setBusy(true);setError("");
     try{
       const before=scopeVersion.current;
       const scope=await prepare();
       if(before!==scopeVersion.current || scope.revision!==row.revision)
         throw new Error("画布版本或选区已变化，请重新预演。");
-      const result=await canvasRequest(base,userId,{action:"approve-objects",id:row.id,previewId:row.preview.previewId});
+      const result=await canvasRequest(base,userId,{action:actionName,id:row.id,previewId});
       setRow(result);
       if(result?.execution && result.execution.revision!==scope.revision)await refresh(result.execution.revision);
     }catch(cause){setError(messageOf(cause));}
@@ -170,7 +174,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     if(id && !message.trim())setMessage("按原要求修改我指定的对象。");
   }
   function requeryObjects(){
-    if(row?.status==="SUCCEEDED")setFollow(row.id);
+    if(row && canContinue)setFollow(row.id);
     setRequeryRevision(revision);setCandidateId(undefined);setError("");setVisual(false);
     if(!message.trim() || message==="按原要求修改我指定的对象。")setMessage("按原目标在当前版本重新查找对象，遇到同名对象先让我选择。");
   }
@@ -178,9 +182,12 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     setRequeryRevision(undefined);
     setFollow(undefined);setCandidateId(undefined);setLinked(undefined);setError("");setVisual(false);
   }
+  const inferred=canvasEndState({message,selectedIds,candidateId});
+  const limits=[["degrees","角度归零"],["keepSize","保持尺寸"],["keepCenter","保持中心"],["onlyTargets","只改指定对象"]] as const;
   const frozen=busy || readOnly || !!pending.current;
   const currentRevision=row?.execution?.revision??row?.revision;
-  const priorRevision=parentTaskId ? parentRevision : row?.status==="SUCCEEDED"?currentRevision:undefined;
+  const canContinue=row?.status==="SUCCEEDED" || !!(row?.recoveredFrom && row.execution);
+  const priorRevision=parentTaskId ? parentRevision : canContinue?currentRevision:undefined;
 
   return <section aria-label="Sol 画布设计" className="min-h-0 flex-1 space-y-3 overflow-y-auto text-sm">
     <form className="space-y-2" onSubmit={event=>{event.preventDefault();void submit();}}>
@@ -201,7 +208,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
       {origin?.error && <p className="text-xs" role="status">{origin.error}</p>}
       {sourceStale && <p className="text-xs" role="status">原对话已结束或依据已失效。请开始新任务。</p>}
       {receipt && generations && onOpenTask && <SolCanvasDeliveries brief={receipt} generations={generations} onOpenTask={onOpenTask}/>}
-      {row?.status==="SUCCEEDED" && !pending.current && !sourceStale && <div className="space-y-2 text-xs">
+      {row && canContinue && !pending.current && !sourceStale && <div className="space-y-2 text-xs">
         {row.question && <p className="font-medium">Sol 待确认 · {row.question}</p>}
         {currentRevision===revision ? <>
           {row.question && !!row.candidates?.length && <ol className="space-y-1" aria-label="上次查找的对象">
@@ -225,6 +232,23 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
           placeholder="例如，把标题加粗，并把两张商品图移到同一水平线"
           disabled={busy || readOnly || !!pending.current} value={message} onChange={event=>setMessage(event.target.value)}/>
       </label>
+      {(candidateId || !!selectedIds.length) && <fieldset className="space-y-1 text-xs" disabled={frozen}>
+        <legend>保存时核对{candidateId?"指定对象":"选中对象"}</legend>
+        <div className="flex flex-wrap gap-1">{limits.map(([key,label])=>{
+          const active=goals?.[key]!==undefined;
+          const required=inferred?.[key]!==undefined;
+          return <button key={key} type="button" aria-pressed={active} disabled={required}
+            className="rounded border px-2 py-1 aria-pressed:border-primary aria-pressed:bg-muted"
+            onClick={()=>{
+              const next={...constraints};
+              if(active)delete next[key];
+              else if(key==="degrees")next.degrees=0;
+              else next[key]=true;
+              setConstraints(Object.keys(next).length?next:undefined);
+            }}>{active?"✓ ":""}{label}</button>;
+        })}</div>
+        {goals && <p className="text-muted-foreground">要求中已明确的限制会自动勾选。无法满足时不会生成可保存的预演。</p>}
+      </fieldset>}
       <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={visual}
         disabled={busy || readOnly || revision===undefined || !!pending.current} onChange={event=>setVisual(event.currentTarget.checked)}/>
         允许一次{frameId?"所选画框":"整张画布"}视觉审稿</label>
@@ -240,7 +264,14 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     </form>
     {error && <p role="alert" className="text-xs">{error}</p>}
     {active(row) && <p role="status">Sol 正在检查画布…</p>}
-    {row?.error && <p role="alert">{row.error}</p>}
+    {row?.error && <p role="alert">{row.recoveredFrom?"原会话中断 · ":""}{row.error}</p>}
+    {row?.recoverablePreviewId && <section className="space-y-2 text-xs" aria-label="找回预演">
+      <p>已保留上次有效的画布操作。重新核对不会调用模型或修改画布。</p>
+      {revision!==row.revision ? <p>画布版本已变化，请重新预演。</p> :
+        <button type="button" className={button} disabled={frozen || sourceStale || !activePanel}
+          onClick={()=>void reviewPreview("recover-objects")}>重新核对并找回预演</button>}
+    </section>}
+    {row?.recoveredFrom && !row.execution && <p role="status">已重新核对工具预演。请检查下面的实际改动，确认后才会保存。</p>}
     {row?.trace && <details className="text-xs"><summary>本轮依据与工具记录</summary>
       <p>已加载技能 · {row.trace.skills.join("、")}</p>
       <p>工具记录 · {row.trace.toolReads.join("、") || "无"}</p>
@@ -263,7 +294,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
           </details>}
       </div>)}
       {revision!==undefined && revision!==row.revision && <p className="text-xs">画布版本已更新，请重新预演。</p>}
-      <button className={button} type="button" disabled={frozen || sourceStale || !activePanel || revision!==row.revision} onClick={()=>void approve()}>
+      <button className={button} type="button" disabled={frozen || sourceStale || !activePanel || revision!==row.revision} onClick={()=>void reviewPreview("approve-objects")}>
         确认并保存 {row.preview.changes.length} 个对象</button>
     </section>}
     {row?.execution && <section aria-label="已保存对象" className="space-y-2 text-xs">

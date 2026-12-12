@@ -1,3 +1,4 @@
+import { reserveSolText, settleSolText } from "./sol-text-reservation";
 import { taskExecutionJournal } from "./sol-execution-journal";
 import { newSolVisualExecution, visualReceiptUpdate } from "./sol-visual-receipt";
 import { completeDelivery, requestedQuantity, reviseOneDirection, singleDirectionRevision } from "./sol-delivery-goal";
@@ -46,7 +47,7 @@ import { SolVisualExecutionReceipt,StudioConversationPixels,SolReadTool, SolConf
 import { assertStudioToolMaskHeader, solMaskedEditAvailable } from "./studio-image-tools";
 import { rasterizeSolEditMask, SolEditLocation, SolLocatedEdit } from "./sol-edit-mask";
 
-import { SOL_FRESH_TURN_MINIMUM, reservePilotCalls, requirePilotDelivery, releaseUnusedPilotText, protectedReviewText, reviewBudgetEvidence } from "./sol-pilot-budget";
+import { SOL_FRESH_TURN_MINIMUM, requirePilotDelivery, protectedReviewText, reviewBudgetEvidence } from "./sol-pilot-budget";
 import { pilotAccount, pilotCallLimit, pilotModel, pilotScope } from "./sol-pilot-binding";
 
 const kind = SOL_TASK_KIND;
@@ -1431,11 +1432,9 @@ export async function runPosterBrief(id: string) {
           const remaining=32-chain.rows.reduce((sum,item)=>sum+spent(item.inputJson),0);
           const taskRemaining=Math.min(remaining,8-spent(current.inputJson));
           if(taskRemaining<1)throw new ApiException(429,"这项任务的模型调用预算已用完。");
-          const reserved=await reservePilotCalls(tx,pilot,"text",taskRemaining,minimum,review,{
+          return reserveSolText(tx,pilot,id,taskRemaining,minimum,review,{
             access:turn.access,nativeCanvasOnly:turn.nativeCanvasOnly,returnFor:returnedRequests?.length ? turn.parentId : undefined,
           });
-          await tx.asyncTask.update({where:{id},data:{inputJson:{...(current.inputJson as Prisma.JsonObject),modelSteps:spent(current.inputJson)+reserved}}});
-          return reserved;
         });
       }
       const observation=planner==="dsh" ? await observeSolWork(row.workspaceId,projectId,userId,session.id,assetId,{
@@ -1449,7 +1448,7 @@ export async function runPosterBrief(id: string) {
         returnedRequests,work:observation.work,selectedVersion:observation.vision.versionId,targetSha256:input.target.assetSha256,
       }) : undefined;
       const reviewBudget=reviewEvidence();
-      let inspectionBudget:number|undefined;
+      let inspectionBudget:Awaited<ReturnType<typeof reserveSolText>>|undefined;
       const focusedReview=turn.inspectImage && !origin && !compareEditFor && !turn.locateEditRegion &&
         (turn.access==="prepare-edit" || turn.access==="review");
       if(observation && turn.inspectImage && (focusedReview || origin || compareEditFor || turn.locateEditRegion || !observation.vision.checkedHash)){
@@ -1457,18 +1456,9 @@ export async function runPosterBrief(id: string) {
         const grant=origin && (await requireIteration(prisma,{workspaceId:row.workspaceId,projectId,userId},pilot.bindingId,origin,id,assetId,input.target)).grant;
         // Inspection cannot reuse an old skill. Reserve this turn before any
         // visual dispatch so a competing Worker cannot spend its reply budget.
-        const reserved=await reserveModelSteps(SOL_FRESH_TURN_MINIMUM,reviewBudget);
-        inspectionBudget=reserved;
-        releaseBeforeText=()=>prisma.$transaction(async tx=>{
-          await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${row.workspaceId}))::text`;
-          await releaseUnusedPilotText(tx,pilot,reserved,reviewBudget);
-          // Keep the independent visual receipt and any concurrent stop marker.
-          const changed=await tx.$executeRaw`UPDATE "AsyncTask"
-            SET "inputJson"=jsonb_set("inputJson",'{modelSteps}',to_jsonb(("inputJson"->>'modelSteps')::int-${reserved}::int))
-            WHERE id=${id} AND "workspaceId"=${row.workspaceId} AND "refId"=${projectId}
-              AND ("inputJson"->>'modelSteps')::int>=${reserved}`;
-          if(changed!==1)throw new Error("Invalid Sol inspection reservation");
-        });
+        const reservation=await reserveModelSteps(SOL_FRESH_TURN_MINIMUM,reviewBudget);
+        inspectionBudget=reservation;
+        releaseBeforeText=()=>prisma.$transaction(tx=>settleSolText(tx,pilot,reservation,{beforeDispatch:true}));
         const execution=newSolVisualExecution(id,"image-inspection",async state=>{
           if(state.serviceDispatch==="attempted" && !state.provider && state.state==="unknown")await validate();
           const changed=await prisma.$executeRaw`UPDATE "AsyncTask"
@@ -1534,7 +1524,7 @@ export async function runPosterBrief(id: string) {
             ordinal===undefined ? {assetId,sha256:input.target.assetSha256} : undefined))?.textSkill
           : undefined;
         if(resume)await requireSolSessionLog({...session!,resume});
-        const budget=inspectionBudget??await reserveModelSteps(previousTextSkill ? 1 : SOL_FRESH_TURN_MINIMUM,reviewBudget);
+        const reservation=inspectionBudget??await reserveModelSteps(previousTextSkill ? 1 : SOL_FRESH_TURN_MINIMUM,reviewBudget);
         const abort=new AbortController();
         let checking=false;
         const monitor=setInterval(async()=>{
@@ -1546,22 +1536,15 @@ export async function runPosterBrief(id: string) {
         // Once DSH takes ownership, only its verified usage can release text.
         inspectionBudget=undefined;
         releaseBeforeText=undefined;
-        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,budget,abort.signal,textModel,referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,validate),!!returnedRequests?.length,
+        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,reservation.reserved,abort.signal,textModel,referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,validate,reservation.pass),!!returnedRequests?.length,
           {readReference:referencePlanning?referenceTool.read:undefined,searchMemory:reviewBudget || turn.detailSelection ? undefined : knowledge.recall,previousTextSkill})
           .finally(()=>clearInterval(monitor));
-        const unused=budget-dsh.audit.providerCalls;
-        await prisma.$transaction(async tx=>{
-          await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${row!.workspaceId}))::text`;
-          const current=await tx.asyncTask.findFirst({where:{id,status:"RUNNING"}});
-          if(current){
-            await releaseUnusedPilotText(tx,pilot,unused,reviewBudget);
-            const data=current.inputJson as Prisma.JsonObject;
-            const passes=Array.isArray(data.tracePasses)?data.tracePasses:[];
-            const tools=dsh.audit.reads.filter(read=>read.source==="agent").map(read=>read.name);
-            await tx.asyncTask.update({where:{id},data:{inputJson:{...data,modelSteps:Number(data.modelSteps)-unused,
-              tracePasses:[...passes,{...(reviewBudget && {reviewBudget}),skills:dsh.audit.skills,tools,calls:dsh.audit.providerCalls,model:dsh.model,
-                ...(dsh.audit.historicalSkill && {historicalSkill:dsh.audit.historicalSkill})}]}}});}
-        });
+        const tools=dsh.audit.reads.filter(read=>read.source==="agent").map(read=>read.name);
+        await prisma.$transaction(tx=>settleSolText(tx,pilot,reservation,{
+          providerCalls:dsh.audit.providerCalls,
+          trace:{...(reviewBudget && {reviewBudget}),skills:dsh.audit.skills,tools,calls:dsh.audit.providerCalls,model:dsh.model,
+            ...(dsh.audit.historicalSkill && {historicalSkill:dsh.audit.historicalSkill})},
+        }));
         if(dsh.kind==="review")return {review:dsh.review,model:dsh.model,audit:dsh.audit,search:dsh.search};
         if(dsh.kind==="design")return {reply:{design:dsh.design,model:dsh.model,search:dsh.search,totalTokens:undefined},audit:dsh.audit};
         return {reply:SolPosterModelReply.parse({choices:dsh.choices,model:dsh.model,search:dsh.search}),audit:dsh.audit};

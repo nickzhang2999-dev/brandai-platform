@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { SolCanvasTaskApproval, SolCanvasTaskRequest, SolCanvasTaskView } from "@brandai/contracts";
+import { SolCanvasTaskRecovery, SolCanvasTaskApproval, SolCanvasTaskRequest, SolCanvasTaskView } from "@brandai/contracts";
 
 const workspaceId = "fixture-brand", projectId = "fixture-complex-canvas", userId = "fixture-designer";
 const endpoint = "/api/workspaces/" + workspaceId + "/projects/" + projectId + "/sol-poster-brief";
@@ -237,3 +237,66 @@ it.skipIf(!process.env.TEST_CHROME)("links an explicit conversation and reopens 
     },
   });
 },30_000);
+
+it.skipIf(!process.env.TEST_CHROME)("revalidates an interrupted preview separately from approval and never resubmits the model task",async()=>{
+  const checkpoint=randomUUID();
+  const failed={...task,status:"FAILED",error:"原答复格式不完整"};
+  let recovered=false,committed=false;
+  await require("./sol-panel-browser.cjs")({
+    workspaceId,projectId,userId,scope,endpoint,objectPanel:true,
+    handler:async (req:Request)=>{
+      if(req.method==="GET")return Response.json(recovered ?
+        {...failed,recoveredFrom:checkpoint,preview,...(committed && {execution:executed.execution})} :
+        {...failed,recoverablePreviewId:checkpoint});
+      const body=await req.json();
+      if(body.action==="recover-objects"){
+        expect(SolCanvasTaskRecovery.parse(body)).toEqual({action:"recover-objects",id:task.id,previewId:checkpoint});
+        recovered=true;
+        return Response.json({...failed,recoveredFrom:checkpoint,preview});
+      }
+      expect(SolCanvasTaskApproval.parse(body)).toEqual({action:"approve-objects",id:task.id,previewId:preview.previewId});
+      committed=true;
+      return Response.json({...failed,recoveredFrom:checkpoint,preview,execution:executed.execution});
+    },
+    exercise:async (page:Page,requests:Array<{action:string}>)=>{
+      const recover=page.getByRole("button",{name:"重新核对并找回预演"});
+      await recover.waitFor();
+      const approve=page.getByRole("button",{name:"确认并保存 2 个对象"});
+      expect(await approve.count()).toBe(0);
+      await recover.click();
+      await approve.waitFor();
+      expect(await recover.count()).toBe(0);
+      expect(requests.map(r=>r.action)).toEqual(["recover-objects"]);
+      await page.getByRole("button",{name:"读取任务"}).click();
+      await page.getByText(/已重新核对工具预演/).waitFor();
+      await approve.click();
+      await page.getByText(/已回读版本 8/).waitFor();
+      expect(requests.map(r=>r.action)).toEqual(["recover-objects","approve-objects"]);
+    },
+  });
+},30_000);
+
+it.skipIf(!process.env.TEST_CHROME)("binds explicit end conditions to the selected IDs and clears them on scope change",async()=>{
+  let posted:ReturnType<typeof SolCanvasTaskRequest.parse>|undefined;
+  await require("./sol-panel-browser.cjs")({
+    workspaceId,projectId,userId,scope,endpoint,objectPanel:true,
+    handler:async (req:Request)=>{
+      if(req.method==="GET")return Response.json(null);
+      posted=SolCanvasTaskRequest.parse(await req.json());
+      return Response.json({...task,status:"SUCCEEDED",message:posted.message,mutationId:posted.mutationId});
+    },
+    exercise:async (page:Page)=>{
+      const condition=page.getByRole("button",{name:/保持尺寸/});
+      await condition.click();
+      expect(await condition.getAttribute("aria-pressed")).toBe("true");
+      await page.evaluate(()=> (window as ObjectFixture).selectFixture({selectedIds:["shape:product"]}));
+      await page.waitForFunction(()=>document.querySelector("fieldset button[aria-pressed=true]")===null);
+      await page.getByLabel("画布设计要求").fill("请把商品扶正，中心不动");
+      expect(await page.getByRole("button",{name:/角度归零/}).isDisabled()).toBe(true);
+      await condition.click();
+      await page.getByRole("button",{name:"准备画布操作"}).click();
+      await page.getByText(/上次需求/).waitFor();
+    },
+  });
+  expect(posted).toMatchObject({selectedIds:["shape:product"],constraints:{keepSize:true}});
+},20_000);

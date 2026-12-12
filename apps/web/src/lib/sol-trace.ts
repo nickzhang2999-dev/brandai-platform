@@ -1,8 +1,10 @@
 import {createHash} from "node:crypto";
+import {isDeepStrictEqual} from "node:util";
+import {solTextReservations} from "./sol-text-receipt";
 import {archivedBrandRuleCount,checkArchivedBrief,traceGenerationInput,promptSha256} from "./sol-generation-input";
 import {savedExecutionEvent,SOL_CONTEXT_WINDOW_CAUSE,SOL_MODEL_OUTPUT_LIMIT_MESSAGE} from "./sol-execution-evidence";
 import {prisma} from "@brandai/db";
-import {SolCanvasTaskId,SolCanvasTaskView,SolStoredCanvasTaskRequest,SolReadTool,SolSkillName,SolVisualExecutionReceipt} from "@brandai/contracts";
+import {SolCanvasPreview,SolCanvasTaskId,SolCanvasTaskView,SolStoredCanvasTaskRequest,SolReadTool,SolSkillName,SolVisualExecutionReceipt} from "@brandai/contracts";
 import {z} from "zod";
 import {requireAdmin} from "./admin";
 import {SOL_TASK_KIND,resultIds} from "./sol-agent-work";
@@ -11,9 +13,19 @@ import {confirmedComparison,requireComparisonHistory} from "./sol-comparison-rec
 import {newSolVisualExecution} from "./sol-visual-receipt";
 
 const pass=z.object({reviewBudget:z.enum(["saved_layer","returned_archive","selected_archive"]).optional(),skills:z.array(SolSkillName),tools:z.array(SolReadTool),calls:z.number().int().nonnegative(),model:z.string().max(160)});
+// Display can retain older, individually verifiable entries alongside an unknown event.
+// Settlement always uses strict parsing of the original row, never this partial view.
+const traceEvidence=z.unknown().transform(value=>{
+  const rows=Array.isArray(value) ? value : [];
+  const entries=rows.flatMap(item=>{
+    const parsed=savedExecutionEvent.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  });
+  return {entries,incomplete:value!==undefined && (!Array.isArray(value) || entries.length!==rows.length)};
+});
 const meta=z.object({userId:z.string(),session:z.object({id:z.string()}).optional(),sessionStopped:z.boolean().optional(),
   withdrawnAt:z.string().optional(),modelSteps:z.number().int().nonnegative().optional(),tracePasses:z.array(pass).optional(),
-  executionEvidence:z.array(savedExecutionEvent).optional(),
+  executionEvidence:traceEvidence,
   visualAttempt:z.enum(["requested","confirmed"]).optional(),visualExecution:SolVisualExecutionReceipt.optional(),
   automaticVisualExecution:SolVisualExecutionReceipt.optional()});
 const audit=z.object({skills:z.array(SolSkillName).optional(),reads:z.array(z.object({name:SolReadTool,source:z.string()})).optional()});
@@ -72,15 +84,15 @@ function elapsedMs(start:Date|null,end:Date|null){
 const canvasKind="SOL_CANVAS_OBJECTS_V1";
 const briefId=/^spb_[0-9a-f]{64}$/;
 const canvasInput=z.object({
-  userId:z.string().min(1),request:SolStoredCanvasTaskRequest,visualReceipt:z.unknown(),
-  executionEvidence:z.array(savedExecutionEvent).optional().catch(undefined),
+  userId:z.string().min(1),request:SolStoredCanvasTaskRequest,visualReceipt:z.unknown(),canvasCheckpoint:z.unknown(),
+  executionEvidence:traceEvidence,
 });
-const canvasResult=SolCanvasTaskView.pick({preview:true,execution:true,recommendation:true});
+const canvasResult=SolCanvasTaskView.pick({preview:true,execution:true,recommendation:true,recoveredFrom:true});
 
 // The planner finishes before approval. Only the approval transaction writes execution.
-function approvalStage(status:SolCanvasTaskView["status"],revision:number,result?:z.infer<typeof canvasResult>){
-  if(status==="FAILED")return "failed";
-  if(status!=="SUCCEEDED")return "pending";
+function approvalStage(status:SolCanvasTaskView["status"],revision:number,result:z.infer<typeof canvasResult>|undefined,recovered:boolean){
+  if(status==="FAILED" && !recovered)return result?.recoveredFrom || result?.execution ? "inconsistent" : "failed";
+  if(status!=="SUCCEEDED" && !recovered)return "pending";
   if(!result)return "inconsistent";
   const {preview,execution}=result;
   if(!preview)return !execution && result.recommendation ? "no_preview" : "inconsistent";
@@ -97,7 +109,7 @@ async function canvasTrace(id:string){
   }});
   const input=canvasInput.safeParse(row?.inputJson);
   if(!row?.refId || !input.success)return null;
-  const {userId,request,executionEvidence}=input.data;
+  const {userId,request,executionEvidence:{entries:executionEvidence,incomplete}}=input.data;
   const {revision,inspect}=request;
   // submitSolObjects binds all three owner keys to the mutation. Never infer a
   // session from a shared project or a revision number.
@@ -105,7 +117,17 @@ async function canvasTrace(id:string){
   if(id!=="sco_"+createHash("sha256").update(JSON.stringify(identity)).digest("hex"))return null;
   const result=canvasResult.safeParse(row.resultJson).data;
   const {preview,execution}=result??{};
-  const stage=approvalStage(row.status,revision,result);
+  // A failed planner stays failed even if its separate checkpoint was revalidated
+  // and later approved. Neither the old identifier nor a changed payload proves recovery.
+  const checkpoint=SolCanvasPreview.safeParse(input.data.canvasCheckpoint).data;
+  const recovered=!!(row.status==="FAILED" && checkpoint && preview && result?.recoveredFrom===checkpoint.previewId &&
+    preview.previewId!==checkpoint.previewId && isDeepStrictEqual(preview,{...checkpoint,previewId:preview.previewId}));
+  const stage=approvalStage(row.status,revision,result,recovered);
+  const events=executionEvidence.map(e=>e.event);
+  const diagnostics=events.filter(e=>
+    e.kind==="runtime_exit" || e.kind==="repair_decision" || e.kind==="repair_outcome");
+  const toolResults=events.flatMap(e=>e.kind==="tool_result" ? [{tool:e.tool,outcome:e.outcome,error:e.error}] : []);
+  const lastTool=events.reverse().find(e=>e.kind==="tool_start" || e.kind==="tool_result");
   // The editor stores just the current document. A later save cannot erase
   // the historical transaction receipt or prove what is currently displayed.
   const currentMatch=stage==="saved" && execution && preview ? !!await prisma.editorDocument.findFirst({
@@ -126,9 +148,11 @@ async function canvasTrace(id:string){
   // Project counts and verified identifiers only. Labels, operation arguments,
   // raw planner events, approval keys and provider recovery data stay private.
   return {id,status:row.status,when:row.createdAt,stage,stop:cause(row.error),revision,currentMatch,
+    hasCheckpoint:!!checkpoint,recovered,diagnostics,toolResults,incomplete,textReservations:solTextReservations(row.inputJson,row.status),
+    lastTool:lastTool ? {tool:lastTool.tool,event:lastTool.kind} : null,
     operations:preview?.operations.length,affected:preview?.changes.length,
     executionRevision:stage==="saved" || stage==="no_change" ? execution?.revision : null,
-    textRequests:textRequestEvidence(executionEvidence??[]),scope,visualReceipt,visualEvidence};
+    textRequests:textRequestEvidence(executionEvidence),scope,visualReceipt,visualEvidence};
 }
 
 export async function solTrace(brief?:string){
@@ -154,9 +178,9 @@ export async function solTrace(brief?:string){
   const turns=await Promise.all(rows.map(async row=>{
     const input=meta.parse(row.inputJson),result=z.object({audit:audit.optional(),model:z.string().optional(),totalTokens:z.number().optional(),
       automaticVisualExecution:SolVisualExecutionReceipt.optional(),editRequestId:z.string().optional(),review:z.object({checkedHash:z.string().nullable().optional()}).optional()}).parse(row.resultJson??{});
-    const ids=resultIds(row.resultJson),passes=input.tracePasses??[],evidence=input.executionEvidence??[];
+    const ids=resultIds(row.resultJson),passes=input.tracePasses??[],evidence=input.executionEvidence.entries;
     return {id:row.id,status:row.status,when:row.createdAt,stop:input.sessionStopped?"用户终止任务":input.withdrawnAt?"方案已撤回":cause(row.error),
-      evidence,textRequests:textRequestEvidence(evidence),passes,reserved:input.modelSteps,legacySkills:result.audit?.skills??[],legacyTools:result.audit?.reads?.filter(r=>r.source==="agent").map(r=>r.name)??[],
+      evidence,incomplete:input.executionEvidence.incomplete,textRequests:textRequestEvidence(evidence),textReservations:solTextReservations(row.inputJson,row.status),passes,reserved:input.modelSteps,legacySkills:result.audit?.skills??[],legacyTools:result.audit?.reads?.filter(r=>r.source==="agent").map(r=>r.name)??[],
       // A reservation survives a lost receipt. Preserve this uncertainty, even for otherwise successful older turns.
       calls:passes.length?passes.reduce((sum,p)=>sum+p.calls,0):null,tokens:result.totalTokens,visualAttempt:input.visualAttempt,
       visualReceipts:[input.visualExecution,input.automaticVisualExecution??result.automaticVisualExecution].filter(value=>!!value),

@@ -168,8 +168,8 @@ const tools = {
   search_references: "Search authorized design references. Load design-research first. For a plain Omni fuzzy text topic choose researchDepth fast for keywords or deep for a reusable background evidence search. A finishTurn receipt means report its status immediately; resume that topic on a later turn. Use exact with the original title. Keep keywords supplied by the designer in query. Use fuzzy to explore style, composition or use. Use structured to browse authorized brand history if there is no search term, or to use literal keywords and filters. When seeking an Omni photo with specific required visible details, put up to three short literal phrases for those details in requiredPhotoDetails. They must all be recorded for one photo. Read the observations to check what they actually say. If photo_details_unproven, explain what you could not verify and label any returned cases as leads. For a known reference image, pass imageRef and imageId together with kind inspiration and mode fuzzy. Use imageUse appearance (the default) when the designer wants similar colors and coarse lightness across the frame. Combine it with requiredPhotoDetails when the same candidate photo must also show specific details. Use imageUse reference_only when borrowing composition, rhythm or storytelling, or when replacing colors. These results are ranked by text. An alternative result is only a candidate for the designer to choose.",
   prepare_edit: "Inspect whether the designer authorizes preparing an edit of the selected work; execution requires a separate confirmation.",
   prepare_generation: "Inspect whether a design generation proposal is allowed. Final approval and billing occur only in Studio.",
-  query_objects: "Query the saved project canvas. Use overview, paginated find by kind/parentId/text, or read one id with optional textOffset.",
-  preview_objects: "Dry-run an ordered batch on the saved revision. Use returned errors to correct the batch. A successful previewId must be returned for designer approval.",
+  query_objects: "Query the saved revision. Use overview, paginated find by kind/parentId/text, or read one id with optional textOffset. Read, preview and readback use absolute angles in degrees.",
+  preview_objects: "Dry-run on the saved revision. Check before/after values against the goal. On goal_mismatch or no_change, correct and preview again or explain why no edit is needed. Return a previewId for designer approval only if the last preview succeeded. Never claim a preview was saved.",
   observe_canvas: "Read the saved canvas selection and revision.",
   read_skill_reference:"Read a named scenario from an already loaded design skill. Use exact skill and scene names.",
   read_work_result: "Read approved draft order, requested ratios, task states and archived file versions and dimensions. Draft numbers are scoped to each brief.",
@@ -180,7 +180,20 @@ const tools = {
 };
 for (const [name, description] of Object.entries(tools)) {
   const parameters = name==="query_objects" ? {mode:{type:"string",enum:["overview","find","read"],required:true},id:{type:"string"},kind:{type:"string"},parentId:{type:"string"},text:{type:"string"},offset:{type:"number"},textOffset:{type:"number"}} :
-    name==="preview_objects" ? {operations:{type:"array",required:true,items:{type:"object",additionalProperties:false,properties:{id:{type:"string",required:true},action:{type:"string",required:true,enum:["move","rotate","frame-layout","resize","opacity","text","typography"]},dx:{type:"number"},dy:{type:"number"},degrees:{type:"number"},left:{type:"number"},top:{type:"number"},width:{type:"number"},height:{type:"number"},size:{type:"number"},weight:{type:"string"},align:{type:"string"},color:{type:"string"},value:{oneOf:[{type:"string"},{type:"number"}]}}}}} :
+    name==="preview_objects" ? {operations:{type:"array",required:true,description:"1–24 ordered operations. Include only fields for each action.",
+      items:{type:"object",additionalProperties:false,properties:{
+        id:{type:"string",required:true,description:"Current canvas object ID."},
+        action:{type:"string",required:true,enum:["move","rotate","frame-layout","resize","opacity","text","typography"]},
+        dx:{type:"number",description:"move: relative horizontal displacement in canvas units."},
+        dy:{type:"number",description:"move: relative vertical displacement in canvas units."},
+        degrees:{type:"number",description:"rotate: absolute final angle in degrees [-180, 180] about the center. Use 0 for upright. -15 ends at -15°."},
+        left:{type:"number",description:"frame-layout: left offset as a fraction of frame width [0, 1]."},
+        top:{type:"number",description:"frame-layout: top offset as a fraction of frame height [0, 1]."},
+        width:{type:"number",description:"resize: absolute final width in canvas units. frame-layout: fraction of frame width (0, 1], preserving aspect ratio."},
+        height:{type:"number",description:"resize only: absolute final height in canvas units."},
+        size:{type:"number"},weight:{type:"string"},align:{type:"string"},color:{type:"string"},
+        value:{oneOf:[{type:"string"},{type:"number"}],description:"text: exact replacement string. opacity: final value [0, 1]."},
+      }}}} :
     name==="search_references" ? {researchDepth:{type:"string",enum:["fast","deep"]},kind:{type:"string",required:true},mode:{type:"string"},query:{type:"string"},year:{type:"number"},brand:{type:"string"},product:{type:"string"},campaignType:{type:"string"},imageRef:{type:"string"},imageId:{type:"string"},imageUse:{type:"string",enum:["appearance","reference_only"]},
     requiredPhotoDetails:{type:"array",items:{type:"string"},description:"One to three short phrases for details that must be recorded for the same Omni photo."}} :
     name==="read_reference" ? {ref:{type:"string",required:true},compareWith:{type:"string"},query:{type:"string"},imageId:{type:"string"},offset:{type:"number"}} :

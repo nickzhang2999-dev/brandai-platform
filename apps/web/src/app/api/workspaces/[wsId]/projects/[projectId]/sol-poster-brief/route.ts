@@ -1,5 +1,5 @@
 import { ApiException, requireUser } from "@/lib/api";
-import { approveSolObjects, readSolObjects, submitSolObjects } from "@/lib/sol-object-task";
+import { approveSolObjects, recoverSolObjects, readSolObjects, submitSolObjects } from "@/lib/sol-object-task";
 import { isWorkbenchSameOrigin } from "@/lib/workbench-origin";
 import { readWorkbenchJson } from "@/lib/workbench-request";
 import { readCanvasBrief, posterBriefPage, inspectPosterDrafts, createPosterBrief, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, prepareSolCanvas, stopPosterWork } from "@/lib/sol-poster-brief";
@@ -62,6 +62,8 @@ async function handle(req: Request, ctx: Context) {
       return Response.json(await inspectPosterDrafts(wsId,projectId,user.id,input),{headers:{"Cache-Control":"no-store"}});
     if (input && typeof input==="object" && "action" in input && input.action==="plan-objects")
       return Response.json(await submitSolObjects(wsId,projectId,user.id,input),{status:202});
+    if (input && typeof input==="object" && "action" in input && input.action==="recover-objects")
+      return Response.json(await recoverSolObjects(wsId,projectId,user.id,input));
     if (input && typeof input==="object" && "action" in input && input.action==="approve-objects")
       return Response.json(await approveSolObjects(wsId,projectId,user.id,input));
     pilotScope(wsId,user.id);

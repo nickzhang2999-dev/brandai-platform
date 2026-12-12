@@ -3,6 +3,8 @@ import type {SolVisualExecutionReceipt} from "@brandai/contracts";
 import {redirect} from "next/navigation";
 import {ApiException} from "@/lib/api";
 import {solTrace} from "@/lib/sol-trace";
+import type {ExecutionEvent} from "@/lib/sol-execution-evidence";
+import type {solTextReservations} from "@/lib/sol-text-receipt";
 
 export const dynamic="force-dynamic";
 function VisualReceipt({receipt}:{receipt:SolVisualExecutionReceipt}){
@@ -13,6 +15,34 @@ function VisualReceipt({receipt}:{receipt:SolVisualExecutionReceipt}){
     <p>本地占额 {receipt.localReservation} · 供应商用量 {receipt.provider?.usage?.totalTokens??"待核对"} · {receipt.settlement==="provider_usage_reported"?"已报告用量，费用以账单为准":"实际用量待核对"}</p>
     {receipt.state==="unknown" && <p>请求结果未知，请按原请求号核对，勿重复提交。</p>}
   </div>;
+}
+
+function TextReservations({rows}:{rows:ReturnType<typeof solTextReservations>}){
+  if(!rows.length)return null;
+  return <details><summary>文字预留明细 · 应用占用 {rows.reduce((n,r)=>n+r.held,0)} 次</summary>
+    <p>应用保留的额度包含待核部分。发送记录与 HTTP 回应只能确认请求进展，实付以供应商账单为准。</p>
+    <ol>{rows.map((r,i)=><li key={i}>第 {i+1} 轮 · {({reserved:"预留中",settled:"应用内已核对",cancelled:"已取消",unknown:"待核对，勿重发"})[r.state]}
+      <p>预留 {r.reserved} · 释放 {r.released} · 占用 {r.held} · 已配对回应 {r.paired} · 占用中未配对 {r.unresolved}</p>
+      {r.requests.map((req,j)=><span key={j}>{req.repair?"纠错":"规划"} {req.call} · {req.status===null?"回应待核对":"HTTP "+req.status}　</span>)}
+    </li>)}</ol>
+  </details>;
+}
+
+function Diagnostic({event}:{event:Extract<ExecutionEvent,{kind:"runtime_exit"|"repair_decision"|"repair_outcome"}>}){
+  if(event.kind==="repair_decision")return <>答复问题 · {({json:"无法解析 JSON",shape:"答复结构不符",fields:"字段校验失败",
+    preview_format:"预演答复格式错误",preview_mismatch:"预演回执未匹配",observation:"缺少观察证据"})[event.issue]}
+    {" · "}{({claimed:"已取得一次纠错机会",local_only:"仅尝试本地恢复",budget:"文字次数用尽",deadline:"已到时限",
+      cancelled:"已取消",ticket_unavailable:"未取得纠错名额",claim_failed:"纠错资格检查失败"})[event.reason]}
+    {" · "}本轮已用 {event.used}/{event.budget} 次，剩余 {event.remainingMs} 毫秒</>;
+  if(event.kind==="repair_outcome")return <>答复纠错 · {({accepted:"纠错答复通过校验",local:"已保留本地可用结果",invalid:"仍未通过校验",
+    interrupted:"中断",receipt_mismatch:"回执不匹配",rejected:"未获接受"})[event.result]}
+    {" · "}{event.dispatchRecorded?"有纠错发送准备记录":"未见纠错发送准备记录"}</>;
+  return <>会话退出 · {({transport:"响应传输中断",protocol:"响应流错误",budget:"本轮推理次数耗尽",
+    context:"模型上下文超限",output_limit:"模型输出超限",incomplete:"答复不完整",sequence:"事件顺序异常",
+    tool_scope:"工具范围校验",cancelled:"请求已中止",timeout:"执行超时",io_limit:"进程回执超限",
+    killed:"进程被终止",process:"进程异常"})[event.reason]}
+    {event.exitCode!==null && <> · 退出码 {event.exitCode}</>}{event.signal && <> · {event.signal}</>}
+    {event.lastTool && <> · 退出前最后工具事件 {event.lastTool} {event.lastToolEvent==="tool_start"?"开始":"返回"}</>}</>;
 }
 
 export default async function SolTracePage({searchParams}:{searchParams:Promise<{brief?:string}>}){
@@ -35,7 +65,14 @@ export default async function SolTracePage({searchParams}:{searchParams:Promise<
         no_change:"已审批，内容没有变化，未写入新修订。",saved:"已审批并保存。",inconsistent:"回执不完整或相互矛盾，无法确认审批与保存结果。"}[canvas.stage]}
         {canvas.executionRevision!=null && <> 回读修订 {canvas.executionRevision}。</>}</p>
       {canvas.currentMatch!==null && <p>{canvas.currentMatch?"已核对当前画布与本次保存记录一致。":"仅有本次保存的历史回执，当前画布未匹配该修订。"}</p>}
+      {canvas.status==="FAILED" && canvas.hasCheckpoint && <p>{canvas.recovered?"已从保留的预演重新核验，原规划仍记为失败。":"保留了历史预演，需重新核验权限、版本及影响范围。历史预演不能直接批准。"}</p>}
       {canvas.stop && <p>停止或失败原因 · {canvas.stop}</p>}
+      {canvas.incomplete && <p>执行记录不完整，仅展示可识别的部分。请按原记录核对用量。</p>}
+      {!!canvas.toolResults.length && <details><summary>查看工具返回状态</summary><ol>{canvas.toolResults.map((r,i)=>
+        <li key={i}>{r.tool} · {r.error?"工具报错":"已返回"}{r.outcome && " · "+r.outcome}</li>)}</ol></details>}
+      {canvas.lastTool && <p>最后工具事件 · {canvas.lastTool.tool} {canvas.lastTool.event==="tool_start"?"开始":"返回"}</p>}
+      {canvas.diagnostics.map((event,i)=><p key={i}><Diagnostic event={event}/></p>)}
+      <TextReservations rows={canvas.textReservations}/>
       {canvas.textRequests && <p>收到 HTTP 回应 {canvas.textRequests.responded} 次 · 待核对发送记录 {canvas.textRequests.missingResponse} 条</p>}
       {canvas.scope ? <>
         <p>{canvas.scope==="rendered_frame"?"画框":"整张画布"}审稿 · {canvas.visualEvidence?"视觉证据与输入修订和渲染摘要相符。":"未核实本次渲染的有效审稿证据。"}</p>
@@ -46,7 +83,9 @@ export default async function SolTracePage({searchParams}:{searchParams:Promise<
     {turns.map((turn,i)=><article key={turn.id} className="space-y-1 rounded border p-3"><h3>第 {i+1} 轮 · {turn.status}</h3>
       <p>{turn.when.toISOString()} · {turn.id}</p>
       <p>完整规划回执中的文字调用 {turn.calls??"未知"} · 文字预算占用 {turn.reserved??"未知"} · 最终回复记录的 token {turn.tokens??"未知"}</p>
+      {turn.incomplete && <p>执行记录不完整，仅展示可识别的部分。请按原记录核对用量。</p>}
       {turn.textRequests && <p>收到 HTTP 回应 {turn.textRequests.responded} 次 · 待核对发送记录 {turn.textRequests.missingResponse} 条</p>}
+      <TextReservations rows={turn.textReservations}/>
       <p>供应商费用尚未取得逐请求账单核实。</p>
       {!!turn.evidence.length && <details><summary>查看执行记录</summary>
         <ol>{turn.evidence.map(({at,event,repair},j)=><li key={j}>{at} · {repair?"文字纠错":"规划"} · {
@@ -54,12 +93,9 @@ export default async function SolTracePage({searchParams}:{searchParams:Promise<
           event.kind==="model_response" ? <>第 {event.call} 次请求{event.purpose && {compaction:"（历史摘要）",final_output:"（本轮最后一次，仅输出）"}[event.purpose]}收到 HTTP {event.status}{event.clientRequestId && <> · 客户端请求号 {event.clientRequestId}</>}
             {event.providerRequestId && <> · 网关回执号 {event.providerRequestId}</>}</> :
           event.kind==="context_compaction" ? ({pruned:"已为模型裁短工具历史",started:"开始整理对话历史",summarized:"已生成历史摘要",completed:"历史摘要已保存到会话",failed:"本次历史摘要未完成"}[event.phase]) :
-          event.kind==="tool_result" ? "工具 "+event.tool+(event.skill?" / "+event.skill:"")+(event.outcome?" · "+event.outcome:event.error===null?" 已返回":event.error?" 失败":" 已完成") :
-          event.kind==="runtime_exit" ? <>会话退出 · {({transport:"响应传输中断",protocol:"响应流错误",budget:"本轮推理次数耗尽",
-            context:"模型上下文超限",output_limit:"模型输出超限",incomplete:"答复不完整",sequence:"事件顺序异常",
-            tool_scope:"工具范围校验",cancelled:"请求已中止",timeout:"执行超时",io_limit:"进程回执超限",
-            killed:"进程被终止",process:"进程异常"})[event.reason]}
-            {event.exitCode!==null && <> · 退出码 {event.exitCode}</>}{event.signal && <> · {event.signal}</>}</> :
+          event.kind==="tool_start" ? "开始调用工具 "+event.tool :
+          event.kind==="tool_result" ? "工具 "+event.tool+(event.skill?" / "+event.skill:"")+(event.error?" 工具报错":" 已返回")+(event.outcome?" · "+event.outcome:"") :
+          event.kind==="runtime_exit" || event.kind==="repair_decision" || event.kind==="repair_outcome" ? <Diagnostic event={event}/> :
           event.kind==="invalid_output" ? "答复校验失败 · "+event.detail :
           "收到文字答复 · "+event.bytes+" 字节"
         }</li>)}</ol></details>}

@@ -89,6 +89,13 @@ it.skipIf(!database)("scopes a multi-object canvas task to one product and fence
       let observed: SolPosterModelInput | undefined, evidence: unknown, foreignPreview: unknown;
       planner.mockImplementationOnce(async (...args: Parameters<typeof import("../src/lib/sol-brief-session").planSessionBrief>) => {
         observed = args[0];
+        const journal = args[9]!;
+        const request = async (call: number) => {
+          const clientRequestId = randomUUID();
+          await journal.record({ kind: "model_dispatch", call, clientRequestId }, false);
+          await journal.record({ kind: "model_response", call, clientRequestId, status: 200 }, false);
+        };
+        await request(1);
         const tools = args[11]!;
         if (recall) evidence = await tools.searchMemory!({ query: "包装摄影" });
         if (ids.includes("shape:a") && recall && !ids.includes("shape:b")) {
@@ -97,6 +104,8 @@ it.skipIf(!database)("scopes a multi-object canvas task to one product and fence
         const preview = await tools.previewObjects!({ operations: [{
           action: "text", id: "shape:title", value: observed.approvedCopy || "新标题",
         }] }) as { previewId: string };
+        await request(2);
+        await journal.record({ kind: "answer_received", bytes: 12, seq: 1 }, false);
         return { kind: "review", review: { recommendation: "替换标题" },
           objectPreviewId: preview.previewId, audit: { providerCalls: 2 } };
       });

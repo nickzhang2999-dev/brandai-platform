@@ -107,6 +107,80 @@ it("matches a saved revision and render to their exact approvals and omits sensi
   expect((await solTrace(id)).canvas).toMatchObject({stage:"saved",currentMatch:false,visualEvidence:false});
 });
 
+it("distinguishes a failed task with retained work from a revalidated preview and a saved recovery",async()=>{
+  const failed={...row,status:"FAILED",inputJson:{...inputJson,canvasCheckpoint:preview}};
+  db.asyncTask.findFirst.mockResolvedValue({...failed,resultJson:null});
+  expect((await solTrace(id)).canvas).toMatchObject({status:"FAILED",stage:"failed",hasCheckpoint:true,recovered:false});
+  expect(await page(id)).toContain("历史预演不能直接批准");
+  const fresh={...preview,previewId:randomUUID()};
+  const resultJson={preview:fresh,recoveredFrom:previewId};
+  db.asyncTask.findFirst.mockResolvedValue({...failed,resultJson});
+  expect((await solTrace(id)).canvas).toMatchObject({status:"FAILED",stage:"preview",recovered:true,executionRevision:null});
+  db.asyncTask.findFirst.mockResolvedValue({...failed,resultJson:{...resultJson,execution}});
+  db.editorDocument.findFirst.mockResolvedValue({revision:8});
+  const recovered=await solTrace(id);
+  expect(recovered.canvas).toMatchObject({stage:"saved",currentMatch:true,recovered:true,status:"FAILED",executionRevision:8});
+  expect(JSON.stringify(recovered)+await page(id)).not.toMatch(/private-|shape:/);
+  expect(await page(id)).toContain("原规划仍记为失败");
+  for(const broken of [{recoveredFrom:randomUUID()},{preview},{preview:{...fresh,changes:[]}}]){
+    db.asyncTask.findFirst.mockResolvedValueOnce({...failed,resultJson:{...resultJson,execution,...broken}});
+    expect((await solTrace(id)).canvas).toMatchObject({stage:"inconsistent",recovered:false,executionRevision:null});
+  }
+});
+
+it("projects repair and crash diagnostics with unmatched reservations without exposing identifiers or body text",async()=>{
+  const pass=randomUUID(),clientRequestId=randomUUID(),at=new Date().toISOString();
+  const events=[
+    {kind:"model_dispatch",clientRequestId,call:1},
+    {kind:"model_response",clientRequestId,call:1,status:200},
+    {kind:"tool_start",tool:"read_reference",seq:1},
+    {kind:"tool_result",tool:"read_reference",outcome:"denied",error:false,skill:null,seq:2},
+    {kind:"tool_start",tool:"prepare_generation",seq:3,args:"private-source"},
+    {kind:"runtime_exit",reason:"process",exitCode:1,signal:null,lastTool:"prepare_generation",lastToolEvent:"tool_start"},
+  ];
+  const failed={...row,status:"FAILED",resultJson:null};
+  db.asyncTask.findFirst.mockResolvedValue({...failed,inputJson:{...inputJson,modelSteps:8,
+    textReservations:[{pass,reserved:8,reservedAt:at,state:"reserved",released:0}],
+    executionEvidence:events.map(event=>({at,pass,repair:false,event}))}});
+  const trace=await solTrace(id);
+  expect(trace.canvas).toMatchObject({textRequests:{responded:1,missingResponse:0},lastTool:{tool:"prepare_generation",event:"tool_start"},
+    textReservations:[{reserved:8,held:8,paired:1,unresolved:7,state:"unknown",requests:[{call:1,status:200}]}]});
+  const html=await page(id);
+  expect(html).toContain("占用中未配对 7");
+  expect(html).toContain("待核对，勿重发");
+  expect(html).toContain("退出前最后工具事件 prepare_generation 开始");
+  for(const value of ["private-",pass,clientRequestId])expect(JSON.stringify(trace)+html).not.toContain(value);
+  db.asyncTask.findFirst.mockResolvedValue({...failed,inputJson:{...inputJson,executionEvidence:[
+    ...inputJson.executionEvidence,
+    {at,pass,repair:false,event:{kind:"repair_decision",issue:"preview_mismatch",reason:"budget",used:4,budget:4,remainingMs:111}},
+    {at,pass,repair:false,event:{kind:"repair_outcome",dispatchRecorded:false,result:"invalid"}},
+  ]}});
+  const skipped=await page(id);
+  expect(skipped).toContain("预演回执未匹配");
+  expect(skipped).toContain("文字次数用尽");
+  expect(skipped).toContain("未见纠错发送准备记录");
+  expect(skipped).not.toContain("private-");
+});
+
+it("keeps whitelisted tool outcomes and valid HTTP receipts if a diagnostic is unreadable",async()=>{
+  const outcomes=["denied","no_change","goal_mismatch","candidate_mismatch","product_mismatch","read_current_objects_first","excluded_copy"];
+  const events=[
+    {kind:"model_dispatch",call:1},
+    {kind:"model_response",call:1,status:200},
+    {kind:"future_unsupported_kind",data:"private-record"},
+    ...outcomes.map((outcome,seq)=>({kind:"tool_result",seq,tool:"preview_objects",skill:null,error:false,outcome})),
+    {kind:"tool_result",seq:10,tool:"preview_objects",skill:null,error:true,outcome:"private-status"},
+  ];
+  db.asyncTask.findFirst.mockResolvedValue({...row,status:"FAILED",resultJson:null,inputJson:{...inputJson,
+    executionEvidence:events.map(event=>({at:"private-at",pass:"private-pass",repair:false,event}))}});
+  const trace=await solTrace(id),html=await page(id);
+  expect(trace.canvas).toMatchObject({incomplete:true,textRequests:{responded:1,missingResponse:0},textReservations:[]});
+  expect(html).toContain("执行记录不完整");
+  expect(html).toContain("工具报错");
+  for(const status of outcomes)expect(html).toContain(status);
+  expect(JSON.stringify(trace)+html).not.toContain("private-");
+});
+
 it("preserves unknown paid attempts independently of a failed planner, refusing unrelated receipts",async()=>{
   const failed={...row,status:"FAILED",error:"private-error",resultJson:null};
   db.asyncTask.findFirst.mockResolvedValue(failed);

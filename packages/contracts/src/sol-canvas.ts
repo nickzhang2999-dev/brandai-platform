@@ -34,11 +34,41 @@ export type SolCanvasInspection=z.infer<typeof SolCanvasInspection>;
 export const SolCanvasTaskId=z.string().regex(/^sco_[a-f0-9]{64}$/);
 export const SolCanvasBriefId=SolPosterConfirm.shape.briefId;
 const parentTaskId=z.union([SolCanvasTaskId,SolCanvasBriefId]);
+// Constraints bind to the explicit candidate, otherwise to the selected IDs.
+// The model can propose operations, never add targets or change these limits.
+export const SolCanvasConstraints=z.object({
+  degrees:z.number().min(-180).max(180).optional(),
+  keepCenter:z.literal(true).optional(),keepSize:z.literal(true).optional(),onlyTargets:z.literal(true).optional(),
+}).strict().refine(c=>Object.values(c).some(value=>value!==undefined));
+export type SolCanvasConstraints=z.infer<typeof SolCanvasConstraints>;
+
+export function canvasEndState(input:{selectedIds:readonly string[];candidateId?:string;message:string;constraints?:SolCanvasConstraints}){
+  const ids=input.candidateId ? [input.candidateId] : [...input.selectedIds];
+  if(!ids.length)return;
+  const limits:SolCanvasConstraints={...input.constraints};
+  if(input.candidateId)limits.onlyTargets=true;
+  // Only map simple affirmative instructions for a single known target.
+  // Quoted copy, negation and unbound selections must not silently request rotation.
+  if(ids.length===1){
+    const words=input.message.replace(/“[^”]*”|「[^」]*」|"[^"]*"|‘[^’]*’/g,"");
+    const clauses=words.split(/[，,。；;！!？?\n]/).filter(part=>!/(?:不要|不用|无需|不必|禁止|不想|不能|别|取消|不再|不应|不需要|不准)/.test(part));
+    const upright=clauses.some(s=>!/文案|写成|改为文字|改成|是否|如何|怎么|能否/.test(s) &&
+      /扶正|转正|(?:角度|旋转)(?:角度)?(?:设为|调整为|改为|转到|到|为|至)?(?:归零|清零|0(?:\.0+)?\s*[°度](?!\d))/.test(s));
+    if(upright)limits.degrees=0;
+    if(clauses.some(s=>/保持(?:原有|原)?中心|中心(?:点|位置)?(?:保持)?不(?:动|变)/.test(s)))limits.keepCenter=true;
+    if(clauses.some(s=>/保持(?:原有|原)?(?:尺寸|大小|宽高)|(?:尺寸|大小|宽高)(?:保持)?不变/.test(s)))limits.keepSize=true;
+    if(clauses.some(s=>/(?:仅|只)(?:修改|改动|调整|改)(?:这|选中|当前|指定)|(?:其他|其余|原稿).{0,18}不(?:动|变)/.test(s)))limits.onlyTargets=true;
+  }
+  return Object.keys(limits).length ? {ids,...limits} : undefined;
+}
+
 const canvasTask=z.object({action:z.literal("plan-objects"),mutationId:z.string().uuid(),revision:z.number().int().nonnegative(),
-  selectedIds:SolObjectSelection,message:z.string().trim().min(1).max(600),
+  selectedIds:SolObjectSelection,constraints:SolCanvasConstraints.optional(),message:z.string().trim().min(1).max(600),
   parentTaskId:parentTaskId.optional(),candidateId:objectId.optional(),requery:z.literal(true).optional(),
 }).strict();
 export const SolCanvasTaskRequest=canvasTask.extend({inspect:SolCanvasInspection.optional()})
+  .refine(r=>!r.constraints || !!r.candidateId || r.selectedIds.length>0,"请先指定需要保护的对象")
+  .refine(r=>r.constraints?.degrees===undefined || r.constraints.degrees===canvasEndState(r)?.degrees,"角度要求冲突，请核对最终角度")
   .refine(r=>!r.requery || (!!r.parentTaskId && !r.candidateId),"请按新版本重新查找，不能指定旧候选")
   .refine(r=>!r.candidateId || SolCanvasTaskId.safeParse(r.parentTaskId).success,"请从原任务选择候选对象")
   .refine(({inspect,selectedIds})=>inspect?.scope!=="rendered_frame" ||
@@ -72,8 +102,11 @@ export const SolCanvasTaskView=z.object({
   visual:z.object({scope:z.enum(["rendered_canvas","rendered_frame"]),revision:z.number(),frameId:z.string().nullish(),
     renderSha256:z.string(),width:z.number(),height:z.number(),evidence:z.array(z.string())}).optional(),
   visualReceipt:SolVisualExecutionReceipt.optional(),
+  // A checkpoint can request revalidation only. It never authorizes a canvas write.
+  recoverablePreviewId:z.string().uuid().optional(),recoveredFrom:z.string().uuid().optional(),
 });
 export type SolCanvasTaskView=z.infer<typeof SolCanvasTaskView>;
 export const SolCanvasTaskApproval=z.object({
   action:z.literal("approve-objects"),id:SolCanvasTaskId,previewId:z.string().uuid(),
 }).strict();
+export const SolCanvasTaskRecovery=SolCanvasTaskApproval.extend({action:z.literal("recover-objects")}).strict();

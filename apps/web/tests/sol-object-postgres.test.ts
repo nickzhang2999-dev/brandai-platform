@@ -8,7 +8,7 @@ import { prisma } from "@brandai/db";
 import { readEditorDocument, saveEditorDocument } from "../src/lib/editor-documents";
 import { decodeOwnedCanvas, encodeOwnedCanvas } from "../src/lib/owned-canvas-codec";
 import { emptyOwnedDocument, type OwnedCanvasItem } from "../src/lib/owned-canvas-model";
-import { approveSolObjects, readSolObjects, runSolObjects, submitSolObjects } from "../src/lib/sol-object-task";
+import { approveSolObjects, dispatchSolObjects, recoverSolObjects, readSolObjects, runSolObjects, submitSolObjects } from "../src/lib/sol-object-task";
 import { pilotTextLimit } from "../src/lib/sol-pilot-binding";
 import { reservePilotCalls, releaseUnusedPilotText } from "../src/lib/sol-pilot-budget";
 import { bindTestMediaWindow, bindTestPilot } from "./sol-pilot-fixture";
@@ -48,8 +48,14 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
   const observe:[string,object][]=[["skill",{name:"targeted-revision"}],["observe_canvas",{}]];
   const question="画框里的两处标题，要改哪一个？";
   const second=[{id:"shape:subtitle",action:"text",value:"仅改第二个标题"}];
-  const scenarios:Record<"plan"|"review"|"ask"|"choose"|"fresh",[string,object][]>={
+  const scenarios:Record<"plan"|"review"|"ask"|"choose"|"fresh"|"broken"|"upright"|"claim",[string,object][]>={
     plan:steps,review:observe,
+    claim:observe,
+    upright:[...observe,["query_objects",{mode:"read",id:"shape:shape"}],
+      ["preview_objects",{operations:[{id:"shape:shape",action:"rotate",degrees:-15}]}],
+      ["preview_objects",{operations:[{id:"shape:shape",action:"rotate",degrees:0}]}]],
+    broken:[...observe,["preview_objects",{operations:[{id:"shape:subtitle",action:"move",dx:2,dy:0}]}],
+      ["preview_objects",{operations:second}],["preview_objects",{operations:[{id:"shape:locked",action:"move",dx:2,dy:0}]}]],
     fresh:[...observe,["preview_objects",{operations:second}],["query_objects",{mode:"find",kind:"text",text:"标题"}],
       ["preview_objects",{operations:[{id:"shape:subtitle",action:"move",dx:4,dy:0}]}]],
     ask:[...observe,["query_objects",{mode:"find",kind:"text",text:"标题"}]],
@@ -75,8 +81,8 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     requests++;
     if(scenarios[scenario][i-1]?.[0]==="observe_canvas")observations.push(toolResults.at(-1)!);
     const step=scenarios[scenario][i];
-    const output=scenario==="ask" || scenario==="fresh"?{question}:scenario==="review"?{recommendation:"已核对上次保存"}:{
-      recommendation:scenario==="choose"?"只改选定的第二处标题":"调整独立标题与画框内形状",
+    const output=scenario==="claim"?{recommendation:"已经扶正并保存"}:scenario==="broken"?{unexpected:true}:scenario==="ask" || scenario==="fresh"?{question}:scenario==="review"?{recommendation:"已核对上次保存"}:{
+      recommendation:scenario==="upright"?"已经保存为负十五度":scenario==="choose"?"只改选定的第二处标题":"调整独立标题与画框内形状",
       previewId:toolResults.at(-1)?.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/)?.[0],
     };
     const answer=step?{tool_calls:[{id:"call_"+i,index:0,type:"function",function:{name:step[0],arguments:JSON.stringify(step[1])}}]}:
@@ -300,6 +306,111 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     expect(seen.at(-1)).toContain("shape:shape");
     expect(seen.at(-1)).not.toContain("previewId");
     expect(visualIds).toHaveLength(1);
+
+    // A later rejected preview, malformed answer and a failed repair cannot
+    // erase the second valid batch. No client may approve its checkpoint ID.
+    scenario="broken";
+    const binding=randomUUID();
+    bindTestPilot(owner,base+"/v1",binding);
+    const interrupted=async(revision:number)=>{
+      const row=await submitSolObjects(workspaceId,projectId,owner,{...ask,revision,mutationId:randomUUID()});
+      await runSolObjects(row.id);
+      const failure=await readSolObjects(workspaceId,projectId,owner,row.id);
+      expect(failure).toMatchObject({status:"FAILED",recoverablePreviewId:expect.any(String)});
+      expect(failure?.preview).toBeUndefined();
+      const stored=await prisma.asyncTask.findUniqueOrThrow({where:{id:row.id}});
+      expect(stored.inputJson).toMatchObject({canvasCheckpoint:{previewId:failure?.recoverablePreviewId,operations:second}});
+      return {id:row.id,previewId:failure!.recoverablePreviewId!,action:"recover-objects"};
+    };
+    const oldBatch=await interrupted(manual.revision);
+    const retrievable=await interrupted(manual.revision);
+    const afterFailure=requests;
+    const recover=(body:unknown)=>recoverSolObjects(workspaceId,projectId,owner,body);
+    await expect(recover(oldBatch)).rejects.toMatchObject({status:409});
+    await expect(recover({...retrievable,previewId:randomUUID()})).rejects.toMatchObject({status:409});
+    await expect(recover({...retrievable,operations:batch})).rejects.toThrow();
+    await expect(recoverSolObjects(workspaceId,foreign,owner,retrievable)).rejects.toMatchObject({status:409});
+    await expect(recoverSolObjects(workspaceId,projectId,other,retrievable)).rejects.toMatchObject({status:403});
+    bindTestPilot(owner,base+"/v1",alternate);
+    await expect(recover(retrievable)).rejects.toMatchObject({status:409});
+    bindTestPilot(owner,base+"/v1",binding);
+    await prisma.user.update({where:{id:owner},data:{isActive:false}});
+    await expect(recover(retrievable)).rejects.toMatchObject({status:403});
+    await prisma.user.update({where:{id:owner},data:{isActive:true}});
+    const staleToken={...retrievable,action:"approve-objects"};
+    await expect(approveSolObjects(workspaceId,projectId,owner,staleToken)).rejects.toMatchObject({status:409});
+    const [restored,again]=await Promise.all([recover(retrievable),recover(retrievable)]);
+    expect(restored).toMatchObject({status:"FAILED",recoveredFrom:retrievable.previewId,preview:{operations:second}});
+    expect(restored.preview?.previewId).not.toBe(retrievable.previewId);
+    expect(restored.preview).toEqual(again.preview);
+    expect(restored.execution).toBeUndefined();
+    expect((await readEditorDocument(workspaceId,projectId,owner)).checksum).toBe(manual.checksum);
+    await expect(approveSolObjects(workspaceId,projectId,owner,staleToken)).rejects.toMatchObject({status:409});
+    await runSolObjects(retrievable.id);
+    const commit={...staleToken,previewId:restored.preview!.previewId};
+    const apply=()=>approveSolObjects(workspaceId,projectId,owner,commit);
+    const [written,repeat]=await Promise.all([apply(),apply()]);
+    expect(written.execution).toEqual(repeat.execution);
+    expect(written).toMatchObject({status:"FAILED",execution:{revision:manual.revision+1,
+      objects:[{id:"shape:subtitle",text:"仅改第二个标题"}]}});
+    expect(requests).toBe(afterFailure);
+    const savedAfterFailure=await readEditorDocument(workspaceId,projectId,owner);
+    expect(savedAfterFailure.revision).toBe(manual.revision+1);
+    expect((await decodeOwnedCanvas(savedAfterFailure.canvas)).items.find(i=>i.id==="shape:subtitle")?.text).toBe("仅改第二个标题");
+
+    second[0]!.value="下一次中断";
+    const stalled=await interrupted(savedAfterFailure.revision);
+    const beforeSweep=requests;
+    await prisma.asyncTask.update({where:{id:stalled.id},data:{status:"RUNNING",expiresAt:new Date(0)}});
+    await dispatchSolObjects();
+    expect(await readSolObjects(workspaceId,projectId,owner,stalled.id))
+      .toMatchObject({status:"FAILED",recoverablePreviewId:stalled.previewId,error:expect.stringContaining("超时")});
+    const target=document.items.find(i=>i.id==="shape:shape")!;
+    target.rotation=Math.PI/12;
+    const tilted=await saveEditorDocument(workspaceId,projectId,owner,{revision:savedAfterFailure.revision,
+      format:"novart-native-v1",mutationId:randomUUID(),canvas:await encodeOwnedCanvas(document)});
+    await expect(recover(stalled)).rejects.toMatchObject({status:409});
+    expect(requests).toBe(beforeSweep);
+
+    // A real Rust/DSH client with a fixed reply tries a relative correction,
+    // gets executable feedback and replans. Neither attempt may claim a save.
+    // Keep the three intentionally unresolved 8-call reservations frozen.
+    // This independent control needs nine calls, more than that pool's eight left.
+    bindTestPilot(owner,base+"/v1",randomUUID());
+    scenario="claim";
+    const talk=await submitSolObjects(workspaceId,projectId,owner,{...ask,mutationId:randomUUID(),
+      revision:tilted.revision,selectedIds:[target.id],message:"请扶正选中对象"});
+    await runSolObjects(talk.id);
+    const onlyWords=await readSolObjects(workspaceId,projectId,owner,talk.id);
+    expect(onlyWords?.preview).toBeUndefined();
+    expect(onlyWords?.recommendation).toContain("没有可保存的预演");
+    expect(onlyWords?.recommendation).not.toContain("已经扶正");
+    scenario="upright";
+    const rotate=await submitSolObjects(workspaceId,projectId,owner,{...ask,mutationId:randomUUID(),
+      revision:tilted.revision,selectedIds:[target.id],message:"请把选中的图形扶正，保持中心、尺寸不变，其余不动。"});
+    await runSolObjects(rotate.id);
+    const proposal=await readSolObjects(workspaceId,projectId,owner,rotate.id);
+    expect(proposal,proposal?.error??"goal review").toMatchObject({status:"SUCCEEDED",preview:{changes:[{before:{degrees:15},after:{degrees:0}}]}});
+    expect(seen.at(-3)).toContain("degrees");
+    expect(seen.at(-3)).not.toContain("rotationRadians");
+    expect(seen.at(-2)).toContain("goal_mismatch");
+    expect(seen.at(-2)).not.toContain("previewId");
+    expect(proposal?.recommendation).toContain("15° → 0°");
+    expect(proposal?.recommendation).not.toMatch(/已保存|负十五/);
+    expect((await readEditorDocument(workspaceId,projectId,owner)).revision).toBe(tilted.revision);
+    const token={...approval,id:rotate.id,previewId:proposal!.preview!.previewId};
+    const source=await prisma.asyncTask.findUniqueOrThrow({where:{id:rotate.id}});
+    const forged=JSON.parse(JSON.stringify(source.resultJson));
+    forged.preview.changes[0].after.degrees=-15;
+    await prisma.asyncTask.update({where:{id:rotate.id},data:{resultJson:forged}});
+    await expect(approveSolObjects(workspaceId,projectId,owner,token)).rejects.toMatchObject({status:409});
+    await prisma.asyncTask.update({where:{id:rotate.id},data:{resultJson:JSON.parse(JSON.stringify(source.resultJson))}});
+    const saved=await approveSolObjects(workspaceId,projectId,owner,token);
+    expect(saved.execution).toMatchObject({revision:tilted.revision+1,objects:[{id:target.id,degrees:0}]});
+    expect(saved.recommendation).toContain("已保存到版本");
+    expect((await decodeOwnedCanvas((await readEditorDocument(workspaceId,projectId,owner)).canvas)).items
+      .find(item=>item.id===target.id)?.rotation).toBe(0);
+    expect(visualIds).toHaveLength(1);
   }finally{
     await new Promise<void>(resolve=>{server.close(()=>resolve());server.closeAllConnections();});
     vi.restoreAllMocks();
@@ -307,7 +418,7 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     vi.unstubAllEnvs();
     await rm(home,{recursive:true,force:true});
   }
-},45_000);
+},75_000);
 
 it.skipIf(!db).each(["discovery","reserved","disabled","stopped"] as const)(
   "blocks a stale canvas before visual dispatch (%s) without consuming its allowance",async mode=>{

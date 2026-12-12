@@ -1,17 +1,18 @@
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { planSessionBrief, type SolObservation, type SolTextSkill } from "../src/lib/sol-brief-session";
-import type { ExecutionJournal } from "../src/lib/sol-execution-evidence";
+import { executionEvent, runtimeEvent, type ExecutionJournal } from "../src/lib/sol-execution-evidence";
 
 const native = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({ execFile: native }));
-afterEach(() => { vi.unstubAllEnvs(); native.mockReset(); });
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); native.mockReset(); });
 
 const items = ["投影", "对角线", "负空间"].map(title => ({ title, idea: "保留原风扇轮廓" }));
 const corrected = { recommendation: "围绕风扇轮廓展开", directions: { items } };
 function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
   scenario?:{skill?:SolTextSkill; currentSkill?:"product-imagery"|"targeted-revision"; inspect?:boolean;
-    access?:"suggest"|"review"|"prepare-edit"; vision?:SolObservation["vision"]; runtimeFailure?:string}) {
+    access?:"suggest"|"review"|"prepare-edit"; vision?:SolObservation["vision"]; runtimeFailure?:string; calls?:number; raw?:string; events?:unknown[];
+    previewObjects?:(args:unknown)=>Promise<unknown>; repairModel?:string; repairTool?:boolean; repairFailure?:string}) {
   vi.stubEnv("SOL_DSH_EXECUTABLE", "test-session");
   const record = vi.fn<ExecutionJournal["record"]>().mockResolvedValue(undefined);
   const claimRepair = vi.fn<ExecutionJournal["claimRepair"]>().mockResolvedValue(true);
@@ -23,19 +24,23 @@ function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
       next();
       if (String(chunk).trim() === "true") return;
       const frame = JSON.parse(String(chunk));
+      if(frame.status==="disabled")return;
       frames.push(frame);
       const repair = frames.length === 2;
-      const calls = repair ? 1 : 2;
+      const calls = repair ? 1 : (scenario?.calls??2);
       const seq = repair ? 9 : 5;
-      const answer = JSON.stringify(responses[frames.length - 1]);
+      const answer = (!repair && scenario?.raw) || JSON.stringify(responses[frames.length - 1]);
       const evidence = (item: unknown) => stdout.write(JSON.stringify({ op: "evidence", item }) + "\n");
       for (let call = 1; call <= calls; call++) {
         evidence({ kind: "model_dispatch", call });
         evidence({ kind: "model_response", call, status: 200 });
       }
-      if(scenario?.runtimeFailure){
+      if(repair && scenario?.repairTool)stdout.write(JSON.stringify({op:"preview_objects",args:{operations:[]}})+"\n");
+      if(!repair)for(const event of scenario?.events??[])evidence(event);
+      const failure=repair?scenario?.repairFailure:scenario?.runtimeFailure;
+      if(failure){
         stdout.end();
-        setImmediate(()=>done(Object.assign(new Error("stub runtime failure"),{code:1}),"",scenario.runtimeFailure+"\n"));
+        setImmediate(()=>done(Object.assign(new Error("stub runtime failure"),{code:1}),"",failure+"\n"));
         return;
       }
       evidence({ kind: "answer_received", bytes: Buffer.byteLength(answer), seq: seq - 1 });
@@ -43,7 +48,7 @@ function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
       const receipt = { sessionId: frame.sessionId, messageId: String(seq), seq, providerCalls: calls,
         libraryRevision: "b".repeat(64), skills: repair || scenario?.skill ? [] : [scenario?.currentSkill??"design-research"],
         reads: repair ? [] : reads.map(name => ({ name, source: "agent" })), events: [{ seq, kind: "turn/end" }],
-        text: answer, model: "protocol", version: "0.2.1-rc.2" };
+        text: answer, model: repair ? scenario?.repairModel??"protocol" : "protocol", version: "0.2.1-rc.2" };
       setImmediate(() => done(null, JSON.stringify(receipt), ""));
     } });
     return { stdin, stdout, kill: vi.fn() };
@@ -55,7 +60,7 @@ function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
     { canvas: { shapeId: "fan", assetSha256: "c".repeat(64), name: "风扇", revision: 1 },
       work: [], vision: scenario?.vision ?? { versionId: null, checkedHash: null, evidence: [] } },
     budget, new AbortController().signal, undefined, undefined, { record, claimRepair },false,
-    scenario?.skill && {previousTextSkill:scenario.skill});
+    scenario?.previewObjects ? {previewObjects:scenario.previewObjects,hasPreview:()=>false} : scenario?.skill && {previousTextSkill:scenario.skill});
   return { result, frames, record, claimRepair };
 }
 
@@ -196,6 +201,80 @@ it.each([
   expect(record).toHaveBeenCalledWith({kind:"runtime_exit",reason,exitCode:1,signal:null},false);
   expect(frames).toHaveLength(1);
   expect(claimRepair).not.toHaveBeenCalled();
+});
+
+it.each([
+  {budget:5,raw:"not JSON private-response",issue:"json",error:"无法解析为 JSON"},
+  {budget:4,raw:JSON.stringify({recommendation:"private-copy",previewId:"11111111-1111-4111-8111-111111111111"}),
+    issue:"preview_mismatch",error:"有效预演"},
+  {budget:4,raw:JSON.stringify({previewId:"private-invalid-uuid"}),issue:"preview_format",error:"有效预演"},
+])("retains a safe reason for skipped output repair on $issue at the last budgeted request",async ({budget,raw,issue,error})=>{
+  const {result,frames,record,claimRepair}=run([],["observe_canvas","preview_objects"],budget,
+    {currentSkill:"targeted-revision",previewObjects:async()=>({}),calls:budget,raw});
+  await expect(result).rejects.toThrow(error);
+  expect(frames).toHaveLength(1);
+  expect(claimRepair).not.toHaveBeenCalled();
+  expect(record).toHaveBeenCalledWith(expect.objectContaining({kind:"repair_decision",reason:"budget",issue,used:budget,budget}),false);
+  expect(record).toHaveBeenCalledWith({kind:"repair_outcome",dispatchRecorded:false,result:"invalid"},false);
+  expect(record.mock.calls.every(([event])=>executionEvent.safeParse(event).success)).toBe(true);
+  expect(JSON.stringify(record.mock.calls)).not.toContain("private-");
+});
+
+it("distinguishes a deadline from a refused or failed repair ticket without adding a dispatch",async()=>{
+  for(const reason of ["deadline","ticket_unavailable","claim_failed"]){
+    const clock=vi.spyOn(Date,"now").mockReturnValue(1_000);
+    const {result,frames,record,claimRepair}=run([items]);
+    if(reason==="deadline")clock.mockReturnValue(7_000);
+    else if(reason==="ticket_unavailable")claimRepair.mockResolvedValue(false);
+    else claimRepair.mockRejectedValue(new Error("private-claim-failure"));
+    await expect(result).rejects.toThrow(reason==="claim_failed"?"private-claim-failure":"JSON 对象");
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({kind:"repair_decision",reason,
+      remainingMs:reason==="deadline"?0:5000}),false);
+    expect(claimRepair).toHaveBeenCalledTimes(reason==="deadline"?0:1);
+    expect(frames).toHaveLength(1);
+    expect(JSON.stringify(record.mock.calls)).not.toContain("private-");
+    clock.mockRestore();
+  }
+});
+
+it("records the last incomplete tool before an exit without including its arguments or unsafe stderr",async()=>{
+  const events=[
+    {kind:"tool_start",tool:"read_reference",seq:1},
+    {kind:"tool_result",tool:"read_reference",skill:null,outcome:"denied",error:false,seq:2},
+    {kind:"tool_start",tool:"prepare_generation",seq:3,args:"private-input"},
+  ];
+  const {result,record,frames}=run([],[],3,{runtimeFailure:"private-stderr",events});
+  await expect(result).rejects.toThrow("会话进程未正常结束");
+  expect(frames).toHaveLength(1);
+  expect(record).toHaveBeenCalledWith({kind:"tool_start",tool:"prepare_generation",seq:3},false);
+  expect(record).toHaveBeenCalledWith({kind:"runtime_exit",reason:"process",exitCode:1,signal:null,
+    lastTool:"prepare_generation",lastToolEvent:"tool_start"},false);
+  expect(JSON.stringify(record.mock.calls)).not.toContain("private-");
+  expect(runtimeEvent.safeParse({kind:"repair_outcome",result:"accepted",dispatchRecorded:true}).success).toBe(false);
+});
+
+it.each([
+  {name:"success",second:corrected,resultName:"accepted",scenario:{}},
+  {name:"invalid",second:null,resultName:"invalid",scenario:{}},
+  {name:"mismatched",second:corrected,resultName:"receipt_mismatch",scenario:{repairModel:"other"}},
+  {name:"exit",second:corrected,resultName:"interrupted",scenario:{repairFailure:"model response transport failed"}},
+])("records the one bounded correction result on $name",async ({second,resultName,scenario})=>{
+  const {result,record,frames,claimRepair}=run([items,second],undefined,3,scenario);
+  if(resultName==="accepted")await expect(result).resolves.toMatchObject({kind:"review"});
+  else await expect(result).rejects.toThrow();
+  expect(claimRepair).toHaveBeenCalledTimes(1);
+  expect(frames).toHaveLength(2);
+  expect(record).toHaveBeenCalledWith(expect.objectContaining({kind:"repair_decision",reason:"claimed",issue:"shape"}),false);
+  expect(record).toHaveBeenCalledWith({kind:"repair_outcome",dispatchRecorded:true,result:resultName},true);
+});
+
+it("keeps tools disabled in the correction while retaining the original observation",async()=>{
+  const previewObjects=vi.fn(async()=>({}));
+  const {result,frames}=run([items,{recommendation:"看已有画布"}],["observe_canvas"],3,
+    {currentSkill:"targeted-revision",previewObjects,repairTool:true});
+  await expect(result).resolves.toMatchObject({kind:"review",audit:{providerCalls:3}});
+  expect(frames).toHaveLength(2);
+  expect(previewObjects).not.toHaveBeenCalled();
 });
 
 const history:SolTextSkill={briefId:"spb_"+"d".repeat(64),name:"targeted-revision",libraryRevision:"b".repeat(64),scope:"review"};

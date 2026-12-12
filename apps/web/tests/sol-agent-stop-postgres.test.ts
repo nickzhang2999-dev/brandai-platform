@@ -1,4 +1,5 @@
 import { SOL_CONTEXT_RESUME_MESSAGE } from "../src/lib/sol-execution-evidence";
+import { detailMarkers, verifyDetailExport } from "./sol-archive-export";
 import { bindTestPilot } from "./sol-pilot-fixture";
 import { createHash,randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -62,14 +63,14 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     }
   });
 
-  async function designProject(){
+  async function designProject(source?:{sha256:string;png:Buffer}){
       const p=await prisma.project.create({data:{workspaceId:ws,name:"DSH简报联调"}});
-      const assetId=id(), assetSha256="a".repeat(64), shapeId="shape:fan", raw="/api/workspaces/"+ws+"/assets/"+assetId+"/raw";
+      const assetId=id(), assetSha256=source?.sha256??"a".repeat(64), shapeId="shape:fan", raw="/api/workspaces/"+ws+"/assets/"+assetId+"/raw";
       await prisma.asset.create({data:{id:assetId,workspaceId:ws,category:"PRODUCT",fileName:"办公风扇.png",url:raw,
-        mimeType:"image/png",storageKey:assetId,sizeBytes:100,projectLinks:{create:{projectId:p.id}}}});
+        mimeType:"image/png",storageKey:assetId,sizeBytes:source?.png.length??100,projectLinks:{create:{projectId:p.id}}}});
       const upload=await prisma.asyncTask.create({data:{workspaceId:ws,kind:"STUDIO_UPLOAD",status:"SUCCEEDED"}});
       await prisma.studioMaterialUpload.create({data:{workspaceId:ws,projectId:p.id,userId:owner,taskId:upload.id,mutationId:randomUUID(),
-        assetId,sha256:assetSha256,width:100,height:100,fileName:"办公风扇.png",mimeType:"image/png",sizeBytes:100,objectKey:assetId,expiresAt}});
+        assetId,sha256:assetSha256,width:100,height:100,fileName:"办公风扇.png",mimeType:"image/png",sizeBytes:source?.png.length??100,objectKey:assetId,expiresAt}});
       const store={"page:main":{id:"page:main",typeName:"page"},[shapeId]:{id:shapeId,parentId:"page:main",index:"a1",x:0,y:0,rotation:0,type:"c-image",typeName:"shape",props:{url:raw,w:100,h:100}}};
       const canvas="SHAKKERDATA://"+gzipSync(JSON.stringify({tldrawSnapshot:{document:{schema:{},store}}})).toString("base64");
       await prisma.editorDocument.create({data:{workspaceId:ws,projectId:p.id,canvas,checksum:id(),mutationId:randomUUID(),updatedById:owner}});
@@ -671,7 +672,9 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     ["brand-guidance","rule-conflicts"],["design-research","campaign-history"],["targeted-revision","layer-edit"],
   ])("runs the native %s skill through the project service",async(skill,scene)=>{
     const produced=["product-imagery","product-detail","brand-campaign"].includes(skill);
-    const {p,scope,assetId,assetSha256}=await designProject();
+    const markers=skill==="product-detail"?await detailMarkers():undefined;
+    const moduleHash=(i:number)=>markers?.[i+1]?.sha256??(i?"b":"c").repeat(64);
+    const {p,scope,assetId,assetSha256}=await designProject(markers?.[0]);
     const term="样本"+id().slice(0,8);
     const nextTerm="复验案例"+id().slice(0,8);
     const excluded="停用的试点口号",allowed="陶瓷提手",instruction="不要写「"+excluded+"」";
@@ -1021,7 +1024,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
               const detail=page.locator("section").filter({has:page.getByRole("heading",{name:"第 2 稿 · 第二项"})}).last();
               await detail.getByText(mode==="planned"?"待确认生成输入全文":"当时受理的生成输入全文",{exact:true}).click();
               expect(await detail.locator("pre").textContent()).toContain("细节特写");
-              if(mode==="accepted")expect(await detail.textContent()).toContain("图片 SHA-256 "+"b".repeat(64));
+              if(mode==="accepted")expect(await detail.textContent()).toContain("图片 SHA-256 "+moduleHash(1));
               expect(requests).toEqual([expect.objectContaining({action:"audit-generation-inputs",mode})]);
             }});
         };
@@ -1040,9 +1043,9 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
             const outputId=id(),assetId=id(),versionId=id(),url="/api/workspaces/"+ws+"/assets/"+assetId+"/raw";
             await prisma.studioGenerationRequest.update({where:{id:job.requestId},data:{status:"SUCCEEDED"}});
             await prisma.generationVersion.create({data:{id:versionId,generationId:job.generationId,imageUrl:url,width:100,height:100,params:{}}});
-            await prisma.asset.create({data:{id:assetId,workspaceId:ws,category:"PRODUCT",mimeType:"image/png",fileName:"module.png",sizeBytes:100,url,storageKey:assetId,generationVersionId:versionId,projectLinks:{create:{projectId:p.id}}}});
+            await prisma.asset.create({data:{id:assetId,workspaceId:ws,category:"PRODUCT",mimeType:"image/png",fileName:"module.png",sizeBytes:markers?.[index+1]?.png.length??100,url,storageKey:assetId,generationVersionId:versionId,projectLinks:{create:{projectId:p.id}}}});
             await prisma.studioGenerationOutput.create({data:{id:outputId,requestId:job.requestId,workspaceId:ws,projectId:p.id,index:0,widthHint:100,heightHint:100,params:{studioPostprocess:{brandRules:[],watermarkOverlays:[]}},expiresAt}});
-            await prisma.studioGeneratedMaterial.create({data:{outputId,requestId:job.requestId,workspaceId:ws,projectId:p.id,userId:owner,status:"SUCCEEDED",objectKey:assetId,assetId,versionId,sha256:(index?"b":"c").repeat(64),width:100,height:100,mimeType:"image/png",expiresAt}});
+            await prisma.studioGeneratedMaterial.create({data:{outputId,requestId:job.requestId,workspaceId:ws,projectId:p.id,userId:owner,status:"SUCCEEDED",objectKey:assetId,assetId,versionId,sha256:moduleHash(index),width:100,height:100,mimeType:"image/png",expiresAt}});
           }
           if(skill==="product-detail"){
             const {GET,POST}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
@@ -1207,7 +1210,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
             const secondAsset=before.modules[1]!.image.assetId;
             await prisma.asset.update({where:{id:secondAsset},data:{deprecatedAt:new Date()}});
             await expect(accept()).rejects.toMatchObject({status:409});
-            expect((await readEditorDocument(ws,p.id,owner)).revision).toBe(edited.revision);
+            const preApproval=await readEditorDocument(ws,p.id,owner);
+            expect(preApproval.revision).toBe(edited.revision);
             await prisma.asset.update({where:{id:secondAsset},data:{deprecatedAt:null}});
             const receipt=await accept();
             expect((await accept()).execution).toEqual(receipt.execution);
@@ -1218,6 +1222,13 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
             expect(restored.items.find(i=>i.id===left)?.text).toBe("活动标题");
             expect(restored.items.find(i=>i.id===titleId)?.text).toBe("午后清风");
             expect(restored.items.find(i=>i.id===lastImage)?.versionId).toBe(before.modules[1]!.image.versionId);
+            const sentBeforeExport=modelRequests;
+            await verifyDetailExport(await decodeOwnedCanvas(preApproval.canvas!),restored,titleId,[
+              {id:scope.target.shapeId,marker:markers![0]!},
+              ...before.modules.map((_,index)=>({id:solDetailFrameId(row.id)+"_image_"+index,marker:markers![index+1]!})),
+            ]);
+            expect(modelRequests).toBe(sentBeforeExport);
+            expect((await readEditorDocument(ws,p.id,owner)).revision).toBe(reopened.revision);
             archiveTurn=undefined;
           }else{
             expect(row.references?.selected?.title).toBe(term);
