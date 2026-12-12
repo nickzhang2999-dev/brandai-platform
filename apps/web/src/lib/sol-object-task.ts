@@ -77,7 +77,7 @@ async function resolveParent(db:Db,scope:CanvasScope,request:CanvasRequest,doc:A
   if(candidateId && (!parent?.question || !parent.candidates?.some(item=>item.id===candidateId)))throw sourceChanged();
   const sourceBriefId=fromCanvas ? parent?.sourceBriefId : parentTaskId;
   const brief=sourceBriefId ? await (await import("./sol-poster-brief")).requireCanvasBrief(
-    db,workspaceId,projectId,userId,sourceBriefId,bindingId,revision,fromCanvas,request.requery) : undefined;
+    db,workspaceId,projectId,userId,sourceBriefId,bindingId,revision,fromCanvas,request.requery,doc) : undefined;
   const contextRevision=stored?.contextRevision??brief?.contextRevision;
   if(contextRevision===undefined || (brief && contextRevision!==brief.contextRevision))throw sourceChanged();
   const context=await freezeStudioProjectContext(db,workspaceId,projectId,contextRevision);
@@ -92,10 +92,18 @@ async function resolveParent(db:Db,scope:CanvasScope,request:CanvasRequest,doc:A
     throw new ApiException(409,"请同时选中原对话的商品图片，可搭配文字和形状一起修改。");
   const goal=brief?.goal??parent?.goal??parent?.message;
   if(!goal)throw sourceChanged();
-  return {sourceBriefId,goal,excludedCopy:stored?.excludedCopy??brief?.excludedCopy??[],lastExecution:request.requery?undefined:parent?.execution,
+  return {sourceBriefId,goal,work:brief?.work,excludedCopy:stored?.excludedCopy??brief?.excludedCopy??[],lastExecution:request.requery?undefined:parent?.execution,
     continuation:{parentTaskId,revision,goal,...(request.requery ? {requery:true} : {
       previousMessage:parent?.message??goal,question:parent ? parent.question : brief?.question,
       candidates:parent?.candidates,candidateId})}};
+}
+
+// A clarification grants a single target. Mentioning that target in a no-op must
+// not authorize another object or an implicit group move.
+function matchesChoice(request:CanvasRequest,plan:Extract<ReturnType<typeof previewSolObjects>,{ok:true}>) {
+  const id=request.candidateId;
+  if(!id)return true;
+  return plan.operations.every(op=>op.id===id) && plan.affected.length===1 && plan.affected[0]===id;
 }
 
 function allowedText(operations:NonNullable<SolCanvasTaskView["preview"]>["operations"],excluded:string[]){
@@ -163,7 +171,7 @@ export async function approveSolObjects(workspaceId:string,projectId:string,user
     if(saved.execution)return taskView(row);
     const latest=await tx.asyncTask.findFirst({where:scope,orderBy:[{createdAt:"desc"},{id:"desc"}],select:{id:true}});
     if(latest?.id!==row.id)throw new ApiException(409,"请从最新任务审批画布操作。");
-    const stored=row.inputJson as {request:unknown;contextRevision:number;rulesHash:string;bindingId:string;excludedCopy?:string[]};
+    const stored=row.inputJson as {request:unknown;contextRevision:number;rulesHash:string;bindingId:string;excludedCopy?:string[];workHash?:string};
     if(pilotScope(workspaceId,userId).bindingId!==stored.bindingId)throw sourceChanged();
     const request=SolCanvasTaskRequest.parse(stored.request);
     await requireSessionKnowledge(tx,workspaceId,projectId,userId,stored);
@@ -172,10 +180,11 @@ export async function approveSolObjects(workspaceId:string,projectId:string,user
       throw new ApiException(409,"品牌规范已更新，请重新预演。");
     const doc=await savedCanvas(tx,workspaceId,projectId,request.revision);
     await requireSolObjectProduct(tx,workspaceId,projectId,doc,request.selectedIds,sessionKnowledge.parse(stored).memoryProduct,true);
-    await resolveParent(tx,{workspaceId,projectId,userId,bindingId:stored.bindingId},request,doc);
+    const source=await resolveParent(tx,{workspaceId,projectId,userId,bindingId:stored.bindingId},request,doc);
+    if(stored.workHash && hash(source?.work??[])!==stored.workHash)throw sourceChanged();
     if(!allowedText(saved.preview.operations,stored.excludedCopy??[]))throw sourceChanged();
     const plan=previewSolObjects(doc,saved.preview.operations);
-    if(!plan.ok || !matchesSolObjectImpact(doc,plan.affected,sessionKnowledge.parse(stored).memoryProduct,request.selectedIds) ||
+    if(!plan.ok || !matchesChoice(request,plan) || !matchesSolObjectImpact(doc,plan.affected,sessionKnowledge.parse(stored).memoryProduct,request.selectedIds) ||
       JSON.stringify(plan.affected)!==JSON.stringify(saved.preview.changes.map(x=>x.after.id)))
       throw new ApiException(409,"画布影响范围已变化，请重新预演。");
     const document=plan.affected.length ? await saveEditorDocumentTransaction(tx,workspaceId,projectId,userId,{
@@ -245,9 +254,13 @@ export async function runSolObjects(id:string){
     const {memoryProduct,...productFacts}=await resolveSolObjectProduct(prisma,workspaceId,projectId,doc,request.selectedIds,context);
     const scope={workspaceId,projectId,userId,bindingId:stored.bindingId};
     const parent=await resolveParent(prisma,scope,request,doc);
+    const workHash=parent?.work ? hash(parent.work) : undefined;
     recheck=async()=>{
       await requireSolObjectProduct(prisma,workspaceId,projectId,doc,request.selectedIds,memoryProduct);
-      if(parent)await resolveParent(prisma,scope,request,doc);
+      if(parent){
+        const current=await resolveParent(prisma,scope,request,doc);
+        if(workHash && hash(current?.work??[])!==workHash)throw sourceChanged();
+      }
       else {
         const current=await prisma.workbenchProjectState.findUnique({where:{projectId},select:{workspaceId:true,contextRevision:true}});
         if((current && current.workspaceId!==workspaceId) || (current?.contextRevision??0)!==context.revision)throw sourceChanged();
@@ -257,7 +270,7 @@ export async function runSolObjects(id:string){
     const approvedCopy=productFacts.approvedCopy.split(/\r?\n/).filter(line=>!excludedCopy.some(term=>term && line.includes(term))).join("\n");
     const facts=SolPosterModelInput.parse({brand:brand.name,...productFacts,approvedCopy,
       rules:rules.map(rule=>rule.summary),...(rules.length && rules.every(rule=>rule.strength) && {ruleStrengths:rules.map(rule=>rule.strength)})});
-    const metadata=JSON.stringify({contextRevision:context.revision,rulesHash:ruleFingerprint(rules),memoryProduct,excludedCopy});
+    const metadata=JSON.stringify({contextRevision:context.revision,rulesHash:ruleFingerprint(rules),memoryProduct,excludedCopy,workHash});
     await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"="inputJson" || ${metadata}::jsonb WHERE id=${id} AND status='RUNNING'`;
     const knowledge=sessionKnowledgeTools(id,workspaceId,projectId,userId,{memoryProduct},request.message,validate);
     let visual:NonNullable<ReturnType<typeof taskView>["visual"]>|undefined;
@@ -298,7 +311,7 @@ export async function runSolObjects(id:string){
     const result=await planSessionBrief(facts,{message:request.message,access:"prepare-edit",nativeCanvasOnly:true},
       {id:hash([workspaceId,projectId,userId,id]),affinity:id,resume:false,audience:facts.audience},
       85_000,{canvas:{name:"当前画布",revision:request.revision,overview,lastExecution:parent?.lastExecution,continuation:parent?.continuation},
-        work:[],vision:{versionId:null,checkedHash:visual?.renderSha256??null,evidence:visual?.evidence??[],
+        work:parent?.work??[],vision:{versionId:null,checkedHash:visual?.renderSha256??null,evidence:visual?.evidence??[],
           ...(request.inspect && {rendered:{...request.inspect,revision:request.revision,
             width:visual?.width??0,height:visual?.height??0,receiptState:visualState}})}},budget,signal,model,undefined,journal,false,{
         queryObjects:async args=>{
@@ -318,13 +331,14 @@ export async function runSolObjects(id:string){
           await validate();
           const plan=previewSolObjects(doc,(args as {operations?:unknown}|null)?.operations);
           if(!plan.ok)return {status:plan.code,...plan};
-          if(request.requery && plan.operations.some(op=>!observedIds.has(op.id)))
-            return {status:"read_current_objects_first",ok:false};
+          if(request.requery){
+            const missingIds=[...new Set([...plan.operations.map(op=>op.id),...plan.affected])].filter(id=>!observedIds.has(id));
+            if(missingIds.length)return {status:"read_current_objects_first",ok:false,missingIds};
+          }
           if(!matchesSolObjectImpact(doc,plan.affected,memoryProduct,request.selectedIds))
             return {status:"product_mismatch",ok:false};
           if(!allowedText(plan.operations,excludedCopy))return {status:"excluded_copy",ok:false};
-          if(request.candidateId && (!plan.operations.some(op=>op.id===request.candidateId) ||
-            plan.operations.some(op=>op.id!==request.candidateId && parent && "candidates" in parent.continuation && parent.continuation.candidates?.some(item=>item.id===op.id))))
+          if(!matchesChoice(request,plan))
             return {status:"candidate_mismatch",ok:false,candidateId:request.candidateId};
           const before=solObjectReadback(doc,plan.affected),after=solObjectReadback(plan.document,plan.affected);
           preview={previewId:randomUUID(),operations:plan.operations,changes:after.map((object,index)=>({before:before[index]!,after:object}))};

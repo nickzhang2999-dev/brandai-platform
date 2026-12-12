@@ -40,6 +40,41 @@ export async function sessionWork(db:Prisma.TransactionClient,workspaceId:string
   const withdrawn=rows.some(row=>z.object({withdrawnAt:z.string()}).safeParse(row.inputJson).success);
   return {rows,ids,stopped,withdrawn};
 }
+/** Both the poster conversation and the native canvas use the same verified
+ * archive projection. A canvas placement is evidence only of file identity. */
+export async function projectSolWork(tx:Prisma.TransactionClient,where:{workspaceId:string;projectId:string;userId:string},
+  rows:readonly {id:string;resultJson:unknown}[],workIds:string[],doc?:import("./owned-canvas-model").OwnedCanvasDocument):Promise<SolObservation["work"]>{
+    if(!workIds.length)return [];
+    const {workspaceId,projectId}=where;
+    const jobs=await tx.studioGenerationRequest.findMany({where:{...where,id:{in:workIds}},
+      select:{id:true,status:true,workspaceId:true,projectId:true,generationId:true,sizeSelection:true,
+        outputs:{where:{workspaceId,projectId},select:{id:true,expiresAt:true}},
+        artifacts:{where,select:studioArtifactViewSelect,orderBy:{createdAt:"asc"}}}});
+    const project=jobs.length ? await tx.project.findFirst({where:{id:projectId,workspaceId},select:{archivedAt:true}}) : null;
+    // A batch is accepted in one transaction. Request timestamps do not identify the second approved draft.
+    const work:SolObservation["work"]=[];
+    const receipts=new Map(jobs.map(job=>[job.id,job]));
+    const pendingIds=new Set(workIds);
+    for(const row of rows){
+      const saved=outputs.parse(row.resultJson??{});
+      for(const [index,requestId] of confirmedRequestIds(saved).entries()){
+        if(!pendingIds.delete(requestId))continue;
+        const job=receipts.get(requestId);
+        const edit=requestId===saved.editRequestId;
+        const selection=StudioGenerationSizeSelection.safeParse(job?.sizeSelection);
+        const artifacts=job?.artifacts??[];
+        const versions=artifacts.flatMap(a=>a.status==="SUCCEEDED" && a.versionId ? [a.versionId] : []);
+        const published=job && projectStudioGenerationResults(job,{outputs:job.outputs,artifacts,project});
+        const files=published?.results.map(f=>({versionId:f.versionId,sha256:f.assetSha256,width:f.width,height:f.height,
+          ...(doc && {canvasIds:doc.items.filter(i=>i.kind==="image" && i.assetId===f.assetId && i.assetSha256===f.assetSha256 &&
+            i.versionId===f.versionId && i.url===f.url).slice(0,16).map(i=>i.id)})}))??[];
+        work.push({requestId,briefId:row.id,kind:edit?"revision":"initial",draftNumber:edit?null:index+1,
+          requestedRatio:!edit && selection.success?selection.data.ratioKey:null,
+          status:job?.status??"UNAVAILABLE",archive:artifacts.map(a=>a.status),archiveState:published?.resultState??"UNAVAILABLE",versions,files});
+      }
+    }
+    return work;
+}
 export async function observeSolWork(workspaceId:string,projectId:string,userId:string,sessionId:string,assetId:string,
   canvas:SolObservation["canvas"],returnedRequests?:string[]):Promise<SolObservation>{
   return prisma.$transaction(async tx=>{
@@ -47,11 +82,6 @@ export async function observeSolWork(workspaceId:string,projectId:string,userId:
     if(stopped)throw new ApiException(409,"这项设计任务已经终止。");
     const where={workspaceId,projectId,userId};
     const workIds=returnedRequests ? ids.filter(id=>returnedRequests.includes(id)) : ids;
-    const jobs=await tx.studioGenerationRequest.findMany({where:{...where,id:{in:workIds}},
-      select:{id:true,status:true,workspaceId:true,projectId:true,generationId:true,sizeSelection:true,
-        outputs:{where:{workspaceId,projectId},select:{id:true,expiresAt:true}},
-        artifacts:{where,select:studioArtifactViewSelect,orderBy:{createdAt:"asc"}}}});
-    const project=jobs.length ? await tx.project.findFirst({where:{id:projectId,workspaceId},select:{archivedAt:true}}) : null;
     const selected=await tx.studioGeneratedMaterial.findFirst({where:{...where,assetId,sha256:canvas.assetSha256,status:"SUCCEEDED"},select:{versionId:true,requestId:true}});
     async function checked(versionId:string|null,sha:string|null):Promise<SolObservation["vision"]>{
       const vision:SolObservation["vision"]={versionId,checkedHash:null,evidence:[]};
@@ -68,26 +98,7 @@ export async function observeSolWork(workspaceId:string,projectId:string,userId:
       }
       return vision;
     }
-    // A batch is accepted in one transaction. Request timestamps do not identify the second approved draft.
-    const work:SolObservation["work"]=[];
-    const receipts=new Map(jobs.map(job=>[job.id,job]));
-    const pendingIds=new Set(workIds);
-    for(const row of rows){
-      const saved=outputs.parse(row.resultJson??{});
-      for(const [index,requestId] of confirmedRequestIds(saved).entries()){
-        if(!pendingIds.delete(requestId))continue;
-        const job=receipts.get(requestId);
-        const edit=requestId===saved.editRequestId;
-        const selection=StudioGenerationSizeSelection.safeParse(job?.sizeSelection);
-        const artifacts=job?.artifacts??[];
-        const versions=artifacts.flatMap(a=>a.status==="SUCCEEDED" && a.versionId ? [a.versionId] : []);
-        const published=job && projectStudioGenerationResults(job,{outputs:job.outputs,artifacts,project});
-        const files=published?.results.map(f=>({versionId:f.versionId,sha256:f.assetSha256,width:f.width,height:f.height}))??[];
-        work.push({requestId,briefId:row.id,kind:edit?"revision":"initial",draftNumber:edit?null:index+1,
-          requestedRatio:!edit && selection.success?selection.data.ratioKey:null,
-          status:job?.status??"UNAVAILABLE",archive:artifacts.map(a=>a.status),archiveState:published?.resultState??"UNAVAILABLE",versions,files});
-      }
-    }
+    const work=await projectSolWork(tx,where,rows,workIds);
     // On a return turn, a source used to reopen the session is not evidence of the returned drafts.
     const observedVersion = selected && (!returnedRequests || workIds.includes(selected.requestId)) ? selected.versionId : null;
     return {canvas,work,vision:await checked(observedVersion,canvas.assetSha256??null)};

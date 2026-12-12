@@ -1,5 +1,5 @@
 import { SolCanvasQuery, SolObjectBatch } from "@brandai/contracts";
-import { expandSelection, getSceneFlags, moveItems } from "./owned-canvas-operations";
+import { expandSelection, getSceneFlags, moveItems, type OwnedSceneFlags } from "./owned-canvas-operations";
 import { validateOwnedCanvasItems, type OwnedCanvasDocument, type OwnedCanvasItem } from "./owned-canvas-model";
 import { frameClipConflict } from "./sol-object-frame-impact";
 
@@ -13,6 +13,11 @@ function layoutParent(items:OwnedCanvasItem[],item:OwnedCanvasItem){
 }
 function actions(items:OwnedCanvasItem[],item:OwnedCanvasItem){
   return ["move","rotate","opacity",...(layoutParent(items,item)?["frame-layout"]:[]),...(item.kind==="stroke"?[]:["resize"]),...(item.kind==="text"?["text","typography"]:[])];
+}
+function moveScope(items:OwnedCanvasItem[],id:string,flags:Map<string,OwnedSceneFlags>){
+  const ids=expandSelection(items,[id]);
+  const protectedIds=ids.filter(target=>flags.get(target)?.locked||flags.get(target)?.hidden);
+  return {count:ids.length,ids:ids.slice(0,16),protectedIds:protectedIds.slice(0,16)};
 }
 export function querySolObjects(doc:OwnedCanvasDocument,raw:unknown,selectedIds:readonly string[]){
   const parsed=SolCanvasQuery.safeParse(raw);
@@ -31,13 +36,15 @@ export function querySolObjects(doc:OwnedCanvasDocument,raw:unknown,selectedIds:
   }
   const i=doc.items.find(x=>x.id===q.id);
   if(!i)return {status:"object_missing",id:q.id};
-  const flags=getSceneFlags(doc.items).get(i.id)!;
+  const scene=getSceneFlags(doc.items),flags=scene.get(i.id)!;
+  const moveImpact=moveScope(doc.items,i.id,scene);
   const start=q.textOffset??0;
-  return {status:"ok",...summary(i,doc.pageId),...flags,x:i.x,y:i.y,width:i.w,height:i.h,rotationRadians:i.rotation,opacity:i.opacity,
+  return {status:"ok",...summary(i,doc.pageId),...flags,stackIndex:doc.items.indexOf(i),moveImpact,x:i.x,y:i.y,width:i.w,height:i.h,rotationRadians:i.rotation,opacity:i.opacity,
     text:i.text?.slice(start,start+1024),nextTextOffset:i.text && start+1024<i.text.length?start+1024:null,
     fontSize:i.fontSize,fontFamily:i.fontFamily,fontWeight:i.fontWeight,fontStyle:i.fontStyle,textAlign:i.textAlign,
     letterSpacing:i.letterSpacing,lineHeight:i.lineHeight,fill:i.fill,stroke:i.stroke,strokeWidth:i.strokeWidth,shape:i.shape,
-    crop:i.crop,flipX:i.flipX,flipY:i.flipY,capabilities:doc.warnings.length||flags.hidden||flags.locked?[]:actions(doc.items,i)};
+    crop:i.crop,flipX:i.flipX,flipY:i.flipY,capabilities:doc.warnings.length||flags.hidden||flags.locked?[]:actions(doc.items,i)
+      .filter(action=>action!=="move"||(!moveImpact.protectedIds.length && moveImpact.count<=32))};
 }
 export function solObjectReadback(doc:OwnedCanvasDocument,ids:readonly string[]){
   const byId=new Map(doc.items.map(item=>[item.id,item]));
@@ -69,8 +76,10 @@ export function previewSolObjects(doc:OwnedCanvasDocument,raw:unknown) {
   for(const [index,op] of parsed.data.entries()){
     const item=items.find(i=>i.id===op.id);
     if(!item)return {ok:false as const,code:"object_missing",index,id:op.id};
-    const ids=op.action==="move"?expandSelection(items,[op.id]):[op.id];
-    if(ids.some(id=>flags.get(id)?.locked||flags.get(id)?.hidden))return {ok:false as const,code:"object_protected",index,id:op.id};
+    const moveImpact=op.action==="move"?moveScope(items,op.id,flags):undefined;
+    if(flags.get(op.id)?.locked||flags.get(op.id)?.hidden||moveImpact?.protectedIds.length)
+      return {ok:false as const,code:"object_protected",index,id:op.id,moveImpact,
+        hint:"目标或联动对象已锁定或隐藏。请保留受保护内容，改用可用的独立操作后重新预演。"};
     if(!actions(items,item).includes(op.action))return {ok:false as const,code:"unsupported_action",index,id:op.id};
     try{
       if(op.action==="move")items=moveItems(items,[op.id],{x:op.dx,y:op.dy});

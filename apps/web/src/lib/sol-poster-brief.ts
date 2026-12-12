@@ -38,7 +38,7 @@ import type { selectedLayerFacts } from "./sol-canvas-layer";
 import { decodeOwnedCanvas } from "./owned-canvas-codec";
 import { observeDetailLayout,placeSolDesign } from "../components/owned-canvas/sol-design-placement";
 import { savedLayerFacts } from "./sol-saved-layer";
-import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, sessionWork, resultIds } from "./sol-agent-work";
+import { SOL_IMAGE_LIMIT, SOL_TASK_KIND, ReviewResult, inspectSelectedImage, observeSolWork, projectSolWork, sessionWork, resultIds } from "./sol-agent-work";
 import { confirmedSolEditPrompt, requireSolEditComparison, assertSolEditComparisonCurrent } from "./sol-edit-comparison";
 import { requireCurrentRework, resolveReworkSession } from "./studio-edit-review";
 import { comparisonParents, comparisonReview, confirmedComparison, requireComparisonHistory, type ConfirmedComparison } from "./sol-comparison-receipt";
@@ -348,7 +348,8 @@ async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:st
 
 /** Resolve an explicit brief link from business facts. Never resume its DSH checkpoint or copy a grant. */
 export async function requireCanvasBrief(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,
-  briefId:string,bindingId:string,revision:number,fromCanvas=false,requery=false) {
+  briefId:string,bindingId:string,revision:number,fromCanvas=false,requery=false,
+  canvas?:import("./owned-canvas-model").OwnedCanvasDocument) {
   const row=await db.asyncTask.findFirst({where:{kind,workspaceId,refId:projectId,id:briefId,status:"SUCCEEDED",...ownedBriefFilter(userId)}});
   const unavailable=()=>new ApiException(409,"原对话已变化或不适用于当前画布，请核对商品后重新开始。");
   if(!row)throw unavailable();
@@ -368,9 +369,29 @@ export async function requireCanvasBrief(db:Prisma.TransactionClient,workspaceId
   if(hashBrandRules(await getConfirmedRules(workspaceId,{respectKitAvailability:true,client:db}))!==stored.brandRulesHash)
     throw new ApiException(409,"品牌规范已更新，请重新核对设计需求。");
   const view=receipt(row);
-  return {contextRevision:input.contextRevision,product:{assetId,assetSha256:input.target.assetSha256},
+  // Follow explicit successful parents, never later siblings from the session.
+  const lineage:typeof chain.rows=[];
+  const byId=new Map(chain.rows.map(entry=>[entry.id,entry]));
+  const ids:string[]=[];
+  let permitted:Set<string>|undefined;
+  let next:string|undefined=briefId;
+  while(next){
+    const linked=byId.get(next);
+    if(!linked)throw unavailable();
+    byId.delete(next);
+    const prior=Stored.parse(linked.inputJson);
+    if(prior.pilotBindingId!==bindingId || prior.session?.id!==session.id)throw unavailable();
+    lineage.unshift(linked);
+    ids.unshift(...resultIds(linked.resultJson).filter(id=>!permitted || permitted.has(id)));
+    // An approved review may cover just one draft. Keep its own later edit, but
+    // do not recover sibling files when stepping back to the generating brief.
+    if(prior.returnedRequests)permitted=new Set(prior.returnedRequests.filter(id=>!permitted || permitted.has(id)));
+    next=prior.session.resume ? prior.sessionParentId??prior.input.conversation?.parentId : undefined;
+  }
+  const work=await projectSolWork(db,{workspaceId,projectId,userId},lineage,ids,canvas);
+  return {work,contextRevision:input.contextRevision,product:{assetId,assetSha256:input.target.assetSha256},
     excludedCopy:posterCopyPolicy(session.designNotes??input.conversation.message,stored.facts.approvedCopy).excluded,
-    goal:input.conversation.message,question:view.conversation?.question ?? view.review?.question ?? undefined};
+    goal:session.designNotes||input.conversation.message,question:view.conversation?.question ?? view.review?.question ?? undefined};
 }
 
 /** A direct return to an older source must not move the project history cursor. */

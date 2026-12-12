@@ -59,7 +59,7 @@ export const SolCanvasPreview=z.object({
 export const SolCanvasExecution=z.object({revision:z.number().int().nonnegative(),objects:z.array(SolCanvasReadback).max(32)});
 export const SolCanvasTaskView=z.object({
   id:SolCanvasTaskId,mutationId:z.string().uuid().optional(),revision:z.number(),status:z.enum(["PENDING","RUNNING","FAILED","SUCCEEDED"]),
-  message:canvasTask.shape.message.optional(),goal:z.string().max(600).optional(),
+  message:canvasTask.shape.message.optional(),goal:z.string().max(4000).optional(),
   parentTaskId:parentTaskId.optional(),sourceBriefId:SolCanvasBriefId.optional(),candidateId:objectId.optional(),
   requery:z.literal(true).optional(),question:z.string().max(320).optional(),
   trace:z.object({skills:z.array(SolSkillName).max(12),toolReads:z.array(SolReadTool).max(24),

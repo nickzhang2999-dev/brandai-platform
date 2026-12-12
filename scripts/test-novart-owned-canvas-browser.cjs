@@ -18,6 +18,9 @@ const layerQueueRecovery = process.env.NOVART_OWNED_LAYERS_QUEUE_RECOVERY === '1
 const experienceOnly = process.env.NOVART_OWNED_EXPERIENCE_ONLY === '1';
 const brandOnly = process.env.NOVART_OWNED_BRAND_ONLY === '1';
 const copywritingOnly = process.env.NOVART_OWNED_COPYWRITING_ONLY === '1';
+const journeyOnly = process.env.NOVART_OWNED_DESIGN_JOURNEY === '1';
+const preview = journeyOnly && require.main?.filename === path.join(__dirname,'run-sol-design-preview.cjs') ? require.main.exports : null;
+const sessionKey = preview && crypto.randomUUID();
 const targetOnly = ['1', 'detail', 'rework'].includes(process.env.NOVART_OWNED_TARGET_ONLY);
 const solLayerOnly = process.env.NOVART_OWNED_SOL_LAYER_ONLY === '1';
 const layerRepairOnly = process.env.NOVART_OWNED_LAYER_REPAIR_ONLY === '1';
@@ -77,6 +80,8 @@ function currentWorkflowAssets() {return contracts.workflowAssets(fixture.projec
 function workflowView() {const assets=currentWorkflowAssets();return contracts.StudioWorkflowView.parse({...workflow,issues:[...assets.issues,...contracts.workflowIssues(workflow,assets.assets)]});}
 async function body(req) {const chunks=[];for await(const c of req) chunks.push(c);return Buffer.concat(chunks);}
 async function handle(req,res) {
+  if(preview && (req.headers['x-sol-exercise']!==sessionKey || req.headers.host!=='127.0.0.1:'+server.address().port))
+    return json(res,{error:'请在预演窗口内打开。'},403);
   const url = new URL(req.url,'http://127.0.0.1');
   if(await projectContextFixture.handle(req,res,url))return;
   if(layerRepairOnly && url.pathname===`/api/workspaces/${fixture.workspaceId}/projects/${fixture.projectId}/studio-image-tools`) {
@@ -238,26 +243,45 @@ async function fixtureSettled(condition) {const deadline=Date.now()+10000;while(
 
 (async()=>{
   const entry=path.join(directory,'entry.tsx');
-  fs.writeFileSync(entry,`import React from '${path.join(repo,'apps/web/node_modules/react').replaceAll('\\','/')}';\nimport {createRoot} from '${path.join(repo,'apps/web/node_modules/react-dom/client').replaceAll('\\','/')}';\nimport {OwnedEditorClient} from '${path.join(repo,'apps/web/src/components/owned-canvas/OwnedEditorClient').replaceAll('\\','/')}';\nconst params=new URLSearchParams(location.search),task=params.get('taskId'),request=params.get('requestId'),layerRequest=params.get('layerRequestId'),writingPage=location.pathname==='/studio-writing';const initialTask=writingPage||[task,request,layerRequest].filter(Boolean).length!==1?undefined:task?{kind:'STUDIO_UPLOAD' as const,id:task}:request?{kind:'STUDIO_GENERATION' as const,id:request}:layerRequest?{kind:'STUDIO_DECOMPOSITION' as const,id:layerRequest}:undefined;const fixtureRoot=createRoot(document.getElementById('root')!);let fixtureUserId='fixture-user',fixtureProjectId='fixture-project';window.changeFixtureProject=(projectId:string)=>{fixtureProjectId=projectId;window.changeFixtureReadOnly(false);};window.changeFixtureUser=(userId:string)=>{fixtureUserId=userId;window.changeFixtureReadOnly(false);};window.changeFixtureReadOnly=(readOnly:boolean)=>fixtureRoot.render(<OwnedEditorClient solBriefEnabled={${targetOnly || solLayerOnly}} {...${JSON.stringify(fixture)}} userId={fixtureUserId} projectId={fixtureProjectId} readOnly={readOnly} initialTask={initialTask} writingTaskId={writingPage?task||undefined:undefined} initialSurface={writingPage||params.get('surface')==='writing'?'writing':'canvas'} projectName="交互回归"/>);window.changeFixtureReadOnly(false);`);
+  fs.writeFileSync(entry,`import React from '${path.join(repo,'apps/web/node_modules/react').replaceAll('\\','/')}';\nimport {createRoot} from '${path.join(repo,'apps/web/node_modules/react-dom/client').replaceAll('\\','/')}';\nimport {OwnedEditorClient} from '${path.join(repo,'apps/web/src/components/owned-canvas/OwnedEditorClient').replaceAll('\\','/')}';\nconst params=new URLSearchParams(location.search),task=params.get('taskId'),request=params.get('requestId'),layerRequest=params.get('layerRequestId'),writingPage=location.pathname==='/studio-writing';const initialTask=writingPage||[task,request,layerRequest].filter(Boolean).length!==1?undefined:task?{kind:'STUDIO_UPLOAD' as const,id:task}:request?{kind:'STUDIO_GENERATION' as const,id:request}:layerRequest?{kind:'STUDIO_DECOMPOSITION' as const,id:layerRequest}:undefined;const fixtureRoot=createRoot(document.getElementById('root')!);let fixtureUserId='fixture-user',fixtureProjectId='fixture-project';window.changeFixtureProject=(projectId:string)=>{fixtureProjectId=projectId;window.changeFixtureReadOnly(false);};window.changeFixtureUser=(userId:string)=>{fixtureUserId=userId;window.changeFixtureReadOnly(false);};window.changeFixtureReadOnly=(readOnly:boolean)=>fixtureRoot.render(<OwnedEditorClient solBriefEnabled={${targetOnly || solLayerOnly || journeyOnly}} {...${JSON.stringify(fixture)}} userId={fixtureUserId} projectId={fixtureProjectId} readOnly={readOnly} initialTask={initialTask} writingTaskId={writingPage?task||undefined:undefined} initialSurface={writingPage||params.get('surface')==='writing'?'writing':'canvas'} projectName="交互回归"/>);window.changeFixtureReadOnly(false);`);
   await esbuild.build({entryPoints:[entry],outfile:path.join(directory,'app.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',tsconfig:path.join(repo,'apps/web/tsconfig.json'),nodePaths:[path.join(repo,'apps/web/node_modules')],define:{'process.env.NODE_ENV':'"development"'},logLevel:'silent'});
   const schemaEntry=path.join(directory,'schema.ts');
   fs.writeFileSync(schemaEntry,`export {StudioProjectContextSaveInput,StudioProjectContextView,WorkbenchDraftView,WorkbenchDraftSaveInput,StudioWorkflowSaveInput,StudioWorkflowView,StudioGenerationInput,StudioGenerationView,StudioImageToolInput,StudioDecompositionInput,StudioDecompositionView,StudioConversationInput,StudioConversationMessage,StudioConversationDraftInput,StudioConversationDraft,StudioConversationPage,StudioWritingState,StudioWritingGenerateInput,StudioWritingSaveInput,StudioWritingTask,StudioWritingAssetReferenceInput,StudioWritingReferenceAccepted} from '${path.join(repo,'packages/contracts/src/index').replaceAll('\\','/')}';\nexport {emptyOwnedDocument} from '${path.join(repo,'apps/web/src/lib/owned-canvas-model').replaceAll('\\','/')}';\nexport {encodeOwnedCanvas} from '${path.join(repo,'apps/web/src/lib/owned-canvas-codec').replaceAll('\\','/')}';\nexport {workflowAssets,workflowIssues,assertWorkflowSelection} from '${path.join(repo,'apps/web/src/lib/studio-workflow-codec').replaceAll('\\','/')}';`);
   if(solLayerOnly) fs.appendFileSync(schemaEntry,`\nexport {placeOwnedLayers} from '${path.join(repo,'apps/web/src/lib/owned-canvas-decomposition').replaceAll('\\','/')}';`);
-  if(solLayerOnly || targetOnly) fs.appendFileSync(schemaEntry,`\nexport {decodeOwnedCanvas} from '${path.join(repo,'apps/web/src/lib/owned-canvas-codec').replaceAll('\\','/')}';`);
+  if(solLayerOnly || targetOnly || journeyOnly) fs.appendFileSync(schemaEntry,`\nexport {decodeOwnedCanvas} from '${path.join(repo,'apps/web/src/lib/owned-canvas-codec').replaceAll('\\','/')}';`);
+  if(journeyOnly) fs.appendFileSync(schemaEntry,`
+    export {assignOwnedImageNames} from '${path.join(repo,'apps/web/src/lib/owned-canvas-model').replaceAll('\\','/')}';
+    export {SolCanvasTaskRequest,SolCanvasTaskApproval,SolCanvasTaskView,SolPosterReceipt} from '${path.join(repo,'packages/contracts/src/index').replaceAll('\\','/')}';
+    export {querySolObjects,previewSolObjects,solObjectReadback} from '${path.join(repo,'apps/web/src/lib/sol-object-harness').replaceAll('\\','/')}';`);
   await esbuild.build({entryPoints:[schemaEntry],outfile:path.join(directory,'schema.cjs'),bundle:true,platform:'node',format:'cjs',tsconfig:path.join(repo,'apps/web/tsconfig.json'),nodePaths:[path.join(repo,'apps/web/node_modules')],logLevel:'silent'});contracts=require(path.join(directory,'schema.cjs'));
   const css=spawnSync(process.execPath,[path.join(repo,'apps/web/node_modules/tailwindcss/lib/cli.js'),'-i',path.join(repo,'packages/ui/src/styles.css'),'-o',path.join(directory,'tokens.css'),'-c',path.join(repo,'apps/web/tailwind.config.ts'),'--content',[path.join(repo,'apps/web/src/components/owned-canvas/*.{ts,tsx}'),path.join(repo,'apps/web/src/components/writing-workbench/*.{ts,tsx}'),path.join(repo,'packages/ui/src/**/*.{ts,tsx}')].join(',')],{cwd:repo,encoding:'utf8',env:{...process.env,TEMP:directory,TMP:directory},timeout:60000});
   assert.equal(css.status,0,'Actual product styles must compile');
   server=http.createServer((req,res)=>handle(req,res).catch(()=>json(res,{error:'Fixture error'},500)));
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const origin='http://127.0.0.1:'+server.address().port;
-  browser=await chromium.launch({headless:true,...(process.env.NOVART_CHROMIUM_EXECUTABLE?{executablePath:process.env.NOVART_CHROMIUM_EXECUTABLE}:{}),args:['--disable-background-networking']});
-  const context=await browser.newContext({viewport:{width:1366,height:850},acceptDownloads:true});
+  const launchBrowser=()=>chromium.launch({headless:!preview || preview.testing,...(process.env.NOVART_CHROMIUM_EXECUTABLE?{executablePath:process.env.NOVART_CHROMIUM_EXECUTABLE}:{}),args:['--disable-background-networking',...(preview?['--start-maximized']:[])]});
+  browser=await launchBrowser();
+  const context=await browser.newContext({viewport:preview && !preview.testing ? null : {width:1366,height:850},acceptDownloads:true,
+    ...(preview && {extraHTTPHeaders:{'x-sol-exercise':sessionKey},serviceWorkers:'block'})});
   await context.route('**/*',route=>{const u=new URL(route.request().url());if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){report.externalRequests.push(u.hostname);return route.abort();}return route.continue();});
   const page=await context.newPage(); page.on('pageerror',e=>report.errors.push(e.name));
   const canvasTool=async name=>{const control=page.getByRole('button',{name,exact:true});if(!await control.isVisible())await page.getByRole('button',{name:'更多画布工具',exact:true}).click();await control.click();};
   stage='open-owned-editor';await page.goto(origin+'/studio-editor');
   await page.getByTestId('owned-canvas').waitFor();
   const surface=page.getByTestId('owned-canvas');
+  if(journeyOnly) {
+    stage='sol-design-journey';
+    await require('./test-sol-design-journey.cjs').run({page,origin,fixture,contracts,check,fixtureSettled,report,preview,directory,
+      setStage:value=>{stage=value;},
+      restart:async()=>{await browser.close();browser=await launchBrowser();return browser.newPage({acceptDownloads:true});},
+      seed:async(doc,assets)=>{assert.equal(revision,0);canvas=await contracts.encodeOwnedCanvas(doc);revision++;
+        for(const asset of assets)experienceAssets.set(asset.assetId,asset);},
+      state:()=>({canvas,revision,writes}),
+      commit:async(doc,expected)=>{const next=await contracts.encodeOwnedCanvas(doc);assert.equal(revision,expected);
+        canvas=next;revision++;writes++;}});
+    assert.equal(conversationPosts.length,0);assert.equal(generationPosts,0);
+    assert.deepEqual(report.externalRequests,[]);assert.deepEqual(report.errors,[]);report.passed=true;return;
+  }
   if (process.env.SOL_EDIT_REVIEW_REPLAY_DIR) {
     stage='edit-review-archive-replay';
     await require('./check-owned-edit-review-replay.cjs').run({page,fixture,check,
@@ -639,6 +663,6 @@ async function fixtureSettled(condition) {const deadline=Date.now()+10000;while(
 })().catch(error=>{report.passed=false;report.fatal={stage,name:error.name,message:String(error.message).slice(0,500),stack:String(error.stack).slice(0,1600)};process.exitCode=1;}).finally(async()=>{
   await browser?.close();if(server)await new Promise(resolve=>server.close(resolve));
   const reportPath=process.env.NOVART_OWNED_REPORT;if(reportPath)fs.writeFileSync(reportPath,JSON.stringify(report,null,2));
-  console.log(JSON.stringify(report));
+  if(preview && !preview.testing && report.passed)console.log('本机预演已停止。');else console.log(JSON.stringify(report));
   assert.equal(path.dirname(directory),temporaryRoot);fs.rmSync(directory,{recursive:true,force:true});
 });

@@ -3,7 +3,7 @@ on:
   pull_request:
     branches: [df-2-sol]
   push:
-    branches: [df-2-sol]
+    branches: [df-2-sol, claude/sol-m9-design-harness]
   workflow_dispatch:
 permissions:
   contents: read

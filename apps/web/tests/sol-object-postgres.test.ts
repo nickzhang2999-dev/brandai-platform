@@ -50,9 +50,11 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
   const second=[{id:"shape:subtitle",action:"text",value:"仅改第二个标题"}];
   const scenarios:Record<"plan"|"review"|"ask"|"choose"|"fresh",[string,object][]>={
     plan:steps,review:observe,
-    fresh:[...observe,["preview_objects",{operations:second}],["query_objects",{mode:"find",kind:"text",text:"标题"}]],
+    fresh:[...observe,["preview_objects",{operations:second}],["query_objects",{mode:"find",kind:"text",text:"标题"}],
+      ["preview_objects",{operations:[{id:"shape:subtitle",action:"move",dx:4,dy:0}]}]],
     ask:[...observe,["query_objects",{mode:"find",kind:"text",text:"标题"}]],
     choose:[...observe,["preview_objects",{operations:[{id:"shape:title",action:"text",value:"误选第一处标题"}]}],
+      ["preview_objects",{operations:[{id:"shape:subtitle",action:"text",value:"活动副标题"},{id:"shape:shape",action:"move",dx:8,dy:0}]}],
       ["preview_objects",{operations:second}]],
   };
   const seen:string[]=[], observations:string[]=[], visualIds:string[]=[];
@@ -247,14 +249,30 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
       expect(observations[2]).toContain(value);
     expect(observations[2]!.replaceAll("\\","")).toMatch(/"candidateId"\s*:\s*"shape:subtitle"/);
     expect(observations[2]).not.toMatch(/lastExecution|previewId|visualReceipt/);
+    expect(seen.at(-3)).toContain("candidate_mismatch");
     expect(seen.at(-2)).toContain("candidate_mismatch");
     expect(seen.at(-2)).not.toContain("previewId");
     expect(visualIds).toHaveLength(1);
     expect((await readEditorDocument(workspaceId,projectId,owner)).checksum).toBe(persisted.checksum);
 
+    // A preview from an older worker could have also touched an unrelated object.
+    // Even when its list of changes matches the recomputed plan, approval must reject it.
+    const current=await prisma.asyncTask.findUniqueOrThrow({where:{id:selected.id}});
+    const original=JSON.parse(JSON.stringify(current.resultJson));
+    const legacy=structuredClone(original);
+    const sideEffect={...legacy.preview.changes[0].after,id:"shape:shape",kind:"shape"};
+    legacy.preview.operations.push({id:"shape:shape",action:"move",dx:8,dy:0});
+    legacy.preview.changes.push({before:sideEffect,after:{...sideEffect,x:sideEffect.x+8}});
+    await prisma.asyncTask.update({where:{id:selected.id},data:{resultJson:legacy}});
+    await expect(approveSolObjects(workspaceId,projectId,owner,{...approval,id:selected.id,previewId:legacy.preview.previewId}))
+      .rejects.toMatchObject({status:409});
+    expect((await readEditorDocument(workspaceId,projectId,owner)).checksum).toBe(persisted.checksum);
+    await prisma.asyncTask.update({where:{id:selected.id},data:{resultJson:original}});
+
     // Another editor saved after the clarification. Neither the old candidate nor the preview authorizes a write.
     const manual=await saveEditorDocument(workspaceId,projectId,owner,{revision:persisted.revision,format:"novart-native-v1",
-      mutationId:randomUUID(),canvas:await encodeOwnedCanvas({...parsed,items:parsed.items.map(i=>i.id==="shape:title"?{...i,text:"另一标签页保存的文字"}:i)})});
+      mutationId:randomUUID(),canvas:await encodeOwnedCanvas({...parsed,items:parsed.items.map(i=>i.id==="shape:title"?{...i,text:"另一标签页保存的文字"}:
+        ["shape:subtitle","shape:shape"].includes(i.id)?{...i,groupId:"group:manual"}:i)})});
     const beforeStale=await usage();
     await expect(approveSolObjects(workspaceId,projectId,owner,{...approval,id:selected.id,previewId:plannedSelection!.preview!.previewId}))
       .rejects.toMatchObject({status:409});
@@ -277,7 +295,10 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
       trace:{skills:["targeted-revision"],toolReads:expect.arrayContaining(["observe_canvas","query_objects"])}});
     expect(observations.at(-1)).toContain("requery");
     expect(observations.at(-1)).not.toMatch(/新的画布标题|candidateId|candidates|previewId|lastExecution|visualReceipt/);
-    expect(seen.at(-2)).toContain("read_current_objects_first");
+    expect(seen.at(-3)).toContain("read_current_objects_first");
+    expect(seen.at(-1)).toContain("read_current_objects_first");
+    expect(seen.at(-1)).toContain("shape:shape");
+    expect(seen.at(-1)).not.toContain("previewId");
     expect(visualIds).toHaveLength(1);
   }finally{
     await new Promise<void>(resolve=>{server.close(()=>resolve());server.closeAllConnections();});

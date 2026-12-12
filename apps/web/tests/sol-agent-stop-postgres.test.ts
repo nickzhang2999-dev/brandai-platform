@@ -680,6 +680,9 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     let modelRequests=0;
     let sawLibraryNotReady=false, sawResearchPause=false;
     let canvasTurn=false;
+    let archiveTurn:"locate"|"edit"|undefined;
+    let titleId="";
+    const archiveReads:string[]=[];
     const canvasObservations:string[]=[];
     const operations=[{id:scope.target.shapeId,action:"move",dx:32,dy:0}];
     if(skill==="brand-guidance"){
@@ -772,12 +775,22 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           ["preview_objects",{operations}]);
         if(i>=2 && i<=4)canvasObservations.push(toolReceipts.at(-1)!);
       }
+      if(archiveTurn){
+        steps.length=0;
+        steps.push(["skill",{name:"targeted-revision"}],["observe_canvas",{}],["read_work_result",{}],
+          ["query_objects",{mode:"find",kind:"text",text:"活动标题"}]);
+        if(archiveTurn==="edit")steps.push(["preview_objects",{operations:[{id:titleId,action:"text",value:"午后清风"}]}]);
+        if(i===3)archiveReads.push(toolReceipts.at(-1)!);
+      }
       const step=steps[i];
       const appliedBothNotes = skill === "design-research" && !onlyOmni &&
         toolReceipts.some(receipt => layoutNotes.every(note => receipt.includes(note)));
       const items=[{title:"第一项",direction:"商品正面，保留标志",scene,ratio:"4:5"},{title:"第二项",direction:"细节特写",scene,ratio:"16:9"}];
       const layoutFact=toolReceipts.some(receipt=>receipt.includes("members") && receipt.includes("align-center") && receipt.includes("frame"));
-      const result=canvasTurn ? {primarySkill:"targeted-revision",recommendation:"只移动原商品。",
+      const result=archiveTurn==="locate" ? {primarySkill:"targeted-revision",question:"两处活动标题要改哪一个？"} :
+        archiveTurn==="edit" ? {primarySkill:"targeted-revision",recommendation:"只改第二稿标题。",
+          previewId:toolReceipts.at(-1)?.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/)?.[0]} :
+        canvasTurn ? {primarySkill:"targeted-revision",recommendation:"只移动原商品。",
         previewId:toolReceipts.at(-1)?.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/)?.[0]}:
         layoutTurn ? (layoutFact ? {primarySkill:"targeted-revision",recommendation:"模块轮廓适合居中。",detailLayoutMode:"align-center"} : {question:"缺少模块尺寸。"}):
         reviewing?{recommendation:"两份已归档，尚未视觉核验",editInstruction:null}:
@@ -1156,6 +1169,56 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
             expect((await post({...command,documentRevision:replaced.revision})).status).toBe(409);
             expect((await post({...command,documentRevision:replaced.revision,layoutProposalId:selectPlan.id})).status).toBe(409);
             await expect(createPosterBrief(ws,p.id,owner,{...planInput,documentRevision:replaced.revision,mutationId:randomUUID()})).rejects.toMatchObject({status:409});
+
+            // Same two archived files. A manual move and ambiguous titles must survive
+            // a fresh DSH turn and a single atomic write from the explicitly chosen brief.
+            const {readEditorDocument,saveEditorDocument}=await import("../src/lib/editor-documents");
+            const {submitSolObjects,readSolObjects,runSolObjects,approveSolObjects}=await import("../src/lib/sol-object-task");
+            const left=solDetailFrameId(row.id)+"_title_0";
+            titleId=solDetailFrameId(row.id)+"_title_1";
+            const manual={...placed,items:placed.items.map(item=>item.id===scope.target.shapeId?{...item,x:72}:
+              [left,titleId].includes(item.id)?{...item,text:"活动标题"}:item)};
+            const edited=await saveEditorDocument(ws,p.id,owner,{revision:replaced.revision,format:"novart-native-v1",
+              mutationId:randomUUID(),canvas:await encodeOwnedCanvas(manual)});
+            const commandBase={action:"plan-objects",revision:edited.revision,selectedIds:[scope.target.shapeId]};
+            archiveTurn="locate";
+            const ask=await submitSolObjects(ws,p.id,owner,{...commandBase,message:"将活动标题改为午后清风",
+              mutationId:randomUUID(),parentTaskId:row.id,requery:true});
+            await runSolObjects(ask.id);
+            const answer=await readSolObjects(ws,p.id,owner,ask.id);
+            expect(answer,answer?.error??"archive question").toMatchObject({status:"SUCCEEDED",candidates:[{id:left},{id:titleId}]});
+            archiveTurn="edit";
+            const choose=await submitSolObjects(ws,p.id,owner,{...commandBase,message:"第二个",
+              mutationId:randomUUID(),parentTaskId:ask.id,candidateId:titleId});
+            await runSolObjects(choose.id);
+            const ready=await readSolObjects(ws,p.id,owner,choose.id);
+            expect(ready,ready?.error??"archive preview").toMatchObject({status:"SUCCEEDED",sourceBriefId:row.id,
+              goal:expect.stringContaining(term),preview:{changes:[{after:{id:titleId,text:"午后清风"}}]}});
+            expect(archiveReads).toHaveLength(2);
+            for(const packet of archiveReads){
+              for(const [index,module] of before.modules.entries()){
+                expect(packet).toContain(module.image.versionId);
+                expect(packet).toContain(solDetailFrameId(row.id)+"_image_"+index);
+                expect(packet).toContain(current.deliveries![index]!);
+              }
+              expect(packet).not.toMatch(/\/api\/workspaces|storageKey|objectKey/);
+            }
+            const accept=()=>approveSolObjects(ws,p.id,owner,{action:"approve-objects",id:choose.id,previewId:ready!.preview!.previewId});
+            const secondAsset=before.modules[1]!.image.assetId;
+            await prisma.asset.update({where:{id:secondAsset},data:{deprecatedAt:new Date()}});
+            await expect(accept()).rejects.toMatchObject({status:409});
+            expect((await readEditorDocument(ws,p.id,owner)).revision).toBe(edited.revision);
+            await prisma.asset.update({where:{id:secondAsset},data:{deprecatedAt:null}});
+            const receipt=await accept();
+            expect((await accept()).execution).toEqual(receipt.execution);
+            const reopened=await readEditorDocument(ws,p.id,owner);
+            expect(reopened.revision).toBe(edited.revision+1);
+            const restored=await decodeOwnedCanvas(reopened.canvas!);
+            expect(restored.items.find(i=>i.id===scope.target.shapeId)?.x).toBe(72);
+            expect(restored.items.find(i=>i.id===left)?.text).toBe("活动标题");
+            expect(restored.items.find(i=>i.id===titleId)?.text).toBe("午后清风");
+            expect(restored.items.find(i=>i.id===lastImage)?.versionId).toBe(before.modules[1]!.image.versionId);
+            archiveTurn=undefined;
           }else{
             expect(row.references?.selected?.title).toBe(term);
             await returnSolResults();
@@ -1398,6 +1461,11 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       const next=(await history())[0]!;
       expect(next.status,next.error??"second turn").toBe("SUCCEEDED");
       expect(next.conversation).toMatchObject({resumed:true,question:null,audience:"办公室人群"});
+      if(mode==="manual"){
+        const {requireCanvasBrief}=await import("../src/lib/sol-poster-brief");
+        const parent=await requireCanvasBrief(prisma,ws,p.id,owner,next.id,owner,scope.documentRevision);
+        expect(parent.goal).toBe("为办公风扇规划三张海报\n把背景调暖");
+      }
       expect(next.planningRecord).toMatchObject({planner:"dsh",parentId:first.id,skill:"brand-poster/v1"});
       expect(next.planningRecord?.lastSequence).toBeGreaterThan(0);
       if(auto){
@@ -1537,6 +1605,13 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       }
       expect(review.status,review.error??"review").toBe("SUCCEEDED");
       expect(review.planningRecord?.skill).toBe("design-critique/v1");
+      if(mode==="missing-edit-instruction"){
+        const {requireCanvasBrief}=await import("../src/lib/sol-poster-brief");
+        const batch=await requireCanvasBrief(prisma,ws,p.id,owner,next.id,owner,selected.documentRevision,false,true);
+        expect(batch.work.map(item=>item.requestId)).toEqual(ids);
+        const only=await requireCanvasBrief(prisma,ws,p.id,owner,follow.id,owner,selected.documentRevision);
+        expect(only.work).toMatchObject([{requestId:ids[1],draftNumber:2,versions:[versionId]}]);
+      }
       if(auto){
         expect(review.review).toMatchObject({checkedHash:sha,versionId});
         if(mode==="independent-session" || mode==="same-session-advanced"){
