@@ -334,18 +334,46 @@ jobs:
         run: |
           pnpm db:generate
           pnpm -F @brandai/db exec prisma migrate deploy
+      - name: Verify Sol canvas interactions in Chromium
+        if: github.ref == 'refs/heads/df-2-sol'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TEST_CHROME="$(pnpm -F web exec node -e 'process.stdout.write(require("playwright/test").chromium.executablePath())')"
+          test -x "$TEST_CHROME"
+          export TEST_CHROME
+          pnpm -F web exec vitest run --no-file-parallelism --reporter=default --reporter=json \
+            --outputFile="$RUNNER_TEMP/sol-browser.json" \
+            tests/sol-object-panel-browser.test.ts tests/sol-design-canvas-browser.test.ts
+          node -e 'const r = require(process.argv[1])
+            if (!r.success || r.numPassedTests < 26 || r.numPassedTests !== r.numTotalTests)
+              throw Error("Incomplete Sol browser suite")' "$RUNNER_TEMP/sol-browser.json"
       - name: Verify complete project delivery ZIPs against PostgreSQL
         run: SOL_AGENT_TEST_DB="$DATABASE_URL" pnpm -F web exec vitest run tests/project-delivery-integrity-postgres.test.ts
       - name: Compare both archived edits through PostgreSQL and the Python visual adapter
         shell: bash
         run: |
           set -euo pipefail
+          # Use the same locked Rust build as the packaged AI service.
+          receipt_image="$(docker build --quiet --target receipts -f deploy/novart/Dockerfile.ai .)"
+          export DEEPFLARE_NATIVE_IMAGE_RECEIPTS="$RUNNER_TEMP/libdeepflare_image_receipts.so"
+          docker run --rm --network none --entrypoint cat "$receipt_image" \
+            /build/libdeepflare_image_receipts.so > "$DEEPFLARE_NATIVE_IMAGE_RECEIPTS"
+          test -s "$DEEPFLARE_NATIVE_IMAGE_RECEIPTS"
           export SOL_PAIR_AI_TEST_URL=http://127.0.0.1:31874
           export SOL_AGENT_TEST_DB="$DATABASE_URL"
           apps/ai/.venv/bin/python -m uvicorn app.main:app --app-dir apps/ai --host 127.0.0.1 --port 31874 > "$RUNNER_TEMP/sol-pair-ai.log" 2>&1 &
           ai_pid=$!
           trap 'kill "$ai_pid" 2>/dev/null || true' EXIT
-          curl --silent --show-error --fail --retry 15 --retry-connrefused --retry-delay 1 "$SOL_PAIR_AI_TEST_URL/health" > /dev/null
+          curl --silent --show-error --fail --retry 15 --retry-connrefused --retry-delay 1 "$SOL_PAIR_AI_TEST_URL/health" \
+            > "$RUNNER_TEMP/sol-pair-health.json"
+          python - "$RUNNER_TEMP/sol-pair-health.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              health = json.load(handle)
+          assert health.get('studioImageReceiptRevision') == 'studio-private-image-receipt-r1'
+          assert health.get('solVisualReceiptRevision') == 'sol-visual-receipt-r1'
+          PY
           pnpm -F web exec vitest run tests/sol-edit-comparison-postgres.test.ts
       - name: Start private disposable object storage
         shell: bash
@@ -507,7 +535,33 @@ jobs:
           docker run --rm --network host --entrypoint pnpm \
             -e DATABASE_URL -e SOL_AGENT_TEST_DB -e AUTH_SECRET "$WEB_IMAGE" \
             -F web exec vitest run tests/sol-agent-stop-postgres.test.ts \
-              -t 'reads per-draft delivery receipts|keeps a clarification and selective text revision|bounded iteration (finished|verified-pair|inconclusive-pair|lost-pair)$'
+              -t 'inspection text hold protects|reads per-draft delivery receipts|keeps a clarification and selective text revision|bounded iteration (finished|verified-pair|inconclusive-pair|lost-pair)$'
+      - name: Verify Sol canvas, visual recovery and budgets in the DSH image
+        if: github.ref == 'refs/heads/df-2-sol'
+        shell: bash
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$POSTGRES_SERVICE" createdb -U integration sol_protocol_fixture
+          export DATABASE_URL="${DATABASE_URL%/*}/sol_protocol_fixture"
+          export SOL_OBJECT_TEST_DB="$DATABASE_URL"
+          pnpm -F @brandai/db exec prisma migrate deploy
+          # The recovery test launches a fresh Vitest process from the web workspace.
+          docker run --rm -i --network host --entrypoint sh --workdir /app/apps/web \
+            -e DATABASE_URL -e SOL_OBJECT_TEST_DB -e AUTH_SECRET "$WEB_IMAGE" -eu <<'SH'
+          test -x "$SOL_DSH_EXECUTABLE"
+          test -x "$SOL_DSH_NODE"
+          test -r "$SOL_DSH_SIDECAR"
+          test -r node_modules/vitest/vitest.mjs
+          node node_modules/vitest/vitest.mjs run --no-file-parallelism --reporter=default --reporter=json \
+            --outputFile=/tmp/sol-protocol.json \
+            tests/sol-object-postgres.test.ts tests/sol-visual-recovery-postgres.test.ts \
+            tests/sol-delivery-budget-postgres.test.ts
+          node -e 'const r = require("/tmp/sol-protocol.json")
+            if (!r.success || r.numPassedTests < 9 || r.numPassedTests !== r.numTotalTests)
+              throw Error("Incomplete Sol PostgreSQL/DSH suite")'
+          SH
       - name: Validate Garage storage image and durable permissions
         id: garage_storage_gate
         timeout-minutes: 8
@@ -573,7 +627,9 @@ jobs:
           assert ai_health.get('studioDecompositionQueueRevision') == 'studio-layer-queue-r2', 'Built AI durable layer queue revision mismatch'
           assert ai_health.get('studioLayerPlanRevision') == 'semantic-layer-plan-r3', 'Built AI caption planning revision mismatch'
           assert ai_health.get('providerRetryRevision') == 'single-provider-attempt-r2', 'Built AI must match the Web r2 single-attempt contract'
-          print('PASS built AI container advertises real-layer and single-attempt capabilities; no model call made')
+          assert ai_health.get('studioImageReceiptRevision') == 'studio-private-image-receipt-r1', 'Built AI recovery unavailable'
+          assert ai_health.get('solVisualReceiptRevision') == 'sol-visual-receipt-r1', 'Built AI visual receipt mismatch'
+          print('PASS built AI container advertises real-layer, single-attempt and receipt capabilities; no model call made')
           for attempt in range(30):
               try:
                   with urllib.request.urlopen('http://127.0.0.1:3100/api/health', timeout=10) as response:

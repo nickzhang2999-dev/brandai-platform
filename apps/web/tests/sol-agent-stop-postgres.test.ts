@@ -57,6 +57,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       await prisma.$executeRaw`DELETE FROM "SolPilotUsage" WHERE "bindingId"=${owner}`;
       await prisma.generation.deleteMany({where:{workspaceId:ws}});
       await prisma.solSessionCheckpoint.deleteMany({where:{workspaceId:ws}});
+      await prisma.solCaseResearch.deleteMany({where:{workspaceId:ws,authorId:owner}});
       await prisma.asyncTask.deleteMany({where:{workspaceId:ws,kind:"SOL_POSTER_BRIEF_V1"}});
     }
   });
@@ -75,6 +76,65 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       const scope={target:{shapeId,assetSha256},documentRevision:1,contextRevision:0};
     return {p,scope,assetId,assetSha256,shapeId};
   }
+  it.each(["project","task","unknown","sent"] as const)("inspection text hold protects the %s path",async mode=>{
+    const {p,scope}=await designProject();
+    const {bindTestMediaWindow}=await import("./sol-pilot-fixture");
+    const {reservePilotPost}=await import("../src/lib/sol-pilot-budget");
+    const previous={...process.env};
+    const plan=JSON.stringify([{projectId:p.id,text:4,generate:0,edit:0,vision:1,reviewText:2}]);
+    const bindingId="sol-product-20261212-media-alloc-"+createHash("sha256").update(plan).digest("hex").slice(0,32);
+    const ledger=bindingId+":"+p.id;
+    const {scope:pilot}=bindTestMediaWindow({bindingId,userId:owner,workspaceId:ws,textLimit:4,generateLimit:0,editLimit:0,visionLimit:1});
+    vi.stubEnv("SOL_PILOT_PROJECT_ALLOWANCES",plan);
+    const account={...pilot,projectId:p.id};
+    const inspector=vi.spyOn(await import("../src/lib/sol-agent-work"),"inspectSelectedImage");
+    const text=vi.spyOn(await import("../src/lib/sol-brief-session"),"planSessionBrief").mockRejectedValue(new Error("unknown text response"));
+    let blocked=false;
+    inspector.mockImplementation(async(_ws,_project,_asset,sha,_signal,beforeSend,_pilot,_grant,_pair,_layer,_question,execution)=>{
+      try{await reservePilotPost(account,"text");}
+      catch(error){blocked=(error as {status:number}).status===429;}
+      await beforeSend?.();
+      await reservePilotPost(account,"vision");
+      await execution!.record({serviceDispatch:"attempted",state:"unknown"});
+      if(mode==="unknown")throw new Error("no visual response");
+      await execution!.record({state:"valid"});
+      return {versionId:null,checkedHash:sha,evidence:["已核对素材"]};
+    });
+    try{
+      if(mode==="project")await reservePilotPost(account,"text");
+      const issue=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{
+        message:"检查所选风扇图片的文字对比度",access:"review",inspectImage:true}});
+      if(mode==="task")await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{modelSteps}','7') WHERE id=${issue.id}`;
+      await runPosterBrief(issue.id);
+      await runPosterBrief(issue.id);
+      const row=await prisma.asyncTask.findUniqueOrThrow({where:{id:issue.id}});
+      const counts=await prisma.solPilotUsage.findMany({where:{bindingId:{in:[bindingId,ledger,ledger+":general"]}}});
+      const spent=(op:string,key=ledger)=>counts.find(r=>r.bindingId===key&&r.operation===op)?.used??0;
+      expect(row.status).toBe("FAILED");
+      if(mode==="project" || mode==="task"){
+        expect(row.error).toMatch(/额度|预算/);
+        expect(inspector).not.toHaveBeenCalled();
+        expect(text).not.toHaveBeenCalled();
+        expect(spent("vision")).toBe(0);
+        expect(spent("text")).toBe(mode==="project"?1:0);
+        return;
+      }
+      expect(blocked).toBe(true);
+      expect(inspector).toHaveBeenCalledTimes(1);
+      expect(spent("vision")).toBe(1);
+      const sent=mode==="sent";
+      expect(text).toHaveBeenCalledTimes(sent?1:0);
+      if(sent)expect(text.mock.calls[0]![5]).toBe(2);
+      expect(row.inputJson).toMatchObject({modelSteps:sent?2:0,visualExecution:{state:sent?"valid":"unknown"}});
+      for(const key of [bindingId,ledger,ledger+":general"])expect(spent("text",key)).toBe(sent?2:0);
+    }finally{
+      inspector.mockRestore();text.mockRestore();
+      for(const key of Object.keys(process.env))if(/^SOL_PILOT_|^SOL_DSH_ENABLED$|^DEEPFLARE_V2_|^DF_WORKER_ROLE$/.test(key))
+        vi.stubEnv(key,previous[key]);
+      await prisma.solPilotUsage.deleteMany({where:{bindingId:{in:[bindingId,ledger,ledger+":general"]}}});
+    }
+  });
+
   it("returns the original pilot's effective route allowances to the Studio panel without a model submission",async()=>{
     const {GET}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
     const {reservePilotPost}=await import("../src/lib/sol-pilot-budget");
@@ -1117,6 +1177,18 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           references:{search:{query:term},lookupIssue:"library_not_ready",candidates:[],selected:null}});
         expect(actual.review?.recommendation).toContain("案例库尚未就绪");
         expect(sawLibraryNotReady).toBe(true);
+        // Check this turn while it is the selected product’s latest reference.
+        if(process.env.TEST_CHROME){
+          const {GET}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+          const endpoint="/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief";
+          await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope,endpoint,
+            handler:(request:Request)=>GET(request,{params:Promise.resolve({wsId:ws,projectId:p.id})}),
+            exercise:async(page:import("playwright").Page)=>{
+              const group=page.getByRole("group",{name:"参考来源"});
+              await group.getByText(/案例库尚未就绪/).waitFor();
+              expect(await group.getByText(/换个线索/).count()).toBe(0);
+            }});
+        }
         vi.stubEnv("INSPIRATION_ENABLED","true");
         // This separate task starts in the following minute, outside the intake burst.
         await prisma.asyncTask.update({where:{id:probe.id},data:{createdAt:new Date(Date.now()-61_000)}});
@@ -1131,17 +1203,6 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         const journal=await prisma.asyncTask.findUniqueOrThrow({where:{id:probe.id},select:{inputJson:true}});
         expect(journal.inputJson).toMatchObject({executionEvidence:expect.arrayContaining([expect.objectContaining({
           event:expect.objectContaining({kind:"tool_result",tool:"search_references",outcome:"library_not_ready"})})])});
-        if(process.env.TEST_CHROME){
-          const {GET}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
-          const endpoint="/api/workspaces/"+ws+"/projects/"+p.id+"/sol-poster-brief";
-          await require("./sol-panel-browser.cjs")({workspaceId:ws,projectId:p.id,userId:owner,scope,endpoint,
-            handler:(request:Request)=>GET(request,{params:Promise.resolve({wsId:ws,projectId:p.id})}),
-            exercise:async(page:import("playwright").Page)=>{
-              const group=page.getByRole("group",{name:"参考来源"});
-              await group.getByText(/案例库尚未就绪/).waitFor();
-              expect(await group.getByText(/换个线索/).count()).toBe(0);
-            }});
-        }
       }
     }finally{
       if(originalInspirationEnabled===undefined)delete process.env.INSPIRATION_ENABLED;
@@ -1239,7 +1300,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         secretKey:"fixture",publicUrl:base+"/objects",configured:true,forcePathStyle:true});
       if(auto){
         const s3=await import("../src/lib/s3"),aiService=await import("../src/lib/ai-service");
-        vi.spyOn(aiService,"resolveAiService").mockResolvedValue({base,source:"configured"});
+        vi.spyOn(aiService,"resolveAiService").mockResolvedValue({base,source:"configured",imageReceiptsAvailable:true});
         vi.spyOn(s3,"getObjectStream").mockImplementation(async key=>{
           const buffer=storedObjects.get(key);if(!buffer)throw Error("missing local fixture object");
           return {body:Readable.from([buffer]),contentLength:buffer.length,contentType:"image/png"};

@@ -13,8 +13,9 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     'const config='+JSON.stringify({workspaceId,projectId,userId,scope,readOnly})+';',
     'function Fixture(){',
     '  const [revision,setRevision]=React.useState(config.scope.revision); window.reviseFixture=setRevision;',
-    '  return <SolObjectPanel {...config} revision={revision} selectionCount={config.scope.selectedIds.length} frameId={config.scope.frameId}',
-    '    prepare={async()=>({...config.scope,revision})} refresh={async saved=>{window.refreshedFixture=saved;setRevision(saved);}}/>;',
+    '  const [selection,setSelection]=React.useState(config.scope); window.selectFixture=setSelection;',
+    '  return <SolObjectPanel {...config} revision={revision} selectedIds={selection.selectedIds} frameId={selection.frameId}',
+    '    prepare={async()=>({...selection,revision:window.savedRevision??revision})} refresh={async saved=>{window.refreshedFixture=saved;setRevision(saved);}}/>;',
     '}',
     'createRoot(document.getElementById("root")).render(<Fixture/>);',
   ] : [

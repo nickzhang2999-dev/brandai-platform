@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
-import { SolCanvasTaskApproval, SolCanvasTaskId, SolCanvasTaskRequest, SolCanvasTaskView, SolPosterModelInput } from "@brandai/contracts";
+import { SolCanvasTaskApproval, SolCanvasTaskId, SolCanvasTaskRequest, SolStoredCanvasTaskRequest, SolCanvasTaskView, SolPosterModelInput } from "@brandai/contracts";
 import { ApiException } from "./api-exception";
 import { inspectSavedCanvas } from "./sol-canvas-vision";
-import { newSolVisualExecution } from "./sol-visual-receipt";
+import { newSolVisualExecution, visualReceiptUpdate } from "./sol-visual-receipt";
 import { posterPlanner } from "./deepflare-v2/feature";
 import { saveEditorDocumentTransaction } from "./editor-documents";
 import { decodeOwnedCanvas, encodeOwnedCanvas } from "./owned-canvas-codec";
@@ -12,7 +12,7 @@ import { planSessionBrief, SolSessionReplyError } from "./sol-brief-session";
 import { taskExecutionJournal } from "./sol-execution-journal";
 import { previewSolObjects, querySolObjects, solObjectReadback } from "./sol-object-harness";
 import { pilotAccount, pilotModel, pilotScope } from "./sol-pilot-binding";
-import { releaseUnusedPilotText, reservePilotCalls } from "./sol-pilot-budget";
+import { SOL_FRESH_TURN_MINIMUM, releaseUnusedPilotText, reservePilotCalls } from "./sol-pilot-budget";
 import { requireSessionKnowledge, sessionKnowledgeTools } from "./sol-session-knowledge";
 import { enqueueStudioCopywriting } from "./studio-copywriting-queue";
 import { requireTrustedStudioBrandProjectMaterial } from "./studio-brand-materials";
@@ -37,7 +37,7 @@ function owner(workspaceId:string,projectId:string,userId:string):Prisma.AsyncTa
 }
 function taskView(row:{id:string;status:string;error:string|null;inputJson:unknown;resultJson:unknown}){
   const stored=row.inputJson as {request:unknown;visualReceipt?:unknown};
-  const saved=resultSchema.parse(row.resultJson??{}),request=SolCanvasTaskRequest.parse(stored.request);
+  const saved=resultSchema.parse(row.resultJson??{}),request=SolStoredCanvasTaskRequest.parse(stored.request);
   return SolCanvasTaskView.parse({id:row.id,mutationId:request.mutationId,status:row.status,error:row.error,revision:request.revision,
     ...saved,visualReceipt:stored.visualReceipt});
 }
@@ -54,7 +54,9 @@ async function savedCanvas(db:Db,workspaceId:string,projectId:string,revision:nu
 
 export async function submitSolObjects(workspaceId:string,projectId:string,userId:string,raw:unknown){
   permit(workspaceId,userId);
-  const request=SolCanvasTaskRequest.parse(raw);
+  const parsed=SolCanvasTaskRequest.safeParse(raw);
+  if(!parsed.success)throw new ApiException(422,"请核对已选对象与画布需求，重新确认审稿范围。");
+  const request=parsed.data;
   await requireStudioMaterialProject(workspaceId,userId,projectId,true);
   const pilot=pilotScope(workspaceId,userId);
   pilotModel(pilot,"text");
@@ -65,7 +67,7 @@ export async function submitSolObjects(workspaceId:string,projectId:string,userI
     await requireArtifactWrite(tx,workspaceId,projectId,userId);
     const previous=await tx.asyncTask.findFirst({where:{id,...scope}});
     if(previous){
-      if(hash(SolCanvasTaskRequest.parse((previous.inputJson as {request:unknown}).request))!==hash(request))
+      if(hash(SolStoredCanvasTaskRequest.parse((previous.inputJson as {request:unknown}).request))!==hash(request))
         throw new ApiException(409,"这次提交已用于另一份需求。");
       return previous;
     }
@@ -108,7 +110,7 @@ export async function approveSolObjects(workspaceId:string,projectId:string,user
     const latest=await tx.asyncTask.findFirst({where:scope,orderBy:[{createdAt:"desc"},{id:"desc"}],select:{id:true}});
     if(latest?.id!==row.id)throw new ApiException(409,"请从最新任务审批画布操作。");
     const stored=row.inputJson as {request:unknown;contextRevision:number;rulesHash:string};
-    const request=SolCanvasTaskRequest.parse(stored.request);
+    const request=SolStoredCanvasTaskRequest.parse(stored.request);
     await requireSessionKnowledge(tx,workspaceId,projectId,userId,stored);
     await freezeStudioProjectContext(tx,workspaceId,projectId,stored.contextRevision);
     if(ruleFingerprint(await getConfirmedRules(workspaceId,{respectKitAvailability:true,client:tx}))!==stored.rulesHash)
@@ -146,7 +148,9 @@ export async function runSolObjects(id:string){
   if(!claim.count)return;
   const signal=AbortSignal.timeout(Math.max(1,Math.min(150_000,+row.expiresAt-Date.now())));
   try{
-    const request=SolCanvasTaskRequest.parse(stored.request);
+    const parsed=SolCanvasTaskRequest.safeParse(stored.request);
+    if(!parsed.success)throw new ApiException(422,"请求范围无效。请重新确认审稿范围。");
+    const request=parsed.data;
     const pilot={...pilotScope(workspaceId,userId),projectId};
     async function validate(){
       signal.throwIfAborted();
@@ -165,6 +169,12 @@ export async function runSolObjects(id:string){
     const doc=await savedCanvas(prisma,workspaceId,projectId,request.revision);
     if(doc.warnings.length || request.selectedIds.some(id=>!doc.items.some(i=>i.id===id)))
       throw new ApiException(409,"部分画布对象已变化或暂时无法编辑。");
+    if(request.inspect){
+      const selectedFrame=request.selectedIds.length===1 &&
+        doc.items.some(i=>i.id===request.selectedIds[0] && i.kind==="frame");
+      if(selectedFrame!==(request.inspect.scope==="rendered_frame"))
+        throw new ApiException(409,"审稿范围与画框选择不符，请重新确认。");
+    }
     const [project,brand,rules]=await Promise.all([
       readStudioProjectContext(workspaceId,userId,projectId),
       prisma.brandWorkspace.findUniqueOrThrow({where:{id:workspaceId},select:{name:true}}),
@@ -190,35 +200,43 @@ export async function runSolObjects(id:string){
     const knowledge=sessionKnowledgeTools(id,workspaceId,projectId,userId,{memoryProduct},request.message,validate);
     let visual:NonNullable<ReturnType<typeof taskView>["visual"]>|undefined;
     let visualState:string|undefined;
-    if(request.inspect){
-      const visualExecution=newSolVisualExecution(id,"canvas",async receipt=>{
-        const json=JSON.stringify(receipt);
-        const written=await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{visualReceipt}',${json}::jsonb)
-          WHERE id=${id} AND status='RUNNING' AND "expiresAt">timezone('UTC',CURRENT_TIMESTAMP)`;
-        if(written!==1)throw new ApiException(409,"视觉回执未能写入原任务。");
-      });
-      try{
-        await validate();
-        const inspected=await inspectSavedCanvas(workspaceId,projectId,userId,
-          {revision:request.revision,frameId:request.inspect.frameId,question:request.message},signal,pilot,visualExecution);
-        visual=resultSchema.shape.visual.unwrap().parse(inspected);
-        await prisma.asyncTask.updateMany({where:{id,status:"RUNNING"},
-          data:{resultJson:{visual:JSON.parse(JSON.stringify(visual))}}});
-      }catch{
-        await validate();
-      }
-      visualState=visualExecution.current.state;
-    }
-    let preview:NonNullable<ReturnType<typeof taskView>["preview"]>|undefined;
     const journal=taskExecutionJournal(id,workspaceId,validate);
     const model=pilotModel(pilot,"text");
-    const budget=await prisma.$transaction(tx=>reservePilotCalls(tx,pilot,"text",8,2));
+    const overview=querySolObjects(doc,{mode:"overview"},request.selectedIds);
+    const budget=await prisma.$transaction(tx=>reservePilotCalls(tx,pilot,"text",8,SOL_FRESH_TURN_MINIMUM));
+    try{
+      if(request.inspect){
+        const visualExecution=newSolVisualExecution(id,"canvas",async receipt=>{
+          const written=await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=${visualReceiptUpdate("visualReceipt",receipt)}
+            WHERE id=${id} AND status='RUNNING' AND "expiresAt">timezone('UTC',CURRENT_TIMESTAMP)`;
+          if(written!==1)throw new ApiException(409,"视觉回执未能写入原任务。");
+        });
+        await validate();
+        try{
+          const inspected=await inspectSavedCanvas(workspaceId,projectId,userId,
+            {revision:request.revision,inspect:request.inspect,question:request.message},signal,pilot,visualExecution);
+          visual=resultSchema.shape.visual.unwrap().parse(inspected);
+          await prisma.asyncTask.updateMany({where:{id,status:"RUNNING"},
+            data:{resultJson:{visual:JSON.parse(JSON.stringify(visual))}}});
+        }catch{
+          // Keep the original receipt. A failed visual check can still allow a geometry-only answer.
+        }
+        visualState=visualExecution.current.state;
+      }
+      await validate();
+      model.dispatchWindow?.verifyBeforeDispatch();
+    }catch(error){
+      // DSH has not started. Only the unused text reservation can be released here.
+      await prisma.$transaction(tx=>releaseUnusedPilotText(tx,pilot,budget));
+      throw error;
+    }
+    let preview:NonNullable<ReturnType<typeof taskView>["preview"]>|undefined;
     const result=await planSessionBrief(facts,{message:request.message,access:"prepare-edit",nativeCanvasOnly:true},
       {id:hash([workspaceId,projectId,userId,id]),affinity:id,resume:false,audience:facts.audience},
-      85_000,{canvas:{name:"当前画布",revision:request.revision,overview:querySolObjects(doc,{mode:"overview"},request.selectedIds),lastExecution},
+      85_000,{canvas:{name:"当前画布",revision:request.revision,overview,lastExecution},
         work:[],vision:{versionId:null,checkedHash:visual?.renderSha256??null,evidence:visual?.evidence??[],
-          ...(request.inspect && {rendered:{scope:request.inspect.frameId?"rendered_frame":"rendered_canvas",revision:request.revision,
-            frameId:request.inspect.frameId,width:visual?.width??0,height:visual?.height??0,receiptState:visualState}})}},budget,signal,model,undefined,journal,false,{
+          ...(request.inspect && {rendered:{...request.inspect,revision:request.revision,
+            width:visual?.width??0,height:visual?.height??0,receiptState:visualState}})}},budget,signal,model,undefined,journal,false,{
         queryObjects:async args=>{
           await validate();
           return {revision:request.revision,...querySolObjects(doc,args,request.selectedIds)};

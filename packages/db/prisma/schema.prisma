@@ -893,6 +893,7 @@ model AsyncTask {
   studioUpload StudioMaterialUpload?
   studioBrandMaterialReceipt StudioBrandMaterialReceipt?
   solSessionCheckpoint SolSessionCheckpoint?
+  solVisualCheckpoints SolVisualCheckpoint[]
   id          String    @id @default(cuid())
   workspaceId String
   // Intentionally soft: upload task deletion would cascade away the durable
@@ -920,6 +921,18 @@ model AsyncTask {
 }
 
 // Internal encrypted DSH journal for the latest accepted turn of a session.
+model SolVisualCheckpoint {
+  requestId   String    @id
+  taskId      String
+  task        AsyncTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  ticket      String
+  nextCheckAt DateTime
+  expiresAt   DateTime
+
+  @@index([nextCheckAt])
+  @@index([taskId])
+}
+
 model SolSessionCheckpoint {
   sessionId   String         @id
   taskId      String         @unique

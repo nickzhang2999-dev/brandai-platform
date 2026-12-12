@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { SolCanvasTaskRequest, SolCanvasTaskView } from "@brandai/contracts";
 import type { z } from "zod";
 import { SolVisualReceiptDetails } from "./SolVisualReceiptDetails";
 
 type Props={
   workspaceId:string;projectId:string;userId:string;readOnly:boolean;revision?:number;
-  selectionCount:number;frameId?:string;
+  selectedIds:string[];frameId?:string;
   prepare:()=>Promise<{revision:number;selectedIds:string[];frameId?:string}>;
   refresh:(revision:number)=>Promise<void>;
 };
@@ -40,7 +40,7 @@ async function canvasRequest(endpoint:string,userId:string,body?:object,signal?:
   return SolCanvasTaskView.nullable().parse(result);
 }
 
-export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,selectionCount,frameId,prepare,refresh}:Props){
+export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,selectedIds,frameId,prepare,refresh}:Props){
   const base="/api/workspaces/"+encodeURIComponent(workspaceId)+"/projects/"+encodeURIComponent(projectId)+"/sol-poster-brief";
   const [row,setRow]=useState<SolCanvasTaskView|null>(null);
   const [message,setMessage]=useState("");
@@ -51,6 +51,16 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   const [reload,setReload]=useState(0);
   const action=useRef(false);
   const pending=useRef<z.infer<typeof SolCanvasTaskRequest>|undefined>(undefined);
+  const consentKey=JSON.stringify([workspaceId,projectId,userId,readOnly,revision,selectedIds,frameId]);
+  const scopeVersion=useRef(0);
+  const [retryBlocked,setRetryBlocked]=useState(false);
+
+  useLayoutEffect(()=>{
+    const version=scopeVersion.current;
+    setVisual(false);
+    if(pending.current?.inspect)setRetryBlocked(true);
+    return ()=>{scopeVersion.current=version+1;};
+  },[consentKey]);
 
   useEffect(()=>{
     const controller=new AbortController();
@@ -63,6 +73,8 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
           setRow(result);setLoaded(true);
           if(result && pending.current && result.mutationId===pending.current.mutationId){
             pending.current=undefined;
+            setRetryBlocked(false);
+            setVisual(false);
             setMessage("");
           }
         }
@@ -76,16 +88,22 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   },[base,userId,reload]);
 
   async function submit(){
-    if(action.current || readOnly || active(row) || (!pending.current && !message.trim()))return;
+    if(action.current || readOnly || active(row) || retryBlocked || (!pending.current && !message.trim()))return;
     action.current=true;setBusy(true);setError("");
     try{
       if(!pending.current){
+        const before=scopeVersion.current;
+        setVisual(false);
         const scope=await prepare();
+        if(before!==scopeVersion.current || (visual && (revision!==scope.revision || frameId!==scope.frameId ||
+          JSON.stringify(selectedIds)!==JSON.stringify(scope.selectedIds))))
+          throw new Error(visual?"画布版本或选区已变化，请重新确认审稿范围。":"画布版本或选区已变化，请重新提交。");
+        const inspect=frameId ? {scope:"rendered_frame",frameId} : {scope:"rendered_canvas"};
         pending.current=SolCanvasTaskRequest.parse({action:"plan-objects",mutationId:crypto.randomUUID(),
-          revision:scope.revision,selectedIds:scope.selectedIds,message,...(visual && {inspect:{frameId:scope.frameId}})});
+          revision:scope.revision,selectedIds:scope.selectedIds,message,...(visual && {inspect})});
       }
       const result=await canvasRequest(base,userId,pending.current);
-      setRow(result);pending.current=undefined;setMessage("");setReload(n=>n+1);
+      setRow(result);pending.current=undefined;setRetryBlocked(false);setMessage("");setReload(n=>n+1);
     }catch(cause){
       setError(messageOf(cause));
     }finally{action.current=false;setBusy(false);}
@@ -94,8 +112,10 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     if(!row?.preview || action.current || readOnly)return;
     action.current=true;setBusy(true);setError("");
     try{
+      const before=scopeVersion.current;
       const scope=await prepare();
-      if(scope.revision!==row.revision)throw new Error("画布版本已更新，请重新预演。");
+      if(before!==scopeVersion.current || scope.revision!==row.revision)
+        throw new Error("画布版本或选区已变化，请重新预演。");
       const result=await canvasRequest(base,userId,{action:"approve-objects",id:row.id,previewId:row.preview.previewId});
       setRow(result);
       if(result?.execution && result.execution.revision!==scope.revision)await refresh(result.execution.revision);
@@ -105,7 +125,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
 
   return <section aria-label="Sol 画布设计" className="min-h-0 flex-1 space-y-3 overflow-y-auto text-sm">
     <form className="space-y-2" onSubmit={event=>{event.preventDefault();void submit();}}>
-      <p className="text-xs text-muted-foreground">{selectionCount? "已选 "+selectionCount+" 个对象":"从当前画布中查找对象"}</p>
+      <p className="text-xs text-muted-foreground">{selectedIds.length? "已选 "+selectedIds.length+" 个对象":"从当前画布中查找对象"}</p>
       <label className="block">
         <span className="sr-only">画布设计要求</span>
         <textarea className="w-full rounded-xl border border-border bg-background p-2" rows={3} maxLength={600}
@@ -113,13 +133,16 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
           disabled={busy || readOnly || !!pending.current} value={message} onChange={event=>setMessage(event.target.value)}/>
       </label>
       <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={visual}
-        disabled={busy || readOnly || !!pending.current} onChange={event=>setVisual(event.currentTarget.checked)}/>
+        disabled={busy || readOnly || revision===undefined || !!pending.current} onChange={event=>setVisual(event.currentTarget.checked)}/>
         允许一次{frameId?"所选画框":"整张画布"}视觉审稿</label>
+      {pending.current?.inspect && !busy && <p className="text-xs" role="status">{retryBlocked
+        ? "选区或版本已变化，请先读取原任务，或编辑需求后重新确认审稿范围。"
+        : "原提交包含一次视觉审稿。请先读取任务，重试会沿用原提交编号和审稿范围。"}</p>}
       <div className="flex flex-wrap gap-2">
-        <button className={button} type="submit" disabled={!loaded || readOnly || busy || active(row) || (!pending.current && !message.trim())}>
+        <button className={button} type="submit" disabled={!loaded || readOnly || busy || retryBlocked || active(row) || (!pending.current && !message.trim())}>
           {pending.current?"重试原提交":"准备画布操作"}</button>
         <button className={button} type="button" disabled={busy} onClick={()=>{setError("");setReload(n=>n+1);}}>读取任务</button>
-        {!!pending.current && !busy && <button className={button} type="button" onClick={()=>{pending.current=undefined;setReload(n=>n+1);}}>编辑需求</button>}
+        {!!pending.current && !busy && <button className={button} type="button" onClick={()=>{pending.current=undefined;setRetryBlocked(false);setReload(n=>n+1);}}>编辑需求</button>}
       </div>
     </form>
     {error && <p role="alert" className="text-xs">{error}</p>}

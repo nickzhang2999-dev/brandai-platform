@@ -39,17 +39,23 @@ import { readBoundedAiJson, UnreadableAiResponse, withinAiDeadline, type AiCallO
 import { AiServiceFailure, readAiFailure, StudioImageReceiptUnavailable } from "./ai-failure";
 
 
-async function recoverStudioImage<T>(base: string, headers: Record<string, string>, signal: AbortSignal, limit: number): Promise<T> {
+async function recoverStudioImage<T>(base: string, headers: Record<string, string>, signal: AbortSignal, limit: number, verify?: () => Promise<void>): Promise<T> {
   let consecutiveErrors = 0;
   let registrationMisses = 0;
   let seenPending = false;
   for (;;) {
     signal.throwIfAborted();
+    if (verify) await withinAiDeadline(verify(), signal);
+    signal.throwIfAborted();
     try {
       const response = await withinAiDeadline(fetch(`${base}/v1/studio/image-receipt`, {
         method: "GET", headers, signal, cache: "no-store", redirect: "error",
       }), signal);
-      if (response.status === 200) return await readBoundedAiJson<T>(response, signal, limit);
+      if (response.status === 200) {
+        const value = await readBoundedAiJson<T>(response, signal, limit);
+        // Propagate a revoked grant directly. It is not a transport failure to retry.
+        return verify ? withinAiDeadline(verify(), signal).then(() => value) : value;
+      }
       void response.body?.cancel().catch(() => undefined);
       if (response.status === 202) {
         seenPending = true;
@@ -71,8 +77,8 @@ async function recoverStudioImage<T>(base: string, headers: Record<string, strin
 }
 
 /** Read only the service selected by the original submission. */
-export function readSubmittedStudioImage(base: string, requestId: string, recoveryKey: string, signal: AbortSignal) {
-  return recoverStudioImage<unknown>(base, { "X-Novart-Request-Id": requestId, "X-Novart-Recovery-Key": recoveryKey }, signal, 48 * 1024 * 1024);
+export function readSubmittedStudioImage(base: string, requestId: string, recoveryKey: string, signal: AbortSignal, limit = 48 * 1024 * 1024, verify?: () => Promise<void>) {
+  return recoverStudioImage<unknown>(base, { "X-Novart-Request-Id": requestId, "X-Novart-Recovery-Key": recoveryKey }, signal, limit, verify);
 }
 
 /**
@@ -173,13 +179,18 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
     ...(recovery || options?.solPilot ? { redirect: "error" } : {}),
     signal,
   };
+  if (visual && options?.beforeStudioImagePost) {
+    if (!recovery) throw new Error("视觉服务未启用可恢复回执，本次未提交。");
+    await withinAiDeadline(options.beforeStudioImagePost(service.base, recovery["X-Novart-Recovery-Key"]), signal);
+    signal.throwIfAborted();
+  }
   if (options?.solPilot && pilotPost) {
     pilotPost.verifyBeforeDispatch?.();
     await reservePilotPost(options.solPilot,pilotPost.operation);
     await visual?.record({localReservation:"reserved"});
     signal.throwIfAborted();
   }
-  if (recovery && options?.beforeStudioImagePost) {
+  if (!visual && recovery && options?.beforeStudioImagePost) {
     await withinAiDeadline(options.beforeStudioImagePost(service.base, recovery["X-Novart-Recovery-Key"]), signal);
     signal.throwIfAborted();
   }
@@ -211,7 +222,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
       await visual.record({state,...(status!==undefined && {serviceHttpStatus:status})});
     }
     if (!recovery || signal.aborted || !(error instanceof TypeError || error instanceof UnreadableAiResponse)) throw error;
-    return recoverStudioImage<TRes>(service.base, recovery, signal, limit);
+    return recoverStudioImage<TRes>(service.base, recovery, signal, limit, options?.verifyReceiptRead);
   }
   if (pilotPost?.verifyBeforeDispatch && res.status === 409 && res.headers.get("X-DF-Sol-Post") === "skipped") {
     await visual?.record({state:"not_sent",serviceHttpStatus:res.status});
@@ -237,7 +248,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
     await visual.record({state,serviceHttpStatus:res.status});
   }
   if (recovery && !signal.aborted && [502, 503, 504].includes(res.status) && !(error instanceof AiServiceFailure)) {
-    return recoverStudioImage<TRes>(service.base, recovery, signal, limit);
+    return recoverStudioImage<TRes>(service.base, recovery, signal, limit, options?.verifyReceiptRead);
   }
   throw error;
 }

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { SolPosterInput } from "@brandai/contracts";
 import type { SolObservation } from "./sol-brief-session";
 import { z } from "zod";
 import { prisma, type Prisma } from "@brandai/db";
@@ -100,9 +101,66 @@ export async function readPilotBudget(scope:PilotScope) {
   return {text:generalRemaining===undefined ? text : {...text,generalRemaining,reviewOnlyRemaining:text.remaining!-generalRemaining},generate:availableMedia(generate,true),edit:availableMedia(edit,true),vision:availableMedia(vision,false)};
 }
 
+// A fresh DSH turn must load skills / read evidence before it can answer.
+export const SOL_FRESH_TURN_MINIMUM=2;
+type PlanningTurn = Pick<NonNullable<SolPosterInput["conversation"]>, "access" | "nativeCanvasOnly"> & {returnFor?:string};
+type MediaOperation = "generate" | "edit";
+
+// A live request may still need its text precheck. The request is claimed before
+// that POST, so providerStartedAt alone is not evidence that the precheck ran.
+// Until completion err on the side of deferring further planning / approvals.
+async function pendingMedia(tx:Prisma.TransactionClient, scope:PilotScope, returnFor?:string) {
+  const [pending]=await tx.$queryRaw<{generate:number;edit:number}[]>`SELECT
+    count(*) FILTER (WHERE NOT ("jobData" ? 'studioEdit'))::int AS generate,
+    count(*) FILTER (WHERE "jobData" ? 'studioEdit')::int AS edit
+    FROM "StudioGenerationRequest"
+    WHERE "workspaceId"=${scope.workspaceId} AND "userId"=${scope.userId} AND "projectId"=${scope.projectId}
+      AND "jobData"->>'solPilotBindingId'=${scope.bindingId} AND status IN ('PENDING','RUNNING')`;
+  // Each confirmed set has one return, even during the parent → child handoff.
+  // Once its Worker reserves modelSteps the normal usage ledger takes over.
+  const [returns]=await tx.$queryRaw<{slots:number}[]>`SELECT count(DISTINCT parent)::int AS slots FROM (
+    SELECT CASE WHEN status='SUCCEEDED' THEN id
+      ELSE COALESCE("inputJson"->>'sessionParentId',"inputJson"#>>'{input,conversation,parentId}') END AS parent
+    FROM "AsyncTask"
+    WHERE "workspaceId"=${scope.workspaceId} AND "refId"=${scope.projectId}
+      AND "inputJson"->>'userId'=${scope.userId} AND "inputJson"->>'pilotBindingId'=${scope.bindingId}
+      AND COALESCE("inputJson"->>'sessionStopped','false')<>'true' AND NOT ("inputJson" ? 'withdrawnAt')
+      AND ((status='SUCCEEDED' AND "resultJson"->>'returnState' IN ('waiting','waiting_canvas'))
+        OR (status IN ('PENDING','RUNNING') AND "inputJson" ? 'returnedRequests' AND COALESCE("inputJson"->>'modelSteps','0')='0'))
+    ) queued WHERE parent<>${returnFor??""}`;
+  return {...pending!,review:returns!.slots*SOL_FRESH_TURN_MINIMUM};
+}
+
+// Called in the existing serializable intake transaction, after replay checks.
+// Reject the entire batch before reserving product quota or enqueuing any job.
+// Only the actual Worker POST charges the pilot ledgers.
+export async function requirePilotDelivery(tx:Prisma.TransactionClient,scope:PilotScope,operation:MediaOperation,quantity:number,returnResult=false) {
+  const allocation=projectAllowance(scope);
+  if(!allocation)return;
+  const {ledger,entry}=allocation;
+  const text=allocatedLimit(allocation,"text",pilotCallLimit(scope,"text"))!;
+  const media=allocatedLimit(allocation,operation,pilotCallLimit(scope,operation))!;
+  // A separate object planner can reserve text without the brief advisory lock.
+  // Lock the existing project ledgers in charging order until intake commits.
+  const rows=await tx.$queryRaw<{bindingId:string;operation:string;used:number}[]>`SELECT "bindingId",operation,used
+    FROM "SolPilotUsage" WHERE "bindingId" IN (${ledger},${ledger+":general"})
+    ORDER BY "bindingId",operation FOR UPDATE`;
+  const pending=await pendingMedia(tx,scope);
+  const used=(op:PilotOperation,id=ledger)=>rows.find(r=>r.bindingId===id && r.operation===op)?.used??0;
+  const remaining=text-used("text");
+  const general=entry.reviewText ? Math.min(remaining,text-entry.reviewText-used("text",ledger+":general")) : remaining;
+  const prechecks=quantity+pending.generate+pending.edit;
+  if(quantity+pending[operation]>media-used(operation))
+    throw new ApiException(429,`剩余制图额度不足以提交本批 ${quantity} 张。已有在途任务时，请先核对其回执。`);
+  if(prechecks>general || prechecks+pending.review>remaining)
+    throw new ApiException(429,`扣除已确认任务后，剩余文字额度不足以完成本批 ${quantity} 次制图预检。`);
+  if(returnResult && remaining-prechecks-pending.review<SOL_FRESH_TURN_MINIMUM)
+    throw new ApiException(429,`制图预检后，自动回读至少还需 ${SOL_FRESH_TURN_MINIMUM} 次文字调用。请核对剩余额度或取消自动回读。`);
+}
+
 // The same binding has one allowance across sessions, projects and workers.
 // A missing upstream receipt keeps the reservation, including after a crash.
-export async function reservePilotCalls(tx: Prisma.TransactionClient, scope:PilotScope, operation:PilotOperation, wanted:number, minimum=1, review?:ReviewEvidence) {
+export async function reservePilotCalls(tx: Prisma.TransactionClient, scope:PilotScope, operation:PilotOperation, wanted:number, minimum=1, review?:ReviewEvidence, turn?:PlanningTurn | "post") {
   const limit=pilotCallLimit(scope,operation);
   const allocation=projectAllowance(scope);
   const projectLimit=allocatedLimit(allocation,operation,limit);
@@ -110,14 +168,40 @@ export async function reservePilotCalls(tx: Prisma.TransactionClient, scope:Pilo
   const ledgers=[{id:scope.bindingId,limit},...(allocation ? [{id:allocation.ledger,limit:projectLimit}] : [])];
   if(allocation?.entry.reviewText && operation==="text" && !review)
     ledgers.push({id:allocation.ledger+":general",limit:allocation.entry.text-allocation.entry.reviewText});
-  let count=wanted;
+  let remaining=Infinity, projectRemaining=Infinity;
   for(const ledger of ledgers){
     await tx.$executeRaw`INSERT INTO "SolPilotUsage" ("bindingId", operation) VALUES (${ledger.id}, ${operation})
       ON CONFLICT DO NOTHING`;
     const [row]=await tx.$queryRaw<{used:number}[]>`SELECT used FROM "SolPilotUsage" WHERE "bindingId"=${ledger.id}
       AND operation=${operation} FOR UPDATE`;
-    if(ledger.limit!==null)count=Math.min(count,ledger.limit-row!.used);
+    if(ledger.limit!==null){
+      remaining=Math.min(remaining,ledger.limit-row!.used);
+      if(ledger.id===allocation?.ledger)projectRemaining=ledger.limit-row!.used;
+    }
   }
+  if(operation==="text" && allocation && turn!=="post" && (allocation.entry.generate || allocation.entry.edit)){
+    const pending=await pendingMedia(tx,scope,turn?.returnFor);
+    if(pending.review){
+      remaining=Math.min(remaining,projectRemaining-pending.review);
+      if(remaining<minimum)throw new ApiException(429,"需为已确认任务保留自动回读额度，请先核对其回执。");
+    }
+    // Only a media-capable planning turn protects *future* dispatches. The
+    // signed project allocation, never a model reply, bounds that commitment.
+    // Apply the floor to available credit, not to the per-turn step ceiling.
+    const media=!turn || turn.nativeCanvasOnly || turn.access==="review" || !nativeDispatchEnabled(scope.workspaceId)
+      ? undefined : turn.access==="prepare-edit" ? "edit" : "generate";
+    if(media && allocation.entry[media]){
+      const authorized=allocatedLimit(allocation,media,pilotCallLimit(scope,media))!;
+      const spent=await tx.solPilotUsage.findUnique({where:{bindingId_operation:{bindingId:allocation.ledger,operation:media}},select:{used:true}});
+      pending[media]=Math.max(pending[media],authorized-(spent?.used??0));
+    }
+    const held=pending.generate+pending.edit;
+    if(held){
+      remaining-=held;
+      if(remaining<minimum)throw new ApiException(429,`需为 ${held} 次制图文字预检保留额度，剩余次数不足以继续规划。`);
+    }
+  }
+  const count=Math.min(wanted,remaining);
   if(!Number.isInteger(count) || count<1)throw new ApiException(429,allocation?"这项任务的专用调用额度已用完。":"本轮试点的专用调用额度已用完。");
   if(count<minimum)throw new ApiException(429,"剩余额度不足以加载本轮技能并交付答复。");
   for(const ledger of ledgers)
@@ -126,7 +210,7 @@ export async function reservePilotCalls(tx: Prisma.TransactionClient, scope:Pilo
 }
 
 export async function reservePilotPost(scope:PilotScope, operation:PilotOperation) {
-  await prisma.$transaction(tx=>reservePilotCalls(tx,scope,operation,1));
+  await prisma.$transaction(tx=>reservePilotCalls(tx,scope,operation,1,1,undefined,"post"));
 }
 
 export async function releaseUnusedPilotText(tx:Prisma.TransactionClient,scope:PilotScope,unused:number,review?:ReviewEvidence) {

@@ -11,6 +11,7 @@ import { artifactDeadline, inspectArtifactImage, readArtifactImageBytes, STUDIO_
 import { recordUsage } from "../usage";
 import { dispatchPosterBriefs, runPosterBrief } from "../sol-poster-brief";
 
+import { dispatchSolVisualRecovery } from "../sol-visual-recovery";
 import { dispatchSolObjects, runSolObjects } from "../sol-object-task";
 
 export async function runStudioCopywriting(job: Job<{ taskId: string }>) {
@@ -65,7 +66,7 @@ export function createStudioCopywritingWorker() {
     if (busy) return;
     busy = true;
     try {
-      const results = await Promise.allSettled([dispatchCopywriting(), dispatchPosterBriefs(), dispatchSolObjects()]);
+      const results = await Promise.allSettled([dispatchCopywriting(), dispatchPosterBriefs(), dispatchSolObjects(), dispatchSolVisualRecovery()]);
       if (results.some(result => result.status === "rejected")) console.warn("[copywriting] outbox unavailable");
     } finally { busy = false; }
   };

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { prisma } from "@brandai/db";
-import { ComplianceCheckRequest, VisualFidelityPlan } from "@brandai/contracts";
+import { ComplianceCheckRequest, SolCanvasInspection, VisualFidelityPlan } from "@brandai/contracts";
 import sharp from "sharp";
 import { ApiException } from "./api-exception";
 import { readEditorDocument } from "./editor-documents";
@@ -18,12 +18,13 @@ import type { SolVisualExecution } from "./sol-visual-receipt";
 
 /** No raw pixel buffer or externally supplied URL survives this path to the model. */
 export async function inspectSavedCanvas(workspaceId:string, projectId:string, userId:string,
-  input:{revision:number;frameId?:string;question:string}, signal:AbortSignal, pilot:PilotScope, receipt?:SolVisualExecution) {
+  input:{revision:number;inspect:SolCanvasInspection;question:string}, signal:AbortSignal, pilot:PilotScope, receipt?:SolVisualExecution) {
   if(pilot.workspaceId!==workspaceId || pilot.userId!==userId || (pilot.projectId && pilot.projectId!==projectId))
     throw new ApiException(403,"画布不在本次视觉检查授权内。");
   pilotModel(pilot,"vision");
-  const frameId=input.frameId??null;
-  const scope=frameId ? "rendered_frame" as const : "rendered_canvas" as const;
+  const inspection=SolCanvasInspection.parse(input.inspect);
+  const scope=inspection.scope;
+  const frameId=inspection.scope==="rendered_frame" ? inspection.frameId : null;
   await receipt?.record({scope});
   async function current(){
     const [saved,user]=await Promise.all([

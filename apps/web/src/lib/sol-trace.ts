@@ -1,12 +1,14 @@
+import {createHash} from "node:crypto";
 import {archivedBrandRuleCount,checkArchivedBrief,traceGenerationInput,promptSha256} from "./sol-generation-input";
 import {savedExecutionEvent,SOL_CONTEXT_WINDOW_CAUSE,SOL_MODEL_OUTPUT_LIMIT_MESSAGE} from "./sol-execution-evidence";
 import {prisma} from "@brandai/db";
-import {SolReadTool,SolSkillName,SolVisualExecutionReceipt} from "@brandai/contracts";
+import {SolCanvasTaskId,SolCanvasTaskView,SolStoredCanvasTaskRequest,SolReadTool,SolSkillName,SolVisualExecutionReceipt} from "@brandai/contracts";
 import {z} from "zod";
 import {requireAdmin} from "./admin";
 import {SOL_TASK_KIND,resultIds} from "./sol-agent-work";
 import {ApiException} from "./api-exception";
 import {confirmedComparison,requireComparisonHistory} from "./sol-comparison-receipt";
+import {newSolVisualExecution} from "./sol-visual-receipt";
 
 const pass=z.object({reviewBudget:z.enum(["saved_layer","returned_archive","selected_archive"]).optional(),skills:z.array(SolSkillName),tools:z.array(SolReadTool),calls:z.number().int().nonnegative(),model:z.string().max(160)});
 const meta=z.object({userId:z.string(),session:z.object({id:z.string()}).optional(),sessionStopped:z.boolean().optional(),
@@ -67,14 +69,80 @@ function elapsedMs(start:Date|null,end:Date|null){
   return end.getTime()-start.getTime();
 }
 
+const canvasKind="SOL_CANVAS_OBJECTS_V1";
+const briefId=/^spb_[0-9a-f]{64}$/;
+const canvasInput=z.object({
+  userId:z.string().min(1),request:SolStoredCanvasTaskRequest,visualReceipt:z.unknown(),
+  executionEvidence:z.array(savedExecutionEvent).optional().catch(undefined),
+});
+const canvasResult=SolCanvasTaskView.pick({preview:true,execution:true,recommendation:true});
+
+// The planner finishes before approval. Only the approval transaction writes execution.
+function approvalStage(status:SolCanvasTaskView["status"],revision:number,result?:z.infer<typeof canvasResult>){
+  if(status==="FAILED")return "failed";
+  if(status!=="SUCCEEDED")return "pending";
+  if(!result)return "inconsistent";
+  const {preview,execution}=result;
+  if(!preview)return !execution && result.recommendation ? "no_preview" : "inconsistent";
+  if(!execution)return "preview";
+  const changed=preview.changes.length>0;
+  if(execution.revision!==revision+(changed?1:0) || execution.objects.length!==preview.changes.length ||
+    preview.changes.some(({before,after},i)=>before.id!==after.id || after.id!==execution.objects[i]?.id))return "inconsistent";
+  return changed ? "saved" : "no_change";
+}
+
+async function canvasTrace(id:string){
+  const row=await prisma.asyncTask.findFirst({where:{id,kind:canvasKind},select:{
+    workspaceId:true,refId:true,createdAt:true,status:true,error:true,inputJson:true,resultJson:true,
+  }});
+  const input=canvasInput.safeParse(row?.inputJson);
+  if(!row?.refId || !input.success)return null;
+  const {userId,request,executionEvidence}=input.data;
+  const {revision,inspect}=request;
+  // submitSolObjects binds all three owner keys to the mutation. Never infer a
+  // session from a shared project or a revision number.
+  const identity=[row.workspaceId,row.refId,userId,request.mutationId];
+  if(id!=="sco_"+createHash("sha256").update(JSON.stringify(identity)).digest("hex"))return null;
+  const result=canvasResult.safeParse(row.resultJson).data;
+  const {preview,execution}=result??{};
+  const stage=approvalStage(row.status,revision,result);
+  // The editor stores just the current document. A later save cannot erase
+  // the historical transaction receipt or prove what is currently displayed.
+  const currentMatch=stage==="saved" && execution && preview ? !!await prisma.editorDocument.findFirst({
+    where:{workspaceId:row.workspaceId,projectId:row.refId,updatedById:userId,mutationId:preview.previewId,revision:execution.revision},
+    select:{revision:true},
+  }) : null;
+
+  // Read the journal separately. A failed planner can still have a paid visual attempt.
+  const frameId=inspect && "frameId" in inspect ? inspect.frameId : undefined;
+  const scope=inspect ? (frameId ? "rendered_frame" : "rendered_canvas") : null;
+  const receipt=SolVisualExecutionReceipt.safeParse(input.data.visualReceipt).data;
+  const visualReceipt=receipt && receipt.scope===scope && receipt.requestId===newSolVisualExecution(id,"canvas").current.requestId &&
+    (!receipt.provider || receipt.provider.requestId===receipt.requestId) ? receipt : null;
+  const visual=SolCanvasTaskView.pick({visual:true}).safeParse(row.resultJson).data?.visual;
+  const visualEvidence=!!visual && visualReceipt?.state==="valid" && visual.scope===scope &&
+    (visual.frameId??undefined)===frameId && visual.revision===revision &&
+    visual.renderSha256===visualReceipt.inputSha256 && visual.evidence.length>0;
+  // Project counts and verified identifiers only. Labels, operation arguments,
+  // raw planner events, approval keys and provider recovery data stay private.
+  return {id,status:row.status,when:row.createdAt,stage,stop:cause(row.error),revision,currentMatch,
+    operations:preview?.operations.length,affected:preview?.changes.length,
+    executionRevision:stage==="saved" || stage==="no_change" ? execution?.revision : null,
+    textRequests:textRequestEvidence(executionEvidence??[]),scope,visualReceipt,visualEvidence};
+}
+
 export async function solTrace(brief?:string){
   await requireAdmin();
-  const recent=await prisma.asyncTask.findMany({where:{kind:SOL_TASK_KIND},orderBy:[{createdAt:"desc"},{id:"desc"}],take:30,
-    select:{id:true,status:true,createdAt:true}});
-  if(!brief || !/^spb_[0-9a-f]{64}$/.test(brief))return {recent,turns:[]};
+  if(!brief){
+    const recent=await prisma.asyncTask.findMany({where:{kind:{in:[SOL_TASK_KIND,canvasKind]}},orderBy:[{createdAt:"desc"},{id:"desc"}],take:30,
+      select:{id:true,status:true,createdAt:true}});
+    return {recent:recent.filter(row=>briefId.test(row.id) || SolCanvasTaskId.safeParse(row.id).success),turns:[],canvas:null};
+  }
+  if(SolCanvasTaskId.safeParse(brief).success)return {recent:[],turns:[],canvas:await canvasTrace(brief)};
+  if(typeof brief!=="string" || !briefId.test(brief))return {recent:[],turns:[],canvas:null};
   const anchor=await prisma.asyncTask.findFirst({where:{id:brief,kind:SOL_TASK_KIND}});
   const actor=meta.safeParse(anchor?.inputJson);
-  if(!anchor?.refId || !actor.success)return {recent,turns:[]};
+  if(!anchor?.refId || !actor.success)return {recent:[],turns:[],canvas:null};
   const {userId,session}=actor.data;
   const rows=await prisma.asyncTask.findMany({where:{kind:SOL_TASK_KIND,workspaceId:anchor.workspaceId,refId:anchor.refId,
     ...(session?{AND:[{inputJson:{path:["session","id"],equals:session.id}},{inputJson:{path:["userId"],equals:userId}}]}:{id:anchor.id})},
@@ -105,5 +173,5 @@ export async function solTrace(brief?:string){
           promptMatches:inputAudit ? acceptedPromptSha256===inputAudit.promptSha256 : null};
       })};
   }));
-  return {recent,turns};
+  return {recent:[],turns,canvas:null};
 }

@@ -1,6 +1,7 @@
 import { SolCanvasQuery, SolObjectBatch } from "@brandai/contracts";
 import { expandSelection, getSceneFlags, moveItems } from "./owned-canvas-operations";
 import { validateOwnedCanvasItems, type OwnedCanvasDocument, type OwnedCanvasItem } from "./owned-canvas-model";
+import { frameClipConflict } from "./sol-object-frame-impact";
 
 function summary(item:OwnedCanvasItem,page:string) {
   return {id:item.id,kind:item.kind,parentId:item.groupId ?? item.frameId ?? page,frameId:item.frameId ?? null,
@@ -46,6 +47,17 @@ export function solObjectReadback(doc:OwnedCanvasDocument,ids:readonly string[])
     return {...summary(i,doc.pageId),x:i.x,y:i.y,width:i.w,height:i.h,degrees:i.rotation*180/Math.PI,
       opacity:i.opacity,text:i.text?.slice(0,120),size:i.fontSize,align:i.textAlign,weight:i.fontWeight,color:i.fill};
   });
+}
+
+// Operations only replace top-level fields. Reverse moves/rotations can leave
+// roundoff in world coordinates even when the intended displacement is zero.
+function netEdit(before:OwnedCanvasItem,after:OwnedCanvasItem) {
+  if(before===after)return before;
+  for(const key of Object.keys(after) as (keyof OwnedCanvasItem)[]){
+    if((key==="x" || key==="y") && Math.abs(before[key]-after[key])<=1e-8)continue;
+    if(before[key]!==after[key])return after;
+  }
+  return before;
 }
 
 export function previewSolObjects(doc:OwnedCanvasDocument,raw:unknown) {
@@ -98,7 +110,10 @@ export function previewSolObjects(doc:OwnedCanvasDocument,raw:unknown) {
       validateOwnedCanvasItems(items,doc.pageId);
     }catch{return {ok:false as const,code:"invalid_geometry",index,id:op.id};}
   }
+  items=items.map((item,n)=>netEdit(doc.items[n]!,item));
   const affected=items.filter((i,n)=>i!==doc.items[n]).map(i=>i.id);
   if(affected.length>32)return {ok:false as const,code:"too_many_affected",count:affected.length};
+  const conflict=frameClipConflict(doc.items,items,flags);
+  if(conflict)return conflict;
   return {ok:true as const,document:{...doc,items},affected,operations:parsed.data};
 }

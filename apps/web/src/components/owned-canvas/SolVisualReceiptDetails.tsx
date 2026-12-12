@@ -11,6 +11,7 @@ export function SolVisualReceiptDetails({receipt}:{receipt:SolVisualExecutionRec
   return <details className="text-xs">
     <summary>{scopes[receipt.scope]}视觉回执 · {states[receipt.state]}</summary>
     <div className="space-y-1 break-all">
+      {receipt.recoveredAt && <p>已按原请求查回回执。没有重新提交模型请求，任务状态和审批保持不变。</p>}
       <p>客户端请求 {receipt.requestId}</p>
       {receipt.provider?.gatewayRequestId && <p>网关请求 {receipt.provider.gatewayRequestId}</p>}
       <p>{receipt.settlement==="provider_usage_reported"?"已记录供应商用量，金额待核对":

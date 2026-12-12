@@ -1,21 +1,47 @@
 import Link from "next/link";
+import type {SolVisualExecutionReceipt} from "@brandai/contracts";
 import {redirect} from "next/navigation";
 import {ApiException} from "@/lib/api";
 import {solTrace} from "@/lib/sol-trace";
 
 export const dynamic="force-dynamic";
+function VisualReceipt({receipt}:{receipt:SolVisualExecutionReceipt}){
+  return <div className="space-y-1 text-xs">
+    <p>视觉调用 {receipt.requestId} · {receipt.scope} · {receipt.state}</p>
+    <p>服务发送 {receipt.serviceDispatch} · 服务响应 {receipt.serviceHttpStatus??"待核对"} · 供应商发送 {receipt.provider?.dispatch??"待核对"}</p>
+    <p>供应商响应 {receipt.provider?.upstreamStatus??"待核对"} · 网关标识 {receipt.provider?.gatewayRequestId??"待核对"}</p>
+    <p>本地占额 {receipt.localReservation} · 供应商用量 {receipt.provider?.usage?.totalTokens??"待核对"} · {receipt.settlement==="provider_usage_reported"?"已报告用量，费用以账单为准":"实际用量待核对"}</p>
+    {receipt.state==="unknown" && <p>请求结果未知，请按原请求号核对，勿重复提交。</p>}
+  </div>;
+}
+
 export default async function SolTracePage({searchParams}:{searchParams:Promise<{brief?:string}>}){
   const {brief}=await searchParams;
-  const {recent,turns}=await solTrace(brief).catch(error=>{
+  const {recent,turns,canvas}=await solTrace(brief).catch(error=>{
     if(error instanceof ApiException && error.status===401)redirect("/login");
     if(error instanceof ApiException && error.status===403)redirect("/workspaces");
     throw error;
   });
   return <section className="space-y-4 p-6"><h1 className="text-xl font-semibold">Sol 任务追踪</h1>
-    <form><label>按简报请求号查询 <input className="rounded border p-1" name="brief" defaultValue={brief} maxLength={68}/></label> <button>查询</button></form>
-    {!brief && <><h2>最近 30 条简报</h2>{!recent.length && <p>暂无任务。</p>}
-      <ul>{recent.map(row=><li key={row.id}><Link className="underline" href={"?brief="+row.id}>{row.createdAt.toISOString()} · {row.id}</Link> · {row.status}</li>)}</ul></>}
-    {brief && !turns.length && <p>没有找到可追踪的简报。</p>}
+    <form><label>按简报或画布任务号查询 <input className="rounded border p-1" name="brief" placeholder="spb_ 或 sco_" defaultValue={canvas?.id??(turns.length?brief:"")} maxLength={68}/></label> <button>查询</button></form>
+    {!brief && <><h2>最近 30 条任务</h2>{!recent.length && <p>暂无任务。</p>}
+      <ul>{recent.map(row=><li key={row.id}><Link className="underline break-all" href={"?brief="+row.id}>{row.id.startsWith("sco_")?"画布":"简报"} · {row.createdAt.toISOString()} · {row.id}</Link> · {row.status}</li>)}</ul></>}
+    {brief && !turns.length && !canvas && <p>没有找到可追踪的任务。</p>}
+    {canvas && <article className="space-y-2 rounded border p-3 break-words">
+      <h2>画布任务 · {canvas.status}</h2>
+      <p className="break-all">{canvas.when.toISOString()} · {canvas.id}</p>
+      <p>输入修订 {canvas.revision}{canvas.operations!==undefined && <> · 预演 {canvas.operations} 项操作，影响 {canvas.affected} 个对象</>}</p>
+      <p>{{pending:"任务处理中，尚无审批回执。",failed:"任务失败，未确认保存。",no_preview:"仅返回建议或澄清，未生成预演。",preview:"已有预演，尚未审批，未保存。",
+        no_change:"已审批，内容没有变化，未写入新修订。",saved:"已审批并保存。",inconsistent:"回执不完整或相互矛盾，无法确认审批与保存结果。"}[canvas.stage]}
+        {canvas.executionRevision!=null && <> 回读修订 {canvas.executionRevision}。</>}</p>
+      {canvas.currentMatch!==null && <p>{canvas.currentMatch?"已核对当前画布与本次保存记录一致。":"仅有本次保存的历史回执，当前画布未匹配该修订。"}</p>}
+      {canvas.stop && <p>停止或失败原因 · {canvas.stop}</p>}
+      {canvas.textRequests && <p>收到 HTTP 回应 {canvas.textRequests.responded} 次 · 待核对发送记录 {canvas.textRequests.missingResponse} 条</p>}
+      {canvas.scope ? <>
+        <p>{canvas.scope==="rendered_frame"?"画框":"整张画布"}审稿 · {canvas.visualEvidence?"视觉证据与输入修订和渲染摘要相符。":"未核实本次渲染的有效审稿证据。"}</p>
+        {canvas.visualReceipt ? <VisualReceipt receipt={canvas.visualReceipt}/> : <p>无可匹配的视觉回执，发送和用量待核对。</p>}
+      </> : <p>未申请视觉审稿。</p>}
+    </article>}
     {!!turns.length && <><h2>会话共 {turns.length} 轮</h2><p>收到 HTTP 回应的请求与尚待核对的发送记录分别计数。请求号可供支持该功能的网关核查。预算占用包含预留，费用以供应商账单为准。</p></>}
     {turns.map((turn,i)=><article key={turn.id} className="space-y-1 rounded border p-3"><h3>第 {i+1} 轮 · {turn.status}</h3>
       <p>{turn.when.toISOString()} · {turn.id}</p>
@@ -41,12 +67,7 @@ export default async function SolTracePage({searchParams}:{searchParams:Promise<
       {!turn.passes.length && !!turn.legacySkills.length && <p>历史回执 · {turn.legacySkills.join(" → ")} · 工具 {turn.legacyTools.join(" → ")||"未记录"}</p>}
       {turn.stop && <p>停止或失败原因 · {turn.stop}</p>}
       {turn.visualEvidence && <p>审阅记录含对应版本的视觉证据。</p>}
-      {turn.visualReceipts.map(receipt=><div key={receipt.requestId} className="space-y-1 text-xs">
-        <p>视觉调用 {receipt.requestId} · {receipt.scope} · {receipt.state}</p>
-        <p>服务发送 {receipt.serviceDispatch} · 服务响应 {receipt.serviceHttpStatus??"待核对"} · 供应商发送 {receipt.provider?.dispatch??"待核对"}</p>
-        <p>供应商响应 {receipt.provider?.upstreamStatus??"待核对"} · 网关标识 {receipt.provider?.gatewayRequestId??"待核对"}</p>
-        <p>本地占额 {receipt.localReservation} · 供应商用量 {receipt.provider?.usage?.totalTokens??"待核对"}</p>
-      </div>)}
+      {turn.visualReceipts.map(receipt=><VisualReceipt key={receipt.requestId} receipt={receipt}/>)}
       {!turn.visualReceipts.length && turn.visualAttempt && <p>本轮新视觉检查 · {turn.visualAttempt==="confirmed"?"收到一次有效回执":"已进入提交阶段，实际用量待对账"}</p>}
       <ul>{turn.outputs.map(out=><li key={out.id}>{out.kind} · {out.id} · {out.status} · 已归档 {out.versions.length} 版 {out.versions.join("，")} {out.reason}
         <p>受理到领取 {out.timing.queueMs===null?"待核实":out.timing.queueMs+" ms"} · 领取到结果入库 {out.timing.claimToOutputMs===null?"待核实":out.timing.claimToOutputMs+" ms"}</p>

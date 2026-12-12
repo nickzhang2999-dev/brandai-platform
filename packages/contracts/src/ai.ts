@@ -609,6 +609,7 @@ export const SolVisualExecutionReceipt = z.object({
   inputSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   localReservation: z.enum(["unreserved", "reserved"]),
   settlement: z.enum(["pending", "provider_usage_reported"]),
+  recoveredAt: z.string().datetime().optional(),
   updatedAt: z.string().datetime(),
 }).strict();
 export type SolVisualExecutionReceipt = z.infer<typeof SolVisualExecutionReceipt>;

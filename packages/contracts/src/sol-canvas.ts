@@ -25,10 +25,20 @@ export const SolObjectOperation = z.discriminatedUnion("action",[
 ]);
 export const SolObjectBatch=z.array(SolObjectOperation).min(1).max(24);
 export type SolObjectBatch=z.infer<typeof SolObjectBatch>;
-export const SolCanvasTaskRequest=z.object({action:z.literal("plan-objects"),mutationId:z.string().uuid(),revision:z.number().int().nonnegative(),
+export const SolCanvasInspection=z.discriminatedUnion("scope",[
+  z.object({scope:z.literal("rendered_frame"),frameId:objectId}).strict(),
+  z.object({scope:z.literal("rendered_canvas")}).strict(),
+]);
+export type SolCanvasInspection=z.infer<typeof SolCanvasInspection>;
+const canvasTask=z.object({action:z.literal("plan-objects"),mutationId:z.string().uuid(),revision:z.number().int().nonnegative(),
   selectedIds:SolObjectSelection,message:z.string().trim().min(1).max(600),
-  inspect:z.object({frameId:objectId.optional()}).strict().optional(),
 }).strict();
+export const SolCanvasTaskRequest=canvasTask.extend({inspect:SolCanvasInspection.optional()})
+  .refine(({inspect,selectedIds})=>inspect?.scope!=="rendered_frame" ||
+    (selectedIds.length===1 && selectedIds[0]===inspect.frameId),"审稿画框必须匹配当前单选画框");
+// Previous rows used {} for a whole canvas. Read those receipts without granting a new dispatch.
+export const SolStoredCanvasTaskRequest=SolCanvasTaskRequest.or(
+  canvasTask.extend({inspect:z.object({frameId:objectId.optional()}).strict()}));
 
 export const SolCanvasTaskId=z.string().regex(/^sco_[a-f0-9]{64}$/);
 export const SolCanvasReadback=z.object({

@@ -8,8 +8,17 @@ export async function runSolVisualInspection(
   request:ComplianceCheckRequest, signal:AbortSignal, pilot:PilotScope, execution?:SolVisualExecution,
   ignoreMalformedFidelity=false,
 ){
+  let verifyReceiptRead:(()=>Promise<void>)|undefined;
   const raw=await ai.complianceCheck(request,{signal,maxResponseBytes:4*1024*1024,requireRealVlmProvider:true,
-    solPilot:pilot,visualExecution:execution});
+    solPilot:pilot,visualExecution:execution,
+    beforeStudioImagePost:execution ? async(base,key)=>{
+      const {saveVisualCheckpoint}=await import("./sol-visual-recovery");
+      verifyReceiptRead=await saveVisualCheckpoint(execution,pilot,request,base,key);
+    } : undefined,
+    verifyReceiptRead:execution ? async()=>{
+      if(!verifyReceiptRead)throw new Error("Missing visual checkpoint");
+      await verifyReceiptRead();
+    } : undefined});
   if(execution && !await execution.providerEvidence(raw?.visualProviderReceipt)){
     await execution.record({state:"response_parse_failed"});
     throw new ApiException(502,"视觉响应缺少对应本次调用的来源回执。");

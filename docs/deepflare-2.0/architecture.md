@@ -1,6 +1,14 @@
 # 2.0 骨架架构
 
-## 复用与新增
+## 2026-12-12 · Sol 执行路径
+
+Studio 保留简报和对象两种任务。授权后由服务端登记 AsyncTask，BullMQ 的现有 Worker 领取。Rust 会话程序与 DSH 调用白名单工具，按需查询对象，模型可根据结构化失败修正。原生画布在审批事务中复查权限、版本、资料和最终影响，保存一次并读取实际结果。管理员按任务号核对过程。
+
+视觉请求在发送前先核对文字、试点、范围与回执能力。SolVisualCheckpoint 只保留加密的短期恢复材料，关联原 AsyncTask。发送边界先落库再调用。即时查回和换进程查回都只读原服务，核验前后权限。新回执不改写审批、画布或任务成败。供应商用量、实际账单、审稿质量单独判定。
+
+[当前阶段](logs/2026-12-12-sol-m9-delivery.md) · [后续工程](TODO.md) · [阶段决策](https://chatgpt.com/space/page_d0226e736a3c81918acfab992b6bfe45)
+
+## 初期骨架的复用与新增
 
 保留 Next.js BFF、TypeScript、Prisma/PostgreSQL、BullMQ、现有 Studio/文案/生成服务和 FastAPI。新增范围集中在 `apps/web/src/lib/deepflare-v2`、`packages/contracts/src/deepflare-v2.ts`、Python 镜像以及三张独立表。旧生成路径未改，Ommi 仓库未触碰。
 

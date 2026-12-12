@@ -26,6 +26,42 @@ class ProductWorkflowTests(unittest.TestCase):
             asserted = re.findall(r"assert ai_health\.get\('" + field + r"'\) == '([a-z0-9-]+)'", source)
             self.assertEqual(asserted, [required[1]], field)
 
+    def test_sol_visual_adapter_and_packaged_ai_have_matching_receipt_capabilities(self):
+        source = (ROOT / '.github/workflows/novart-integration.yml').read_text(encoding='utf-8')
+        web = (ROOT / 'apps/web/src/lib/ai-service.ts').read_text(encoding='utf-8')
+        adapter = source.split('      - name: Compare both archived edits', 1)[1].split('      - name:', 1)[0]
+        start = adapter.index(' -m uvicorn ')
+        self.assertIn('--target receipts -f deploy/novart/Dockerfile.ai', adapter[:start])
+        self.assertIn('export DEEPFLARE_NATIVE_IMAGE_RECEIPTS=', adapter[:start])
+        for field in ('studioImageReceiptRevision', 'solVisualReceiptRevision'):
+            expected = re.search(r'body\.' + field + r' === "([a-z0-9-]+)"', web)
+            self.assertIsNotNone(expected, field)
+            self.assertIn(f"assert health.get('{field}') == '{expected[1]}'", adapter[start:])
+            self.assertIn(f"assert ai_health.get('{field}') == '{expected[1]}'", source)
+
+    def test_isolated_sol_tests_run_before_image_publication_and_reject_skips(self):
+        source = (ROOT / '.github/workflows/novart-integration.yml').read_text(encoding='utf-8')
+        before_publish = source.split('      - name: Publish checked Garage storage image', 1)[0]
+        steps = {step.splitlines()[0]: step for step in before_publish.split('      - name: ')[1:]}
+        browser = steps['Verify Sol canvas interactions in Chromium']
+        protocol = steps['Verify Sol canvas, visual recovery and budgets in the DSH image']
+        for step, suites in (
+            (browser, ('object-panel-browser', 'design-canvas-browser')),
+            (protocol, ('object-postgres', 'visual-recovery-postgres', 'delivery-budget-postgres')),
+        ):
+            self.assertIn("if: github.ref == 'refs/heads/df-2-sol'", step)
+            self.assertIn('r.numPassedTests !== r.numTotalTests', step)
+            for suite in suites:
+                self.assertIn(f'tests/sol-{suite}.test.ts', step)
+        self.assertIn('export TEST_CHROME', browser)
+        self.assertIn('createdb -U integration sol_protocol_fixture', protocol)
+        self.assertIn('prisma migrate deploy', protocol)
+        self.assertIn('--workdir /app/apps/web', protocol)
+        self.assertIn('-e SOL_OBJECT_TEST_DB', protocol)
+        self.assertNotIn('SOL_AGENT_TEST_DB', protocol)
+        self.assertIn('test -x "$SOL_DSH_EXECUTABLE"', protocol)
+        self.assertIn('node node_modules/vitest/vitest.mjs run', protocol)
+
     def test_push_and_both_dispatch_guards_allow_exactly_approved_branches(self):
         wrapper = (ROOT / '.github/workflows/branch-image.yml').read_text(encoding='utf-8')
         product = (ROOT / '.github/workflows/novart-integration.yml').read_text(encoding='utf-8')

@@ -1201,12 +1201,12 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-4">
           {solBriefEnabled && panel==="objects" && <SolObjectPanel key={JSON.stringify([workspaceId,projectId,userId])}
             workspaceId={workspaceId} projectId={projectId} userId={userId} readOnly={!canEdit} revision={view?.revision}
-            selectionCount={selectedIds.length}
+            selectedIds={selectedIds}
             frameId={selectedIds.length===1 && document?.items.some(item=>item.id===selectedIds[0] && item.kind==="frame")?selectedIds[0]:undefined}
             prepare={async ()=>{
               const ids=[...selectedForBrief.current];
               const saved=await prepareLayers();
-              if(ids.join()!==selectedForBrief.current.join())throw new Error("已选对象发生变化，请重新提交。");
+              if(JSON.stringify(ids)!==JSON.stringify(selectedForBrief.current))throw new Error("已选对象发生变化，请重新提交。");
               return {revision:saved.revision,selectedIds:ids,
                 frameId:ids.length===1 && saved.document.items.some(item=>item.id===ids[0] && item.kind==="frame")?ids[0]:undefined};
             }} refresh={refreshSolObjects}/>}

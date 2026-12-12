@@ -5,7 +5,7 @@ import { SolCanvasTaskApproval, SolCanvasTaskRequest, SolCanvasTaskView } from "
 
 const workspaceId = "fixture-brand", projectId = "fixture-complex-canvas", userId = "fixture-designer";
 const endpoint = "/api/workspaces/" + workspaceId + "/projects/" + projectId + "/sol-poster-brief";
-const scope = { revision: 7, selectedIds: ["shape:heading", "shape:product"], frameId: "shape:display" };
+const scope = { revision: 7, selectedIds: ["shape:display"], frameId: "shape:display" };
 const task = { id: "sco_" + "1".repeat(64), status: "PENDING" as const, revision: scope.revision, error: null };
 const bounds = { parentId: "shape:display", x: 20, y: 40, width: 500, height: 200, degrees: 0, opacity: 1 };
 const heading = { ...bounds, id: "shape:heading", kind: "text", label: "设计验收", text: "设计验收" };
@@ -29,8 +29,17 @@ const executed = SolCanvasTaskView.parse({
   ...plan, execution: { revision: 8, objects: [revisedHeading, revisedProduct] },
 });
 
-it.skipIf(!process.env.TEST_CHROME)("recovers an accepted mixed selection after a lost reply, blocks stale approval, and rereads the saved revision", async () => {
+type ObjectFixture = Window & {
+  reviseFixture: (revision: number) => void;
+  selectFixture: (selection: { selectedIds: string[] }) => void;
+  refreshedFixture?: number;
+  savedRevision?: number;
+};
+
+it.skipIf(!process.env.TEST_CHROME)("binds one visual consent to the selection and revision, recovers lost replies and rereads an approved batch", async () => {
   let mutationId: string | undefined, saved = false, approvals = 0;
+  const followups: Array<ReturnType<typeof SolCanvasTaskRequest.parse>> = [];
+  let interruptNext = false;
   const message = "把标题改成夏日随行，将瓶子右移并设为85%不透明度";
   await require("./sol-panel-browser.cjs")({
     workspaceId, projectId, userId, scope, endpoint, objectPanel: true,
@@ -39,8 +48,16 @@ it.skipIf(!process.env.TEST_CHROME)("recovers an accepted mixed selection after 
       const body = await request.json();
       if (body.action === "plan-objects") {
         const accepted = SolCanvasTaskRequest.parse(body);
+        if (saved) {
+          followups.push(accepted);
+          if (interruptNext) {
+            interruptNext = false;
+            return Response.json({ error: "暂未收到回执。" }, { status: 503 });
+          }
+          return Response.json({ ...task, status: "SUCCEEDED", revision: accepted.revision, mutationId: accepted.mutationId });
+        }
         expect(accepted).toMatchObject({
-          revision: 7, selectedIds: scope.selectedIds, message, inspect: { frameId: scope.frameId },
+          revision: 7, selectedIds: scope.selectedIds, message, inspect: { scope: "rendered_frame", frameId: scope.frameId },
         });
         expect(mutationId).toBeUndefined();
         mutationId = accepted.mutationId;
@@ -53,12 +70,16 @@ it.skipIf(!process.env.TEST_CHROME)("recovers an accepted mixed selection after 
       return Response.json(executed);
     },
     exercise: async (page: Page, requests: Array<{ action: string }>) => {
-      await page.getByText("已选 2 个对象").waitFor();
+      await page.getByText("已选 1 个对象").waitFor();
       await page.getByLabel("画布设计要求").fill(message);
       await page.getByLabel("允许一次所选画框视觉审稿").check();
       await page.getByRole("button", { name: "准备画布操作" }).click();
       await page.getByRole("alert").getByText("服务响应已中断，请回读原任务。").waitFor();
-      expect(await page.getByRole("button", { name: "重试原提交" }).isEnabled()).toBe(true);
+      const retry = page.getByRole("button", { name: "重试原提交" });
+      expect(await retry.isEnabled()).toBe(true);
+      await page.evaluate(() => (window as ObjectFixture).selectFixture({ selectedIds: [] }));
+      await page.getByText(/选区或版本已变化/).waitFor();
+      expect(await retry.isDisabled()).toBe(true);
       await page.getByRole("button", { name: "读取任务" }).click();
       const affected = page.getByRole("region", { name: "预演影响对象" });
       await affected.getByText("设计验收 · shape:heading").waitFor();
@@ -66,10 +87,11 @@ it.skipIf(!process.env.TEST_CHROME)("recovers an accepted mixed selection after 
       await affected.getByText(/横坐标\s+20 → 160/).waitFor();
       await affected.getByText(/不透明度\s+100% → 85%/).waitFor();
       expect(await page.getByLabel("画布设计要求").inputValue()).toBe("");
+      expect(await page.getByRole("checkbox").isChecked()).toBe(false);
       expect(requests.map(r => r.action)).toEqual(["plan-objects"]);
 
       const approve = page.getByRole("button", { name: "确认并保存 2 个对象" });
-      await page.evaluate(() => (window as Window & { reviseFixture: (rev: number) => void }).reviseFixture(9));
+      await page.evaluate(() => (window as ObjectFixture).reviseFixture(9));
       await page.getByText("画布版本已更新，请重新预演。").waitFor();
       expect(await approve.isDisabled()).toBe(true);
       expect(approvals).toBe(0);
@@ -77,13 +99,69 @@ it.skipIf(!process.env.TEST_CHROME)("recovers an accepted mixed selection after 
       await page.reload();
       await approve.click();
       await page.getByText("已回读版本 8 · 2 个对象").waitFor();
-      await page.waitForFunction(() => (window as Window & { refreshedFixture?: number }).refreshedFixture === 8);
+      await page.waitForFunction(() => (window as ObjectFixture).refreshedFixture === 8);
       await page.getByRole("region", { name: "已保存对象" }).getByText("夏日随行 · shape:heading").waitFor();
       await page.reload();
       await page.getByText("已回读版本 8 · 2 个对象").waitFor();
       expect(await approve.count()).toBe(0);
       expect(requests.map(r => r.action)).toEqual(["plan-objects", "approve-objects"]);
       expect(approvals).toBe(1);
+
+      const input = page.getByLabel("画布设计要求"), consent = page.getByRole("checkbox");
+      const submit = page.getByRole("button", { name: "准备画布操作" });
+      const select = async (ids: string[]) => {
+        await page.evaluate(selectedIds => (window as ObjectFixture).selectFixture({ selectedIds }), ids);
+        await page.getByText("已选 " + ids.length + " 个对象").waitFor();
+      };
+      const send = async () => {
+        await submit.click();
+        await page.waitForFunction(() => document.querySelector("textarea")?.value === "");
+      };
+
+      await input.fill("审稿当前画框");
+      await consent.check();
+      await send();
+      expect(followups[0]?.inspect).toEqual({ scope: "rendered_frame", frameId: scope.frameId });
+      expect(await consent.isChecked()).toBe(false);
+      await consent.check();
+      await select([heading.id, product.id]);
+      expect(await page.getByLabel("允许一次整张画布视觉审稿").isChecked()).toBe(false);
+      await input.fill("只移动标题");
+      await send();
+      expect(followups[1]?.inspect).toBeUndefined();
+
+      await input.fill("审稿整张画布");
+      await page.getByLabel("允许一次整张画布视觉审稿").check();
+      await select([product.id, "shape:other"]);
+      await page.waitForFunction(() => !document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked);
+      await consent.check();
+      await page.evaluate(() => (window as ObjectFixture).reviseFixture(10));
+      await page.waitForFunction(() => !document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked);
+      await consent.check();
+      await page.evaluate(() => { (window as ObjectFixture).savedRevision = 11; });
+      await submit.click();
+      await page.getByRole("alert").getByText(/重新确认审稿范围/).waitFor();
+      expect(followups).toHaveLength(2);
+      expect(await consent.isChecked()).toBe(false);
+      await page.evaluate(() => (window as ObjectFixture).reviseFixture(11));
+      await consent.check();
+      await send();
+      expect(followups[2]).toMatchObject({ revision: 11, inspect: { scope: "rendered_canvas" } });
+      expect(new Set(followups.map(r => r.mutationId)).size).toBe(3);
+      expect(await consent.isChecked()).toBe(false);
+
+      interruptNext = true;
+      await input.fill("复核可读性");
+      await consent.check();
+      await submit.click();
+      await page.getByText("暂未收到回执。").waitFor();
+      expect(await consent.isChecked()).toBe(false);
+      await retry.click();
+      await page.waitForFunction(() => document.querySelector("textarea")?.value === "");
+      expect(followups).toHaveLength(5);
+      expect(followups[3]?.inspect).toEqual({ scope: "rendered_canvas" });
+      expect(followups[4]).toEqual(followups[3]);
+      expect(await consent.isChecked()).toBe(false);
     },
   });
 }, 30_000);

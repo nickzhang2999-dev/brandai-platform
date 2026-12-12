@@ -1,7 +1,8 @@
 import { bindTestMediaWindow, bindTestPilot } from "./sol-pilot-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const f = vi.hoisted(() => ({ service: vi.fn(), settings: vi.fn(), fetch: vi.fn() }));
+const f = vi.hoisted(() => ({ service: vi.fn(), settings: vi.fn(), fetch: vi.fn(), checkpoint: vi.fn() }));
+vi.mock("../src/lib/sol-visual-recovery",()=>({saveVisualCheckpoint:f.checkpoint}));
 vi.mock("../src/lib/sol-pilot-budget",()=>({reservePilotPost:vi.fn()}));
 vi.mock("@/lib/ai-service", () => ({ resolveAiService: f.service }));
 vi.mock("@/lib/settings", () => ({ getEffectiveAiSettings: f.settings }));
@@ -16,6 +17,7 @@ import { PilotMediaPostNotSent } from "../src/lib/sol-pilot-binding";
 beforeEach(() => {
   vi.resetAllMocks();
   vi.stubGlobal("fetch", f.fetch);
+  f.checkpoint.mockResolvedValue(async()=>{});
   f.service.mockResolvedValue({ base: "http://internal-ai.invalid" });
   f.settings.mockResolvedValue({ image: {}, layer: {}, vlm: {} });
   f.fetch.mockImplementation(async () => Response.json({ versions: [] }));
@@ -298,6 +300,18 @@ const visualRequest = {imageUrl:"data:image/png;base64,YQ==",brandRules:[],termL
 const visualPayload = () => ({...visualRequest,brandRules:[],termLib:[],referenceImages:[]});
 const complianceReport = {results:[],report:{overall:"PASS",textResults:[],visualResults:[],checkedAt:"2026-12-10T00:00:00Z"}};
 
+it("stops before charging or posting if a durable visual receipt is unavailable",async()=>{
+  const {scope}=bindTestMediaWindow();
+  const execution=newSolVisualExecution("test-task","canvas");
+  await expect(runSolVisualInspection(visualPayload(),AbortSignal.timeout(3000),scope,execution)).rejects.toThrow("可恢复回执");
+  f.service.mockResolvedValue({base:"http://internal-ai.invalid",imageReceiptsAvailable:true});
+  f.checkpoint.mockRejectedValueOnce(new Error("checkpoint unavailable"));
+  await expect(runSolVisualInspection(visualPayload(),AbortSignal.timeout(3000),scope,execution)).rejects.toThrow("checkpoint unavailable");
+  expect(f.fetch).not.toHaveBeenCalled();
+  expect(reservePilotPost).not.toHaveBeenCalled();
+  expect(execution.current).toMatchObject({state:"not_sent",localReservation:"unreserved"});
+});
+
 it("recovers a disconnected visual response by GET using the original request and reserves one call",async()=>{
   const {scope}=bindTestMediaWindow();
   const persist=vi.fn(async()=>{});
@@ -322,6 +336,7 @@ it.each([
 ])("retains provider correlation when inspection ends with $state",async ({code,stage,status,state})=>{
   const {scope}=bindTestMediaWindow();
   const execution=newSolVisualExecution("test-task","review");
+  f.service.mockResolvedValue({base:"http://internal-ai.invalid",imageReceiptsAvailable:true});
   f.fetch.mockResolvedValueOnce(Response.json({schemaVersion:1,error:{code,stage,upstreamStatus:status===429?429:null}},
     {status:502,headers:{"X-Novart-Visual-Receipt":JSON.stringify({requestId:execution.current.requestId,dispatch:"attempted",
       upstreamStatus:status,gatewayRequestId:"gw-123"})}}));
@@ -330,12 +345,28 @@ it.each([
   expect(execution.current).toMatchObject({state,serviceHttpStatus:502,provider:{gatewayRequestId:"gw-123",upstreamStatus:status}});
 });
 
+it("checks original authorization before and after an immediate receipt read",async()=>{
+  const {scope}=bindTestMediaWindow();
+  const execution=newSolVisualExecution("test-task","canvas");
+  f.service.mockResolvedValue({base:"http://internal-ai.invalid",imageReceiptsAvailable:true});
+  const verify=vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("withdrawn"));
+  f.checkpoint.mockResolvedValue(verify);
+  f.fetch.mockRejectedValueOnce(new TypeError("transport lost")).mockResolvedValueOnce(Response.json({
+    ...complianceReport,visualCheckPerformed:true,visualProviderReceipt:{requestId:execution.current.requestId,dispatch:"attempted"},
+  }));
+  await expect(runSolVisualInspection(visualPayload(),AbortSignal.timeout(3000),scope,execution)).rejects.toThrow("withdrawn");
+  expect(verify).toHaveBeenCalledTimes(2);
+  expect(execution.current.provider).toBeUndefined();
+  expect(f.fetch.mock.calls.map(([,init])=>init.method)).toEqual(["POST","GET"]);
+});
+
 it("keeps a lost visual response on the original reservation and makes no second POST",async()=>{
   const {scope}=bindTestMediaWindow();
   const execution=newSolVisualExecution("test-task","review");
-  f.fetch.mockRejectedValueOnce(new TypeError("transport lost"));
-  await expect(runSolVisualInspection(visualPayload(),AbortSignal.timeout(3000),scope,execution)).rejects.toBeInstanceOf(TypeError);
-  expect(f.fetch).toHaveBeenCalledTimes(1);
+  f.service.mockResolvedValue({base:"http://internal-ai.invalid",imageReceiptsAvailable:true});
+  f.fetch.mockRejectedValueOnce(new TypeError("transport lost")).mockResolvedValueOnce(new Response(null,{status:403}));
+  await expect(runSolVisualInspection(visualPayload(),AbortSignal.timeout(3000),scope,execution)).rejects.toThrow();
+  expect(f.fetch.mock.calls.map(([,init])=>init.method)).toEqual(["POST","GET"]);
   expect(execution.current).toMatchObject({state:"transport_failed",serviceDispatch:"attempted",localReservation:"reserved",settlement:"pending"});
 });
 
