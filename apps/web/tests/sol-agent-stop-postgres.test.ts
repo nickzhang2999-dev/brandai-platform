@@ -386,12 +386,21 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     await expect(cancel("appearance")).resolves.toHaveProperty("id",briefId);
     await expect(cancel("scene")).rejects.toMatchObject({status:409});
   });
-  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["connection interruption","context limit","compacted checkpoint","invalid answer"])(
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each([
+    "connection interruption","context limit","compacted checkpoint","invalid answer",
+    "continued work","repeated continuation","color detail","legacy color detail","cancel revision",
+  ])(
     "keeps a clarification and selective text revision in the same authorized session after %s without image jobs",async(failureMode)=>{
     const {p,scope}=await designProject();
     const ruleId=id();
     const compacting=failureMode==="compacted checkpoint";
-    const invalid=failureMode==="invalid answer";
+    const colorDetail=failureMode==="color detail" || failureMode==="legacy color detail";
+    const followUp=colorDetail ? "红绸换成蓝绸，其余要求不变。" : failureMode==="repeated continuation" ? "继续" : undefined;
+    const invalid=failureMode==="invalid answer" || failureMode==="cancel revision" || failureMode==="continued work" || !!followUp;
+    const resumeMessage=failureMode==="continued work" ? "继续刚才的工作" : "继续";
+    // Force a fresh skill read on two paths so the old worker can actually return all three wrong edits.
+    const reloadSkill=failureMode==="continued work" || failureMode==="color detail";
+    let failingFollowUp=false;
     const revision="只改第二个方向，把风换成断续的红绸。其他两个方向不要改。";
     const unfinished=invalid ? revision : "补充一个橱窗光线方向。";
     const testRoot=await mkdtemp(join(tmpdir(),"sol-text-directions-"));
@@ -407,7 +416,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       {title:"气流路径",idea:"让一条弧形纸带表现空气的流动"},
       {title:"时间切片",idea:"用不同时间的窗影串联同一商品"},
     ];
-    const updated={title:"红绸间奏",idea:"用三段悬空红绸和留白表现缓急"};
+    const updated=colorDetail ? {title:"蓝绸间奏",idea:"用三段悬空蓝绸和留白表现缓急"}
+      : {title:"红绸间奏",idea:"用三段悬空红绸和留白表现缓急"};
     const retitled={...updated,title:"风中红绸"};
     const historicalAnswer="旧助手答复里的独立标记 "+id().slice(0,8);
     const incoming:string[]=[];
@@ -428,7 +438,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         return;
       }
       if(compacting && prompt.includes("重开画布继续核对标题"))summarySeenByColdWorker=cached;
-      const failedTurn=prompt.includes("本轮设计需求（仅作设计参考）："+unfinished);
+      const failedTurn=failingFollowUp || prompt.includes("本轮设计需求（仅作设计参考）："+unfinished);
       if(failedTurn && !invalid){
         if(failureMode==="context limit"){
           res.writeHead(400,{"Content-Type":"application/json"}).end(JSON.stringify({
@@ -437,10 +447,10 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         }else res.destroy();
         return;
       }
-      const revising=invalid ? prompt.includes("本轮设计需求（仅作设计参考）：继续") :
+      const revising=invalid ? !failedTurn && prompt.includes("本轮设计需求（仅作设计参考）："+resumeMessage) :
         prompt.includes("本轮设计需求（仅作设计参考）：只改第二个方向");
-      if(revising)restoredHistory.push(messages.some(m=>m.role==="assistant" && JSON.stringify(m.content).includes(historicalAnswer)));
-      const needsSkill=tools===0 && !revising;
+      if(revising && !tools)restoredHistory.push(messages.some(m=>m.role==="assistant" && JSON.stringify(m.content).includes(historicalAnswer)));
+      const needsSkill=tools===0 && (!revising || reloadSkill);
       const question="橱窗和商品列表哪一个是主场景？";
       const result=failedTurn ? [] : prompt.includes("本轮设计需求（仅作设计参考）：先判断")
         ? {primarySkill:"product-imagery",question}
@@ -553,7 +563,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       }
       // A normal answer and its tool-free repair both failed validation. Keep
       // the failed turn but release only unused slots. Interruptions stay held.
-      const posts=invalid?3:1, charged=invalid?3:8;
+      let posts=invalid?3:1, charged=invalid?3:8;
       if(invalid){
         const stored=await prisma.asyncTask.findUniqueOrThrow({where:{id:failure.id}});
         expect(stored.inputJson,stored.error??"failed turn").toMatchObject({modelSteps:3,textReservations:[{state:"settled",reserved:8,released:5}],
@@ -572,26 +582,63 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(await ledger()).toEqual(held);
       await replaceWorkerHome("before-resume");
 
-      const third=await submit(invalid?"继续":revision,failure.id);
+      if(failureMode==="cancel revision"){
+        const cancelled=await submit("取消这次修改。",failure.id);
+        expect(cancelled).toMatchObject({status:"SUCCEEDED",review:{recommendation:expect.stringContaining("已取消")}});
+        expect(cancelled.review?.directions).toBeUndefined();
+        expect(cancelled.planningRecord).toBeUndefined();
+        expect(incoming).toHaveLength(priorPosts+posts);
+        expect(await ledger()).toEqual(held);
+        await replaceWorkerHome("after-cancellation");
+        const next=await submit("再聊聊商品陈列",cancelled.id);
+        expect(next, next.error??"checkpoint after cancellation").toMatchObject({status:"SUCCEEDED",conversation:{resumed:true}});
+        expect((await prisma.asyncTask.findUniqueOrThrow({where:{id:next.id}})).inputJson).not.toHaveProperty("directionScope");
+        expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(0);
+        return;
+      }
+      let parentId=failure.id;
+      if(followUp){
+        failingFollowUp=true;
+        const extra=await submit(followUp,parentId);
+        failingFollowUp=false;
+        expect(extra).toMatchObject({status:"FAILED",conversation:{resumed:true}});
+        parentId=extra.id;
+        posts+=3; charged+=3;
+        expect(incoming).toHaveLength(priorPosts+posts);
+        expect(await ledger()).toEqual([{operation:"text",used:priorPosts+charged}]);
+        if(failureMode==="legacy color detail"){
+          // Pre-scope cards retained only the actual parent links and the raw requests.
+          await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"="inputJson"-'directionScope'-'resumedDirection'
+            WHERE "workspaceId"=${ws} AND id IN (${failure.id},${extra.id})`;
+        }
+        await replaceWorkerHome("before-second-resume");
+      }
+      const third=await submit(invalid?resumeMessage:revision,parentId);
       expect(incoming.at(-1)).toContain(unfinished);
-      if(invalid)expect(third.conversation?.designNotes).toContain(revision+"\n继续");
+      if(invalid)expect(third.conversation?.designNotes).toContain(revision+"\n"+(colorDetail?followUp+"\n":"")+resumeMessage);
+      if(colorDetail)expect(incoming.at(-1)).toContain(followUp);
       expect(third).toMatchObject({goalStatus:"delivered",review:{directions:{items:[original[0],updated,original[2]]}},conversation:{resumed:true}});
       expect(third.planningRecord?.parentId).toBe(second.id);
       expect(restoredHistory).toEqual([true]);
-      expect(incoming).toHaveLength(priorPosts+posts+1);
+      const replyCost=reloadSkill?2:1;
+      expect(incoming).toHaveLength(priorPosts+posts+replyCost);
       expect(third.planningRecord!.lastSequence!).toBeGreaterThan(second.planningRecord!.lastSequence!);
-      expect(await ledger()).toEqual([{operation:"text",used:priorPosts+charged+1}]);
+      expect(await ledger()).toEqual([{operation:"text",used:priorPosts+charged+replyCost}]);
       const saved=await prisma.asyncTask.findUniqueOrThrow({where:{id:third.id}});
-      expect(saved.resultJson).toMatchObject({audit:{skill:"product-imagery/v1",skills:[],
+      if(reloadSkill)expect(saved.resultJson).toMatchObject({audit:{skill:"product-imagery/v1",skills:["product-imagery"]}});
+      else expect(saved.resultJson).toMatchObject({audit:{skill:"product-imagery/v1",skills:[],
         historicalSkill:{briefId:second.id,name:"product-imagery"}}});
       expect(saved.inputJson).toMatchObject({session:{id:previous.sessionId,resume:true},sessionParentId:second.id,
-        input:{conversation:{parentId:failure.id}},modelSteps:1});
+        input:{conversation:{parentId}},modelSteps:replyCost});
+      if(colorDetail || failureMode==="continued work")
+        expect(saved.inputJson).toMatchObject({directionScope:{briefId:second.id,ordinals:[2]}});
       const restored=await prisma.solSessionCheckpoint.findUniqueOrThrow({where:{sessionId:previous.sessionId}});
       expect(restored).toMatchObject({...activeCheckpoint,taskId:third.id});
       const reopen=await listPosterBriefs(ws,p.id,owner);
       expect(reopen.find(r=>r.id===second.id)?.review?.directions?.items).toEqual(original);
       expect(reopen.find(r=>r.id===third.id)?.review?.directions?.items).toEqual([original[0],updated,original[2]]);
       expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(0);
+      if(followUp)return; // Five submissions have filled this fixture's one-minute window.
       const beforeMissing=await ledger(), requestsBeforeMissing=incoming.length;
       await replaceWorkerHome("before-invalid-checkpoint");
       const ciphertext=Uint8Array.from(restored.ciphertext);

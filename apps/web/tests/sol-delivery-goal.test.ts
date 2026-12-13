@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {completeDelivery,requestedQuantity,reviseOneDirection,singleDirectionRevision} from "../src/lib/sol-delivery-goal";
+import {completeDelivery,directionSelection,requestedQuantity,reviseDirections,reviseOneDirection,singleDirectionRevision} from "../src/lib/sol-delivery-goal";
 const items=["明亮","柔和","对比"].map(title=>({title,idea:"构图"+title}));
 const goal="参考品牌历史活动《三款海报》，给我三个新品主图的创意方向。";
 describe("server evaluation of saved designer turns",()=>{
@@ -62,6 +62,33 @@ describe("server evaluation of saved designer turns",()=>{
     expect(completeDelivery("给我两到三个方向",{items},undefined,false)).toBe(false);
     expect(requestedQuantity("参考 2024 到 2025 年的活动，给三个主图方向")).toBe(3);
     expect(completeDelivery("参考《创意方向》分析一下",{items},undefined,false)).toBe(false);
+  });
+  it.each([
+    ["继续"],["继续","继续"],["红绸换成蓝绸，其余要求不变。","继续"],
+    ["继续刚才的工作"],["只改第二个方向，红绸换成蓝绸。","继续"],
+  ])("limits resumed text to the second direction after %s",(...messages:string[])=>{
+    const turns=["只改第二个方向，把风换成断续的红绸。其他两个方向不要改。",...messages];
+    const scope=turns.reduce<number[]|undefined>((prev,text)=>directionSelection(text,prev,items.length),undefined);
+    expect(scope).toEqual([2]);
+    const suggestions=["X","Y","Z"].map(title=>({title,idea:title}));
+    expect(reviseDirections(items,suggestions,scope!)).toEqual([items[0],suggestions[1],items[2]]);
+  });
+  it("accepts only explicit changes of scope, including cancellation and multiple named items",()=>{
+    const select=(message:string)=>directionSelection(message,[2],3);
+    expect(select("只改第三个方向")).toEqual([3]);
+    expect(select("再改第三个方向")).toEqual([2,3]);
+    expect(select("改第一和第三个方向")).toEqual([1,3]);
+    expect(select("修改所有方向")).toEqual([1,2,3]);
+    expect(select("再改第三个方向，第二个方向保持原样。")).toEqual([3]);
+    expect(select("只改第一和第三个方向，第二个方向保持原样。")).toEqual([1,3]);
+    for(const stop of ["取消这次修改。","先不要改第二个方向了。","取消本次修改，原方案不变。"])
+      expect(select(stop)).toEqual([]);
+    for(const detail of ["换一个配色","标题改为「修改所有方向」","不要修改所有方向","如果要修改所有方向呢？","全部改，第一项不变。"])
+      expect(select(detail)).toEqual([2]);
+    const suggestions=["X","Y","Z"].map(title=>({title,idea:title}));
+    expect(reviseDirections(items,suggestions,[1,3])).toEqual([suggestions[0],items[1],suggestions[2]]);
+    for(const invalid of [[1,4],[1,1],[]])expect(reviseDirections(items,suggestions,invalid)).toBeUndefined();
+    expect(reviseDirections(items,suggestions.slice(1),[1,3])).toBeUndefined();
   });
   it("keeps every unselected direction when only one ordinal was revised",()=>{
     const newItem={title:"纸的轨迹",idea:"穿过三层折页"};

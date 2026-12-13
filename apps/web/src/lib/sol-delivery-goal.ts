@@ -34,12 +34,16 @@ const onlyEdit=new RegExp("(?:只|仅)(?:想|要)?"+editVerb+"\\s*$","u");
 const namesOtherDirections=/(?:其他|其它|其余|剩下的|另外).{0,14}(?:方向|方案|构思|提案|都|也)/u;
 const mentionsEdit=new RegExp(editVerb,"u");
 
-export function singleDirectionRevision(message:string):number|undefined {
-  // A negative clause may protect a sibling. Keep its scope separate from the requested edit.
-  const instruction=message.normalize("NFKC").replace(/「[^」\n]*」|“[^”\n]*”|"[^"\n]*"/gu,quoted=>{
+function directionInstruction(message:string){
+  return message.normalize("NFKC").replace(/「[^」\n]*」|“[^”\n]*”|"[^"\n]*"/gu,quoted=>{
     const text=quoted.slice(1,-1).trim();
     return /^第\s*(?:[0-9]+|[一二两三四五六七八九十]+)\s*(?:个|项|条)?\s*(?:创意)?(?:方向|方案|构思|提案)$/u.test(text)?text:"〔文案〕";
   });
+}
+
+export function singleDirectionRevision(message:string):number|undefined {
+  // A negative clause may protect a sibling. Keep its scope separate from the requested edit.
+  const instruction=directionInstruction(message);
   const clauses=instruction.split(/[,。!?;\n]|(?=(?:其他|其它|其余|剩下的)[^,。!?;\n]{0,12}(?:不要|别|不动|不改|保持|沿用))/u);
   const protectedPositions=new Set<number>();
   let target:number|undefined;
@@ -67,8 +71,57 @@ export function singleDirectionRevision(message:string):number|undefined {
   }
   if(target!==undefined && !protectedPositions.has(target))return target;
 }
+// Only explicit scope changes replace a pending selection. A missing ordinal is
+// a detail, not permission to revise the whole set. [] records a cancellation.
+export function directionSelection(message:string, pending:number[]|undefined, count:number):number[]|undefined {
+  const current=pending?.length ? pending : undefined;
+  const instruction=directionInstruction(message).trim();
+  if(/[?]|(?:如果|假如|是否|能否|要不要)/u.test(instruction))return current;
+  const clauses=instruction.split(/[,。!;\n]/u).map(c=>c.trim().replace(/^请/u,"")).filter(Boolean);
+  const first=clauses[0]??"";
+  const stop=clauses.some(c=>cancelEdit.test(c) || /^取消(?:这次|本次|上次|刚才的)?(?:修改|调整|改动|改稿)?$/u.test(c));
+  const protectedItems=new Set<number>();
+  for(const c of clauses){
+    if(preserveDirection.test(c) && /(?:方向|方案|构思|提案|第.+项)/u.test(c))
+      for(const m of c.matchAll(/第\s*([0-9]+|[一二两三四五六七八九十]+)/gu))protectedItems.add(quantity(m[1]!));
+  }
+  const allowed=(selected:number[])=>selected.filter(i=>!protectedItems.has(i));
+  const single=singleDirectionRevision(message);
+  if(single){
+    const add=!stop && current && (/^(?:另外|再|也|同时|还要)/u.test(first) || /(?:方向|方案)也/u.test(first));
+    return allowed(add ? [...new Set([...current,single])].sort((a,b)=>a-b) : [single]);
+  }
+  if(current && stop)return [];
+  const command=first.replace(/^(?:改为|改成|现在|这次)/u,"");
+  // A subset must explicitly name the items. A whole-set command cannot override a protected sibling.
+  const subset=command.match(/^(?:只|仅)?(?:修改|调整|改|重写)(第.+(?:方向|方案))$/u);
+  if(subset){
+    const parts=subset[1]!.split(/[、和与及]/u);
+    const names=parts.map(s=>s.match(/^第([一二两三四五六七八九十0-9]+)(?:个|项)?(?:方向|方案)?$/u));
+    if(parts.length>1 && names.every(m=>m!==null))
+      return allowed([...new Set(names.map(m=>quantity(m![1]!)))].sort((a,b)=>a-b));
+  }
+  if(!current)return;
+  const all=/^(?:把)?(?:全部|所有|每个|每一个)(?:的)?(?:创意)?(?:方案|方向)?(?:都)?(?:修改|重写|调整|改|重做)(?:一下|一遍|掉|了)?$/u;
+  const editAll=/^(?:修改|重写|调整|改|重做)(?:全部|所有)(?:的)?(?:创意)?(?:方案|方向)$/u;
+  if((all.test(command) || editAll.test(command)) && !preserveDirection.test(instruction) && !/(?:除外|除了|除第|取消|暂缓)/u.test(instruction))
+    return Array.from({length:count},(_,i)=>i+1);
+  return allowed(current);
+}
+
 type Direction={title:string;idea:string};
-export function reviseOneDirection(original:Direction[],suggestion:Direction[],ordinal:number):Direction[]|undefined {
+export function reviseDirections<T extends Direction>(original:T[],suggestion:T[],ordinals:number[]):T[]|undefined {
+  if(ordinals.length===1)return reviseOneDirection(original,suggestion,ordinals[0]!);
+  if(!ordinals.length || suggestion.length!==original.length || new Set(ordinals).size!==ordinals.length)return;
+  const merged=original.slice();
+  for(const ordinal of ordinals){
+    const update=reviseOneDirection(original,suggestion,ordinal);
+    if(!update)return;
+    merged[ordinal-1]=update[ordinal-1]!;
+  }
+  return merged;
+}
+export function reviseOneDirection<T extends Direction>(original:T[],suggestion:T[],ordinal:number):T[]|undefined {
   if(!Number.isSafeInteger(ordinal) || ordinal<1 || ordinal>original.length)return;
   const correction=suggestion.length===1?suggestion[0]:suggestion.length===original.length?suggestion[ordinal-1]:undefined;
   if(!correction)return;

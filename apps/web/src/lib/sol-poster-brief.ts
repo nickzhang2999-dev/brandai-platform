@@ -1,7 +1,7 @@
 import { reserveSolText, settleSolText } from "./sol-text-reservation";
 import { taskExecutionJournal } from "./sol-execution-journal";
 import { newSolVisualExecution, visualReceiptUpdate } from "./sol-visual-receipt";
-import { completeDelivery, requestedQuantity, reviseOneDirection, singleDirectionRevision } from "./sol-delivery-goal";
+import { completeDelivery, requestedQuantity, directionSelection, reviseDirections, singleDirectionRevision } from "./sol-delivery-goal";
 import { agentCaseResearch } from "./sol-case-research";
 import { createReferenceTool, userReferenceIntent } from "./sol-reference-tool";
 import { referenceLookupNotice } from "./sol-reference-notice";
@@ -63,6 +63,9 @@ class SolBriefPending extends ApiException {
   }
 }
 
+const DirectionScope=z.object({briefId:SolPosterConfirm.shape.briefId,hash:z.string().regex(/^[a-f0-9]{64}$/),
+  ordinals:z.array(z.number().int().min(1).max(12)).max(12)});
+type DirectionScope=z.infer<typeof DirectionScope>;
 const Stored = z.object({ userId: z.string(), pilotBindingId:z.string().optional(), input: SolPosterInput, assetId: z.string(), facts: SolPosterModelInput,
   layerTarget:SolDecompositionTarget.optional(),
   layoutArchives:SolDetailLayoutCommand.shape.modules.optional(),
@@ -78,7 +81,8 @@ const Stored = z.object({ userId: z.string(), pilotBindingId:z.string().optional
   styleHash: SolPosterInput.shape.target.shape.assetSha256.optional(),
   brandRulesHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), session:SessionBinding.optional(),
   sessionParentId: SolPosterConfirm.shape.briefId.optional(),
-  resumedDirection:z.number().int().positive().optional() });
+  directionScope:DirectionScope.optional(),
+  resumedDirection:z.number().int().positive().optional() }); // Jobs queued before directionScope.
 type Row = { id: string; status: string; inputJson: unknown; resultJson: unknown; createdAt: Date; error: string | null };
 
 function ownedBriefFilter(userId:string,sessionId?:string):Prisma.AsyncTaskWhereInput {
@@ -164,7 +168,8 @@ function receipt(row: Row) {
   const { input, facts, session, sessionParentId, sessionStopped,withdrawnAt, skill, planner,memoryEvidence,memoryProduct,productCopyMatched,confirmedComparison:pair,layerTarget } = Stored.parse(row.inputJson);
   const reviewed=row.status==="SUCCEEDED" ? ReviewResult.safeParse(row.resultJson) : null;
   const review=reviewed?.success ? reviewed.data : null;
-  const saved = row.status==="SUCCEEDED" && !review ? SolPosterModelReply.partial({choices:true}).extend({
+  const cancelled=row.status==="SUCCEEDED" && (row.resultJson as Prisma.JsonObject|null)?.directionCancelled===true;
+  const saved = row.status==="SUCCEEDED" && !review && !cancelled ? SolPosterModelReply.partial({choices:true}).extend({
     generationInputs:z.array(z.unknown()).optional(),editAssessment:SolPosterReceipt.shape.editAssessment,
     automaticComparisonAttemptAt:z.string().datetime().optional(),automaticComparisonBasis:automaticComparisonBasis.optional(),
     automaticVisualExecution:SolVisualExecutionReceipt.optional(),
@@ -218,7 +223,9 @@ function receipt(row: Row) {
     returnState:oldUnmadeEdit || archivedEdit?"attention":resultJson?.returnState,
     returnNote:oldUnmadeEdit?missingEditInstructionNote:archivedEdit?archivedEditNote:resultJson?.returnNote,
     editAssessment:withdrawnAt || sessionStopped ? undefined : automaticAssessment ?? (archivedEdit ? {status:"pending"} : undefined),
-    iteration:resultJson?.iteration,review:pair && !withdrawnAt ? comparisonReview(pair,review?.review,row.status) : review?.review,editRequestId:review?.editRequestId,sessionStopped,
+    iteration:resultJson?.iteration,review:pair && !withdrawnAt ? comparisonReview(pair,review?.review,row.status) : cancelled ?
+      {recommendation:"本次文字方向修改已取消，原方案保持不变。",editInstruction:null,versionId:null,checkedHash:null,evidence:[]} :
+      review?.review,editRequestId:review?.editRequestId,sessionStopped,
     editRegion:review && !withdrawnAt && !sessionStopped ? Stored.parse(row.inputJson).editLocation?.summary : undefined,
     design:saved?.design,deliveries:saved?.deliveries,
     planningRecord: loaded && planner ? { skill:loaded,
@@ -463,7 +470,54 @@ function failedRequirements(last:z.infer<typeof Stored>,checkpoint:string,
   throw new ApiException(409,unavailableSession+"。");
 }
 
-const continuesBrief=/^(?:请)?(?:继续|接着)(?:做|完成|刚才的修改|上次的修改)?[吧。！!\s]*$/u;
+const directionConflict="原文字方案或修改范围已变化，请核对原稿后再继续。";
+
+// Rows come from sessionWork, scoped to this workspace, project, actor and session.
+// The model checkpoint can skip failed turns. The user parent chain must not.
+function pendingDirections(rows:Awaited<ReturnType<typeof sessionWork>>["rows"],parentId:string,
+  session:SessionBinding,bindingId:string|undefined,message:string):DirectionScope|undefined {
+  let next:string|undefined=parentId;
+  const legacy:string[]=[];
+  let saved:DirectionScope|undefined;
+  for(let depth=0;next && depth<8;depth++){
+    const row=rows.find(item=>item.id===next);
+    if(!row)break;
+    const prior=Stored.parse(row.inputJson);
+    const turn=prior.input.conversation;
+    if(!turn || prior.planner!=="dsh" || prior.session?.id!==session.id || prior.pilotBindingId!==bindingId ||
+      prior.session.affinity!==session.affinity || prior.sessionStopped || prior.withdrawnAt ||
+      prior.returnedRequests || prior.iterationOrigin)break;
+    if(row.status==="SUCCEEDED" && (row.resultJson as Prisma.JsonObject|null)?.directionCancelled===true){
+      // Cancellation ends the selection; a new explicit edit can still name an item in the original group.
+      if(!prior.directionScope || prior.directionScope.ordinals.length)throw new ApiException(409,directionConflict);
+    }else if(row.status==="SUCCEEDED"){
+      const result=ReviewResult.safeParse(row.resultJson);
+      if(!result.success)break;
+      const review=result.data.review;
+      if(review.directions){
+        // A partial generation plan can retain drafts 1 and 3. Their array positions are not direction numbers.
+        if(review.question || review.directions.items.some(item=>item.draftNumber!==undefined))break;
+        const hash=hashStudioPayload(review.directions);
+        if(saved && (saved.briefId!==row.id || saved.hash!==hash))throw new ApiException(409,directionConflict);
+        const count=review.directions.items.length;
+        let ordinals=saved?.ordinals;
+        for(const text of legacy)ordinals=directionSelection(text,ordinals,count);
+        ordinals=directionSelection(message,ordinals,count);
+        if(!ordinals)return;
+        if(ordinals.some(i=>i<1 || i>count))throw new ApiException(422,"请选择原方案中存在的方向。");
+        return {briefId:row.id,hash,ordinals};
+      }
+      if(!review.question && !prior.directionScope)break;
+    }else if(row.status!=="FAILED")break;
+    // Stop interpreting old messages as soon as a persisted selection is found.
+    if(!saved){
+      if(prior.directionScope)saved=prior.directionScope;
+      else legacy.unshift(turn.message);
+    }
+    next=prior.session.resume ? turn.parentId : undefined;
+  }
+  if(saved)throw new ApiException(409,directionConflict);
+}
 
 export async function createPosterBrief(workspaceId: string, projectId: string, userId: string, raw: unknown, requiredSession?:string, origin?:IterationOrigin) {
   permit(workspaceId, true);
@@ -558,7 +612,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     let returnedRequests:string[]|undefined;
     let session: SessionBinding | undefined;
     let sessionParentId: string | undefined;
-    let resumedDirection:number|undefined;
+    let directionScope:DirectionScope|undefined;
     let inheritedSources: PosterSources | undefined;
     let inheritedComparisons: string[] | undefined;
     let memory:z.infer<typeof sessionKnowledge>=layerTarget ? {} : { memoryProduct: { assetId, assetSha256: input.target.assetSha256 } };
@@ -660,9 +714,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
         for(const turn of failedRequirements(failed,sessionParentId,chain.rows)){
           history=appendBrief(history,turn.message);
           audience=turn.audience || audience;
-          if(!continuesBrief.test(turn.message))resumedDirection=singleDirectionRevision(turn.message);
         }
-        if(!continuesBrief.test(message))resumedDirection=undefined;
       }else if(failed && !failed.returnedRequests && !failed.iterationOrigin){
         // A failed first turn has no checkpoint. Start a clean runtime with its brief only.
         history=failed.session?.designNotes ?? failed.input.conversation?.message;
@@ -672,6 +724,8 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       if (designNotes.length > 4000) throw new ApiException(422, "累计需求过长，请选择「从新需求开始」，提交整理后的要求。");
       session = {id:resume ? previousSession!.id : id.slice(4),affinity,resume,designNotes,...(planner==="dsh" && {rootAffinity:resume ? previousSession!.rootAffinity??previousSession!.affinity : affinity,turnNumber:resume ? chain!.rows.length+1 : 1}),
         audience:input.conversation.audience || audience || parsed.data.audience};
+      if(planner==="dsh" && resume && chain && input.conversation.parentId && !requiredSession && !reworkSession)
+        directionScope=pendingDirections(chain.rows,input.conversation.parentId,session,pilot.bindingId,message);
     }
     if (reworkSession && (!session?.resume || session.id !== reworkSession)) throw new ApiException(409, "原返工会话或资料已经变化，请重新核对。");
     if (layerTarget && !memory.seenLayers?.some(layer=>layer.fileVersion===layerTarget.fileVersion)) {
@@ -682,7 +736,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     const layoutArchives = selected ? (await inspectRequestedLayout(tx,workspaceId,projectId,userId,input,selected,doc.canvas)).modules : undefined;
     return tx.asyncTask.create({ data: { id, jobId: id, kind, workspaceId, refId: projectId,
       inputJson: { userId, pilotBindingId:pilot.bindingId, input:acceptedInput, assetId,...(layoutArchives && {layoutArchives}),...(layerTarget && {layerTarget}),productCopyMatched:matched,...memory,...(inheritedComparisons && {comparisonParents:inheritedComparisons}),...(origin && {iterationOrigin:origin}),...(returnedRequests && {returnedRequests}), facts: parsed.data, ...(planner!=="dsh" && {skill:"brand-poster/v1"}), ...(inheritedSources && {inheritedSources}), brandRulesHash,
-        ...(sessionParentId && {sessionParentId}),...(resumedDirection && {resumedDirection}),
+        ...(sessionParentId && {sessionParentId}),...(directionScope && {directionScope}),
         ...(style && {styleHash: style.assetSha256}), ...(session && planner && {session, planner}) }, expiresAt: new Date(+now + waitMs) } });
   });
   return liveReceipt(row,workspaceId,projectId,userId);
@@ -691,9 +745,9 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
 const posterRoles:SolImageRole[]=["appearance","scene","detail"];
 async function preparePosterDrafts(tx:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,
   row:Row,view:ReturnType<typeof receipt>,roles:SolImageRole[],confirmation:z.infer<typeof SolPosterConfirm>,readOnly=false){
-  const { input, assetId, facts, session, brandRulesHash, styleHash } = Stored.parse(row.inputJson);
+  const { input, assetId, facts, session, brandRulesHash, styleHash, directionScope, resumedDirection } = Stored.parse(row.inputJson);
   await requireSessionKnowledge(tx,workspaceId,projectId,userId,row.inputJson);
-  if (view.status !== "SUCCEEDED" || (!view.result && !view.design) || !session || view.conversation?.question ||
+  if (directionScope || resumedDirection || view.status !== "SUCCEEDED" || (!view.result && !view.design) || !session || view.conversation?.question ||
       (input.conversation?.access && input.conversation.access!=="suggest"))
     throw new ApiException(409, "请先完成可出图的设计方案并答复待确认问题。");
   const latest = await tx.asyncTask.findFirst({ where: {kind,workspaceId,refId:projectId,inputJson:{path:["userId"],equals:userId}}, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true } });
@@ -1339,7 +1393,7 @@ export async function runPosterBrief(id: string) {
   let releaseBeforeText:(()=>Promise<void>)|undefined;
   let closeInvalidOutput:((message:string)=>Promise<void>)|undefined;
   try {
-    const { userId, pilotBindingId, input, facts, assetId, session, sessionParentId, resumedDirection, layerTarget, layoutArchives, planner = "dsh", styleHash, inheritedSources, comparisonParents:parentPairs, returnedRequests, iterationOrigin:origin } = Stored.parse(row.inputJson);
+    const { userId, pilotBindingId, input, facts, assetId, session, sessionParentId, directionScope, resumedDirection, layerTarget, layoutArchives, planner = "dsh", styleHash, inheritedSources, comparisonParents:parentPairs, returnedRequests, iterationOrigin:origin } = Stored.parse(row.inputJson);
     const pilot={...pilotScope(row.workspaceId,userId),projectId};
     if(pilot.bindingId!==pilotBindingId) throw new ApiException(503,"原简报的试点模型绑定不可用。");
     const checkpointScope:SolCheckpointScope|undefined=session && planner==="dsh"
@@ -1356,6 +1410,13 @@ export async function runPosterBrief(id: string) {
     let layoutFacts:ReturnType<typeof observeDetailLayout>|undefined;
     const knowledge=sessionKnowledgeTools(id,row.workspaceId,projectId,userId,row.inputJson,
       input.conversation?.message??"",()=>validate());
+    function checkDirectionScope(rows:Awaited<ReturnType<typeof sessionWork>>["rows"]){
+      if(!directionScope)return;
+      const turn=input.conversation;
+      const current=session?.resume && turn?.parentId && pendingDirections(rows,turn.parentId,session,pilotBindingId,turn.message);
+      if(!current || hashStudioPayload(current)!==hashStudioPayload(directionScope))
+        throw new ApiException(409,directionConflict);
+    }
     const validate = async () => {
       permit(row.workspaceId, true);
       const planning = await prisma.asyncTask.count({ where: { id, kind, status: "RUNNING", expiresAt: { gt: new Date() } } });
@@ -1374,6 +1435,7 @@ export async function runPosterBrief(id: string) {
       if(session && planner==="dsh"){
         if(session.resume){
           const chain=await sessionWork(prisma,row.workspaceId,projectId,userId,session.id);
+          checkDirectionScope(chain.rows);
           if(chain.stopped || chain.withdrawn)throw new ApiException(409,"原对话含已撤回的方案，请开始新需求。");
         }
         const doc=await prisma.editorDocument.findUnique({where:{projectId},select:{workspaceId:true,revision:true,canvas:true}});
@@ -1441,6 +1503,7 @@ export async function runPosterBrief(id: string) {
           const chain=await sessionWork(tx,checkpointScope.workspaceId,projectId,userId,checkpointScope.sessionId);
           if(chain.stopped || chain.withdrawn)throw new ApiException(409,"原对话含已撤回的方案，请开始新需求。");
           await requireArtifactWrite(tx,checkpointScope.workspaceId,projectId,userId);
+          checkDirectionScope(chain.rows);
           const completing=chain.rows.find(item=>item.id===id);
           if(completing)await requireSessionKnowledge(tx,checkpointScope.workspaceId,projectId,userId,completing.inputJson);
           if(sources?.selected)await requireSelectedSource(tx,checkpointScope.workspaceId,projectId,sources);
@@ -1472,6 +1535,11 @@ export async function runPosterBrief(id: string) {
           await restorePosterSession(checkpointScope,turn.parentId);
           await requireSolSessionLog(session);
         }
+      }
+      if(directionScope && !directionScope.ordinals.length){
+        // A cancellation advances the checkpoint without a model request, skill claim or image authority.
+        await saveResult({directionCancelled:true,...(sources && {sources})});
+        return;
       }
       async function reserveModelSteps(minimum:number,review:ReturnType<typeof reviewBudgetEvidence>){
         return prisma.$transaction(async tx=>{
@@ -1558,7 +1626,8 @@ export async function runPosterBrief(id: string) {
         await recordUsage({workspaceId:row.workspaceId,userId,kind:"SOL_IMAGE_INSPECTION",
           status:execution.current.state==="valid"?"SUCCEEDED":"FAILED",totalTokens:execution.current.provider?.usage?.totalTokens});
       }
-      const ordinal=singleDirectionRevision(turn.message) ?? resumedDirection;
+      const legacyOrdinal=singleDirectionRevision(turn.message) ?? resumedDirection;
+      const ordinals=directionScope?.ordinals ?? (legacyOrdinal ? [legacyOrdinal] : undefined);
       const designNotes=session.designNotes ?? turn.message;
       const approvedCopy=posterCopyPolicy(designNotes,facts.approvedCopy).copy;
       async function plan(referenceStyle:string[]|undefined, referencePlanning:boolean, resume = session!.resume) {
@@ -1572,7 +1641,7 @@ export async function runPosterBrief(id: string) {
         const previousTextSkill=resume && turn.parentId && !turn.inspectImage && !turn.reference &&
           (!turn.access || turn.access==="suggest" || turn.access==="review") && !returnedRequests?.length
           ? (await previousTextReply(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources,
-            ordinal===undefined ? {assetId,sha256:input.target.assetSha256} : undefined))?.textSkill
+            !ordinals ? {assetId,sha256:input.target.assetSha256} : undefined))?.textSkill
           : undefined;
         if(resume)await requireSolSessionLog({...session!,resume});
         const reservation=inspectionBudget??await reserveModelSteps(previousTextSkill ? 1 : SOL_FRESH_TURN_MINIMUM,reviewBudget);
@@ -1604,6 +1673,7 @@ export async function runPosterBrief(id: string) {
             ...(dsh.audit.historicalSkill && {historicalSkill:dsh.audit.historicalSkill})},
         }));
         if(dsh.kind==="review")return {review:dsh.review,model:dsh.model,audit:dsh.audit,search:dsh.search};
+        if(directionScope || resumedDirection)throw new SolSessionReplyError("本次只修改文字方向，请保留原组并返回指定项");
         if(dsh.kind==="design")return {reply:{design:dsh.design,model:dsh.model,search:dsh.search,totalTokens:undefined},audit:dsh.audit};
         return {reply:SolPosterModelReply.parse({choices:dsh.choices,model:dsh.model,search:dsh.search}),audit:dsh.audit};
       }
@@ -1626,15 +1696,24 @@ export async function runPosterBrief(id: string) {
         const lookupIssue=sources?.lookupIssue??referenceTool.issue;
         let review=needsSource ? {...pass.review,directions:undefined,recommendation:sources!.candidates.length
           ? (sources!.alternative ? "未确认你指定的参考。已找到备选案例，请选一个，或仅使用当前项目资料。" : "找到候选参考。请选择要分析的案例，或仅使用当前项目资料。") : lookupIssue ? referenceLookupNotice[lookupIssue] : "没有找到可引用的案例。请调整检索线索，或确认仅使用当前项目资料。"} : pass.review;
-        if(ordinal!==undefined && review.directions && !needsSource){
+        if(directionScope && !needsSource && (!review.directions || review.question || review.directions.items.some(i=>i.draftNumber!==undefined))){
+          const question=review.question??"请确认需要修改的文字方向和具体要求。";
+          review={question,recommendation:question,editInstruction:null,evidence:[],versionId:null,checkedHash:null};
+        }else if(ordinals && review.directions && !needsSource){
           const original=session!.resume && turn.parentId
             ? (await previousTextReply(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources))?.directions
             : undefined;
-          const items=original && reviseOneDirection(original.items,review.directions.items,ordinal);
-          if(items)review={...review,directions:{...original,items},recommendation:"已更新第"+ordinal+"个文字方向，其余方向沿用上一版。"};
+          if(directionScope && (!original || hashStudioPayload(original)!==directionScope.hash))
+            throw new ApiException(409,directionConflict);
+          const items=original && !original.items.some(i=>i.draftNumber!==undefined) &&
+            reviseDirections(original.items,review.directions.items,ordinals);
+          const label=ordinals.join("、");
+          const textOnly={editInstruction:null,evidence:[],versionId:null,checkedHash:null};
+          if(items)review={...textOnly,directions:{...original,items},recommendation:"已更新第"+label+"个文字方向。"+
+            (items.length>ordinals.length?"其余方向沿用上一版。":"")};
           else {
-            const question=original?"当前答复没有可单独应用到第"+ordinal+"个方向的修改。希望这一项具体改变什么？":"请选定要修改的原方向，并确认它属于哪一组方案。";
-            review={...review,question,recommendation:question,directions:undefined};
+            const question=original?"当前答复没有可单独应用到第"+label+"个方向的修改。希望具体改变什么？":"请选定要修改的原方向，并确认它属于哪一组方案。";
+            review={...textOnly,question,recommendation:question};
           }
         }
         if(sources?.selected)await requireSelectedSource(prisma,row!.workspaceId,projectId,sources);

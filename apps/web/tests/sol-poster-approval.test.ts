@@ -123,6 +123,67 @@ describe("requirements and execution checkpoints",()=>{
     return {root,submit,prompts};
   }
 
+  function directions(question?:string){
+    return {model:"test",audit:{skill:"product-imagery/v1"},
+      review:{recommendation:"三组文字方案",editInstruction:null,versionId:null,checkedHash:null,evidence:[],
+        ...(question?{question}:{directions:{items:["A","B","C"].map(title=>({title,idea:title}))}})}};
+  }
+
+  it("pins unfulfilled changes across clarification, re-targeting, completion and a fresh request",async()=>{
+    const {root,submit}=await chain();
+    root.resultJson=directions();
+    const first=await submit("只改第二个方向","FAILED");
+    const scope={briefId:root.id,ordinals:[2],hash:expect.stringMatching(/^[a-f0-9]{64}$/)};
+    expect(first.inputJson.directionScope).toEqual(scope);
+    const question=await submit("改得轻一点","SUCCEEDED");
+    question.resultJson=directions("想改光线还是颜色？");
+    expect(question.inputJson.directionScope).toEqual(scope);
+    const answer=await submit("改暖光，其他内容不变","FAILED");
+    expect(answer.inputJson.directionScope).toEqual(scope);
+    const updated=await submit("现在只改第三个方向","SUCCEEDED");
+    expect(updated.inputJson.directionScope).toEqual({...scope,ordinals:[3]});
+    updated.resultJson=directions();
+    const next=await submit("接着聊聊受众","FAILED");
+    expect(next.inputJson.directionScope).toBeUndefined();
+    const fresh=await submit("另做一组方案","SUCCEEDED",{parentId:undefined});
+    expect(fresh.inputJson.directionScope).toBeUndefined();
+  });
+
+  it("rejects the wrong source group or changed content even when all three titles still match",async()=>{
+    const {root,submit}=await chain();
+    root.resultJson=directions();
+    const first=await submit("只改第二个方向","FAILED");
+    const saved=structuredClone(first.inputJson.directionScope);
+    first.inputJson.directionScope.briefId="spb_"+"f".repeat(64);
+    await expect(submit("继续","SUCCEEDED")).rejects.toMatchObject({status:409});
+    first.inputJson.directionScope=saved;
+    root.resultJson.review.directions.items[1].idea="另一版";
+    await expect(submit("继续","SUCCEEDED")).rejects.toMatchObject({status:409});
+    expect(f.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("cancels only the outstanding revision, then binds a new selection through a clarification",async()=>{
+    const {root,submit}=await chain();
+    root.resultJson=directions();
+    await submit("只改第二个方向","FAILED");
+    const cancelled=await submit("取消本次修改，原方案不变。","SUCCEEDED");
+    expect(cancelled.inputJson.directionScope.ordinals).toEqual([]);
+    cancelled.resultJson={directionCancelled:true};
+    const question=await submit("只改第三个方向","SUCCEEDED");
+    question.resultJson=directions("改什么颜色？");
+    const answer=await submit("蓝色，其他保持原样","SUCCEEDED");
+    for(const row of [question,answer])
+      expect(row.inputJson.directionScope).toMatchObject({briefId:root.id,ordinals:[3]});
+  });
+
+  it("does not let a scoped text turn become a chargeable plan",async()=>{
+    const {root,submit,prompts}=await chain();
+    root.resultJson=directions();
+    await submit("只改第二个方向","SUCCEEDED");
+    await expect(prompts()).rejects.toMatchObject({status:409});
+    expect(f.accept).not.toHaveBeenCalled();
+  });
+
   it("keeps failed user constraints in both compiled drafts, without restoring actions or authority",async()=>{
     const {root,submit,prompts}=await chain();
     const message="商品往右移十二像素，不要用「旧口号」。";
