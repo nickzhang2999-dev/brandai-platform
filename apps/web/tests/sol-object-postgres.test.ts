@@ -155,7 +155,7 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     await runSolObjects(task.id);
     await runSolObjects(task.id);
     const planned=await readSolObjects(workspaceId,projectId,owner,task.id);
-    expect(planned).toMatchObject({status:"SUCCEEDED",preview:{operations:batch}});
+    expect(planned,planned?.error??"object task").toMatchObject({status:"SUCCEEDED",preview:{operations:batch}});
     expect(requests).toBe(7);
     expect(seen.join("\n")).toContain("object_protected");
     expect(seen.join("\n")).toContain("替换前标题");
@@ -342,7 +342,10 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
       expect(failure).toMatchObject({status:"FAILED",recoverablePreviewId:expect.any(String)});
       expect(failure?.preview).toBeUndefined();
       const stored=await prisma.asyncTask.findUniqueOrThrow({where:{id:row.id}});
-      expect(stored.inputJson).toMatchObject({canvasCheckpoint:{previewId:failure?.recoverablePreviewId,operations:second}});
+      expect(stored.inputJson,stored.error??"failed task").toMatchObject({canvasCheckpoint:{previewId:failure?.recoverablePreviewId,operations:second},
+        modelSteps:7,textReservations:[{state:"settled",reserved:8,released:1}],
+        executionEvidence:expect.arrayContaining([expect.objectContaining({repair:true,
+          event:{kind:"repair_outcome",result:"invalid",dispatchRecorded:true}})])});
       return {id:row.id,previewId:failure!.recoverablePreviewId!,action:"recover-objects"};
     };
     const oldBatch=await interrupted(manual.revision);
@@ -395,10 +398,12 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     await expect(recover(stalled)).rejects.toMatchObject({status:409});
     expect(requests).toBe(beforeSweep);
 
+    // The three independent failed tasks each used six calls and one repair.
+    // Recovery and retrying a finished worker never submit a new model request.
+    expect(await prisma.solPilotUsage.findUnique({where:{bindingId_operation:{bindingId:binding,operation:"text"}}}))
+      .toMatchObject({used:21});
     // A real Rust/DSH client with a fixed reply tries a relative correction,
     // gets executable feedback and replans. Neither attempt may claim a save.
-    // Keep the three intentionally unresolved 8-call reservations frozen.
-    // This independent control needs nine calls, more than that pool's eight left.
     bindTestPilot(owner,base+"/v1",randomUUID());
     scenario="claim";
     const talk=await submitSolObjects(workspaceId,projectId,owner,{...ask,mutationId:randomUUID(),

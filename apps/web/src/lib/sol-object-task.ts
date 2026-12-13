@@ -278,6 +278,7 @@ export async function runSolObjects(id:string){
     data:{status:"RUNNING",progress:10}});
   if(!claim.count)return;
   const signal=AbortSignal.timeout(Math.max(1,Math.min(150_000,+row.expiresAt-Date.now())));
+  let closeInvalidOutput:((message:string)=>Promise<void>)|undefined;
   try{
     const parsed=SolCanvasTaskRequest.safeParse(stored.request);
     if(!parsed.success)throw new ApiException(422,"请求范围无效。请重新确认审稿范围。");
@@ -374,6 +375,11 @@ export async function runSolObjects(id:string){
     let preview:NonNullable<ReturnType<typeof taskView>["preview"]>|undefined;
     let candidates:SolCanvasTaskView["candidates"];
     const observedIds=new Set<string>();
+    closeInvalidOutput=message=>prisma.$transaction(tx=>settleSolText(tx,pilot,reservation,{
+      invalidOutput:message,signal,checkSource:async db=>{
+        if(parent)await resolveParent(db,scope,request,doc);
+      },
+    }));
     const result=await planSessionBrief(facts,{message:request.message,access:"prepare-edit",nativeCanvasOnly:true},
       {id:hash([workspaceId,projectId,userId,id]),affinity:id,resume:false,audience:facts.audience},
       85_000,{canvas:{name:"当前画布",revision:request.revision,overview,lastExecution:parent?.lastExecution,continuation:parent?.continuation},
@@ -425,6 +431,7 @@ export async function runSolObjects(id:string){
         },
         hasPreview:id=>preview?.previewId===id,searchMemory:knowledge.recall,
       });
+    closeInvalidOutput=undefined;
     await prisma.$transaction(tx=>settleSolText(tx,pilot,reservation,{providerCalls:result.audit.providerCalls}));
     await validate();
     await knowledge.check();
@@ -446,7 +453,11 @@ export async function runSolObjects(id:string){
       status:"SUCCEEDED",progress:100,resultJson:JSON.parse(JSON.stringify(resultJson)),
     }});
   }catch(error){
-    await prisma.asyncTask.updateMany({where:{id,status:"RUNNING"},data:{status:"FAILED",
-      error:signal.aborted?expired:error instanceof ApiException || error instanceof SolSessionReplyError?error.message:"画布设计任务未完成，请查看原任务回执。"}});
+    const message=signal.aborted?expired:error instanceof ApiException || error instanceof SolSessionReplyError?error.message:"画布设计任务未完成，请查看原任务回执。";
+    if(closeInvalidOutput && error instanceof SolSessionReplyError){
+      try{await closeInvalidOutput(message);return;}
+      catch{ /* Unverified usage stays reserved. Preserve the original failure. */ }
+    }
+    await prisma.asyncTask.updateMany({where:{id,status:"RUNNING"},data:{status:"FAILED",error:message}});
   }
 }

@@ -15,7 +15,8 @@ await mkdir(root);
 const sessionId = randomBytes(32).toString("hex");
 async function run(arm, callBudget) {
   const home = join(root, arm), resume = arm !== "seed";
-  if (resume) await cp(join(root, "seed", sessionId), join(home, sessionId), {recursive:true});
+  const source = arm === "proposal" ? "canvas" : "seed";
+  if (resume) await cp(join(root, source, sessionId), join(home, sessionId), {recursive:true});
   const child = spawn(exe, [], {
     cwd:root, windowsHide:true, timeout:15000,
     env:{
@@ -32,7 +33,8 @@ async function run(arm, callBudget) {
   child.stderr.on("data", chunk => { stderr += chunk; });
   child.stdin.on("error", () => {}); // the invalid request intentionally terminates Rust
   send({sessionId, resume, callBudget, streamEvidence:true, prompt:arm,
-    facts:{product:"fixture", brand:"fixture", access:"suggest", canvas:{}, referencePlanning:true}});
+    facts:{product:"fixture", brand:"fixture", access:arm === "canvas" ? "prepare-edit" : "suggest",
+      objectQuery:arm === "canvas", objectPreview:arm === "canvas", canvas:{}, referencePlanning:true}});
   for await (const line of createInterface({input:child.stdout})) {
     const frame = JSON.parse(line);
     if (frame.op === "evidence") {
@@ -42,6 +44,11 @@ async function run(arm, callBudget) {
     } else if (frame.op === "read_reference") {
       refs++;
       send({status:"ok", ref:"R-test"});
+    } else if (frame.op === "query_objects" || frame.op === "preview_objects") {
+      assert.equal(arm, "canvas", "denied object call reached the host");
+      send(frame.op === "query_objects"
+        ? {status:"ok",id:"shape:fixture",degrees:15}
+        : {status:"ok",approvalRequired:true,previewId:"cd0c6000-722d-48b4-9045-78c46206374b"});
     } else final = frame;
   }
   const [code] = await done;
@@ -57,6 +64,16 @@ async function run(arm, callBudget) {
   assert.equal(events.filter(e => e.kind === "model_dispatch").length, callBudget);
   const results = events.filter(e => e.kind === "tool_result");
   assert.deepEqual(events.filter(e => e.kind === "tool_start").map(e => e.tool), results.map(e => e.tool));
+  if (arm === "proposal" || arm === "canvas") {
+    const allowed = arm === "canvas", outcome = allowed ? "ok" : "denied";
+    assert.deepEqual(results.slice(1).map(e => [e.tool, e.outcome, e.error]),
+      [["query_objects", outcome, false], ["preview_objects", outcome, false]]);
+    assert.deepEqual(final.reads.filter(r => r.source === "agent").map(r => r.name),
+      allowed ? ["query_objects", "preview_objects"] : []);
+    assert.deepEqual(final.skills, [allowed ? "targeted-revision" : "brand-poster"]);
+    if (!allowed) assert.deepEqual(JSON.parse(final.text).design.items.map(item => item.ratio), ["1:1","16:9"]);
+    return;
+  }
   if (resume) {
     assert.deepEqual(results.slice(0, 2).map(e => [e.tool, e.outcome, e.error]),
       [["read_reference", "denied", false], ["prepare_generation", "denied", false]]);
@@ -69,4 +86,6 @@ await run("seed", 2);
 await run("recover", 4);
 await run("stop", 2);
 await run("invalid", 2);
-console.log("PASS: resumed DSH requires this turn's skills, respects final-call budget and records failed tool start");
+await run("canvas", 4);
+await run("proposal", 3);
+console.log("PASS: resumed DSH checks current skills and object scope, keeps final-call budget and records failed tool starts");

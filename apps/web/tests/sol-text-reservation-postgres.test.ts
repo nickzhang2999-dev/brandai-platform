@@ -145,3 +145,68 @@ isolated("accepts only a matching late response after interruption, never anothe
     expect(solTextReservations(await f.read(id),"FAILED")).toMatchObject([{state:"unknown",paired:1,missingResponse:0,unresolved:7}]);
   }finally{await f.close();}
 });
+
+async function invalidAnswer(f:Awaited<ReturnType<typeof fixture>>,t:Ticket,repair=false) {
+  const j=f.journal(t);
+  for(const correction of repair?[false,true]:[false]){
+    if(correction)expect(await j.claimRepair()).toBe(true);
+    for(let call=1;call<=(correction?1:6);call++){
+      const clientRequestId=randomUUID();
+      await j.record({kind:"model_dispatch",call,clientRequestId},correction);
+      await j.record({kind:"model_response",status:200,call,clientRequestId},correction);
+    }
+    await j.record({kind:"answer_received",bytes:99,seq:correction?9:4},correction);
+    await j.record({kind:"invalid_output",detail:"fields"},correction);
+    if(!correction)await j.record({kind:"repair_decision",issue:"fields",reason:repair?"claimed":"local_only",
+      used:6,budget:8,remainingMs:58_898},false);
+  }
+  await j.record({kind:"repair_outcome",result:"invalid",dispatchRecorded:repair},repair);
+}
+
+isolated.each([false,true])("settles only paired text on a failed output, preserving checkpoints (canvas %s)",async canvas=>{
+  const f=await fixture();
+  try{
+    const id=await f.create(canvas), t=await f.reserve(id);
+    if(canvas)await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{canvasCheckpoint}','{"saved":true}') WHERE id=${id}`;
+    await invalidAnswer(f,t,canvas);
+    const fail=()=>prisma.$transaction(tx=>settleSolText(tx,f.scope,t,{invalidOutput:"invalid reply",signal:new AbortController().signal}));
+    const concurrent=await Promise.allSettled([fail(),fail()]);
+    expect(concurrent.filter(r=>r.status==="fulfilled")).toHaveLength(1);
+    const row=await prisma.asyncTask.findUniqueOrThrow({where:{id}});
+    expect(row).toMatchObject({status:"FAILED",error:"invalid reply"});
+    const n=canvas?7:6;
+    expect(row.inputJson).toMatchObject({modelSteps:n,preserve:"unchanged",...(canvas&&{canvasCheckpoint:{saved:true}})});
+    expect(solTextReservations(row.inputJson,row.status)).toMatchObject([{state:"settled",reserved:8,held:n,released:8-n,paired:n,unresolved:0}]);
+    expect(await f.usage()).toEqual([n,n,n]);
+    await expect(f.reserve(id,2)).rejects.toMatchObject({status:409});
+    await expect(fail()).rejects.toMatchObject({status:409});
+  }finally{await f.close();}
+});
+
+isolated.each(["abort","timeout","stopped","withdrawn","source withdrawn","interrupted","missing","historical","rollback"])(
+  "does not settle an invalid output after %s",async mode=>{
+    const f=await fixture();
+    try{
+      const id=await f.create(false),t=await f.reserve(id),abort=new AbortController();
+      const j=f.journal(t);
+      if(mode==="missing")await j.record({kind:"model_dispatch",call:1,clientRequestId:randomUUID()},false);
+      else await invalidAnswer(f,t);
+      if(mode==="interrupted")await j.record({kind:"runtime_exit",reason:"timeout",exitCode:null,signal:null},false);
+      if(mode==="timeout")await prisma.asyncTask.update({where:{id},data:{expiresAt:new Date(Date.now()-1000)}});
+      if(mode==="historical")await prisma.asyncTask.update({where:{id},data:{status:"FAILED"}});
+      if(mode==="stopped")await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{sessionStopped}','true') WHERE id=${id}`;
+      if(mode==="withdrawn")await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{withdrawnAt}','"withdrawn"') WHERE id=${id}`;
+      if(mode==="abort")abort.abort();
+      const before=await f.read(id);
+      const attempt=prisma.$transaction(async tx=>{
+        await settleSolText(tx,f.scope,t,{invalidOutput:"invalid reply",signal:abort.signal,
+          checkSource:async()=>{if(mode==="source withdrawn")throw Error("source withdrawn");}});
+        if(mode==="rollback")throw Error("rollback");
+      });
+      if(mode==="rollback" || mode==="source withdrawn")await expect(attempt).rejects.toThrow(mode);
+      else await expect(attempt).rejects.toBeDefined();
+      expect(await f.usage()).toEqual([8,8,8]);
+      expect(await f.read(id)).toEqual(before);
+      expect((await prisma.asyncTask.findUniqueOrThrow({where:{id}})).status).toBe(mode==="historical"?"FAILED":"RUNNING");
+    }finally{await f.close();}
+  });

@@ -238,6 +238,7 @@ export const SolPosterReceipt = z.object({
   planningRecord: z.object({
     skill:SolSkillVersion,libraryRevision:z.string().regex(/^[a-f0-9]{64}$/).optional(), skills:z.array(SolSkillName).optional(), planner: z.enum(["dsh","company"]),
     historicalSkill:SolHistoricalSkill.optional(),
+    omittedDesignFields:z.number().int().positive().optional(),
     parentId: briefId.nullable(), lastSequence: z.number().int().nonnegative().nullable(),
     toolReads: z.array(SolReadTool),
   }).optional(),

@@ -61,6 +61,40 @@ export function pairSolText(ledger:Ledger, t:Ticket) {
   return {valid,exited,requests,paired,complete};
 }
 
+// A terminal schema failure can follow a complete DSH answer. Only the host
+// can attest the decision and outcome. HTTP responses alone are insufficient.
+export function verifiedInvalidOutput(ledger:Ledger,t:Ticket,pairs:ReturnType<typeof pairSolText>) {
+  if(!pairs.complete || pairs.requests.some(r=>r.status===null || r.status<200 || r.status>=300))return false;
+  if(ledger.executionEvidence.some(e=>!ledger.textReservations.some(p=>p.pass===e.pass)))return false;
+  const rows=ledger.executionEvidence.filter(e=>e.pass===t.pass);
+  const end=rows.findIndex(e=>e.event.kind==="answer_received");
+  const answer=rows[end],issue=rows[end+1],decision=rows[end+2],finish=rows.at(-1);
+  if(!answer || answer.event.kind!=="answer_received" || !answer.event.bytes || answer.repair ||
+    issue?.event.kind!=="invalid_output" || issue.repair || decision?.event.kind!=="repair_decision" || decision.repair ||
+    finish?.event.kind!=="repair_outcome" || finish.event.result!=="invalid")return false;
+  if(rows.slice(0,end).some(e=>e.repair || e.event.kind==="invalid_output" ||
+    e.event.kind==="repair_decision" || e.event.kind==="repair_outcome" ||
+    (e.event.kind==="context_compaction" && e.event.phase==="failed")))return false;
+  const {reason,budget,used,remainingMs}=decision.event;
+  const corrected=reason==="claimed";
+  if(!remainingMs || budget!==t.reserved || used+Number(corrected)!==pairs.paired ||
+    corrected!==(ledger.outputRepairPass===t.pass) || finish.repair!==corrected ||
+    finish.event.dispatchRecorded!==corrected)return false;
+  const correction=rows.slice(end+3,-1);
+  if(!corrected){
+    // No correction was sent. A previous pass may already own the only repair.
+    const prior=ledger.textReservations.some(p=>p.pass===ledger.outputRepairPass && p.state==="settled");
+    if(ledger.outputRepairPass!==undefined && !prior)return false;
+    return !correction.length && ((reason==="local_only" && decision.event.issue==="fields") ||
+      (reason==="budget" && used===budget) || (reason==="ticket_unavailable" && prior && used<budget));
+  }
+  // Repair is tool-free and bounded to one request. Its ordinal restarts at 1.
+  const [sent,response,second,invalid]=correction;
+  return correction.length===4 && correction.every(e=>e.repair) && sent?.event.kind==="model_dispatch" &&
+    response?.event.kind==="model_response" && second?.event.kind==="answer_received" &&
+    second.event.bytes>0 && second.event.seq>answer.event.seq && invalid?.event.kind==="invalid_output";
+}
+
 // Project only request ordinals and HTTP status. Missing historical tickets
 // cannot be reconstructed from modelSteps, which was a net counter.
 export function solTextReservations(raw:unknown,status?:string) {

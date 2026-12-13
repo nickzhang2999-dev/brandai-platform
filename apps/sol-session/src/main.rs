@@ -27,6 +27,23 @@ const TOOLS: [&str; 15] = [
     "skill",
 ];
 
+// The model sees the same turn-local restriction that the callback enforces.
+// Older hosts omit availability flags and still enforce their own handler scope.
+fn object_tool_denial(facts: &Value, name: &str) -> Option<&'static str> {
+    let disabled = |key: &str| facts.get(key).is_some_and(|value| value != true);
+    match name {
+        "query_objects" if disabled("objectQuery") =>
+            Some("本轮不开放对象查询。需要画布依据时可用 observe_canvas 核对获准范围，未知属性不要猜测。"),
+        "preview_objects" if facts["access"] != "prepare-edit" || disabled("objectPreview") =>
+            Some(match facts["access"].as_str() {
+                Some("suggest") => "本轮不开放对象预演。设计新稿可用制作技能提交 design.items，讨论创意时直接给建议。",
+                Some("review") => "本轮不开放对象预演。根据已核实的证据给出审阅建议，注明缺少的依据。",
+                _ => "本轮不开放对象预演。只在当前授权范围内答复，不要重试或声称已修改画布。",
+            }),
+        _ => None,
+    }
+}
+
 // Only missing turn-local prerequisites are recoverable. Never turn a rejected read into
 // a successful observation, disclose a target, or let history authorize this turn.
 fn skill_gate(scope: &str, facts: &Value, loaded: &[String], p: &Value) -> Result<Option<Value>> {
@@ -37,13 +54,13 @@ fn skill_gate(scope: &str, facts: &Value, loaded: &[String], p: &Value) -> Resul
     if matches!(name, "prepare_generation" | "prepare_edit") && p["args"] != json!({}) {
         return Err("read outside the admitted snapshot".into());
     }
+    if let Some(next) = object_tool_denial(facts, name) {
+        return Ok(Some(json!({"status":"denied","code":"access_denied","recoverable":false,"next":next})));
+    }
     let choices: &[&str] = match name {
         "prepare_generation" => &["brand-poster", "product-imagery", "product-detail", "brand-campaign"],
         "prepare_edit" => &["design-critique", "targeted-revision"],
         "read_reference" | "search_references" => &["design-research"],
-        "preview_objects" if facts["access"] != "prepare-edit" => {
-            return Ok(Some(json!({"status":"denied","code":"access_denied","recoverable":false})));
-        }
         "preview_objects" => &["targeted-revision"],
         "read_skill_reference" => {
             let token = |s: &str| !s.is_empty() && s.len() <= 48 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
@@ -364,6 +381,11 @@ fn run() -> Result<Value> {
     if repair && (budget != 1 || v["resume"] != true) { return Err("invalid repair scope".into()); }
     if repair { cmd.env("SOL_REPAIR_ONLY","1"); }
     if v["streamEvidence"] == true { cmd.env("SOL_STREAM_EVIDENCE","1"); }
+    for (name, key) in [("query_objects", "SOL_DSH_QUERY_DENIED"), ("preview_objects", "SOL_DSH_PREVIEW_DENIED")] {
+        if let Some(next) = object_tool_denial(&v["facts"], name) {
+            cmd.env(key, next);
+        }
+    }
     cmd.env("SOL_DSH_CALL_BUDGET", budget.to_string());
     cmd.env("HOME", &dir)
         .env("USERPROFILE", &dir)
@@ -528,6 +550,32 @@ mod tests {
         let path = json!({"sessionId":"s","name":"read_skill_reference",
             "args":{"skill":"brand-poster","scene":"../private"}});
         assert!(skill_gate("s", &facts, &[], &path).is_err());
+    }
+
+    #[test]
+    fn object_capabilities_are_independent_and_cannot_expand_access() {
+        let loaded = ["targeted-revision".into()];
+        let preview = json!({"sessionId":"s","name":"preview_objects","args":{}});
+        let query = json!({"sessionId":"s","name":"query_objects","args":{}});
+        for (facts, request) in [
+            (json!({"access":"suggest","objectPreview":true}), &preview),
+            (json!({"access":"review","objectPreview":true}), &preview),
+            (json!({"access":"prepare-edit","objectPreview":false,"objectQuery":true}), &preview),
+            (json!({"access":"prepare-edit","objectPreview":true,"objectQuery":false}), &query),
+            (json!({"access":"prepare-edit","objectPreview":"true"}), &preview),
+            (json!({"access":"prepare-edit","objectQuery":null}), &query),
+        ] {
+            let denial = skill_gate("s", &facts, &loaded, request).unwrap().unwrap();
+            assert_eq!(denial["code"], "access_denied");
+            assert_eq!(denial["recoverable"], false);
+            assert!(denial["next"].is_string());
+            assert!(denial.get("loadOneOf").is_none());
+        }
+        for facts in [json!({"access":"prepare-edit"}), json!({"access":"prepare-edit","objectPreview":true,"objectQuery":true})] {
+            for request in [&preview, &query] {
+                assert!(skill_gate("s", &facts, &loaded, request).unwrap().is_none());
+            }
+        }
     }
 
     #[test]

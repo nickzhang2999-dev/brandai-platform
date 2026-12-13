@@ -701,10 +701,14 @@ withBrowser("generates without an iteration grant by default and locates both re
 
 withBrowser("reopens square and landscape drafts and targets only the requested landscape version",async()=>{
   const square="sgr_"+"a".repeat(32);
-  const row=receipt({design:{items:[{title:"方稿",direction:"商品正面",ratio:"1:1"},
+  const row=receipt({planningRecord:{skill:"brand-poster/v1",planner:"dsh",parentId:null,lastSequence:1,toolReads:[],omittedDesignFields:2},
+    design:{rationale:"共同的设计说明",items:[{title:"方稿",direction:"商品正面",ratio:"1:1"},
     {title:"横稿",direction:"沿用桌面场景",ratio:"16:9"}]},deliveries:[square,archived]});
   await panel([row],async(page,requests)=>{
     await page.reload();await page.locator("summary").first().click();
+    await page.getByText("有 2 项额外文字未纳入出图参数，请核对下方各稿。",{exact:true}).waitFor();
+    expect(await page.getByText("共同的设计说明",{exact:true}).isVisible()).toBe(true);
+    expect(requests).toHaveLength(0);
     const message="只改横稿墙色，桌面、植物、风扇和标题保持原样。";
     await page.getByLabel("设计需求",{exact:true}).fill(message);
     await page.getByRole("button",{name:"准备修改这张图",exact:true}).click();

@@ -5,7 +5,7 @@ metadata:
   version: "1"
 ---
 
-使用 search_references 查 Omni 或品牌历史项目。用户点名作品时以原名 exact 查询。用户给了关键词时保留原词；自由探索时自行选择关键词、行业或设计手法。没有活动名称时可用 structured 浏览当前品牌历史。给出多个合适案例时可自主挑选比较；点名的作品存在歧义或只有 alternative 备选时，请用户确认目标。denied 表示权限不足，unavailable 表示读取失败。资料确实不足时说明欠缺的依据。
+使用 search_references 查 Omni 或品牌历史项目。用户点名作品时以原名 exact 查询。用户给了关键词时保留原词；自由探索时自行选择关键词、行业或设计手法。没有活动名称时可用 structured 浏览当前品牌历史。给出多个合适案例时可自主挑选比较；点名的作品存在歧义或只有 alternative 备选时，请用户确认目标。遇到 denied 时按返回的原因判断能否补齐条件。unavailable 表示读取失败。资料确实不足时说明欠缺的依据。
 
 对不带筛选条件的 Omni 文字主题，可在 search_references 里选 researchDepth。fast 立即按关键词召回；deep 启动或复用当前项目、本人、同主题的后台研究。看到 finishTurn 后立刻用文字说明当前状态，不再轮询或承诺研究结论。工作台「Omni 案例研究」可查看进度或取消。设计师回来继续时，用同一主题和 deep 查结果，然后 read_reference 核对引用。已取消、失败或来源撤回时说明现状，重新开始可在工作台操作。
 
@@ -21,6 +21,4 @@ search_references 的 remaining 为 0 或返回 limit 时，使用已取得的�
 
 只需建议时，在文字中交付。作为主要技能输出 primarySkill 为 design-research 的 JSON，recommendation 是完整建议或待确认的问题。用户索要多个方向时，directions.requested 记录实际要求的数量，items 里的每个 title、idea 说明有实质差异的处理方法与依据。协助生产技能时由相应技能完成交付。
 
-可用场景：campaign-history、moodboard。用 read_skill_reference 读取所需场景（skill、scene）；生产新交付物前分别加载实际使用的场景。需要其他专业能力时通过原生 skill 加载，可在最终 JSON 用 primarySkill 指明负责交付的已加载技能。
-
-准备交付逐图研究过的方案时，逐稿使用 design.items，每项含 title、direction、ratio 和 techniques。每个实际采用的观察写成 {"ref":"本次 read_reference 返回的 R-标识","imageId":"原图标识","claimId":"观察标识","application":"在这张稿上具体怎么用"}。只可选择带有匹配 singleImageId 的逐图观察，application 与 direction 分项展示供设计师确认，编译时按同一稿件关联。只查阅资料、没有借用具体逐图观察时填空数组。单纯的文字建议沿用原格式。
+campaign-history 和 moodboard 可用 read_skill_reference 按需查阅。为新稿提供依据时，primarySkill 指向本轮加载的制作技能，按该技能的 techniques 逐稿关联实际采用的观察及出处。

@@ -330,3 +330,76 @@ it("records a second malformed answer and stops", async () => {
   expect(frames).toHaveLength(2);
   expect(record).toHaveBeenCalledWith({ kind: "invalid_output", detail: expect.stringContaining("JSON 对象") }, true);
 });
+
+// Same input, same budget, one variation per run. No native provider is invoked.
+const duo = [
+  {title:"方形主图",ratio:"1:1",direction:"保留商品本色，采用柔和侧光。",techniques:[
+    {ref:"R-"+"b".repeat(24),imageId:"window",claimId:"light",application:"从窗边引入侧光。"}]},
+  {title:"横版",ratio:"16:9",direction:"商品置于左侧，右侧开阔。"},
+];
+const designTurn={currentSkill:"product-imagery",access:"suggest",calls:6} as const;
+
+it("keeps unrecognized prose out of execution while retaining declared creative notes and both references",async()=>{
+  const design={items:[duo[0],{...duo[1],decorativeExtra:"private-hidden"}],
+    creativeNotes:"两张图共享同一光源。",modelAside:"private-omitted"};
+  const {result,frames,record,claimRepair}=run([{design}],[],8,designTurn);
+  const value=await result;
+  expect(value).toMatchObject({kind:"design",design:{items:duo,rationale:design.creativeNotes},
+    audit:{providerCalls:6,omittedDesignFields:2}});
+  expect(JSON.stringify([value,record.mock.calls])).not.toContain("private-");
+  expect(claimRepair).not.toHaveBeenCalled();
+  expect(frames).toHaveLength(1);
+  expect(record).toHaveBeenCalledWith({kind:"repair_outcome",result:"local",dispatchRecorded:false},false);
+});
+it("retains the approved rationale and annotates a draft without changing its executable data",async()=>{
+  const design={items:[{...duo[0],notes:"借鉴的是侧光，不是道具。"},duo[1]],rationale:"同一系列"};
+  const {result}=run([{design}],[],6,designTurn);
+  const value=await result;
+  expect(value).toMatchObject({kind:"design",design:{items:duo,rationale:"同一系列\n第 1 稿 · 借鉴的是侧光，不是道具。"}});
+});
+it("only repairs the failing field even with extra prose and ignores replacement evidence and scope",async()=>{
+  const design={items:[duo[0],{...duo[1],ratio:"4:2"}],extra:"private-hidden"};
+  const {result,frames}=run([{design},{fields:{"design.items.1.ratio":"16:9"},
+    design:{items:[{...duo[0],techniques:[]}]},action:"execute"}],[],8,designTurn);
+  const value=await result;
+  expect(value).toMatchObject({kind:"design",design:{items:duo},audit:{providerCalls:7,omittedDesignFields:1}});
+  expect(frames).toHaveLength(2);
+  expect(frames[1]?.prompt).toContain("design.items.1.ratio");
+  expect(frames[1]?.prompt).not.toContain("private-hidden");
+  expect(JSON.stringify(value)).not.toMatch(/private-hidden|execute/);
+});
+it.each([{skipApproval:true},{overrideBudget:900},{operations:[{action:"delete"}]},{settings:{model:"untrusted"}}])(
+  "keeps unexpected controls read-only, with no repair dispatch or fabricated approval %j",async extras=>{
+    const {result,frames,claimRepair}=run([{design:{items:duo,...extras}}],[],8,designTurn);
+    const value=await result;
+    expect(value).toMatchObject({kind:"review",review:{question:expect.any(String),directions:{items:[
+      {draftNumber:1,techniques:duo[0]!.techniques},{draftNumber:2}]}}});
+    expect(value).not.toHaveProperty("design");
+    expect(value).not.toHaveProperty("review.previewId");
+    expect(frames).toHaveLength(1);
+    expect(claimRepair).not.toHaveBeenCalled();
+  });
+it("never strips fields from reference evidence to make it executable",async()=>{
+  const design={items:[duo[0],{...duo[1],techniques:[{...duo[0]!.techniques![0],override:"private-forged"}]}]};
+  const {result}=run([{design}],[],8,designTurn);
+  const value=await result;
+  expect(value).toMatchObject({kind:"review",review:{directions:{items:[{techniques:duo[0]!.techniques},{techniques:[]}]}}});
+  expect(JSON.stringify(value)).not.toContain("private-forged");
+  expect(value).not.toHaveProperty("design");
+});
+it("isolates prose even when the model supplies a prototype-like key and no spare calls",async()=>{
+  const raw=JSON.stringify({design:{items:duo}}).replace('"items":','"__proto__":{"polluted":true},"items":');
+  const {result}=run([],[],6,{...designTurn,raw});
+  await expect(result).resolves.toMatchObject({kind:"review"});
+  expect({}).not.toHaveProperty("polluted");
+});
+it("does not promote any draft under review-only access",async()=>{
+  const {result}=run([{design:{items:duo,notes:"私有说明"}}],[],8,{...designTurn,access:"review"});
+  await expect(result).rejects.toThrow("授权范围");
+});
+it("supplies only the server's live object capabilities to the session",async()=>{
+  const {result,frames}=run([{design:{items:duo}}],[],8,designTurn);
+  await result;
+  expect(frames[0]?.facts).toMatchObject({objectQuery:false,objectPreview:false});
+  expect(frames[0]?.prompt).not.toContain("150 至 300");
+});

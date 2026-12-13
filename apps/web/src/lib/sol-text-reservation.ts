@@ -3,13 +3,14 @@ import type { Prisma } from "@brandai/db";
 import { ApiException } from "./api-exception";
 import type { PilotScope } from "./sol-pilot-binding";
 import { releaseUnusedPilotText, reservePilotCalls } from "./sol-pilot-budget";
-import { pairSolText, textLedger } from "./sol-text-receipt";
+import { pairSolText, textLedger, verifiedInvalidOutput } from "./sol-text-receipt";
 
 export { solTextReservations } from "./sol-text-receipt";
 
 type Tx=Prisma.TransactionClient;
 type Reservation={taskId:string;pass:string;reserved:number};
-type Outcome={beforeDispatch:true}|{providerCalls:number;trace?:Prisma.InputJsonObject};
+type Outcome={beforeDispatch:true}|{providerCalls:number;trace?:Prisma.InputJsonObject}|
+  {invalidOutput:string;signal:AbortSignal;checkSource?:(tx:Tx)=>Promise<void>};
 const uncertain=()=>new ApiException(409,"文字额度或回执与本轮任务不符，保留占用待核对。");
 
 // Always use the same lock order as session stop/withdraw and journal writes.
@@ -59,15 +60,31 @@ export async function settleSolText(tx:Tx,scope:PilotScope,reservation:Reservati
   const pairs=pairSolText(ledger,t);
   if(cancelling){
     if(ledger.executionEvidence.some(e=>e.pass===pass))throw uncertain();
+  }else if("invalidOutput" in outcome){
+    outcome.signal.throwIfAborted();
+    if(!verifiedInvalidOutput(ledger,t,pairs))throw uncertain();
+    // Withdrawing a parent can invalidate the session without marking a child.
+    // Recheck that source while holding the same lock as stopPosterWork.
+    await outcome.checkSource?.(tx);
   }else if(!pairs.complete || pairs.paired!==outcome.providerCalls){
     throw uncertain();
   }
-  t.released=cancelling ? reserved : reserved-outcome.providerCalls;
+  t.released=cancelling ? reserved : reserved-pairs.paired;
   t.state=cancelling ? "cancelled" : "settled";
   t.closedAt=new Date().toISOString();
   await releaseUnusedPilotText(tx,scope,t.released,t.review);
   const previous=task.inputJson.tracePasses;
-  const trace=!cancelling && outcome.trace ? {tracePasses:[...(Array.isArray(previous)?previous:[]),outcome.trace]} : {};
-  await tx.asyncTask.update({where:{id:taskId},data:{inputJson:{...task.inputJson,...trace,
-    modelSteps:ledger.modelSteps-t.released,textReservations:ledger.textReservations}}});
+  const trace="trace" in outcome && outcome.trace ? {tracePasses:[...(Array.isArray(previous)?previous:[]),outcome.trace]} : {};
+  const inputJson={...task.inputJson,...trace,modelSteps:ledger.modelSteps-t.released,textReservations:ledger.textReservations};
+  if("invalidOutput" in outcome){
+    // Keep the failure and any tool checkpoint in the same commit as the
+    // counters. A stop or timeout must not turn into a partial settlement.
+    outcome.signal.throwIfAborted();
+    const saved=await tx.asyncTask.updateMany({where:{id:taskId,status:"RUNNING",expiresAt:{gt:new Date()}},
+      data:{inputJson,status:"FAILED",error:outcome.invalidOutput}});
+    if(saved.count!==1)throw uncertain();
+    outcome.signal.throwIfAborted();
+    return;
+  }
+  await tx.asyncTask.update({where:{id:taskId},data:{inputJson}});
 }

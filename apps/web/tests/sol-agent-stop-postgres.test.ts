@@ -386,11 +386,12 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     await expect(cancel("appearance")).resolves.toHaveProperty("id",briefId);
     await expect(cancel("scene")).rejects.toMatchObject({status:409});
   });
-  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["connection interruption","context limit","compacted checkpoint"])(
+  it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each(["connection interruption","context limit","compacted checkpoint","invalid answer"])(
     "keeps a clarification and selective text revision in the same authorized session after %s without image jobs",async(failureMode)=>{
     const {p,scope}=await designProject();
     const ruleId=id();
     const compacting=failureMode==="compacted checkpoint";
+    const invalid=failureMode==="invalid answer";
     const testRoot=await mkdtemp(join(tmpdir(),"sol-text-directions-"));
     const home=join(testRoot,"worker-home");
     await mkdir(home);
@@ -425,7 +426,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         return;
       }
       if(compacting && prompt.includes("重开画布继续核对标题"))summarySeenByColdWorker=cached;
-      if(prompt.includes("本轮设计需求（仅作设计参考）：补充一个橱窗光线方向。")){
+      const failedTurn=prompt.includes("本轮设计需求（仅作设计参考）：补充一个橱窗光线方向。");
+      if(failedTurn && !invalid){
         if(failureMode==="context limit"){
           res.writeHead(400,{"Content-Type":"application/json"}).end(JSON.stringify({
             error:{code:"context_length_exceeded",message:"Invalid parameters"},
@@ -437,7 +439,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       if(revising)restoredHistory.push(messages.some(m=>m.role==="assistant" && JSON.stringify(m.content).includes(historicalAnswer)));
       const needsSkill=tools===0 && !revising;
       const question="橱窗和商品列表哪一个是主场景？";
-      const result=prompt.includes("本轮设计需求（仅作设计参考）：先判断")
+      const result=failedTurn ? [] : prompt.includes("本轮设计需求（仅作设计参考）：先判断")
         ? {primarySkill:"product-imagery",question}
         : {primarySkill:"product-imagery",recommendation:revising?"按场景给出方向。":historicalAnswer,directions:{
           items:revising
@@ -476,7 +478,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         orderBy:{operation:"asc"},select:{operation:true,used:true}});
       const activeCheckpoint={workspaceId:ws,projectId:p.id,userId:owner,bindingId:owner};
       const first=await submit("先判断设计时需要我补充哪项资料。");
-      expect(incoming.at(-1)).toContain("先判断设计时需要我补充哪项资料");
+      expect(incoming.at(-1),first.error??"first turn").toContain("先判断设计时需要我补充哪项资料");
       expect(incoming.at(-1)).toContain("背景偏好暖灰");
       expect(incoming.at(-1)).toContain("WEAK 是可权衡的品牌偏好");
       expect(first.error).toBeNull();
@@ -546,15 +548,24 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           expect.objectContaining({event:expect.objectContaining({kind:"model_response",status:400})}),
         ])});
       }
-      expect(incoming).toHaveLength(priorPosts+1);
+      // A normal answer and its tool-free repair both failed validation. Keep
+      // the failed turn but release only unused slots. Interruptions stay held.
+      const posts=invalid?3:1, charged=invalid?3:8;
+      if(invalid){
+        const stored=await prisma.asyncTask.findUniqueOrThrow({where:{id:failure.id}});
+        expect(stored.inputJson,stored.error??"failed turn").toMatchObject({modelSteps:3,textReservations:[{state:"settled",reserved:8,released:5}],
+          executionEvidence:expect.arrayContaining([expect.objectContaining({repair:true,
+            event:{kind:"repair_outcome",result:"invalid",dispatchRecorded:true}})])});
+      }
+      expect(incoming).toHaveLength(priorPosts+posts);
       const held=await ledger();
-      expect(held).toEqual([{operation:"text",used:priorPosts+8}]);
+      expect(held).toEqual([{operation:"text",used:priorPosts+charged}]);
       expect(await prisma.solSessionCheckpoint.findUnique({where:{sessionId:previous.sessionId}}))
         .toMatchObject({taskId:second.id,ciphertext:previous.ciphertext});
       await expect(createPosterBrief(ws,p.id,owner,interrupted)).resolves.toMatchObject({id:failure.id,status:"FAILED"});
       await runPosterBrief(failure.id);
       await expect(createPosterBrief(ws,p.id,owner,{...interrupted,mutationId:randomUUID()})).rejects.toMatchObject({status:409});
-      expect(incoming).toHaveLength(priorPosts+1);
+      expect(incoming).toHaveLength(priorPosts+posts);
       expect(await ledger()).toEqual(held);
       await replaceWorkerHome("before-resume");
 
@@ -562,9 +573,9 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(third).toMatchObject({goalStatus:"delivered",review:{directions:{items:[original[0],updated,original[2]]}},conversation:{resumed:true}});
       expect(third.planningRecord?.parentId).toBe(second.id);
       expect(restoredHistory).toEqual([true]);
-      expect(incoming).toHaveLength(priorPosts+2);
+      expect(incoming).toHaveLength(priorPosts+posts+1);
       expect(third.planningRecord!.lastSequence!).toBeGreaterThan(second.planningRecord!.lastSequence!);
-      expect(await ledger()).toEqual([{operation:"text",used:priorPosts+9}]);
+      expect(await ledger()).toEqual([{operation:"text",used:priorPosts+charged+1}]);
       const saved=await prisma.asyncTask.findUniqueOrThrow({where:{id:third.id}});
       expect(saved.resultJson).toMatchObject({audit:{skill:"product-imagery/v1",skills:[],
         historicalSkill:{briefId:second.id,name:"product-imagery"}}});

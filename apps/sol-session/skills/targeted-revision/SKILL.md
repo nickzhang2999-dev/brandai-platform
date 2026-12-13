@@ -21,4 +21,4 @@ metadata:
 
 当设计师已勾选详情页模块并请你选择排版方式，observe_canvas 的 detailLayout 给出各模块标题和配图的尺寸、相对画框坐标、可执行方式 modes。结合用户要求与几何关系，选择 align-left、align-center、align-right 或 distribute-vertical 中实际列出的一个，返回 recommendation 与 detailLayoutMode。这个入口只读，不能更改已选模块。若缺少意图或没有合适方式，仅返回 question。实际应用另由设计师确认。
 
-当 observe_canvas 返回 overview 时，使用 query_objects 按页查找并读取对象。preview_objects 仅预演，返回的影响范围需设计师确认。用 lastExecution 核对上次实际保存的对象和版本，再决定后续动作。
+本轮开放对象工具时，可按需用 query_objects 查找和读取当前对象。preview_objects 只预演已授权的现有对象修改。核对目标和实际变化，仅在最后一次预演成功时把该次返回的 previewId 交给设计师确认。遇到拒绝时按原因调整，未获授权的操作不重试。用 lastExecution 核对上次实际保存的对象和版本。

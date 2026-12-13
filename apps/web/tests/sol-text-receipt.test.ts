@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
-import { pairSolText, solTextReservations, textLedger } from "../src/lib/sol-text-receipt";
+import { pairSolText, solTextReservations, textLedger, verifiedInvalidOutput } from "../src/lib/sol-text-receipt";
 
 const pass=randomUUID(),clientRequestId=randomUUID(),at="2026-12-13T00:00:00.000Z";
 const ticket={state:"reserved" as const,pass,reserved:8,released:0,reservedAt:at};
@@ -50,4 +50,49 @@ it("allows context recovery after a paired 400 but not a fresh dispatch while a 
   expect(pairSolText(pending,ticket).valid).toBe(false);
   const complete=textLedger.parse({...raw,executionEvidence:[dispatch,firstError,summary,summaryResponse,answer]});
   expect(pairSolText(complete,ticket)).toMatchObject({valid:true,paired:2,complete:true});
+});
+
+it("requires a host-confirmed invalid output in addition to the complete text receipt",()=>{
+  const invalid={at,pass,repair:false,event:{kind:"invalid_output",detail:"shape"}};
+  const decision={at,pass,repair:false,event:{kind:"repair_decision",issue:"fields",reason:"local_only",used:1,budget:8,remainingMs:3100}};
+  const finish={at,pass,repair:false,event:{kind:"repair_outcome",result:"invalid",dispatchRecorded:false}};
+  const valid=(executionEvidence:unknown[],outputRepairPass?:string)=>{
+    const ledger=textLedger.parse({...raw,executionEvidence,outputRepairPass});
+    return verifiedInvalidOutput(ledger,ticket,pairSolText(ledger,ticket));
+  };
+  const prefix=[dispatch,response,answer,invalid];
+  const failed=[...prefix,decision,finish];
+  expect(valid(failed)).toBe(true);
+  for(const events of [
+    [...prefix,decision], [...prefix,finish], [...prefix,decision,decision,finish],
+    [{...dispatch,pass:randomUUID(),event:{...dispatch.event,clientRequestId:randomUUID()}},...failed],
+    [{at,pass,repair:false,event:{kind:"context_compaction",phase:"failed",seq:0}},...failed],
+    [...prefix,{...decision,event:{...decision.event,issue:"json"}},finish],
+    [...prefix,finish,decision], [...failed,finish], [...failed,invalid],
+    [dispatch,response,invalid,answer,decision,finish],
+    [dispatch,{...response,event:{...response.event,status:400}},answer,invalid,decision,finish],
+    [dispatch,response,{...answer,event:{...answer.event,bytes:0}},invalid,decision,finish],
+    [...prefix,{...decision,event:{...decision.event,budget:3}},finish],
+    [...prefix,{...decision,event:{...decision.event,used:2}},finish],
+    [...prefix,{...decision,event:{...decision.event,remainingMs:0}},finish],
+    [...prefix,decision,{...finish,repair:true}],
+    [...prefix,decision,{...finish,event:{...finish.event,dispatchRecorded:true}}],
+    [...prefix,decision,{...finish,pass:randomUUID()}],
+    ...["cancelled","deadline","claim_failed","claimed","ticket_unavailable","budget"].map(reason=>
+      [...prefix,{...decision,event:{...decision.event,reason}},finish]),
+    ...["receipt_mismatch","interrupted","accepted","local","rejected"].map(result=>
+      [...prefix,decision,{...finish,event:{...finish.event,result}}]),
+  ])expect(valid(events)).toBe(false);
+  expect(valid(failed,pass)).toBe(false);
+  expect(valid(failed,randomUUID())).toBe(false);
+  const id=randomUUID();
+  const repair=[...prefix,{...decision,event:{...decision.event,reason:"claimed"}},
+    {...dispatch,repair:true,event:{...dispatch.event,clientRequestId:id}},
+    {...response,repair:true,event:{...response.event,clientRequestId:id}},
+    {...answer,repair:true,event:{...answer.event,seq:3}},{...invalid,repair:true},
+    {...finish,repair:true,event:{...finish.event,dispatchRecorded:true}}];
+  expect(valid(repair,pass)).toBe(true);
+  expect(valid(repair)).toBe(false);
+  expect(valid(repair,randomUUID())).toBe(false);
+  for(let i=0;i<repair.length;i++)expect(valid(repair.filter((_,n)=>n!==i),pass)).toBe(false);
 });

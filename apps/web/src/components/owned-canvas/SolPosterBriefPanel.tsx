@@ -918,7 +918,9 @@ export function SolPosterBriefPanel(props: Props) {
         {agentMode && (canIterate || iteration?.briefId===row.id) && productionReady(row) && latest?.id===row.id && !row.deliveries && !row.imageSet &&
           <SolIterationPermission row={row} draft={iteration} onChange={setIteration} canCheckAfter={pilotActionAvailable(budget,"vision",false,2)}
             disabled={props.readOnly || !ready || busy || !pilotReady}/>}
-        {row.design ? <div>{row.design.rationale && <p>{row.design.rationale}</p>}<ol className="list-decimal space-y-2 pl-5">{row.design.items.map((item,i)=>{
+        {row.design ? <div>
+          {row.planningRecord?.omittedDesignFields && <p>有 {row.planningRecord.omittedDesignFields} 项额外文字未纳入出图参数，请核对下方各稿。</p>}
+          {row.design.rationale && <p className="whitespace-pre-line">{row.design.rationale}</p>}<ol className="list-decimal space-y-2 pl-5">{row.design.items.map((item,i)=>{
           const id=row.deliveries?.[i], task=props.generations.find(t=>t.requestId===id);
           return <li key={i}><strong>{item.title}</strong> · {item.ratio}<p>{item.direction}</p>{item.techniques && <p>{item.techniques.length
             ? item.techniques.map(t=>t.ref+" · "+t.imageId+" / "+t.claimId+" · "+t.application).join("；")

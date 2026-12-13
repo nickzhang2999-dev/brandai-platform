@@ -219,7 +219,7 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     const key={id:campaign.id,kind:"campaign",version:hashStudioPayload(campaign)};
     f.project.mockResolvedValue({id:"project"});
     f.campaigns.mockResolvedValue([campaign]);
-    row.resultJson={model:"fixture",design:{items:[
+    row.resultJson={model:"fixture",design:{rationale:"仅供设计师查看的创意说明",items:[
       {title:"内部验收方稿",direction:"风扇居中",ratio:"1:1"},
       {title:"内部验收横稿",direction:"从侧面拍桌上风扇",ratio:"16:9"}]},
       sources:{search:{kind:"campaign",query:"春季",year:null},candidates:[key],selected:key,currentOnly:false,
@@ -240,7 +240,7 @@ describe("Sol approval binds the full rule set before reserving a generation", (
       expect(draft.prompt).toContain("参考里的公司名、标志和文案不用于本稿");
       expect(draft.prompt).toContain(memory);
       expect(draft.prompt).toContain("初夏新意");
-      for(const metadata of [combined,"brand","shirt","批次内控目标","内部验收"])
+      for(const metadata of [combined,"brand","shirt","批次内控目标","内部验收","仅供设计师查看的创意说明"])
         expect(draft.prompt).not.toContain(metadata);
       expect(draft.consulted).toMatchObject([{key,optionalCaseIncluded:true}]);
     }

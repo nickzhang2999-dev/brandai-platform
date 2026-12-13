@@ -102,7 +102,7 @@ type OutputPath = (string | number)[];
 type LocalOutputRepair = {
   answer:Record<string,unknown>;
   fields:{path:OutputPath; name:string; schema:z.ZodTypeAny; limit?:number}[];
-  extras:{path:OutputPath; keys:string[]}[];
+  omittedDesignFields:number;
 };
 const objectAt=(value:unknown,path:OutputPath):Record<string|number,unknown>|undefined=>{
   for(const key of path){
@@ -112,13 +112,47 @@ const objectAt=(value:unknown,path:OutputPath):Record<string|number,unknown>|und
   return value && typeof value==="object" ? value as Record<string|number,unknown> : undefined;
 };
 
+// Only the model's prose may be projected. The public contract and tool args
+// remain strict. Never copy a model-selected key into an execution object.
+function separateDesignNotes(answer:Record<string,unknown>,issues:z.ZodIssue[]){
+  const design=objectAt(answer,["design"]);
+  if(!design)return 0;
+  let omitted=0;
+  for(const issue of issues){
+    if(issue.code!=="unrecognized_keys")continue;
+    const [part,items,index]=issue.path;
+    const draft=part==="design" && items==="items" && typeof index==="number" && issue.path.length===3;
+    if(!draft && !(part==="design" && issue.path.length===1))continue;
+    const parent=objectAt(answer,issue.path);
+    if(!parent)continue;
+    for(const key of issue.keys){
+      const value=parent[key];
+      // Non-text additions (including authority flags and operation lists)
+      // stay invalid. They can result in a read-only draft, never a plan.
+      if(typeof value!=="string")continue;
+      delete parent[key];
+      if((key==="creativeNotes" || key==="notes") && value.trim()){
+        const note=(draft ? "第 "+(index+1)+" 稿 · " : "")+value.trim();
+        const existing=design.rationale ?? answer.recommendation;
+        if(existing===undefined || typeof existing==="string"){
+          const combined=SolDesignPlan.shape.rationale.safeParse(existing ? existing+"\n"+note : note);
+          if(combined.success){design.rationale=combined.data;continue;}
+        }
+      }
+      // Retain a count for review, never echo unknown names or values.
+      omitted++;
+    }
+  }
+  return omitted;
+}
+
 function localRepair(source:unknown,issues:z.ZodIssue[],design:boolean):LocalOutputRepair|undefined {
   if(!source || typeof source!=="object" || Array.isArray(source))return;
   const answer=structuredClone(source) as Record<string,unknown>;
   const submitted=objectAt(answer,["design","items"]);
   const hasDrafts=design && Array.isArray(submitted) && submitted.some(item=>item && typeof item==="object");
   const fields:LocalOutputRepair["fields"]=[];
-  const extras:LocalOutputRepair["extras"]=[];
+  const omittedDesignFields=hasDrafts ? separateDesignNotes(answer,issues) : 0;
   for(const issue of issues){
     const name=issue.path.join(".");
     const length=issue.code==="too_big" && issue.type==="string" && typeof issue.maximum==="number" ? issue.maximum : undefined;
@@ -130,8 +164,6 @@ function localRepair(source:unknown,issues:z.ZodIssue[],design:boolean):LocalOut
       else if(/^design\.items\.\d+\.techniques\.\d+\.application$/.test(name))
         schema=SolDesignDraft.shape.techniques.unwrap().element.shape.application;
       else if(name==="design.rationale")schema=SolDesignPlan.shape.rationale;
-      if(issue.code==="unrecognized_keys" && /^(|design|design\.items\.\d+)$/.test(name))
-        extras.push({path:issue.path,keys:issue.keys});
     }else if(length!==undefined && /^(recommendation|directions\.items\.\d+\.(title|idea)|appearance|scene|detail)$/.test(name)){
       schema=z.string().trim().min(1).max(length);
     }
@@ -139,7 +171,7 @@ function localRepair(source:unknown,issues:z.ZodIssue[],design:boolean):LocalOut
   }
   // A draft set with an invalid reference can still become a read-only recovery,
   // but the correction must never replace its case, image or claim identifiers.
-  if(hasDrafts || fields.length===issues.length && fields.length)return {answer,fields,extras};
+  if(hasDrafts || fields.length===issues.length && fields.length)return {answer,fields,omittedDesignFields};
 }
 type RepairDecision=Extract<ExecutionEvent,{kind:"repair_decision"}>;
 type RepairOutcome=Extract<ExecutionEvent,{kind:"repair_outcome"}>;
@@ -193,7 +225,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     "本轮设计需求（仅作设计参考）：" + turn.message,
     turn.compareEditFor ? `本轮授权对照改稿与它实际使用的原稿。inspect_visual 含同一次检查的变更、保留项和不确定项。根据这些观察在 ${SolReview.shape.recommendation.maxLength} 字以内给出建议，人工签认由设计师完成。` : "",
     observation.canvas.continuation ? "本轮由设计师明确选择了原任务。先读取 observe_canvas 的 continuation，goal 是原设计目标，editRequest 是本次改稿要求，结合上一轮问题和当前回答继续。不得用重新查找的话术覆盖改稿要求。候选以原查询顺序和稳定 ID 为准，如指定 candidateId 只可修改这一个对象，不能连带移动组内其他对象。涉及已出稿件时用 read_work_result 核对顺序和当前画布上的对象 ID。如 requery 为真，版本已经改变，须先用 query_objects 查找或读取本轮目标，不得凭旧序号猜测。历史内容只作背景，所有预演、视觉授权和执行均以本轮为准。" : "",
-    liveTools?.previewObjects ? "使用 targeted-revision。观察画布，按需 query_objects 查找及读取对象。读取 overview.endState 的目标约束。degrees 是绝对终值，扶正用 0。用 preview_objects 预演，错误时修正并重新预演。最终返回 {primarySkill,recommendation,previewId}，纯审稿可只返回 {primarySkill,recommendation}，资料不足时返回 {primarySkill,question}。所有写入均待设计师确认。已有渲染观察时用 inspect_visual，按画布版本区分几何与整体设计证据。" : turn.detailSelection ? "使用 targeted-revision 并读取 observe_canvas。detailLayout 提供所选模块各对象相对画框的位置、尺寸和可安全执行的 modes。结合本轮需求在可用方式中自主选择，返回 {recommendation:选择理由,detailLayoutMode:所选方式}；资料不足时返回 {question:需要确认的问题}。仅建议，不调用 prepare_edit。":turn.nativeCanvasOnly ? "用户仅授权原生画布操作。读取所选对象的实际参数，提出可确认的 layerChange；无法用现有图层完成时说明原因。可以使用已批准的布局经验。完成后由画布数据验证。" : "",
+    liveTools?.previewObjects ? "使用 targeted-revision。观察画布，按需 query_objects 查找及读取对象。读取 overview.endState 的目标约束。degrees 是绝对终值，扶正用 0。用 preview_objects 预演。仅在可以纠正时根据回执调整参数，避免重复同一操作。缺少信息或没有净变化时说明原因并提问。最终返回 {primarySkill,recommendation,previewId}，纯审稿可只返回 {primarySkill,recommendation}，资料不足时返回 {primarySkill,question}。所有写入均待设计师确认。已有渲染观察时用 inspect_visual，按画布版本区分几何与整体设计证据。" : turn.detailSelection ? "使用 targeted-revision 并读取 observe_canvas。detailLayout 提供所选模块各对象相对画框的位置、尺寸和可安全执行的 modes。结合本轮需求在可用方式中自主选择，返回 {recommendation:选择理由,detailLayoutMode:所选方式}；资料不足时返回 {question:需要确认的问题}。仅建议，不调用 prepare_edit。":turn.nativeCanvasOnly ? "用户仅授权原生画布操作。读取所选对象的实际参数，提出可确认的 layerChange；无法用现有图层完成时说明原因。可以使用已批准的布局经验。完成后由画布数据验证。" : "",
     (turn.locateEditRegion || observation.vision.editRegion) ? "inspect_visual 的 editRegion 给出当前原稿的选区状态。只有状态为 located 时，才说明选区已准备。需要核对时，请指出缺少的区域或边界信息；可留下手工标注后使用的简短改图指令。" : "",
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
     turn.audience ? "用户对上次受众问题的答复：" + turn.audience : "",
@@ -207,10 +239,12 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     "design.rationale 是供设计师阅读的自由创意说明。design.items 只写逐稿执行内容，所用技法与来源关联写入 techniques。稿件确认后，服务端加入已核准的文案、素材和品牌约束。",
     "多张图会按逐稿方案独立生成。每项 direction 写清本稿构图、适用的用户要求和实际采用的项目经验，不引用其他稿的布置。title 是交付清单上的名称。工作区名、文件名和参考标题均为资料标识；画面新增文字以已确认文案为准。",
     liveTools?.previousTextSkill && "可沿用本会话有回执的技能 "+liveTools.previousTextSkill.name+"，仅梳理上一轮建议或修订已有文字方向。新方案、图像观察、引用资料或准备执行时请加载并使用本轮技能。",
-    "只要创意时可用 recommendation 和 directions.items（各含 title、idea）直接交付文字，可自由描述构图、视觉叙事和商业表达。每个 idea 建议用 150 至 300 字交代重点，最多 800 个字符，出处可简写。仅当缺失资料妨碍目标时，返回 {question: 一个明确的问题}。已有信息不用再问。只改某个文字方向时保留同组其余项。",
+    "只要创意时可用 recommendation 和 directions.items（各含 title、idea）直接交付文字，可自由描述构图、视觉叙事和商业表达。每个 idea 最多 800 个字符，详略按需要决定。仅当缺失资料妨碍目标时，返回 {question: 一个明确的问题}。已有信息不用再问。只改某个文字方向时保留同组其余项。",
     "本轮权限："+(turn.access==="review"?"只审阅并给建议。":turn.access==="prepare-edit"?"审阅并准备所选作品的改稿方案；用户审核后执行。":"可以提出方案，设计师另行确认。"),
   ].filter(Boolean).join("\n");
-  const payload = {callBudget,sessionId:binding.id,resume:binding.resume,facts:{...facts,...observation,access:turn.access??"suggest",audience:binding.audience},prompt};
+  const payload = {callBudget,sessionId:binding.id,resume:binding.resume,facts:{...facts,...observation,
+    objectQuery:!!liveTools?.queryObjects,objectPreview:!!liveTools?.previewObjects,
+    access:turn.access??"suggest",audience:binding.audience},prompt};
   const env:NodeJS.ProcessEnv={NODE_ENV:process.env.NODE_ENV};
   for (const name of ["SYSTEMROOT","WINDIR","SOL_DSH_NODE","SOL_DSH_SIDECAR","SOL_DSH_HOME","SOL_DSH_MODULE_ROOT","SOL_DSH_MODEL_URL","SOL_DSH_MODEL"])
     if (process.env[name]) env[name]=process.env[name];
@@ -327,7 +361,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       throw new SolSessionReplyError("模型或答复回执不完整，调用保留待核对");
     return r;
   };
-  function validate(r:z.infer<typeof reply>, expectedSkill?:z.infer<typeof SolSkillName>,correction?:CreativeCorrection,allowPartialDesign=false){
+  function validate(r:z.infer<typeof reply>, expectedSkill?:z.infer<typeof SolSkillName>,correction?:CreativeCorrection,allowPartialDesign=false,omittedDesignFields=0){
     const previous=liveTools?.previousTextSkill;
     // History supports a text continuation. Only this turn can attest an action or observation.
     const inherited=!r.skills.length && previous?.libraryRevision===r.libraryRevision && binding.resume &&
@@ -354,6 +388,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     const trace={providerCalls:r.providerCalls,libraryRevision:r.libraryRevision,skill:SolSkillVersion.parse(skill+"/v1"),skills:[...new Set(r.skills)],
       ...(inherited && {historicalSkill:{briefId:inherited.briefId,name:inherited.name,libraryRevision:inherited.libraryRevision}}),
       ...(correction && {creativeCorrection:correction}),
+      ...(omittedDesignFields>0 && {omittedDesignFields}),
       messageId:r.messageId,seq:r.seq,reads:r.reads,events:r.events,version:r.version};
     if(reviewingReturnedWork && !called("read_work_result"))throw new SolSessionReplyError("缺少本次归档任务的实际读取记录");
     const prose=(recommendation:string)=>({recommendation,editInstruction:null,versionId:null,checkedHash:null,evidence:[]});
@@ -421,10 +456,12 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       const checkedPlan=z.object({design:SolDesignPlan,nextStep:z.enum(["ready","ask_audience"]).optional(),search:searchField,
         recommendation:z.string().optional()}).strict().safeParse(output);
       if(!checkedPlan.success){
-        const cleanShape=!checkedPlan.error.issues.some(issue=>issue.code==="unrecognized_keys");
-        const directions=allowPartialDesign && cleanShape ? usableDrafts(output.design) : undefined;
+        // A malformed nested parameter may still leave useful compositions.
+        // Never turn a mixed top-level action into a design or a clarification.
+        const mixed=checkedPlan.error.issues.some(issue=>issue.code==="unrecognized_keys" && !issue.path.length);
+        const directions=allowPartialDesign && !mixed ? usableDrafts(output.design) : undefined;
         if(directions){
-          const question="已保留可读的构图。出图前还需核对方案的执行信息，是否继续补齐？";
+          const question="已保留可读的构图，尚未核准执行参数和引用。是否继续补齐？";
           return {kind:"review" as const,search:undefined,model:r.model,audit:trace,
             review:SolReview.parse({...prose(question),question,directions})};
         }
@@ -507,13 +544,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         used.push(field.name);
       }
     }
-    for(const extra of local.extras){
-      const parent=objectAt(answer,extra.path);
-      const clean=objectAt(corrected,extra.path);
-      if(parent && clean)for(const key of extra.keys)if(!Object.hasOwn(clean,key))delete parent[key];
-    }
     const correction=used.length ? {field:used[0]!,...(used.length>1 && {fields:used}),method:model?"model" as const:"shortened" as const} : undefined;
-    return validate({...receipt,text:JSON.stringify(answer)},skill,correction,true);
+    return validate({...receipt,text:JSON.stringify(answer)},skill,correction,true,local.omittedDesignFields);
   }
 
   const first=await invoke();
@@ -554,8 +586,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         return recoverLocally();
       }
       const fields=local?.fields.map(field=>field.name+(field.limit===undefined ? "" : "（最多 "+field.limit+" 字符）"));
-      const prompt=local?.extras.length ? "请按技能格式返回完整 JSON，清除未定义字段。只修正这些字段："+(fields?.join("、")||"未定义字段")+"。原有有效稿件与引用原样保留。勿调用工具。"
-        : fields?.length===1 && local?.fields[0]?.limit!==undefined
+      const prompt=fields?.length===1 && local?.fields[0]?.limit!==undefined
         ? "上次答复只有该字段需要文字修正："+fields[0]+"。只返回 JSON 对象 {\"value\":\"修正后的文字\"}。保留设计含义，勿调用工具。"
         : fields?.length
           ? "只修正以下不合格的字段："+fields.join("、")+"。返回 JSON 对象 {\"fields\":{\"字段路径\":\"修正后的值\"}}。比例可用 1:1、4:5、9:16、16:9、3:4。其余内容原样保留。勿调用工具。"

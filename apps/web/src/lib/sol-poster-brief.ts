@@ -220,7 +220,8 @@ function receipt(row: Row) {
     iteration:resultJson?.iteration,review:pair && !withdrawnAt ? comparisonReview(pair,review?.review,row.status) : review?.review,editRequestId:review?.editRequestId,sessionStopped,
     editRegion:review && !withdrawnAt && !sessionStopped ? Stored.parse(row.inputJson).editLocation?.summary : undefined,
     design:saved?.design,deliveries:saved?.deliveries,
-    planningRecord: loaded && planner ? { skill:loaded,libraryRevision:(review?.audit??saved?.audit)?.libraryRevision,skills:(review?.audit??saved?.audit)?.skills,
+    planningRecord: loaded && planner ? { skill:loaded,
+      omittedDesignFields:saved?.audit?.omittedDesignFields,libraryRevision:(review?.audit??saved?.audit)?.libraryRevision,skills:(review?.audit??saved?.audit)?.skills,
       historicalSkill:(review?.audit??saved?.audit)?.historicalSkill,planner,parentId:sessionParentId??input.conversation?.parentId??null,
       lastSequence: trace.success ? trace.data.seq : null,
       toolReads: trace.success ? trace.data.reads.filter(r=>r.source==="agent").map(r=>r.name) : [] } : undefined,
@@ -1287,6 +1288,7 @@ export async function runPosterBrief(id: string) {
   const claim = await prisma.asyncTask.updateMany({ where: { ...live, status: "PENDING" }, data: { status: "RUNNING" } });
   if (!claim.count) return;
   let releaseBeforeText:(()=>Promise<void>)|undefined;
+  let closeInvalidOutput:((message:string)=>Promise<void>)|undefined;
   try {
     const { userId, pilotBindingId, input, facts, assetId, session, sessionParentId, layerTarget, layoutArchives, planner = "dsh", styleHash, inheritedSources, comparisonParents:parentPairs, returnedRequests, iterationOrigin:origin } = Stored.parse(row.inputJson);
     const pilot={...pilotScope(row.workspaceId,userId),projectId};
@@ -1536,9 +1538,16 @@ export async function runPosterBrief(id: string) {
         // Once DSH takes ownership, only its verified usage can release text.
         inspectionBudget=undefined;
         releaseBeforeText=undefined;
+        closeInvalidOutput=message=>prisma.$transaction(tx=>settleSolText(tx,pilot,reservation,{
+          invalidOutput:message,signal:abort.signal,checkSource:async db=>{
+            const chain=await sessionWork(db,row!.workspaceId,projectId,userId,session!.id);
+            if(chain.stopped || chain.withdrawn)throw new ApiException(409,"设计任务已终止或有方案已撤回。");
+          },
+        }));
         const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,reservation.reserved,abort.signal,textModel,referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,validate,reservation.pass),!!returnedRequests?.length,
           {readReference:referencePlanning?referenceTool.read:undefined,searchMemory:reviewBudget || turn.detailSelection ? undefined : knowledge.recall,previousTextSkill})
           .finally(()=>clearInterval(monitor));
+        closeInvalidOutput=undefined;
         const tools=dsh.audit.reads.filter(read=>read.source==="agent").map(read=>read.name);
         await prisma.$transaction(tx=>settleSolText(tx,pilot,reservation,{
           providerCalls:dsh.audit.providerCalls,
@@ -1613,9 +1622,13 @@ export async function runPosterBrief(id: string) {
       try{await releaseBeforeText();}
       catch{err=new ApiException(503,"未发出的文字额度暂未释放，请核对本轮账本和视觉回执。");}
     }
-    await prisma.asyncTask.updateMany({ where: { id, kind, status: "RUNNING" }, data: { status: "FAILED",
-      error: err instanceof ApiException ? err.message : err instanceof SolSessionReplyError
-        ? (err.message || "Sol 未能按所选技能完成这轮操作")+"。可以查看已有任务，系统不会自动重复提交。"
-        : "本轮未取得完整执行回执。可以查看已有任务，系统不会自动重复提交。" } });
+    const message=err instanceof ApiException ? err.message : err instanceof SolSessionReplyError
+      ? (err.message || "Sol 未能按所选技能完成这轮操作")+"。可以查看已有任务，系统不会自动重复提交。"
+      : "本轮未取得完整执行回执。可以查看已有任务，系统不会自动重复提交。";
+    if(closeInvalidOutput && err instanceof SolSessionReplyError){
+      try{await closeInvalidOutput(message);return;}
+      catch{ /* Unverified usage stays reserved. Preserve the original failure. */ }
+    }
+    await prisma.asyncTask.updateMany({where:{id,kind,status:"RUNNING"},data:{status:"FAILED",error:message}});
   }
 }
