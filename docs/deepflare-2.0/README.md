@@ -1,12 +1,12 @@
 # DeepFlare 2.0 开发与交接入口
 
-## 2026-12-12 · 开工先读
+## 2026-12-14 · 开工先读
 
 设计师用同一商品做出方稿、横稿、主图与可编辑详情页。中途允许人工修改、切回上一版和离开后重开。每份成品能追溯采用的品牌规则、实际操作、审批与费用，最终由设计师判定能否交付。
 
 [总工程待办](https://chatgpt.com/space/page_6ea8e6ff08c88191849334dba5847d70)按 DF-01 至 DF-16 跟踪能力和完成条件。[阶段看板](https://chatgpt.com/space/page_f02185bbd75c8191a495252875e04dc0)记录当前阻碍及决策。[架构规划](https://chatgpt.com/space/page_d0226e736a3c81918acfab992b6bfe45)解释方案取舍。本分支按 [TODO](TODO.md) 执行，详情看[验证记录](verification.md)。旧条目保留其原日期和适用范围。
 
-当前本地阶段见[画布续作与独立复核](logs/2026-12-12-sol-canvas-continuation.md)。GitHub 上供评审的提交是 [`219672f6`](https://github.com/nickzhang2999-dev/brandai-platform/tree/219672f6571fb10fb7c66a87c85de2454fb638f1)，本地后续不在该提交内。
+当前本地阶段见[Sol 工作画布、作品与审稿](logs/2026-12-14-sol-studio.md)与[文字方向续作](logs/2026-12-13-sol-direction-scope.md)。已获独立源码评审的历史基线为 `66e5acfe`。新候选的远端验证、真实同单交付和真人签收分别待验。
 
 ## 初期背景
 

@@ -25,6 +25,7 @@ export type OwnedCanvasProps = {
   clipboardScope?: string;
   focusImageId?: string;
   focusRequest?: number;
+  localFocus?: boolean;
   editFocusedTitle?: boolean;
   selectSolLayersIndividually?: boolean;
   onSelectionChange?: (ids: string[]) => void;
@@ -72,7 +73,7 @@ const CanvasNode = memo(function CanvasNode({ item, selected, locked, culled, zI
 });
 function textStyle(item: OwnedCanvasItem) { const layout = getOwnedTextLayout(item); return { color: item.fill ?? "#202027", fontFamily: layout.fontFamily, fontSize: layout.fontSize, fontWeight: layout.fontWeight, fontStyle: layout.fontStyle, textAlign: layout.textAlign, lineHeight: layout.lineHeight, letterSpacing:layout.letterSpacing }; }
 
-export function OwnedCanvas({ document: incoming, onChange, readOnly = false, onUploadFiles, onOpenMaterials, onExport, pngExportControl, originalDownloadUrl, onReplaceImage, onSelectionChange, onImageSelect, onImageAction, onQuickEdit, imageTools, clipboardScope, focusImageId, focusRequest = 0, editFocusedTitle = false, selectSolLayersIndividually = false }: OwnedCanvasProps) {
+export function OwnedCanvas({ document: incoming, onChange, readOnly = false, onUploadFiles, onOpenMaterials, onExport, pngExportControl, originalDownloadUrl, onReplaceImage, onSelectionChange, onImageSelect, onImageAction, onQuickEdit, imageTools, clipboardScope, focusImageId, focusRequest = 0, localFocus = false, editFocusedTitle = false, selectSolLayersIndividually = false }: OwnedCanvasProps) {
   const scene = useRef(new OwnedCanvasScene());
   const world = useRef<HTMLDivElement>(null), grid = useRef<HTMLDivElement>(null), cameraFrame = useRef<number | null>(null);
   const [view, setView] = useState(incoming), live = useRef(incoming), emitted = useRef<OwnedCanvasDocument | null>(null);
@@ -182,9 +183,11 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
     const box = bounds([item])!;
     const zoom = Math.max(0.05, Math.min(live.current.camera.zoom, (node.clientWidth - 96) / box.w, (node.clientHeight - 160) / box.h));
     lastFocused.current = key; choose([focusImageId], !selectSolLayersIndividually || !isSolImageLayer(item));
-    emit({ ...live.current, camera: { zoom, x: node.clientWidth / 2 - (box.x + box.w / 2) * zoom, y: node.clientHeight / 2 - (box.y + box.h / 2) * zoom } });
+    // Proof navigation should not dirty the document or invalidate an existing preview.
+    const focus = { ...live.current, camera: { zoom, x: node.clientWidth / 2 - (box.x + box.w / 2) * zoom, y: node.clientHeight / 2 - (box.y + box.h / 2) * zoom } };
+    if(localFocus)updateView(focus);else emit(focus);
     if (editFocusedTitle && item.kind === "text" && !editingRef.current) startText(item);
-  }, [focusImageId, focusRequest, editFocusedTitle, incoming, choose, emit, selectSolLayersIndividually, startText]);
+  }, [focusImageId, focusRequest, localFocus, editFocusedTitle, incoming, choose, emit, updateView, selectSolLayersIndividually, startText]);
   useEffect(() => { if (scopeRef.current !== clipboardScope) { scopeRef.current = clipboardScope; clipboard.current = null; history.current.clear(); gesture.current = null; setCropDraft(null); setMenu(null); choose([]); setHistoryVersion(v => v + 1); } }, [clipboardScope, choose]);
   useEffect(() => {
     if (!locked) return;
@@ -478,7 +481,7 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
     {selectionBox && !editing && !cropDraft && <div className="oc-selection"><svg className="oc-selection-lines" aria-hidden="true"><polygon points={selectionCorners.map(point => { const p = displayPoint(point); return `${p.left},${p.top}`; }).join(" ")} /></svg>{canMutate && <>{selectionCorners.map((point, index) => <button key={index} tabIndex={-1} aria-label={`调整${["左上", "右上", "右下", "左下"][index]}尺寸`} className={`oc-handle oc-handle-${["nw", "ne", "se", "sw"][index]}`} style={displayPoint(point)} onPointerDown={event => startTransform(event, "resize", ["nw", "ne", "se", "sw"][index] as Corner)} />)}<button tabIndex={-1} aria-label="旋转选中元素" className="oc-rotation" style={{ ...displayPoint({ x: (selectionCorners[0]!.x + selectionCorners[1]!.x) / 2, y: (selectionCorners[0]!.y + selectionCorners[1]!.y) / 2 }), marginTop: -32 }} onPointerDown={event => startTransform(event, "rotate")}><Icon name="rotate" /></button></>}</div>}
     {marquee && <div className="oc-marquee" style={{ ...displayPoint(marquee), width: marquee.w * view.camera.zoom, height: marquee.h * view.camera.zoom }} />}
     {guides.map((guide, index) => <div key={index} data-testid="owned-snap-guide" className={`oc-snap-guide oc-snap-${guide.axis}`} style={guide.axis === "x" ? { left: displayPoint({ x: guide.value, y: 0 }).left } : { top: displayPoint({ x: 0, y: guide.value }).top }} />)}
-    {view.items.filter(item => item.kind === "image" && !viewFlags.get(item.id)?.hidden && !culled.has(item.id)).map(item => <div key={"label:" + item.id} className="oc-image-name" data-testid="owned-image-name" style={{ ...displayPoint(bounds([item])!), marginTop: -22 }} aria-hidden="true">{ownedImageName(item)}</div>)}
+    {view.items.filter(item => item.kind === "image" && !viewFlags.get(item.id)?.hidden && !culled.has(item.id)).map(item => <div key={"label:" + item.id} className="oc-image-name" data-in-frame={!!item.frameId || undefined} data-image-selected={selectedIds.has(item.id) || undefined} data-testid="owned-image-name" style={{ ...displayPoint(bounds([item])!), marginTop: -22 }} aria-hidden="true">{ownedImageName(item)}</div>)}
     {imageSelection.length > 0 && !locked && !editing && !cropDraft && !gesture.current && contextualWidth > 0 && <div className="oc-image-toolbar" data-testid="owned-image-toolbar" role="toolbar" aria-label="图片快捷操作" data-owned-ui onPointerDown={stop} style={contextualPosition}>
       {single?.kind === "image" && <><button aria-label="快捷裁切图片" disabled={!canMutate} onClick={() => beginCrop(single)}>裁切</button><button aria-label="快捷水平翻转" disabled={!canMutate} onClick={() => modify({ flipX: !single.flipX })}>翻转</button><button aria-label="更多图片操作" aria-expanded={!!menu} onClick={() => { setMenu(menu ? null : { x: clamp(contextualPosition?.left ?? 12, 8, Math.max(8, viewport.width - 242)), y: clamp((contextualPosition?.top ?? 64) + 50, 64, Math.max(64, viewport.height - 430)) }); setTypeMenu(false); setExtraToolsOpen(false); }}>更多<Icon name="more" /></button></>}
       {onImageAction && <button aria-label="加入对话" title="加入对话作为参考" disabled={!canMutate || imageSelection.length > 8} onClick={() => callbacks.current.onImageAction?.("add-reference", imageSelection.map(item => item.id))}>加入对话{imageSelection.length > 1 ? ` (${imageSelection.length})` : ""}</button>}

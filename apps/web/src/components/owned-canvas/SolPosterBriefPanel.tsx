@@ -1,5 +1,6 @@
 "use client";
 
+import { ArrowUp, ChevronDown, Crosshair, History, LoaderCircle, RefreshCw, Sparkles } from "lucide-react";
 import { useCanvasBrief } from "./useCanvasBrief";
 import { SolVisualReceiptDetails } from "./SolVisualReceiptDetails";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -18,6 +19,11 @@ import type { ReworkReceipt } from "./OwnedEditReview";
 import { designDeliveryEdit, posterFollowUp, posterRoles, posterRoleLabels, posterTaskLabel } from "./sol-poster-work";
 import { matchesSolImageLayer, solLayerArchive } from "./sol-layer-edit";
 import { SolConfirmEdit, SolImageSet, SolPosterConfirm, SolPosterInput, SolPosterReceipt, StudioGenerationView } from "@brandai/contracts";
+
+const solAction="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-[13px] font-medium text-primary-foreground transition-colors hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-50";
+const solField="mt-1.5 block w-full min-w-0 rounded-xl border border-border bg-card p-2.5 text-[13px] font-normal leading-5 outline-none transition-colors focus:border-primary/60 focus:ring-2 focus:ring-primary/10";
+const solRecord="space-y-2 rounded-xl border border-border bg-card p-3 text-xs leading-5 [overflow-wrap:anywhere] focus-visible:outline-primary";
+const solNote="rounded-xl border border-primary/15 bg-accent-soft px-3 py-2 text-xs leading-5 text-accent-deep";
 
 type ArchivedTarget=SolPosterInput["target"] & {requestId:string;assetId:string;versionId:string};
 type CompareTarget=ArchivedTarget & {briefId:string};
@@ -132,7 +138,7 @@ function editParent(row:SolPosterReceipt, history:SolPosterReceipt[]) {
 function ProductCopyEvidence({row,openMaterials}:{row:SolPosterReceipt;openMaterials:()=>void}) {
   if(row.withdrawnAt || !(row.result || row.design || row.review?.directions))return null;
   const evidence=row.productCopyEvidence;
-  return <section aria-label="商品文案依据" className="space-y-1">
+  return <section aria-label="商品文案依据" className="space-y-1 rounded-xl bg-muted/60 p-2.5">
     <h5 className="font-medium">{evidence?.state==="confirmed" ? "商品文案依据 · 项目资料第 "+row.contextRevision+" 版" : "商品文案依据"}</h5>
     {evidence?.state==="confirmed" ? <><p className="whitespace-pre-wrap">{evidence.copy}</p><p>其他规格或功效说法须另行核对。</p></> :
      <p>{{empty:"本商品尚未填写已确认文案，方案中的卖点需核对。",
@@ -730,7 +736,7 @@ export function SolPosterBriefPanel(props: Props) {
   }
   function sessionStopButton(briefId: string) {
     if (stoppableBriefId !== briefId) return null;
-    return <button type="button" className="underline" disabled={busy}
+    return <button type="button" className="py-1 text-destructive hover:underline" disabled={busy}
       onClick={() => void stop({action:"stop-session",briefId})}>终止这项设计任务</button>;
   }
   function layerArchiveControls(row:SolPosterReceipt) {
@@ -757,18 +763,25 @@ export function SolPosterBriefPanel(props: Props) {
       </>}
     </section>;
   }
-  return <details ref={disclosure} className="max-h-72 shrink-0 overflow-auto rounded-xl border border-border p-2 text-xs" onToggle={e=>setOpen(e.currentTarget.open)}>
-    <summary className="cursor-pointer font-medium">Sol 设计助手</summary>
-    {open && <div className="space-y-2 pt-2">
-      <p>{props.layerSelection==="group" ? "请在图层列表点选一个图层。" : props.name ? (props.layerSelection ? "选中图层 · " : "当前选中 · ")+props.name : "在画布上选一张已保存的商品图。"}</p>
-      {ready && !pilotReady && <p>{bindingUnavailable
+  return <details ref={disclosure} data-sol-brief-panel="" className="group/brief min-w-0 shrink-0 overflow-auto overscroll-contain rounded-2xl border border-border bg-card text-xs leading-5 [overflow-wrap:anywhere] [&_summary]:cursor-pointer [&_input]:accent-primary [&_.underline]:underline-offset-2 [&_button:disabled]:cursor-not-allowed [&_button:disabled]:opacity-50"
+    onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary className="sticky top-0 z-10 flex cursor-pointer list-none items-center gap-2.5 bg-card px-3 py-2.5 font-semibold group-open/brief:border-b group-open/brief:border-border [&::-webkit-details-marker]:hidden">
+      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent-deep"><Sparkles aria-hidden size={16}/></span>
+      <span className="text-sm">Sol 设计助手</span>
+      <ChevronDown aria-hidden size={15} className="ml-auto shrink-0 text-muted-foreground transition-transform group-open/brief:rotate-180"/>
+    </summary>
+    {open && <div className="space-y-3 p-3 [&_details>summary]:py-1 [&_details>summary]:font-medium [&_details>summary]:text-muted-foreground">
+      <div className="flex items-start gap-2">
+        <Crosshair aria-hidden size={14} className="mt-0.5 shrink-0 text-primary"/>
+        <p>{props.layerSelection==="group" ? "请在图层列表点选一个图层。" : props.name ? (props.layerSelection ? "选中图层 · " : "当前选中 · ")+props.name : "在画布上选一张已保存的商品图。"}</p>
+      </div>
+      {ready && !pilotReady && <p className="rounded-lg bg-muted p-2 text-muted-foreground">{bindingUnavailable
         ? "试点模型绑定暂不可用。请联系试点管理员核对配置，然后点「刷新记录」查看文字规划、初稿生成、定向改图和视觉检查的可用状态。已有方案仍可查看。"
         : "文字规划尚未启用，可以查看已有方案。"}</p>}
-      <button type="button" className="underline" aria-expanded={composerOpen} aria-controls="sol-brief-composer"
-        onClick={()=>setComposerOpen(value=>!value)}>{composerOpen?"收起需求，查看工作记录":"展开需求，继续设计"}</button>
-      <div id="sol-brief-composer" hidden={!composerOpen} className="space-y-2">
-      {(budget || pilotReady) && <SolBudgetSummary value={budget}/>}
-      {rework ? <section aria-label="返工交接" className="space-y-1 rounded border p-2">
+      <button type="button" className="inline-flex items-center gap-1.5 font-medium text-accent-deep hover:underline" aria-expanded={composerOpen} aria-controls="sol-brief-composer"
+        onClick={()=>setComposerOpen(value=>!value)}><History size={13} aria-hidden/>{composerOpen?"收起需求，查看工作记录":"展开需求，继续设计"}</button>
+      <div id="sol-brief-composer" hidden={!composerOpen} className="space-y-3">
+      {rework ? <section aria-label="返工交接" className="space-y-2 rounded-xl border border-border bg-background p-3">
         <p>原稿 · {rework.source.versionId ?? "原始素材"} · {rework.source.sha256.slice(0,12)}</p>
         <p>退回稿 · {rework.versionId} · {rework.outputSha256.slice(0,12)}</p>
         <p className="whitespace-pre-wrap break-words">返工原因 · {rework.reason}</p>
@@ -778,9 +791,33 @@ export function SolPosterBriefPanel(props: Props) {
         <button type="button" className="underline" disabled={busy} onClick={props.onCloseRework}>退出返工交接</button>
       </section> : props.layerSelection==="layer" ? <label className="block">设计需求
         {ready && !canPrepareLayer && <p>图层改图当前不可用，已有改稿仍可查看。</p>}
-        <textarea aria-label="设计需求" className="block w-full rounded border p-2" maxLength={600} value={message}
+        <textarea aria-label="设计需求" className={solField} rows={3} maxLength={600} value={message}
           onChange={e=>setMessage(e.target.value)} placeholder="描述只改这一层的内容，例如把这层配色改暖。"/>
       </label> : !props.layerSelection && (sessionMode ? <>
+        {question && !asksAudience && !startFresh && <p id="sol-brief-question" className={solNote}>{question}</p>}
+        <label className="block">
+          <span className="flex items-center justify-between gap-2 font-semibold">设计需求<span aria-hidden className="font-normal tabular-nums text-muted-foreground">{message.length}/600</span></span>
+          <textarea aria-label="设计需求" rows={3} className={solField+" min-h-20 resize-y"} maxLength={600}
+          aria-describedby={question && !asksAudience && !startFresh?"sol-brief-question":undefined}
+          value={message} onChange={e=>setMessage(e.target.value)} placeholder={question && !asksAudience && !startFresh?"在这里回答 Sol，也可补充新的设计要求":"例如，为新品设计一张夏季海报，保留标志和商品颜色"} /></label>
+        {agentMode && !compareTarget && <>
+          <label className="block font-medium">这次要 Sol 做什么
+            <select className={solField} value={access} onChange={e=>{setAccess(e.target.value as typeof access);if(e.target.value==="canvas"){setInspectImage(false);setLocateEditRegion(false);}setEditTarget(null);setUnresolvedSelection(null);}}>
+              <option value="suggest">根据需求选择技能</option><option value="review">只看作品，给建议</option>
+              <option value="canvas">调整所选对象的排版与图层</option>
+              <option value="prepare-edit" disabled={!!editUnavailableReason}>准备所选作品的改稿，确认后执行</option>
+            </select>
+          </label>
+          {nativeCanvas ? <p>Sol 将读取所选对象的位置和样式，使用文字额度准备操作。你可以核对每项修改后一次确认。</p> : editUnavailableReason && <p>{wholeImageEditNotice(editUnavailableReason)}</p>}
+        </>}
+        <label className="block font-medium">风格参考
+          <select className={solField} value={selectedStyleId} onChange={e => setStyleChoice(e.target.value)}>
+            <option value="">仅使用商品图</option>
+            {props.styleOptions.map(item => <option key={item.assetId} value={item.assetId}>{item.name}</option>)}
+          </select>
+        </label>
+        <button type="button" className="text-left text-accent-deep hover:underline" onClick={props.onOpenProjectMaterials}>在项目资料中添加风格参考</button>
+        <div className="grid grid-cols-2 gap-2 [&>details]:min-w-0 [&>details]:rounded-xl [&>details]:bg-muted/60 [&>details]:px-2.5 [&>details]:py-1 [&>details[open]]:col-span-2">
         <SolCaseResearch endpoint={projectApi+"/sol-case-research"} userId={props.userId} readOnly={props.readOnly}/>
         <SolDesignMemory key={journal} endpoint={memoryEndpoint} userId={props.userId} readOnly={props.readOnly}
           product={props.selectionAssetId && props.selectionHash ? {assetId:props.selectionAssetId, assetSha256:props.selectionHash} : undefined}
@@ -791,44 +828,24 @@ export function SolPosterBriefPanel(props: Props) {
             if(next.length>600)throw Error("加入后会超过 600 字，请先精简本次需求。");
             setMessage(next);
           }}/>
-        <label className="block">风格参考
-          <select className="block w-full rounded border p-2" value={selectedStyleId} onChange={e => setStyleChoice(e.target.value)}>
-            <option value="">仅使用商品图</option>
-            {props.styleOptions.map(item => <option key={item.assetId} value={item.assetId}>{item.name}</option>)}
-          </select>
-        </label>
-        <button type="button" className="underline" onClick={props.onOpenProjectMaterials}>在项目资料中添加风格参考</button>
-        {agentMode && !compareTarget && <>
-          <label className="block">这次要 Sol 做什么
-            <select className="block w-full rounded border p-2" value={access} onChange={e=>{setAccess(e.target.value as typeof access);if(e.target.value==="canvas"){setInspectImage(false);setLocateEditRegion(false);}setEditTarget(null);setUnresolvedSelection(null);}}>
-              <option value="suggest">根据需求选择技能</option><option value="review">只看作品，给建议</option>
-              <option value="canvas">调整所选对象的排版与图层</option>
-              <option value="prepare-edit" disabled={!!editUnavailableReason}>准备所选作品的改稿，确认后执行</option>
-            </select>
-          </label>
-          {nativeCanvas ? <p>Sol 将读取所选对象的位置和样式，使用文字额度准备操作。你可以核对每项修改后一次确认。</p> : editUnavailableReason && <p>{wholeImageEditNotice(editUnavailableReason)}</p>}
-        </>}
-        {agentMode && !compareTarget && !nativeCanvas && <label className="flex gap-2"><input type="checkbox" disabled={!canInspect && !inspectImage} checked={inspectImage} onChange={e=>setInspectImage(e.target.checked)}/>缺少视觉报告时，允许模型检查本次选中的图片一次</label>}
+        </div>
+        {agentMode && !compareTarget && !nativeCanvas && <label className="flex items-start gap-2 [&>input]:mt-1"><input type="checkbox" disabled={!canInspect && !inspectImage} checked={inspectImage} onChange={e=>setInspectImage(e.target.checked)}/>缺少视觉报告时，允许模型检查本次选中的图片一次</label>}
         {agentMode && !compareTarget && !props.layerSelection && inspectImage && access==="prepare-edit" && (maskReady || locateEditRegion) &&
-          <label className="flex gap-2"><input type="checkbox" checked={locateEditRegion} onChange={e=>setLocateEditRegion(e.target.checked)}/>让 Sol 找到局部修改选区</label>}
+          <label className="flex items-start gap-2 [&>input]:mt-1"><input type="checkbox" checked={locateEditRegion} onChange={e=>setLocateEditRegion(e.target.checked)}/>让 Sol 找到局部修改选区</label>}
         {inspectImage && !canInspect && <p>当前无法执行已选的视觉检查。取消勾选后可继续提交文字需求。</p>}
-        {compareTarget && <section aria-label="确认视觉对照" className="space-y-1">
+        {compareTarget && <section aria-label="确认视觉对照" className="space-y-2 rounded-xl border border-primary/25 bg-accent-soft p-3">
           <p>本次对照：实际用于改图的原稿与归档修改稿 {compareTarget.versionId}。</p>
           <p>确认后，两张图会一起交给视觉模型，使用 1 次视觉检查。结果供人工核对。</p>
           {(!comparisonSelected || !comparisonCurrent) && <p role="alert">选中的作品或归档记录已变化，请重新从改稿记录选择。</p>}
           {!canInspect && <p role="alert">当前视觉检查额度不可用。</p>}
           <button type="button" className="underline" disabled={busy || !!pending} onClick={()=>{setCompareTarget(null);setError("");}}>取消视觉对照</button>
         </section>}
-        {editTarget && <p role="status">本次改稿对象 · {editTarget.title} · 归档版本 {editTarget.versionId}</p>}
+        {editTarget && <p role="status" className={solNote}>本次改稿对象 · {editTarget.title} · 归档版本 {editTarget.versionId}</p>}
         {unresolvedSelection && !resolvingEdit && <button type="button" className="underline" onClick={()=>{
           setUnresolvedSelection(null);setEditTarget(null);setCompareTarget(null);setError("");
           if(unresolvedSelection==="edit"){setAccess("suggest");setMessage("");}
         }}>{unresolvedSelection==="compare" ? "取消这次视觉对照选择" : "取消这次改稿选择"}</button>}
-        {question && !asksAudience && !startFresh && <p id="sol-brief-question">{question}</p>}
-        <label className="block">设计需求<textarea aria-label="设计需求" className="block w-full rounded border p-2" maxLength={600}
-          aria-describedby={question && !asksAudience && !startFresh?"sol-brief-question":undefined}
-          value={message} onChange={e=>setMessage(e.target.value)} placeholder={question && !asksAudience && !startFresh?"在这里回答 Sol，也可补充新的设计要求":"例如，为新品设计一张夏季海报，保留标志和商品颜色"} /></label>
-        {lastForProduct?.references && !startFresh && <fieldset className="space-y-1"><legend>参考来源</legend>
+        {lastForProduct?.references && !startFresh && <fieldset className="min-w-0 space-y-1 rounded-xl border border-border p-2.5"><legend className="px-1 font-medium">参考来源</legend>
           <p>{stale(lastForProduct) ? "原依据已更新或撤回，请重新查找或只用当前资料。" :
             lastForProduct.references.currentOnly ? "上一轮采用当前项目资料。" : lastForProduct.references.candidates.length ? "选择与本次需求相符的来源。" :
             lastForProduct.references.lookupIssue ? referenceLookupNotice[lastForProduct.references.lookupIssue] : "本次未取得可用参考，可以换个线索或只用当前资料。"}</p>
@@ -845,23 +862,31 @@ export function SolPosterBriefPanel(props: Props) {
         {rows.length > 0 && <label className="flex items-center gap-2"><input type="checkbox" checked={startFresh}
           disabled={!!editTarget && !editTarget.parentId} onChange={e=>setStartFresh(e.target.checked)}/>从新需求开始</label>}
         {question && asksAudience && !startFresh && <label className="block">{question}
-          <input className="block w-full rounded border p-2" value={audience} maxLength={160} onChange={e=>setAudience(e.target.value)}/></label>}
+          <input className={solField} value={audience} maxLength={160} onChange={e=>setAudience(e.target.value)}/></label>}
         {(savedDirection || (latest?.result && !stale(latest) && !latest.withdrawnAt)) && <label className="flex items-center gap-2"><input type="checkbox" checked={reuse}
           onChange={e=>setReuse(e.target.checked)}/>沿用{savedDirection ? "本项目已记住" : "上一份"}的构图</label>}
       </> : <p className="text-muted-foreground">使用素材名称和已保存的项目、品牌资料，规划三张海报。</p>)}
-      <button type="button" className="rounded-xl bg-primary px-3 py-2 text-primary-foreground disabled:opacity-40"
+      {(budget || pilotReady) && <SolBudgetSummary value={budget}/>}
+      <button type="button" className={solAction}
          disabled={props.readOnly || !ready || busy || (rework ? !reworkReady : !(props.layerSelection ? maySubmitLayer : maySubmitWork))} onClick={()=>void submit()}>
+         {busy ? <LoaderCircle size={15} className="motion-safe:animate-spin" aria-hidden/> : <ArrowUp size={15} aria-hidden/>}
          {busy ? "提交中…" : rework ? "请 Sol 准备返工方案" : pending ? "确认上次提交" : props.layerSelection ? "准备图层改稿" : compareTarget ? "确认使用 1 次视觉检查" : followUp.kind==="edit" || followUp.kind==="edit-delivery" ? "准备修改这张图" : followUp.kind==="status" ? "查看本组进度" : followUp.kind==="stop" ? "选择要取消的任务" : followUp.kind==="clarify" || followUp.kind==="choose-delivery" ? "核对修改对象" : agentMode ? "发送给 Sol" : "生成海报简报"}</button>
       </div>
-      <button type="button" className="ml-2 underline" onClick={()=>{setOlder([]);setHistoryEnd(false);setRefresh(v=>v+1);}}>刷新记录</button>
-      {error && <p role="alert">{error}</p>}
-      {notice && <p role="status">{notice}</p>}
+      <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
+        <h3 className="text-[13px] font-semibold">工作记录</h3>
+        <button type="button" className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground" onClick={()=>{setOlder([]);setHistoryEnd(false);setRefresh(v=>v+1);}}><RefreshCw aria-hidden size={12}/>刷新记录</button>
+      </div>
+      {error && <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-destructive">{error}</p>}
+      {notice && <p role="status" className={solNote}>{notice}</p>}
+      {!displayRows.length && !focusId && !error && <p className="pb-2 text-muted-foreground">
+        {ready ? "本项目暂无设计记录。方案、待确认项和作品进度会显示在这里。" : "正在读取设计记录…"}
+      </p>}
       {agentMode && latest && !props.layerSelection && !latest.layerEdit && ((canReturnAfterImage && (canGenerate || canEdit)) || returnFor===latest.id) && !stale(latest) && !latest.withdrawnAt &&
         <label className="flex gap-2"><input type="checkbox" checked={returnFor===latest.id} onChange={e=>setReturnFor(e.target.checked?latest.id:null)}/>确认出图时，让 Sol 在结果返回后再审阅一轮（使用本任务文字额度）</label>}
       {focusId && ready && !displayRows.some(row=>row.id===focusId) && <p role="status">
         {pinnedReceipt?.error??"正在读取原对话…"}</p>}
-      {displayRows.map(row=>stale(row)?<article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
-        <h4 className="font-semibold">{row.product} · {row.brand}</h4>
+      {displayRows.map(row=>stale(row)?<article key={row.id} data-brief-id={row.id} className={solRecord}>
+        <h4 className="text-[13px] font-semibold">{row.product} · {row.brand}</h4>
         {row.memoryHistory
           ? <><p>设计经验已更新。可以回看当时的建议，继续设计时请重新确认。</p>
             <ul className="list-disc pl-4">{row.memoryHistory.map((line,index)=><li key={index}>{line}</li>)}</ul></>
@@ -870,13 +895,13 @@ export function SolPosterBriefPanel(props: Props) {
         {row.status==="SUCCEEDED" && !!(row.imageRequestId || row.imageSet || row.deliveries?.length) &&
           <SolGenerationInputAudit key={journal+row.id+"/accepted/"+String(!!row.withdrawnAt || stale(row))} row={row} userId={props.userId} endpoint={endpoint} mode="accepted"/>}
         {sessionStopButton(row.id)}
-      </article>:<article key={row.id} data-brief-id={row.id} className="space-y-1 border-t border-border pt-2">
-        <h4 className="font-semibold">{row.product} · {row.brand}</h4>
+      </article>:<article key={row.id} data-brief-id={row.id} className={solRecord}>
+        <h4 className="text-[13px] font-semibold">{row.product} · {row.brand}</h4>
         {props.onContinueCanvas && row.status==="SUCCEEDED" && row.planningRecord?.planner==="dsh" &&
           row.conversation && !row.sessionStopped && !row.withdrawnAt && !row.layerEdit && !props.readOnly &&
-          <button type="button" className="rounded-full border border-border px-3 py-1.5" disabled={busy || !!pending || resolvingEdit}
+          <button type="button" className="rounded-xl border border-primary/20 bg-accent-soft px-3 py-2 font-medium text-accent-deep hover:border-primary/60" disabled={busy || !!pending || resolvingEdit}
             onClick={()=>props.onContinueCanvas?.(row.id,row.conversation?.message,row.documentRevision)}>在画布中继续</button>}
-        {row.goalStatus && <p>{({waiting_user:"等待你补充或确认信息",partial:"已有建议，目标完成情况待确认",delivered:"已交付本轮设计方案"})[row.goalStatus]}</p>}
+        {row.goalStatus && <p className="font-medium text-accent-deep">{({waiting_user:"等待你补充或确认信息",partial:"已有建议，目标完成情况待确认",delivered:"已交付本轮设计方案"})[row.goalStatus]}</p>}
         {row.deliveryCount && <p>要求 {row.deliveryCount.requested} 项 · 已列出 {row.deliveryCount.provided} 项</p>}
         {row.returnState && <p>{{waiting:"等待任务回执后继续审阅",waiting_canvas:"等待将归档作品加入画布",reviewing:"正在审阅已授权的作品",editing:"已提交本次定向改图",complete:"本轮自动审阅已结束",queued:"结果已交回 Sol，请查看后续审阅记录",attention:"自动回读已停止，可选中作品继续询问"}[row.returnState]}</p>}
         {row.returnNote && <p>{row.returnNote}</p>}
@@ -902,7 +927,7 @@ export function SolPosterBriefPanel(props: Props) {
           <SolResearchEvidence cases={row.references.research??[]} selected={row.references.selected}/>}
         {row.conversation?.designNotes && row.conversation.designNotes !== row.conversation.message &&
           <details><summary className="cursor-pointer">查看累计设计需求</summary><p className="whitespace-pre-wrap">{row.conversation.designNotes}</p></details>}
-        {row.conversation && <p>{row.conversation.message}{row.conversation.audience && " · 受众："+row.conversation.audience}</p>}
+        {row.conversation && <p className="whitespace-pre-wrap rounded-xl bg-muted px-2.5 py-2">{row.conversation.message}{row.conversation.audience && " · 受众："+row.conversation.audience}</p>}
         <p className="text-muted-foreground">画布版本 {row.documentRevision} · 项目资料版本 {row.contextRevision}</p>
         <ProductCopyEvidence row={row} openMaterials={props.onOpenProjectMaterials}/>
         {row.planningRecord && <details><summary>查看规划记录</summary>
@@ -918,11 +943,11 @@ export function SolPosterBriefPanel(props: Props) {
         {agentMode && (canIterate || iteration?.briefId===row.id) && productionReady(row) && latest?.id===row.id && !row.deliveries && !row.imageSet &&
           <SolIterationPermission row={row} draft={iteration} onChange={setIteration} canCheckAfter={pilotActionAvailable(budget,"vision",false,2)}
             disabled={props.readOnly || !ready || busy || !pilotReady}/>}
-        {row.design ? <div>
+        {row.design ? <div className="space-y-2">
           {row.planningRecord?.omittedDesignFields && <p>有 {row.planningRecord.omittedDesignFields} 项额外文字未纳入出图参数，请核对下方各稿。</p>}
-          {row.design.rationale && <p className="whitespace-pre-line">{row.design.rationale}</p>}<ol className="list-decimal space-y-2 pl-5">{row.design.items.map((item,i)=>{
+          {row.design.rationale && <p className="whitespace-pre-line">{row.design.rationale}</p>}<ol className="list-inside list-decimal space-y-2 marker:font-semibold marker:text-accent-deep">{row.design.items.map((item,i)=>{
           const id=row.deliveries?.[i], task=props.generations.find(t=>t.requestId===id);
-          return <li key={i}><strong>{item.title}</strong> · {item.ratio}<p>{item.direction}</p>{item.techniques && <p>{item.techniques.length
+          return <li key={i} className="space-y-1 rounded-xl bg-muted/60 p-2.5"><strong>{item.title}</strong> · {item.ratio}<p>{item.direction}</p>{item.techniques && <p>{item.techniques.length
             ? item.techniques.map(t=>t.ref+" · "+t.imageId+" / "+t.claimId+" · "+t.application).join("；")
             : "本稿没有采用逐图观察。"}</p>}{id && <>
             {posterTaskLabel(task)} · <button type="button" className="underline" onClick={()=>props.onOpenTask(id)}>查看作品</button>
@@ -932,20 +957,20 @@ export function SolPosterBriefPanel(props: Props) {
           })}</ol>
           {detailPageControls(row)}
           {row.deliveries ? <button type="button" className="underline" onClick={()=>void props.onReadTasks(row.deliveries!).catch(e=>setError(errorText(e)))}>读取作品进度</button>
-            : canGenerate && row.id===rows[0]?.id && productionReady(row) && <button type="button" className="underline" disabled={!canProduce(row,true)} onClick={()=>void confirmAppearance(row,true)}>确认生成这 {row.design.items.length} 张图</button>}
+            : canGenerate && row.id===rows[0]?.id && productionReady(row) && <button type="button" className={solAction} disabled={!canProduce(row,true)} onClick={()=>void confirmAppearance(row,true)}>确认生成这 {row.design.items.length} 张图</button>}
            </div> : row.review && (!row.review.comparison || (!active(row) && !row.withdrawnAt)) ? <div><p>{row.planningRecord?.skill==="brand-guidance/v1"?"品牌规范":row.planningRecord?.skill==="design-research/v1"?"创意研究":"作品审阅"}{row.review.versionId ? " · 归档版本 "+row.review.versionId : " · "+row.product}</p>
            <SolEditComparisonResult row={row}/>
            {row.planningRecord?.historicalSkill && <p>续用同会话已核实的技能 · 本轮是文字承接</p>}
            {row.editRegion && <p>{row.editRegion.status==="located" ? "Sol 选区 · "+row.editRegion.description : "选区待确认 · "+row.editRegion.reason}</p>}
            {row.review.checkedHash && !row.review.comparison && <p>已核验图片 · {row.review.checkedHash.slice(0,12)}</p>}
-          {row.review.directions && <ol>{row.review.directions.items.map((item,i)=><li key={i}>
+          {row.review.directions && <ol className="my-2 list-inside list-decimal space-y-2 marker:font-semibold marker:text-accent-deep">{row.review.directions.items.map((item,i)=><li key={i} className="rounded-xl bg-muted/60 p-2.5">
             <strong>{item.draftNumber && "第 "+item.draftNumber+" 稿 · "}{item.title}</strong> · {item.idea}
             {item.techniques?.length ? <ul>{item.techniques.map((technique,j)=><li key={j}>
               {technique.application} · {technique.ref} · {technique.imageId} / {technique.claimId}
             </li>)}</ul> : null}
           </li>)}</ol>}
           {row.review.evidence.length ? row.review.evidence.map((item,i)=><p key={i}>{row.planningRecord?.skill==="brand-guidance/v1"?"已确认规范":"视觉检查"} · {item}</p>) : row.planningRecord?.skill==="design-critique/v1" && <p>这张图暂无可引用的视觉检查结果。</p>}
-           <p>{row.review.comparison ? "机器建议" : "建议"} · {row.review.recommendation}</p>
+           <p className="mt-2 whitespace-pre-wrap">{row.review.comparison ? "机器建议" : "建议"} · {row.review.recommendation}</p>
           {row.planningRecord?.skill==="design-research/v1" && row.references && !row.references.research?.length && <div className="grid grid-cols-2 gap-2">{row.references.candidates.map(c=><a key={c.id} href={c.url} target="_blank" rel="noreferrer">
             {c.thumbnail && <img src={c.thumbnail} alt={c.title} loading="lazy"/>}{c.title}<p>{c.style.join("、")}</p></a>)}</div>}
           {row.review.detailLayoutProposal && <section aria-label="所选模块的排版方案" className="space-y-1 rounded border p-2">
@@ -970,7 +995,7 @@ export function SolPosterBriefPanel(props: Props) {
            {row.editRequestId ? (row.layerEdit ? layerArchiveControls(row) : <><button className="underline" onClick={()=>props.onOpenTask(row.editRequestId!)}>打开改稿任务</button>{editButtons(row,row.editRequestId)}{compareButtons(row)}</>) :
             row.review.editInstruction && row.id===rows[0]?.id && (row.layerEdit ? (
               submittedLayers.includes(row.id) ? <p>本次改图提交状态待确认，可刷新记录查看。</p> :
-              canPrepareLayer && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void approveEdit(row)}>确认只改此图层一次</button>
+              canPrepareLayer && <button type="button" className={solAction} disabled={!canApproveEdit(row)} onClick={()=>void approveEdit(row)}>确认只改此图层一次</button>
             ) : !props.layerSelection && (canEdit
               ? <div className="flex flex-wrap gap-x-3 gap-y-1">
                 {maskReady && props.onPaintEdit && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void paintEdit(row)}>
@@ -979,7 +1004,7 @@ export function SolPosterBriefPanel(props: Props) {
                   <p className="basis-full text-xs text-muted-foreground">这条建议需要选区。选区工具就绪后，可在原稿上标出修改范围。</p>}
                 {row.editRegion?.status==="uncertain" && maskReady && props.onPaintEdit &&
                   <p className="basis-full text-xs text-muted-foreground">在原稿上涂抹需要修改的部分，再确认提交。</p>}
-                {row.editRegion?.status!=="uncertain" && (!row.review.maskEdge || row.editRegion?.status==="located") && <button type="button" className="underline" disabled={!canApproveEdit(row)} onClick={()=>void approveEdit(row)}>
+                {row.editRegion?.status!=="uncertain" && (!row.review.maskEdge || row.editRegion?.status==="located") && <button type="button" className={solAction} disabled={!canApproveEdit(row)} onClick={()=>void approveEdit(row)}>
                   {row.editRegion?.status==="located"?"确认按 Sol 选区改图一次":"确认对所选作品改图一次"}</button>}
               </div>
               : editUnavailableReason && <p>改图暂不可用 · {editUnavailableReason}。可查看上方的修改建议。</p>))}
@@ -1005,11 +1030,11 @@ export function SolPosterBriefPanel(props: Props) {
               </li>;})}</ol></>}
           {!row.imageSet && row.imageRequestId ? <><button type="button" className="underline" onClick={() => props.onOpenTask(row.imageRequestId!)}>已提交外观图 · 查看任务记录</button>{editButtons(row,row.imageRequestId)}</>
             : !row.imageSet && canGenerate && row.id === rows[0]?.id && productionReady(row) && <button type="button"
-              className="rounded-xl bg-primary px-3 py-2 text-primary-foreground disabled:opacity-40"
+              className={solAction}
               disabled={!canProduce(row,false)}
               onClick={()=>void confirmAppearance(row)}>确认简报，生成一张外观图（1:1）</button>}
-          {canGenerate && row.id===rows[0]?.id && !row.imageSet && productionReady(row) && <button type="button" className="ml-2 rounded-xl border px-3 py-2 disabled:opacity-40" disabled={!canProduce(row,true)} onClick={()=>void confirmAppearance(row,true)}>{row.imageRequestId?"补齐场景图和卖点图（2 张）":"确认生成一组三张（外观、场景、卖点）"}</button>}</>
-        : <p role="status">{row.error ?? (row.status==="RUNNING" ? "正在规划…" : "已排队")}</p>}
+          {canGenerate && row.id===rows[0]?.id && !row.imageSet && productionReady(row) && <button type="button" className="min-h-10 w-full rounded-xl border border-border px-3 py-2 font-medium disabled:opacity-40" disabled={!canProduce(row,true)} onClick={()=>void confirmAppearance(row,true)}>{row.imageRequestId?"补齐场景图和卖点图（2 张）":"确认生成一组三张（外观、场景、卖点）"}</button>}</>
+        : <p role="status" className={row.error?"rounded-lg bg-destructive/10 p-2 text-destructive":"text-muted-foreground"}>{row.error ?? (row.status==="RUNNING" ? "正在规划…" : "已排队")}</p>}
       {row.visualReceipts?.map(receipt=><SolVisualReceiptDetails key={receipt.requestId} receipt={receipt}/>)}
       </article>)}
       {ready && !historyEnd && rows.length===20 && <button type="button" className="underline" disabled={busy} onClick={()=>void readOlder()}>查看更早的方案</button>}

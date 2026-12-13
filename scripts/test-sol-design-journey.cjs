@@ -163,6 +163,115 @@ async function pixels(page,bytes,heading,product,f) {
   },{bytes:bytes.toString('base64'),heading,product,x:f.x});
 }
 
+// Exercise the same approved document in the other two surfaces. A mode switch,
+// inspection or locate operation must not invalidate the saved canvas revision.
+async function proofHash(locator) {
+  return locator.evaluate(async img=>{
+    await img.decode();
+    const raw=await (await fetch(img.currentSrc)).arrayBuffer();
+    return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),n=>n.toString(16).padStart(2,'0')).join('');
+  });
+}
+
+async function verifyProofDesk({page,output,expected,start,approved,state,read,saved,screenshot,check,setStage,evidence}) {
+  const editor=page.getByTestId('owned-editor'),canvas=page.getByTestId('owned-canvas');
+  const [square,wide]=frames;
+  const mode=name=>page.getByTestId('sol-mode-'+name);
+  const card=f=>page.locator('[data-testid="sol-proof-card"][data-proof-id="'+frameId(f)+'"]');
+  const review=page.getByTestId('sol-proof-review'),art=review.getByTestId('sol-proof-artwork');
+  const show=async name=>{
+    await mode(name).click();
+    await page.locator('[data-testid="owned-editor"][data-sol-mode="'+name+'"]').waitFor();
+  };
+  const artwork=async f=>{
+    await page.locator('[data-testid="sol-proof-review"][data-proof-id="'+frameId(f)+'"]').waitFor();
+    await art.waitFor();
+    const ratio=await art.evaluate(async img=>{await img.decode();return img.naturalWidth/img.naturalHeight;});
+    assert.ok(Math.abs(ratio-f.w/f.h)<.01,'Review must show the selected frame, not a stale thumbnail');
+  };
+  const fits=async locator=>{
+    const rect=await locator.boundingBox();
+    assert.ok(rect && rect.width>0 && rect.x>=-1 && rect.x+rect.width<=page.viewportSize().width+1,
+      'Control or fitted artwork clipped horizontally: '+JSON.stringify(rect));
+  };
+
+  setStage('sol-gallery-saved-frames');
+  await saved();
+  const {revision,writes,canvas:encoded}=state(),mutations=[];
+  const observe=req=>{if(['PUT','POST','DELETE','PATCH'].includes(req.method()))mutations.push([req.method(),new URL(req.url()).pathname]);};
+  page.on('request',observe);
+  try {
+    // Match the 1x native PNG exported before undo/reopen. The default uses source pixels.
+    await button(canvas,'更多画布工具').click();
+    await button(canvas,'导出').click();
+    await canvas.getByRole('combobox',{name:'PNG 导出像素'}).selectOption('1');
+    await canvas.press('Escape');
+    await page.setViewportSize({width:1440,height:900});
+    await show('gallery');
+    await page.getByTestId('sol-proof-gallery').waitFor();
+    for(const f of [...frames,...channels]){
+      await card(f).scrollIntoViewIfNeeded();
+      const ratio=await card(f).locator('img').evaluate(async img=>{await img.decode();return img.naturalWidth/img.naturalHeight;});
+      assert.ok(Math.abs(ratio-f.w/f.h)<.01,'Wrong thumbnail for '+f.id);
+    }
+    await card(square).scrollIntoViewIfNeeded();
+    await screenshot('10-gallery');
+    await page.setViewportSize({width:390,height:844});
+    for(const name of ['canvas','gallery','review'])await fits(mode(name));
+    await fits(card(wide));
+    await screenshot('10-gallery-mobile');
+    await card(wide).click();
+    await artwork(wide);
+    await fits(art);
+    await screenshot('11-review-mobile');
+    check('gallery-renders-four-native-frames-and-opens-the-correct-landscape-on-a-narrow-screen');
+
+    setStage('sol-review-export-and-locate');
+    await page.setViewportSize({width:1440,height:900});
+    await button(review,'上一件').click();
+    await artwork(square);
+    await button(review,'下一件').click();
+    await artwork(wide);
+    assert.equal(await proofHash(art),evidence.comparison.after);
+    check('unsaved-comparison-never-writes-and-its-proposed-svg-matches-the-reopened-review');
+    const fitWidth=(await art.boundingBox()).width;
+    await button(review,'放大').click();
+    await page.waitForFunction(width=>document.querySelector('[data-testid="sol-proof-artwork"]')?.getBoundingClientRect().width>width,fitWidth);
+    await button(review,'适应窗口').click();
+    await fits(art);
+    const copy=review.locator('[data-testid="sol-proof-copy"][data-item-id="'+headingId(wide)+'"]');
+    assert.ok((await copy.innerText()).includes(replacement));
+    await screenshot('11-review');
+    const [download]=await Promise.all([page.waitForEvent('download'),review.getByTestId('sol-proof-export-png').click()]);
+    const file=path.join(output,'11-proof-wide.png');
+    await download.saveAs(file);
+    const bytes=fs.readFileSync(file);
+    assert.deepEqual([bytes.readUInt32BE(16),bytes.readUInt32BE(20)],[wide.w,wide.h]);
+    const byId=id=>start.items.find(item=>item.id===id);
+    const regions=await pixels(page,bytes,byId(headingId(wide)),byId(productId(wide)),wide);
+    for(const key of Object.keys(regions))assert.equal(regions[key],expected[key],'Review differs from native export: '+key);
+    check('review-follows-frame-navigation-and-exports-identical-heading-product-and-outside-pixels');
+
+    await show('canvas');
+    await show('review');
+    await artwork(wide);
+    await copy.click();
+    await page.locator('[data-testid="owned-editor"][data-sol-mode="canvas"]').waitFor();
+    await canvas.locator('[data-owned-id="'+headingId(wide)+'"][data-selected="true"]').waitFor();
+    await fits(node(page,headingId(wide)));
+    await screenshot('12-located-title');
+    assert.equal(await editor.getAttribute('data-save-state'),'saved');
+    assert.deepEqual((await read()).items,approved.items);
+    assert.equal(state().canvas,encoded);
+    assert.equal(state().revision,revision);
+    assert.equal(state().writes,writes);
+    assert.deepEqual(mutations,[]);
+    evidence.proofDesk={revision,writes:0,mutations,frameId:frameId(wide),located:headingId(wide),
+      export:{name:path.basename(file),sha256:hash(bytes),...regions}};
+    check('review-locates-the-right-same-name-title-with-no-model-request-or-canvas-write');
+  } finally {page.off('request',observe);}
+}
+
 exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,setStage,restart,seed,state,commit,preview,directory:temporary})=>{
   const directory=path.resolve(__dirname,'..','.novart-build','reports');
   fs.mkdirSync(directory,{recursive:true});
@@ -387,6 +496,18 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
     assert.equal(hash(state().canvas),moved.sha256);
     assert.equal(state().writes,moved.writes);
     await screenshot('05-preview');
+    await button(affected,'对照修改前后').click();
+    const compare=page.getByRole('dialog',{name:'整图对照'});
+    const before=await proofHash(compare.getByRole('img',{name:'当前画布'}));
+    const after=await proofHash(compare.getByRole('img',{name:'拟修改效果'}));
+    assert.notEqual(before,after);
+    evidence.comparison={before,after};
+    await screenshot('05-comparison');
+    await page.keyboard.press('Escape');
+    await compare.waitFor({state:'hidden'});
+    assert.equal(hash(state().canvas),moved.sha256);
+    assert.equal(state().writes,moved.writes);
+    assert.deepEqual(requests.map(r=>r.action),['plan-objects','plan-objects']);
     await approve.click();
     await page.getByRole('region',{name:'已保存对象'}).getByText('已回读版本 '+(moved.revision+1),{exact:false}).waitFor();
     await node(page,headingId(wide)).filter({hasText:replacement}).waitFor();
@@ -465,6 +586,8 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
     assert.deepEqual(requests.map(r=>r.action),['plan-objects','plan-objects','approve-objects']);
     if(routeError)throw routeError;
     check('post-export-native-text-edit-save-undo-reopen-retains-approved-scene');
+    await verifyProofDesk({page,output,expected:second,start,approved,state,read,saved,screenshot,check,setStage,evidence});
+    if(routeError)throw routeError;
   } catch(error) {
     if(!preview)await screenshot('failure').catch(()=>{});
     throw routeError||error;

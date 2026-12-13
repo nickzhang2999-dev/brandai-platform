@@ -16,7 +16,7 @@ import type { createOwnedEditorApi, DecompositionTask, GenerationTask, Persisten
 type Draft = Omit<StudioConversationDraftInput, "revision">;
 type Input = z.infer<typeof StudioConversationInput>;
 export type OwnedConversationHandle = { ready(): boolean; flush(): Promise<void>; confirmed(): boolean; chooseCanvasTarget(reference: StudioConversationReference | null): void; addReferences(refs: StudioConversationReference[], quickEditTargetId?: string): void; configureReferences(refs: StudioConversationReference[], managedHashes: string[], targetId?: string): void; restoreText(text: string): void; stageWritingPrompt(text: string): void; sizeSelection(): Draft["sizeSelection"]; quickEdit(ref: StudioConversationReference, text: string): Promise<void>; startHome(text: string, mutationId: string, refs: StudioConversationReference[]): Promise<void> };
-type Props = { workspaceId: string; projectId: string; userId: string; readOnly: boolean;
+type Props = { start?: ReactNode; workspaceId: string; projectId: string; userId: string; readOnly: boolean;
   api: ReturnType<typeof createOwnedEditorApi> | null;
   prepare(target?: StudioConversationReference): Promise<{ documentRevision: number; workflowRevision: number; outputFrameId?: string }>;
   projectContext?: { enabled: boolean; available: boolean; blocked: boolean; onChange(value: boolean): void; onOpen(): void; prepare(): Promise<number | undefined> };
@@ -291,7 +291,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
       {nextCursor && <button className={button + " w-full"} onClick={() => { const context = api.current, order = ++requestOrder.current; if (context) void context.list(nextCursor).then(page => { if (!mounted.current || api.current !== context) return; page.messages.forEach(message => accept(message, order)); if (order >= cursorOrder.current) { cursorOrder.current = order; setNextCursor(page.nextCursor); } }).catch(failure => { if (mounted.current && api.current === context) setError(explain(failure)); }); }}>读取更早对话</button>}
       {/* Empty state: one short line. The long explanation wrapped mid-phrase in a
           360px pane and pushed the composer down; the placeholder carries the rest. */}
-      {!messages.length && <div className="mx-auto max-w-[15rem] py-10 text-center"><p className="mb-3 text-xl text-accent" aria-hidden="true">✦</p><p className="text-xs leading-6 text-muted-foreground">选中画布图片，或直接描述想法</p></div>}
+      {!messages.length && (props.start ?? <div className="mx-auto max-w-[15rem] py-10 text-center"><p className="mb-3 text-xl text-accent" aria-hidden="true">✦</p><p className="text-xs leading-6 text-muted-foreground">选中画布图片，或直接描述想法</p></div>)}
       {messages.map(message => <article key={message.messageId} className="space-y-3" data-message-id={message.messageId}>
         {/* 用户需求：右侧气泡 + 头像，与参考稿一致 */}
         <div className="flex items-start justify-end gap-2">
