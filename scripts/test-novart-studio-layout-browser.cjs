@@ -227,7 +227,9 @@ async function verifyViewport(browser,spec,origin) {
       addEventListener('message',e=>{ if(e.source===parent && e.data.action==='frame-active') window.frameActivity.push(e.data.active); });
     });
     await page.getByTestId('studio-nav-projects').click();
-    const canvasEntry=page.locator('#ns-project-library [data-action="open-canvas"]');
+    // The list keeps its previous cards visible during refresh, then replaces
+    // their DOM nodes. Read and capture only the refreshed project's link.
+    const canvasEntry=page.locator('#ns-project-library[aria-busy="false"] [data-project-id="layout-project"] [data-action="open-canvas"]');
     await canvasEntry.waitFor();
     const canvasLink=new URL(await canvasEntry.getAttribute('href'),origin);
     const projectCard=page.locator('#ns-project-library [data-project-id="layout-project"]');
