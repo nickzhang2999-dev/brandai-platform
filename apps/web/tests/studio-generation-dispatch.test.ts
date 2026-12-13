@@ -232,7 +232,38 @@ describe("real generation worker pre-provider ordering (isolated dependencies)",
     expect(events).toEqual(["sources", "rules", "references", "ready", "precheck", "ready", "provider", "stage", "finish:SUCCEEDED", "archive"]);
     expect(f.ready).toHaveBeenCalledTimes(2);
     expect(f.ready).toHaveBeenCalledWith(row, expect.any(AbortSignal));
+    expect(f.usage.mock.calls.map(([item]) => item)).toMatchObject([
+      { generationId: "g", kind: "COMPLIANCE", provider: "local-lexicon", status: "SUCCEEDED" },
+      { generationId: "g", kind: "GENERATE", status: "SUCCEEDED" },
+    ]);
     expect(f.generate).toHaveBeenCalledWith(expect.objectContaining({ providerRetryPolicy: "never" }), expect.objectContaining({ requireRealImageProvider: true }));
+  });
+  it.each([true, false])("links the local precheck and a rejected generation to one task, targets=%s", async withTargets => {
+    if (!withTargets) delete row.jobData.targets;
+    row.jobData.solPilotBindingId = "test-pilot";
+    const rejection = new Error("rate limited");
+    f.generate.mockRejectedValueOnce(rejection);
+    await expect(runGenerateJob(job())).rejects.toBe(rejection);
+    expect(f.generate).toHaveBeenCalledOnce();
+    expect(f.usage.mock.calls.map(([item]) => item)).toMatchObject([
+      { generationId: "g", workspaceId: "w", userId: "u", kind: "COMPLIANCE", provider: "local-lexicon", status: "SUCCEEDED" },
+      { generationId: "g", workspaceId: "w", userId: "u", kind: "GENERATE", status: "FAILED" },
+    ]);
+    expect(f.stage).not.toHaveBeenCalled();
+  });
+  it.each(["block", "unavailable"])("keeps one local precheck activity when the pilot cannot proceed (%s)", async reason => {
+    row.jobData.solPilotBindingId = "test-pilot";
+    if (reason === "block") f.precheck.mockResolvedValueOnce({
+      blocking: true, results: [], report: { textResults: [], visualResults: [] }, latencyMs: 19,
+    });
+    else f.precheck.mockRejectedValueOnce(new Error("unavailable"));
+    await expect(runGenerateJob(job())).rejects.toThrow();
+    expect(f.generate).not.toHaveBeenCalled();
+    expect(f.usage).toHaveBeenCalledOnce();
+    expect(f.usage.mock.calls[0]![0]).toEqual({
+      generationId: "g", workspaceId: "w", userId: "u", kind: "COMPLIANCE",
+      provider: "local-lexicon", status: "FAILED", latencyMs: reason === "block" ? 19 : expect.any(Number),
+    });
   });
   it("a context change during source loading prevents even text precheck", async () => {
     f.ready.mockImplementation(async () => { events.push("ready"); throw conflict(); });

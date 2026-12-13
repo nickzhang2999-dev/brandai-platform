@@ -1,10 +1,11 @@
 import { bindTestPilot } from "./sol-pilot-fixture";
+import { posterCopyPolicy } from "../src/lib/sol-poster-copy";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
 
 const f = vi.hoisted(() => ({
-  transaction: vi.fn(), find: vi.fn(), create: vi.fn(), update: vi.fn(), rules: vi.fn(),
+  transaction: vi.fn(), sessionRows:vi.fn(), find: vi.fn(), create: vi.fn(), update: vi.fn(), rules: vi.fn(),
   project: vi.fn(), campaigns: vi.fn(), accept: vi.fn(), read: vi.fn(), history:vi.fn(), enqueue: vi.fn(), context: vi.fn(),
 }));
 vi.mock("@brandai/db", async load => ({ ...await load<object>(),
@@ -39,9 +40,10 @@ beforeEach(() => {
   vi.stubEnv("DEEPFLARE_V2_WORKSPACE_IDS", "ws");
   vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH", "1");
   vi.stubEnv("SOL_DSH_ENABLED", "1");
+  f.sessionRows.mockResolvedValue([]);
   f.context.mockResolvedValue({ materials: [], facts: { goal: "", audience: "students" } });
   const document = async () => ({ workspaceId: "ws", revision: 1, canvas: "canvas" });
-  const tx = { project:{findFirst:f.project,findMany:f.campaigns}, $queryRaw: vi.fn(), studioGenerationRequest:{findMany:f.history}, asyncTask: { findMany:async()=>[], count: async () => 0, findUnique: vi.fn(), findFirst: f.find, findFirstOrThrow: f.find, create: f.create, update: f.update },
+  const tx = { project:{findFirst:f.project,findMany:f.campaigns}, $queryRaw: vi.fn(), studioGenerationRequest:{findMany:f.history}, asyncTask: { findMany:f.sessionRows, count: async () => 0, findUnique: vi.fn(), findFirst: f.find, findFirstOrThrow: f.find, create: f.create, update: f.update },
     editorDocument: { findUnique: document, findUniqueOrThrow: document },
     workbenchProjectState: { findUnique: async () => null }, brandWorkspace: { findUniqueOrThrow: async () => ({ name: "brand" }) } };
   f.transaction.mockImplementation(callback => callback(tx));
@@ -92,6 +94,120 @@ async function completedBrief(styleAssetId?: string, message = input.conversatio
   const confirmation = { action: "confirm-appearance", briefId: brief.id, target: input.target, contextRevision: 1, documentRevision: 1 };
   return { row, confirm: () => confirmPosterAppearance("ws", "project", "author", confirmation) };
 }
+
+describe("requirements and execution checkpoints",()=>{
+  async function chain(){
+    f.context.mockResolvedValue({materials:[{role:"PRODUCT",assetId:"product",assetSha256:input.target.assetSha256}],
+      facts:{goal:"夏季上新",audience:"通勤用户",visualRequirements:"",approvedCopy:"旧口号\n保留文案"}});
+    const {row:root}=await completedBrief(undefined,"准备两张独立海报");
+    const rows=[root];
+    f.sessionRows.mockImplementation(async()=>rows);
+    f.find.mockImplementation(async({where})=>where.id ? rows.find(r=>r.id===where.id) : rows.at(-1));
+    async function submit(message:string,status:"FAILED"|"SUCCEEDED",options:Record<string,unknown>={}){
+      const parentId=rows.at(-1).id;
+      await createPosterBrief("ws","project","author",{...input,mutationId:crypto.randomUUID(),
+        conversation:{message,parentId,...options}});
+      const row=await f.create.mock.results.at(-1)!.value;
+      row.status=status;
+      row.resultJson=status==="FAILED"?null:{model:"fixture",design:{items:[
+        {title:"主图",direction:"柔光下的单件静物",ratio:"1:1"},{title:"场景",direction:"玄关窗光",ratio:"16:9"}]}};
+      rows.push(row);
+      return row;
+    }
+    async function prompts(){
+      const audit=await inspectPosterDrafts("ws","project","author",{action:"audit-generation-inputs",mode:"planned",
+        briefId:rows.at(-1).id,target:input.target,contextRevision:1,documentRevision:1});
+      expect(audit.drafts).toHaveLength(2);
+      return audit.drafts!.map(d=>d.prompt);
+    }
+    return {root,submit,prompts};
+  }
+
+  it("keeps failed user constraints in both compiled drafts, without restoring actions or authority",async()=>{
+    const {root,submit,prompts}=await chain();
+    const message="商品往右移十二像素，不要用「旧口号」。";
+    const failed=await submit(message,"FAILED",{audience:"骑行用户",access:"prepare-edit"});
+    const recovered=await submit("继续","SUCCEEDED");
+    expect(recovered.inputJson.sessionParentId).toBe(root.id);
+    expect(recovered.inputJson.input.conversation).toEqual({parentId:failed.id,message:"继续"});
+    for(const prompt of await prompts()){
+      expect(prompt).not.toContain("旧口号");
+      expect(prompt).toContain("保留文案");
+      expect(prompt).toContain("骑行用户");
+    }
+    expect(recovered.inputJson.session.designNotes).toBe(["准备两张独立海报",message,"继续"].join("\n"));
+    expect(f.accept).not.toHaveBeenCalled();
+    expect(f.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("retains consecutive failed revisions and honors a later explicit change, within approved copy only",async()=>{
+    const {root,submit,prompts}=await chain();
+    await submit("商品往右移，不要用「旧口号」。","FAILED",{audience:"学生"});
+    await submit("改为左移，去掉「保留文案」。","FAILED");
+    const restored=await submit("继续","SUCCEEDED",{audience:"上班族"});
+    expect(restored.inputJson.sessionParentId).toBe(root.id);
+    expect(restored.inputJson.session.designNotes).toBe("准备两张独立海报\n商品往右移，不要用「旧口号」。\n改为左移，去掉「保留文案」。\n继续");
+    for(const prompt of await prompts()){
+      expect(prompt).toContain("上班族");
+      expect(prompt).toContain("画面不新增文字");
+      expect(prompt).not.toMatch(/旧口号|保留文案/);
+    }
+    await submit("恢复使用「旧口号」。恢复使用「未经确认」。","SUCCEEDED");
+    for(const prompt of await prompts()){
+      expect(prompt).toContain("旧口号");
+      expect(prompt).not.toMatch(/保留文案|未经确认/);
+    }
+  });
+
+  it("recovers pre-fix consecutive failures by their parent links, and rejects a broken chain",async()=>{
+    const {root,submit,prompts}=await chain();
+    const b=await submit("不要用「旧口号」。","FAILED",{audience:"骑行用户"});
+    const c=await submit("用柔和的散射光","FAILED");
+    c.inputJson.session.designNotes=root.inputJson.session.designNotes+"\n用柔和的散射光";
+    c.inputJson.session.audience=root.inputJson.session.audience;
+    c.inputJson.input.conversation.parentId="spb_"+"9".repeat(64);
+    await expect(submit("继续","SUCCEEDED")).rejects.toMatchObject({status:409});
+    c.inputJson.input.conversation.parentId=b.id;
+    await submit("继续","SUCCEEDED");
+    for(const prompt of await prompts()){
+      expect(prompt).not.toContain("旧口号");
+      expect(prompt).toContain("骑行用户");
+    }
+  });
+
+  it("keeps ambiguous reversals excluded and never authorizes new copy",()=>{
+    const allowed="旧口号\n保留文案", ban="不要用「旧口号」。";
+    for(const ambiguous of ["恢复使用「旧口号」？","不要恢复使用「旧口号」。","如果有必要，恢复使用「旧口号」。","恢复使用「旧」。"]){
+      expect(posterCopyPolicy(ban+"\n"+ambiguous,allowed).copy).toBe("保留文案");
+    }
+    expect(posterCopyPolicy(ban+"\n恢复使用「旧口号」。\n"+ban,allowed).copy).toBe("保留文案");
+    expect(posterCopyPolicy(ban+"\n恢复使用「旧口号」。","保留文案").copy).toBe("保留文案");
+  });
+
+  it("keeps the first failed request without claiming to resume a checkpoint",async()=>{
+    const {root,submit}=await chain();
+    root.status="FAILED";root.resultJson=null;
+    const next=await submit("继续","SUCCEEDED");
+    expect(next.inputJson.session).toMatchObject({resume:false,designNotes:"准备两张独立海报\n继续"});
+    expect(next.inputJson.session.id).not.toBe(root.inputJson.session.id);
+    expect(next.inputJson.sessionParentId).toBeUndefined();
+  });
+
+  it("does not reuse a stopped, withdrawn or changed target, and leaves a fresh brief independent",async()=>{
+    const {submit}=await chain();
+    const failed=await submit("去掉「旧口号」","FAILED");
+    const saved=structuredClone(failed.inputJson);
+    for(const change of [{sessionStopped:true},{withdrawnAt:new Date().toISOString()},
+      {session:{...saved.session,affinity:"another-product"}},{pilotBindingId:"other"}]){
+      failed.inputJson={...saved,...change};
+      await expect(submit("继续","SUCCEEDED")).rejects.toMatchObject({status:409});
+    }
+    failed.inputJson=saved;
+    const fresh=await submit("独立新需求","SUCCEEDED",{parentId:undefined});
+    expect(fresh.inputJson.session).toMatchObject({resume:false,designNotes:"独立新需求"});
+    expect(fresh.inputJson.sessionParentId).toBeUndefined();
+  });
+});
 
 it("pins a painted Sol edit to the approved image and returns its original task on a matching replay", async () => {
   const {row}=await completedBrief();

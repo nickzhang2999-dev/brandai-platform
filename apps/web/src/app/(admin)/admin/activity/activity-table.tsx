@@ -5,16 +5,16 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ActivityResponse, ActivityRow } from "@brandai/contracts";
 import { Badge, Button } from "@brandai/ui";
 import { apiFetch } from "@/lib/client";
+import { isLocalTextPrecheck } from "@/lib/usage-kind";
 import { formatElapsed } from "@/lib/format-elapsed";
 import { Lightbox } from "@/components/lightbox";
 
 const PAGE_SIZE = 50;
 
-// Readable Chinese labels for the raw UsageLog `kind` enum (the table used to
-// show GENERATE / COMPLIANCE … verbatim). There are FIVE kinds, not two.
+// Text prechecks and visual reviews share the existing compliance filter.
 const KIND_LABEL: Record<string, string> = {
   GENERATE: "生图",
-  COMPLIANCE: "合规预检",
+  COMPLIANCE: "合规检查",
   RECOGNIZE: "识别",
   PARSE_MANUAL: "解析说明书",
   EDIT: "编辑",
@@ -68,8 +68,9 @@ export function ActivityTable() {
               withLatency.length,
           )
         : null;
-    const withImage = rows.filter((r) => r.imageCount > 0).length;
-    const imageRate = total > 0 ? Math.round((withImage / total) * 100) : 0;
+    const outputs = rows.filter((r) => r.kind === "GENERATE" || r.kind === "EDIT");
+    const withImage = outputs.filter((r) => r.status === "SUCCEEDED" && r.imageCount > 0).length;
+    const imageRate = outputs.length > 0 ? Math.round((withImage / outputs.length) * 100) : null;
     const tokenSum = rows.reduce((s, r) => s + (r.totalTokens ?? 0), 0);
     return { total, avgLatency, imageRate, tokenSum };
   }, [rows]);
@@ -89,7 +90,7 @@ export function ActivityTable() {
             totals.avgLatency != null ? formatElapsed(totals.avgLatency) : "—"
           }
         />
-        <Stat label="出图率" value={`${totals.imageRate}%`} />
+        <Stat label="生成及编辑出图率" value={totals.imageRate == null ? "—" : totals.imageRate + "%"} />
         <Stat
           label="累计 Token"
           value={totals.tokenSum > 0 ? totals.tokenSum.toLocaleString() : "—"}
@@ -244,7 +245,12 @@ function Row({ row, onZoom }: { row: ActivityRow; onZoom: () => void }) {
       <td className="px-4 py-2.5 font-mono text-[11px] text-muted-foreground">
         {row.createdAt.replace("T", " ").replace(/\..*$/, "")}
       </td>
-      <td className="px-4 py-2.5 text-xs">{kindLabel(row.kind)}</td>
+      <td className="px-4 py-2.5 text-xs">
+        {isLocalTextPrecheck(row) ? "本地词表预检" : kindLabel(row.kind)}
+        {row.generationRef && (
+          <div className="mt-1 font-mono text-[11px] text-muted-foreground">任务 {row.generationRef}</div>
+        )}
+      </td>
       <td className="px-4 py-2.5 font-mono text-xs tabular-nums">
         {row.latencyMs != null ? formatElapsed(row.latencyMs) : "—"}
       </td>
@@ -266,7 +272,7 @@ function Row({ row, onZoom }: { row: ActivityRow; onZoom: () => void }) {
         )}
       </td>
       <td className="px-4 py-2.5 font-mono text-xs">
-        {row.model ?? row.provider ?? "—"}
+        {isLocalTextPrecheck(row) ? "—" : row.model ?? row.provider ?? "—"}
       </td>
       <td className="px-4 py-2.5 font-mono text-xs">{row.size ?? "—"}</td>
       <td className="px-4 py-2.5 text-right font-mono text-xs tabular-nums">

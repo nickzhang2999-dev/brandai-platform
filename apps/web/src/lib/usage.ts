@@ -1,4 +1,5 @@
 import { prisma } from "@brandai/db";
+import { isLocalTextPrecheck } from "./usage-kind";
 import type { AdminUsageResponse, GenerateUsage } from "@brandai/contracts";
 
 /**
@@ -21,8 +22,7 @@ export interface RecordUsageInput {
   costUsd?: number;
   latencyMs?: number;
   totalTokens?: number;
-  /** Soft reference to the owning generation (no FK) so the activity log can
-   *  resolve a thumbnail on read. */
+  /** Soft link for prechecks, failures and results. Only an output can have a thumbnail. */
   generationId?: string;
 }
 
@@ -86,6 +86,8 @@ export async function getUsageSummary(
   const rows = await prisma.usageLog.findMany({
     where: { createdAt: { gte: since } },
     select: {
+      kind: true,
+      provider: true,
       status: true,
       model: true,
       imageCount: true,
@@ -104,6 +106,7 @@ export async function getUsageSummary(
   const totals = { calls: 0, failures: 0, imageCount: 0, costUsd: 0 };
 
   for (const r of rows) {
+    if (isLocalTextPrecheck(r)) continue;
     const date = dayUTC(r.createdAt);
     const model = r.model ?? "(default)";
     const key = `${date}|${model}`;

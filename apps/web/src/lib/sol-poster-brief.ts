@@ -77,7 +77,8 @@ const Stored = z.object({ userId: z.string(), pilotBindingId:z.string().optional
   planner: z.enum(["dsh", "company"]).optional(),
   styleHash: SolPosterInput.shape.target.shape.assetSha256.optional(),
   brandRulesHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), session:SessionBinding.optional(),
-  sessionParentId: SolPosterConfirm.shape.briefId.optional() });
+  sessionParentId: SolPosterConfirm.shape.briefId.optional(),
+  resumedDirection:z.number().int().positive().optional() });
 type Row = { id: string; status: string; inputJson: unknown; resultJson: unknown; createdAt: Date; error: string | null };
 
 function ownedBriefFilter(userId:string,sessionId?:string):Prisma.AsyncTaskWhereInput {
@@ -435,6 +436,35 @@ export async function posterBriefPage(workspaceId: string, projectId: string, us
     canArrangeDetail:pilotAccount(workspaceId,userId) && access.canWrite};
 }
 
+function appendBrief(notes:string|undefined,message:string) {
+  if(!notes)return message;
+  return notes===message || notes.endsWith("\n"+message) ? notes : notes+"\n"+message;
+}
+
+// Older failed turns may themselves be missing an earlier failed revision.
+// Follow only explicit user-parent links in the already scoped session. Never
+// import a failed tool result, generated review instruction, access or grant.
+function failedRequirements(last:z.infer<typeof Stored>,checkpoint:string,
+  rows:Awaited<ReturnType<typeof sessionWork>>["rows"]) {
+  const turns:NonNullable<z.infer<typeof Stored>["input"]["conversation"]>[]=[];
+  let current=last;
+  for(let depth=0;depth<8;depth++){
+    const turn=current.input.conversation;
+    if(!turn?.parentId || current.withdrawnAt || current.sessionStopped ||
+      current.userId!==last.userId || current.planner!=="dsh" || current.pilotBindingId!==last.pilotBindingId ||
+      !current.session?.resume || current.session.id!==last.session?.id || current.session.affinity!==last.session?.affinity ||
+      (current.sessionParentId ?? turn.parentId)!==checkpoint)break;
+    if(!current.returnedRequests && !current.iterationOrigin)turns.unshift(turn);
+    if(turn.parentId===checkpoint)return turns;
+    const parent=rows.find(r=>r.id===turn.parentId && r.status==="FAILED");
+    if(!parent)break;
+    current=Stored.parse(parent.inputJson);
+  }
+  throw new ApiException(409,unavailableSession+"。");
+}
+
+const continuesBrief=/^(?:请)?(?:继续|接着)(?:做|完成|刚才的修改|上次的修改)?[吧。！!\s]*$/u;
+
 export async function createPosterBrief(workspaceId: string, projectId: string, userId: string, raw: unknown, requiredSession?:string, origin?:IterationOrigin) {
   permit(workspaceId, true);
   await requireStudioMaterialProject(workspaceId, userId, projectId, true);
@@ -528,6 +558,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     let returnedRequests:string[]|undefined;
     let session: SessionBinding | undefined;
     let sessionParentId: string | undefined;
+    let resumedDirection:number|undefined;
     let inheritedSources: PosterSources | undefined;
     let inheritedComparisons: string[] | undefined;
     let memory:z.infer<typeof sessionKnowledge>=layerTarget ? {} : { memoryProduct: { assetId, assetSha256: input.target.assetSha256 } };
@@ -551,17 +582,22 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
         throw new ApiException(409,"这项任务已终止，请从新需求开始。");
       let previousRow = last?.status==="SUCCEEDED" && latest ? last : null;
       let previous = previousRow ? latest : undefined;
-      const recovering = last?.status==="FAILED" && planner==="dsh" && !requiredSession &&
-        latest?.planner===planner && latest.session?.resume;
+      // A failed turn has no usable runtime snapshot. Its accepted user input
+      // is still authoritative, but never supplies permissions or tool state.
+      const failed = last?.status==="FAILED" && planner==="dsh" && !requiredSession &&
+        latest?.planner===planner && latest.session ? latest : undefined;
+      const recovering = failed?.session?.resume;
+      if(failed && (failed.withdrawnAt || failed.session!.affinity!==affinity))
+        throw new ApiException(409,"上次提交未完成，商品或资料已变化。请核对后继续，或从新需求开始。");
       if (recovering) {
         // The request still names the latest card for concurrency and idempotency.
         // Resume from the saved parent of the failed turn, without replaying it.
-        const savedParentId=latest.sessionParentId ?? latest.input.conversation?.parentId;
-        if (!savedParentId || latest.withdrawnAt) throw new ApiException(409,unavailableSession+"。");
+        const savedParentId=failed.sessionParentId ?? failed.input.conversation?.parentId;
+        if (!savedParentId) throw new ApiException(409,unavailableSession+"。");
         previousRow=await tx.asyncTask.findFirst({where:{id:savedParentId,kind,workspaceId,refId:projectId,status:"SUCCEEDED",
           inputJson:{path:["userId"],equals:userId}}});
         previous=previousRow ? Stored.parse(previousRow.inputJson) : undefined;
-        if (!previous?.session || previous.session.id!==latest.session?.id || previous.pilotBindingId!==pilot.bindingId ||
+        if (!previous?.session || previous.session.id!==failed.session?.id || previous.pilotBindingId!==pilot.bindingId ||
           previous.planner!==planner || previous.withdrawnAt || previous.sessionStopped)
           throw new ApiException(409,unavailableSession+"。");
         sessionParentId=savedParentId;
@@ -617,12 +653,25 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
           await requireSelectedSource(tx,workspaceId,projectId,inheritedSources);
         }
       }
-      const history = resume ? previousSession?.designNotes || previous?.input.conversation?.message : undefined;
-      const message = input.conversation.message;
-      const designNotes = history && !history.endsWith("\n" + message) && history !== message ? history + "\n" + message : history || message;
+      let history=resume ? previousSession?.designNotes || previous?.input.conversation?.message : undefined;
+      let audience=resume ? previousSession?.audience : undefined;
+      const message=input.conversation.message;
+      if(recovering && chain && sessionParentId){
+        for(const turn of failedRequirements(failed,sessionParentId,chain.rows)){
+          history=appendBrief(history,turn.message);
+          audience=turn.audience || audience;
+          if(!continuesBrief.test(turn.message))resumedDirection=singleDirectionRevision(turn.message);
+        }
+        if(!continuesBrief.test(message))resumedDirection=undefined;
+      }else if(failed && !failed.returnedRequests && !failed.iterationOrigin){
+        // A failed first turn has no checkpoint. Start a clean runtime with its brief only.
+        history=failed.session?.designNotes ?? failed.input.conversation?.message;
+        audience=failed.session?.audience;
+      }
+      const designNotes=appendBrief(history,message);
       if (designNotes.length > 4000) throw new ApiException(422, "累计需求过长，请选择「从新需求开始」，提交整理后的要求。");
       session = {id:resume ? previousSession!.id : id.slice(4),affinity,resume,designNotes,...(planner==="dsh" && {rootAffinity:resume ? previousSession!.rootAffinity??previousSession!.affinity : affinity,turnNumber:resume ? chain!.rows.length+1 : 1}),
-        audience:input.conversation.audience || (resume ? previousSession?.audience : "") || parsed.data.audience};
+        audience:input.conversation.audience || audience || parsed.data.audience};
     }
     if (reworkSession && (!session?.resume || session.id !== reworkSession)) throw new ApiException(409, "原返工会话或资料已经变化，请重新核对。");
     if (layerTarget && !memory.seenLayers?.some(layer=>layer.fileVersion===layerTarget.fileVersion)) {
@@ -633,7 +682,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     const layoutArchives = selected ? (await inspectRequestedLayout(tx,workspaceId,projectId,userId,input,selected,doc.canvas)).modules : undefined;
     return tx.asyncTask.create({ data: { id, jobId: id, kind, workspaceId, refId: projectId,
       inputJson: { userId, pilotBindingId:pilot.bindingId, input:acceptedInput, assetId,...(layoutArchives && {layoutArchives}),...(layerTarget && {layerTarget}),productCopyMatched:matched,...memory,...(inheritedComparisons && {comparisonParents:inheritedComparisons}),...(origin && {iterationOrigin:origin}),...(returnedRequests && {returnedRequests}), facts: parsed.data, ...(planner!=="dsh" && {skill:"brand-poster/v1"}), ...(inheritedSources && {inheritedSources}), brandRulesHash,
-        ...(sessionParentId && {sessionParentId}),
+        ...(sessionParentId && {sessionParentId}),...(resumedDirection && {resumedDirection}),
         ...(style && {styleHash: style.assetSha256}), ...(session && planner && {session, planner}) }, expiresAt: new Date(+now + waitMs) } });
   });
   return liveReceipt(row,workspaceId,projectId,userId);
@@ -1290,7 +1339,7 @@ export async function runPosterBrief(id: string) {
   let releaseBeforeText:(()=>Promise<void>)|undefined;
   let closeInvalidOutput:((message:string)=>Promise<void>)|undefined;
   try {
-    const { userId, pilotBindingId, input, facts, assetId, session, sessionParentId, layerTarget, layoutArchives, planner = "dsh", styleHash, inheritedSources, comparisonParents:parentPairs, returnedRequests, iterationOrigin:origin } = Stored.parse(row.inputJson);
+    const { userId, pilotBindingId, input, facts, assetId, session, sessionParentId, resumedDirection, layerTarget, layoutArchives, planner = "dsh", styleHash, inheritedSources, comparisonParents:parentPairs, returnedRequests, iterationOrigin:origin } = Stored.parse(row.inputJson);
     const pilot={...pilotScope(row.workspaceId,userId),projectId};
     if(pilot.bindingId!==pilotBindingId) throw new ApiException(503,"原简报的试点模型绑定不可用。");
     const checkpointScope:SolCheckpointScope|undefined=session && planner==="dsh"
@@ -1509,7 +1558,7 @@ export async function runPosterBrief(id: string) {
         await recordUsage({workspaceId:row.workspaceId,userId,kind:"SOL_IMAGE_INSPECTION",
           status:execution.current.state==="valid"?"SUCCEEDED":"FAILED",totalTokens:execution.current.provider?.usage?.totalTokens});
       }
-      const ordinal=singleDirectionRevision(turn.message);
+      const ordinal=singleDirectionRevision(turn.message) ?? resumedDirection;
       const designNotes=session.designNotes ?? turn.message;
       const approvedCopy=posterCopyPolicy(designNotes,facts.approvedCopy).copy;
       async function plan(referenceStyle:string[]|undefined, referencePlanning:boolean, resume = session!.resume) {

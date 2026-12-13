@@ -58,6 +58,8 @@ export const ActivityRow = z.object({
   costUsd: z.number().nullable().optional(),
   latencyMs: z.number().int().nullable().optional(),
   workspaceId: z.string().optional(),
+  /** Admin-only correlation hint. Never a generation ID or authorization handle. */
+  generationRef: z.string().regex(/^[a-f0-9]{16}$/).optional(),
   /** Provider-reported total tokens (null when unreported). */
   totalTokens: z.number().int().nullable().optional(),
   /** A representative thumbnail for this row, resolved on read from the soft

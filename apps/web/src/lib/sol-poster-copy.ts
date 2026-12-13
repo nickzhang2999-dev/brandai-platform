@@ -1,9 +1,18 @@
 // A quoted ban is a constraint, never a line of poster copy.
 export function posterCopyPolicy(notes:string, approved:string) {
   const excluded=new Set<string>();
-  const designNotes=notes.replace(/(?:不要(?:使用|用|写|出现|保留)?|不得(?:使用|出现)?|禁用|别(?:用|写)|去掉|排除)\s*(?:旧(?:的)?(?:口号|文案))?\s*[：:]?\s*[「“"]([^」”"\n]{1,120})[」”"]/gu, (_match,value:string)=>{
-    excluded.add(value.trim());
-    return "排除已指明的旧文案";
+  // Only an explicit, standalone reversal can lift an earlier quoted ban.
+  // It cannot add a line to the project's confirmed copy.
+  const ban=/(?:不要(?:使用|用|写|出现|保留)?|不得(?:使用|出现)?|禁用|别(?:用|写)|去掉|排除)\s*(?:旧(?:的)?(?:口号|文案))?\s*[：:]?\s*[「“"]([^」”"\n]{1,120})[」”"]/gu;
+  const restore=/(?:^|(?<=[。！!；;\n]))[ \t]*(?:请)?(?:恢复使用|取消禁用|重新允许使用)[ \t]*[「“"]([^」”"\n]{1,120})[」”"][ \t]*(?=$|[。！!；;\n])/u;
+  const designNotes=notes.replace(new RegExp(ban.source+"|"+restore.source,"gu"), (_match,remove:string|undefined,allow:string|undefined)=>{
+    if(remove!==undefined){
+      excluded.add(remove.trim());
+      return "排除已指明的旧文案";
+    }
+    const term=allow!.trim();
+    if(term && approved.includes(term))excluded.delete(term);
+    return "可用文案以本次确认清单为准";
   });
   const copy=approved.split(/\r?\n/).filter(line=>![...excluded].some(term=>term&&line.includes(term))).join("\n");
   return {designNotes,copy,excluded:[...excluded]};

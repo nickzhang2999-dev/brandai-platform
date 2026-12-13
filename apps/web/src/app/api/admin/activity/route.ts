@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
 import { ActivityResponse, type ActivityRow } from "@brandai/contracts";
 import { handleError, ok } from "@/lib/api";
@@ -6,8 +7,7 @@ import { requireAdmin } from "@/lib/admin";
 /**
  * §2.3 · GET /api/admin/activity?limit=&cursor=&kind=&status=&hasImage=
  *
- * Admin-global, per-request AI activity log over `UsageLog` (one row per AI
- * call: generate / compliance / recognize / parse-manual / edit). Headline
+ * Admin-global UsageLog includes local and external activities. Headline
  * info is TIME (latencyMs), TOKENS (totalTokens, best-effort) and "did an
  * image come back?" (imageCount > 0 + a thumbnail resolved from the soft
  * generationId reference).
@@ -51,11 +51,12 @@ export async function GET(req: Request) {
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
 
-    // Resolve one thumbnail per distinct generationId (soft ref → first
-    // version's imageUrl). Batched so the page costs one extra query, not N.
-    const genIds = [
-      ...new Set(rows.map((r) => r.generationId).filter(Boolean) as string[]),
-    ];
+    // The precheck and failed attempts share the ID with the result. Filter
+    // both the batch lookup and the projection, even for rows on the same page.
+    const thumbnailId = (row: typeof rows[number]) =>
+      (row.kind === "GENERATE" || row.kind === "EDIT") &&
+      row.status === "SUCCEEDED" && row.imageCount > 0 ? row.generationId : null;
+    const genIds = [...new Set(rows.map(thumbnailId).filter((id): id is string => !!id))];
     const thumbByGen = new Map<string, string>();
     if (genIds.length) {
       const versions = await prisma.generationVersion.findMany({
@@ -83,9 +84,10 @@ export async function GET(req: Request) {
       latencyMs: r.latencyMs ?? undefined,
       totalTokens: r.totalTokens ?? undefined,
       workspaceId: r.workspaceId,
-      imageUrl: r.generationId
-        ? thumbByGen.get(r.generationId) ?? undefined
+      generationRef: r.generationId
+        ? createHash("sha256").update(JSON.stringify([r.workspaceId, r.generationId])).digest("hex").slice(0, 16)
         : undefined,
+      imageUrl: thumbByGen.get(thumbnailId(r) ?? ""),
     }));
     const nextCursor =
       rows.length === limit ? rows[rows.length - 1]!.id : null;

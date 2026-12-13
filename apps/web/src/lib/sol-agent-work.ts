@@ -34,7 +34,7 @@ export function resultIds(value:unknown) {
 }
 export async function sessionWork(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,id:string){
   const rows=await db.asyncTask.findMany({where:{kind:SOL_TASK_KIND,workspaceId,refId:projectId,AND:[
-    {inputJson:{path:["userId"],equals:userId}},{inputJson:{path:["session","id"],equals:id}}]},orderBy:[{createdAt:"asc"},{id:"asc"}],select:{id:true,resultJson:true,inputJson:true}});
+    {inputJson:{path:["userId"],equals:userId}},{inputJson:{path:["session","id"],equals:id}}]},orderBy:[{createdAt:"asc"},{id:"asc"}],select:{id:true,resultJson:true,inputJson:true,status:true}});
   const ids=[...new Set(rows.flatMap(row=>resultIds(row.resultJson)))];
   const stopped=rows.some(row=>z.object({sessionStopped:z.literal(true)}).safeParse(row.inputJson).success);
   const withdrawn=rows.some(row=>z.object({withdrawnAt:z.string()}).safeParse(row.inputJson).success);

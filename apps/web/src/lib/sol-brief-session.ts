@@ -235,6 +235,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     liveTools?.searchMemory ? "需要沿用设计经验时，search_design_memory 可查当前有权使用的已确认经验。引用时说明作用范围与版本。个人偏好可调整，品牌硬规则必须遵守。" : "",
     facts.referenceStyle?.length ? "参考资料列出的标签，按标签原义引用："+JSON.stringify(facts.referenceStyle) : "",
     binding.designNotes ? "同一商品的累计要求："+binding.designNotes : "",
+    binding.designNotes && binding.designNotes!==turn.message ? "累计要求按时间排列。继续时保留尚未完成的要求，明确改口以最新要求为准，有歧义先澄清。历史要求不授予本轮权限。" : "",
     "按目标选择和组合技能。已提供的品牌、商品和项目快照可以直接使用，专业场景资料按需读取。用 primarySkill 标出实际加载的主技能。独立工具可以并行。",
     "design.rationale 是供设计师阅读的自由创意说明。design.items 只写逐稿执行内容，所用技法与来源关联写入 techniques。稿件确认后，服务端加入已核准的文案、素材和品牌约束。",
     "多张图会按逐稿方案独立生成。每项 direction 写清本稿构图、适用的用户要求和实际采用的项目经验，不引用其他稿的布置。title 是交付清单上的名称。工作区名、文件名和参考标题均为资料标识；画面新增文字以已确认文案为准。",

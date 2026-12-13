@@ -42,6 +42,7 @@ import {
 import { loadTermLib } from "@/lib/compliance";
 import { compileAIConstraints, constraintsEnabled } from "@/lib/ai-constraints";
 import { recordUsage, fromGenerateUsage } from "@/lib/usage";
+import { LOCAL_TEXT_PRECHECK } from "@/lib/usage-kind";
 import { getEffectiveAiSettings } from "@/lib/settings";
 import { resolveChatBrandPolicy } from "@/lib/chat-brand-policy";
 import { studioConversationProviderSize } from "../studio-conversation-provider-size";
@@ -559,24 +560,16 @@ export async function runGenerateJob(
     });
     reportProgress(20);
 
-    // §2.2 — AI compliance precheck moved here from the POST handler (was
-    // the 529 cause). Blocking findings become a readable Generation.error
-    // via PrecheckBlockError; latency is logged so the activity view shows
-    // how long each precheck actually took.
+    // The internal compliance service scans a local lexicon for text-only
+    // requests. The existing pilot text allowance is still enforced separately.
     async function textPrecheck() {
       const pcStart = Date.now();
+      let pc: PrecheckResult | undefined;
       try {
-        const pc = await runPrecheck({
+        pc = await runPrecheck({
           workspaceId,
           text: generation.sellingPoint,
         }, transport);
-        await recordUsage({
-          workspaceId,
-          userId: ownerId,
-          kind: "COMPLIANCE",
-          status: pc.blocking ? "FAILED" : "SUCCEEDED",
-          latencyMs: pc.latencyMs ?? Date.now() - pcStart,
-        });
         if (pc.blocking) throw new PrecheckBlockError(pc);
       } catch (err) {
         if (err instanceof PrecheckBlockError || solPilot) throw err;
@@ -584,6 +577,15 @@ export async function runGenerateJob(
         // and continue. The downstream generate will surface any real model
         // error; visual compliance still runs post-gen.
         console.warn("[generate] precheck call failed, continuing:", err);
+      } finally {
+        await recordUsage({
+          workspaceId,
+          userId: ownerId,
+          generationId,
+          ...LOCAL_TEXT_PRECHECK,
+          status: pc && !pc.blocking ? "SUCCEEDED" : "FAILED",
+          latencyMs: pc?.latencyMs ?? Date.now() - pcStart,
+        });
       }
       controller?.signal.throwIfAborted();
       reportProgress(25);
@@ -1145,8 +1147,8 @@ export async function runGenerateJob(
     if (studio && !job.data.studioImageTool) aiConstraints = { ...aiConstraints,
       promptAdditions: [...aiConstraints.promptAdditions, STUDIO_VISUAL_FIDELITY_PROMPT] };
 
-    // All product source/geometry checks precede even the optional paid text
-    // precheck; the company legacy sequence remains unchanged.
+    // Check product sources and geometry before the local text precheck.
+    // The company legacy sequence remains unchanged.
     if (studio) {
       if (studioExact?.layout || resolvedOutputOverlays.length) requireStudioBaseEncryption();
       await assertStudioGenerationReady(studio, controller!.signal);
@@ -1449,6 +1451,7 @@ export async function runGenerateJob(
             userId: ownerId,
             kind: "GENERATE",
             status: "FAILED",
+            generationId,
             size: `${t.width}x${t.height}`,
           });
           // One Studio target corresponds to one receipt. Keep its structured
@@ -1510,6 +1513,7 @@ export async function runGenerateJob(
         userId: ownerId,
         kind: "GENERATE",
         status: "FAILED",
+        generationId,
         size: generation.sceneType,
       });
       throw genErr;

@@ -7,7 +7,7 @@ import { ActivityTable } from "./activity-table";
 export const dynamic = "force-dynamic";
 
 /**
- * §2.3 · 运行日志(admin only)。每一次 AI 调用都在 UsageLog 里有一行 —— 把它
+ * §2.3 · 运行日志(admin only)。把 UsageLog 中的模型和本地预检活动
  * 按时间倒序铺出来,头号信息是「耗时」(latencyMs) 和「出图?」
  * (imageCount > 0)。/admin/usage 是按天 × 模型聚合的成本看板,本页是原始
  * 逐条历史,看用的是不是慢、有没有回内容。
@@ -28,9 +28,8 @@ export default async function AdminActivityPage() {
       </div>
       <h1 className="font-serif text-3xl text-foreground">运行日志</h1>
       <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-        每次 AI 调用一行(生成 / 识别 / 解析说明书 / 编辑 / 合规预检)。重点列是
-        「耗时」和「出图」—— 用来看请求是不是慢、有没有回内容。
-        想看按天聚合的成本/失败率,看{" "}
+        同一生成任务的预检和生成记录显示相同的关联码。本地词表预检单独记录，未调用外部模型。
+        按天查看用量和成本估算，请打开{" "}
         <Link className="underline hover:text-foreground" href="/admin/usage">
           用量看板
         </Link>

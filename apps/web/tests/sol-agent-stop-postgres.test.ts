@@ -392,6 +392,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     const ruleId=id();
     const compacting=failureMode==="compacted checkpoint";
     const invalid=failureMode==="invalid answer";
+    const revision="只改第二个方向，把风换成断续的红绸。其他两个方向不要改。";
+    const unfinished=invalid ? revision : "补充一个橱窗光线方向。";
     const testRoot=await mkdtemp(join(tmpdir(),"sol-text-directions-"));
     const home=join(testRoot,"worker-home");
     await mkdir(home);
@@ -426,7 +428,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         return;
       }
       if(compacting && prompt.includes("重开画布继续核对标题"))summarySeenByColdWorker=cached;
-      const failedTurn=prompt.includes("本轮设计需求（仅作设计参考）：补充一个橱窗光线方向。");
+      const failedTurn=prompt.includes("本轮设计需求（仅作设计参考）："+unfinished);
       if(failedTurn && !invalid){
         if(failureMode==="context limit"){
           res.writeHead(400,{"Content-Type":"application/json"}).end(JSON.stringify({
@@ -435,7 +437,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         }else res.destroy();
         return;
       }
-      const revising=prompt.includes("本轮设计需求（仅作设计参考）：只改第二个方向");
+      const revising=invalid ? prompt.includes("本轮设计需求（仅作设计参考）：继续") :
+        prompt.includes("本轮设计需求（仅作设计参考）：只改第二个方向");
       if(revising)restoredHistory.push(messages.some(m=>m.role==="assistant" && JSON.stringify(m.content).includes(historicalAnswer)));
       const needsSkill=tools===0 && !revising;
       const question="橱窗和商品列表哪一个是主场景？";
@@ -536,7 +539,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(0);
         return;
       }
-      const interrupted={...scope,mutationId:randomUUID(),conversation:{message:"补充一个橱窗光线方向。",parentId:second.id}};
+      const interrupted={...scope,mutationId:randomUUID(),conversation:{message:unfinished,parentId:second.id}};
       const failure=await createPosterBrief(ws,p.id,owner,interrupted);
       await runPosterBrief(failure.id);
       const failedTurn=(await listPosterBriefs(ws,p.id,owner))[0]!;
@@ -569,7 +572,9 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(await ledger()).toEqual(held);
       await replaceWorkerHome("before-resume");
 
-      const third=await submit("只改第二个方向，把风换成断续的红绸。其他两个方向不要改。",failure.id);
+      const third=await submit(invalid?"继续":revision,failure.id);
+      expect(incoming.at(-1)).toContain(unfinished);
+      if(invalid)expect(third.conversation?.designNotes).toContain(revision+"\n继续");
       expect(third).toMatchObject({goalStatus:"delivered",review:{directions:{items:[original[0],updated,original[2]]}},conversation:{resumed:true}});
       expect(third.planningRecord?.parentId).toBe(second.id);
       expect(restoredHistory).toEqual([true]);
@@ -1711,6 +1716,9 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
           const delivery=()=>({data:{generationId:job.generationId},updateProgress:async()=>{}} as Parameters<typeof runGenerateJob>[0]);
           await runGenerateJob(delivery());
           await runGenerateJob(delivery()); // A redelivered generation consumes the existing output.
+          const prechecks=await prisma.usageLog.findMany({where:{workspaceId:ws,generationId:job.generationId,
+            kind:"COMPLIANCE",provider:"local-lexicon"},select:{status:true,imageCount:true}});
+          expect(prechecks).toEqual([{status:"SUCCEEDED",imageCount:0}]);
           const staged=await prisma.studioGenerationRequest.findUniqueOrThrow({where:{id:editId},include:{outputs:true,artifacts:true}});
           expect(staged.status,staged.error??"native edit").toBe("SUCCEEDED");
           expect(staged.outputs).toHaveLength(1);

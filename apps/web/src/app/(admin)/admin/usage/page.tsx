@@ -29,8 +29,8 @@ export default async function AdminUsagePage() {
       </div>
       <h1 className="font-serif text-3xl text-foreground">用量看板</h1>
       <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-        最近 {sinceDays} 天生成调用,按 UTC 日 × 模型聚合。成本为最佳估算(静态价目表);
-        mock provider 无价计为 $0。
+        最近 {sinceDays} 天按 UTC 日期和模型统计。已标明的本地词表预检不计入调用数，
+        来源不明的历史记录沿用原统计。调用数和成本估算仅供参考，实际计费以供应商账单为准。
       </p>
 
       <div className="mt-8 grid grid-cols-2 gap-4 sm:grid-cols-4">

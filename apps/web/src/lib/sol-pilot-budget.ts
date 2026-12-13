@@ -86,7 +86,8 @@ export async function readPilotBudget(scope:PilotScope) {
   const generalUsed=rows.find(row=>row.bindingId===ledger+":general" && row.operation==="text")?.used??0;
   const generalRemaining=reviewLimit && text.remaining!==null
     ? Math.min(text.remaining,Math.max(0,allocation!.entry.text-reviewLimit-generalUsed)) : undefined;
-  // Each image Worker runs a paid text precheck. Vision is requested within a text turn.
+  // The Worker's local lexicon check consumes a pilot text slot, not a provider call.
+  // Vision is requested within a text turn.
   const needsStorage=text.state==="available" && (generate.state==="available" || edit.state==="available");
   const storageReady=!needsStorage || (await getEffectiveStorage()).configured;
   function availableMedia(media:ReturnType<typeof quota>,requiresStorage:boolean) {
