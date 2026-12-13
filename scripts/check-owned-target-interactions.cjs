@@ -359,9 +359,20 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   await works.getByRole('button',{name:/查看任务 · 第 1 稿/}).click();
   await page.getByRole('status').filter({hasText:'历史任务暂时无法核对'}).waitFor();
   await works.getByRole('button',{name:/查看任务 · 第 2 稿/}).click();
-  const original=page.locator('[data-task-id="'+ids[1]+'"] [data-version-id="older-version"]');
+  const originalSelector='[data-task-id="'+ids[1]+'"] [data-version-id="older-version"]';
+  const original=page.locator(originalSelector);
   await original.getByRole('button',{name:'恢复到画布',exact:true}).waitFor();
-  await original.locator('img').evaluate(image=>image.decode());
+  // The card can render before Chromium starts loading its lazy archive image.
+  await original.scrollIntoViewIfNeeded();
+  await page.waitForFunction(selector=>{
+    const img=document.querySelector(selector);
+    return img?.complete && img.naturalWidth>0;
+  },originalSelector+' img',{timeout:10000});
+  const decoded=await original.locator('img').evaluate(async img=>{
+    await img.decode();
+    return [img.currentSrc,img.naturalWidth,img.naturalHeight];
+  });
+  assert.deepEqual(decoded,[origin+'/api/workspaces/'+fixture.workspaceId+'/assets/target-c/raw',192,128]);
   await designTab.click();
   await works.getByText(/归档版本 older-version/).waitFor();
   assert.deepEqual(lookups,[ids[0],ids[1]]);
