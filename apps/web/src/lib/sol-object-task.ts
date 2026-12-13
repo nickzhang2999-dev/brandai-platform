@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
-import { canvasEndState, SolCanvasBriefId, SolCanvasReadback, SolCanvasPreview, SolCanvasTaskApproval, SolCanvasTaskRecovery, SolCanvasTaskId, SolCanvasTaskRequest, SolStoredCanvasTaskRequest, SolCanvasTaskView, SolPosterModelInput } from "@brandai/contracts";
+import { resolveCanvasEdit, SolCanvasBriefId, SolCanvasReadback, SolCanvasPreview, SolCanvasTaskApproval, SolCanvasTaskRecovery, SolCanvasTaskId, SolCanvasTaskRequest, SolStoredCanvasTaskRequest, SolCanvasTaskView, SolPosterModelInput } from "@brandai/contracts";
 import { ApiException } from "./api-exception";
 import { inspectSavedCanvas } from "./sol-canvas-vision";
 import { newSolVisualExecution, visualReceiptUpdate } from "./sol-visual-receipt";
@@ -39,11 +39,12 @@ function owner(workspaceId:string,projectId:string,userId:string):Prisma.AsyncTa
   return {workspaceId,kind,refId:projectId,inputJson:{path:["userId"],equals:userId}};
 }
 function taskView(row:{id:string;status:string;error:string|null;inputJson:unknown;resultJson:unknown}){
-  const stored=row.inputJson as {request:unknown;canvasCheckpoint?:unknown;visualReceipt?:unknown;goal?:string;sourceBriefId?:string};
+  const stored=row.inputJson as {request:unknown;editIntent?:unknown;canvasCheckpoint?:unknown;visualReceipt?:unknown;goal?:string;sourceBriefId?:string};
   const saved=resultSchema.parse(row.resultJson??{}),request=SolStoredCanvasTaskRequest.parse(stored.request);
   const checkpoint=row.status==="FAILED" && !saved.preview && SolCanvasPreview.safeParse(stored.canvasCheckpoint);
   return SolCanvasTaskView.parse({...(checkpoint && checkpoint.success && {recoverablePreviewId:checkpoint.data.previewId}),id:row.id,mutationId:request.mutationId,status:row.status,error:row.error,revision:request.revision,
-    message:request.message,parentTaskId:request.parentTaskId,candidateId:request.candidateId,
+    message:request.message,editIntent:stored.editIntent??resolveCanvasEdit(request)?.intent,
+    parentTaskId:request.parentTaskId,candidateId:request.candidateId,
     goal:stored.goal,sourceBriefId:stored.sourceBriefId,requery:request.requery,memoryCount:sessionKnowledge.parse(stored).memoryEvidence?.length,
     ...saved,...(saved.preview && {recommendation:solChangeSummary(saved.preview,saved.execution)}),visualReceipt:stored.visualReceipt});
 }
@@ -96,8 +97,11 @@ async function resolveParent(db:Db,scope:CanvasScope,request:CanvasRequest,doc:A
     throw new ApiException(409,"请同时选中原对话的商品图片，可搭配文字和形状一起修改。");
   const goal=brief?.goal??parent?.goal??parent?.message;
   if(!goal)throw sourceChanged();
-  return {sourceBriefId,goal,work:brief?.work,excludedCopy:stored?.excludedCopy??brief?.excludedCopy??[],lastExecution:request.requery?undefined:parent?.execution,
-    continuation:{parentTaskId,revision,goal,...(request.requery ? {requery:true} : {
+  const prior=parent && !parent.execution && (parent.question || request.requery) ? parent.editIntent : undefined;
+  const edit=resolveCanvasEdit(request,prior);
+  if(!edit)throw new ApiException(409,"与原任务的目标或限制冲突，请核对选区和角度，或解除关联后重新提交。");
+  return {sourceBriefId,goal,edit,work:brief?.work,excludedCopy:stored?.excludedCopy??brief?.excludedCopy??[],lastExecution:request.requery?undefined:parent?.execution,
+    continuation:{parentTaskId,revision,goal,...(prior && {editRequest:prior.message}),...(request.requery ? {requery:true} : {
       previousMessage:parent?.message??goal,question:parent ? parent.question : brief?.question,
       candidates:parent?.candidates,candidateId})}};
 }
@@ -141,7 +145,7 @@ export async function submitSolObjects(workspaceId:string,projectId:string,userI
     const parent=request.parentTaskId ? await resolveParent(tx,{workspaceId,projectId,userId,bindingId:pilot.bindingId},
       request,await savedCanvas(tx,workspaceId,projectId,request.revision)) : undefined;
     return tx.asyncTask.create({data:{id,workspaceId,kind,refId:projectId,status:"PENDING",expiresAt:new Date(Date.now()+360_000),
-      inputJson:{userId,request,bindingId:pilot.bindingId,...(parent && {goal:parent.goal,sourceBriefId:parent.sourceBriefId})}}});
+      inputJson:{userId,request,bindingId:pilot.bindingId,...(parent && {goal:parent.goal,sourceBriefId:parent.sourceBriefId,editIntent:parent.edit.intent})}}});
   });
   return taskView(row);
 }
@@ -233,7 +237,7 @@ async function reviewPreview(workspaceId:string,projectId:string,userId:string,
     const source=await resolveParent(tx,{workspaceId,projectId,userId,bindingId:stored.bindingId},request,doc);
     if(stored.workHash && hash(source?.work??[])!==stored.workHash)throw sourceChanged();
     if(!allowedText(preview.operations,stored.excludedCopy??[]))throw sourceChanged();
-    const plan=previewSolObjects(doc,preview.operations,canvasEndState(request));
+    const plan=previewSolObjects(doc,preview.operations,(source?.edit??resolveCanvasEdit(request))?.goals);
     if(!plan.ok || !matchesChoice(request,plan) || !matchesSolObjectImpact(doc,plan.affected,sessionKnowledge.parse(stored).memoryProduct,request.selectedIds) ||
       !sameObjects(solObjectReadback(doc,plan.affected),preview.changes.map(x=>x.before)) ||
       !sameObjects(solObjectReadback(plan.document,plan.affected),preview.changes.map(x=>x.after)))
@@ -335,7 +339,7 @@ export async function runSolObjects(id:string){
     let visual:NonNullable<ReturnType<typeof taskView>["visual"]>|undefined;
     let visualState:string|undefined;
     const model=pilotModel(pilot,"text");
-    const goals=canvasEndState(request);
+    const goals=(parent?.edit??resolveCanvasEdit(request))?.goals;
     let previewTried=false;
     const overview={...querySolObjects(doc,{mode:"overview"},request.selectedIds),endState:goals};
     const reservation=await prisma.$transaction(tx=>reserveSolText(tx,pilot,id,8,SOL_FRESH_TURN_MINIMUM));

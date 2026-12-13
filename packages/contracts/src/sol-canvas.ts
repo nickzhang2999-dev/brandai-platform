@@ -77,6 +77,39 @@ export const SolCanvasTaskRequest=canvasTask.extend({inspect:SolCanvasInspection
 export const SolStoredCanvasTaskRequest=SolCanvasTaskRequest.or(
   canvasTask.extend({inspect:z.object({frameId:objectId.optional()}).strict()}));
 
+// A bounded design requirement, separate from the campaign goal and the
+// current reply. Only the server supplies the previous intent. No approval,
+// candidate, model state, or permission to inspect an image is persisted here.
+const canvasIntent=z.object({
+  message:canvasTask.shape.message,
+  constraints:SolCanvasConstraints.optional(),
+  protectedIds:SolObjectSelection.optional(),
+}).strict();
+type CanvasIntent=z.infer<typeof canvasIntent>;
+type EditInput=Pick<z.infer<typeof canvasTask>,"selectedIds"|"candidateId"|"message"|"constraints">;
+
+export function resolveCanvasEdit(input:EditInput,prior?:CanvasIntent){
+  const ids=input.candidateId?[input.candidateId]:input.selectedIds;
+  // Explicit constraints protect the original selection. A clarification may
+  // narrow it to one of those objects. Never move that protection elsewhere.
+  if(prior?.protectedIds && (!ids.length || ids.some(id=>!prior.protectedIds!.includes(id)) ||
+    (!input.candidateId && ids.length!==prior.protectedIds.length)))return null;
+  const original=prior && canvasEndState({...input,message:prior.message,constraints:prior.constraints});
+  const current=canvasEndState(input);
+  const degrees=[prior?.constraints?.degrees,original?.degrees,current?.degrees].filter(n=>n!==undefined);
+  if(new Set(degrees).size>1)return null;
+  const constraints={...prior?.constraints,...input.constraints};
+  const intent:CanvasIntent={message:prior?.message??input.message};
+  if(Object.keys(constraints).length){
+    intent.constraints=constraints;
+    intent.protectedIds=ids;
+  }
+  // Re-evaluate simple wording once an ambiguous target has been identified.
+  // Keep the candidate restriction local to this selection.
+  const goals=original || current ? {...original,...current,ids} : undefined;
+  return {intent,goals};
+}
+
 export const SolCanvasReadback=z.object({
   id:objectId,kind,parentId:z.string(),label:z.string(),x:z.number(),y:z.number(),width:z.number(),height:z.number(),
   degrees:z.number(),opacity:z.number(),text:z.string().optional(),size:z.number().optional(),align:z.string().optional(),
@@ -89,7 +122,7 @@ export const SolCanvasPreview=z.object({
 export const SolCanvasExecution=z.object({revision:z.number().int().nonnegative(),objects:z.array(SolCanvasReadback).max(32)});
 export const SolCanvasTaskView=z.object({
   id:SolCanvasTaskId,mutationId:z.string().uuid().optional(),revision:z.number(),status:z.enum(["PENDING","RUNNING","FAILED","SUCCEEDED"]),
-  message:canvasTask.shape.message.optional(),goal:z.string().max(4000).optional(),
+  message:canvasTask.shape.message.optional(),editIntent:canvasIntent.optional(),goal:z.string().max(4000).optional(),
   parentTaskId:parentTaskId.optional(),sourceBriefId:SolCanvasBriefId.optional(),candidateId:objectId.optional(),
   requery:z.literal(true).optional(),question:z.string().max(320).optional(),
   trace:z.object({skills:z.array(SolSkillName).max(12),toolReads:z.array(SolReadTool).max(24),

@@ -9,6 +9,7 @@ import { readEditorDocument, saveEditorDocument } from "../src/lib/editor-docume
 import { decodeOwnedCanvas, encodeOwnedCanvas } from "../src/lib/owned-canvas-codec";
 import { emptyOwnedDocument, type OwnedCanvasItem } from "../src/lib/owned-canvas-model";
 import { approveSolObjects, dispatchSolObjects, recoverSolObjects, readSolObjects, runSolObjects, submitSolObjects } from "../src/lib/sol-object-task";
+import { previewSolObjects, solObjectReadback } from "../src/lib/sol-object-harness";
 import { pilotTextLimit } from "../src/lib/sol-pilot-binding";
 import { reservePilotCalls, releaseUnusedPilotText } from "../src/lib/sol-pilot-budget";
 import { bindTestMediaWindow, bindTestPilot } from "./sol-pilot-fixture";
@@ -47,7 +48,7 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
   ];
   const observe:[string,object][]=[["skill",{name:"targeted-revision"}],["observe_canvas",{}]];
   const question="画框里的两处标题，要改哪一个？";
-  const second=[{id:"shape:subtitle",action:"text",value:"仅改第二个标题"}];
+  const second=[{id:"shape:subtitle",action:"text",value:"午后清风"}];
   const scenarios:Record<"plan"|"review"|"ask"|"choose"|"fresh"|"broken"|"upright"|"claim",[string,object][]>={
     plan:steps,review:observe,
     claim:observe,
@@ -61,6 +62,7 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     ask:[...observe,["query_objects",{mode:"find",kind:"text",text:"标题"}]],
     choose:[...observe,["preview_objects",{operations:[{id:"shape:title",action:"text",value:"误选第一处标题"}]}],
       ["preview_objects",{operations:[{id:"shape:subtitle",action:"text",value:"活动副标题"},{id:"shape:shape",action:"move",dx:8,dy:0}]}],
+      ["preview_objects",{operations:[...second,{id:"shape:subtitle",action:"resize",width:120,height:36}]}],
       ["preview_objects",{operations:second}]],
   };
   const seen:string[]=[], observations:string[]=[], visualIds:string[]=[];
@@ -200,7 +202,8 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
 
     // Same owner, project and revision. A new request must not silently resume any prior task.
     scenario="ask";
-    const ask={...input,revision:persisted.revision,selectedIds:[],mutationId:randomUUID(),message:"帮我改一下标题"};
+    const ask={...input,revision:persisted.revision,selectedIds:["shape:title","shape:subtitle"],constraints:{keepSize:true},
+      mutationId:randomUUID(),message:"帮我把标题改成午后清风"};
     const clarification=await submitSolObjects(workspaceId,projectId,owner,ask);
     await runSolObjects(clarification.id);
     const reopened=await readSolObjects(workspaceId,projectId,owner);
@@ -214,7 +217,8 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     expect(observations[1]).toContain("overview");
     expect(observations[1]).not.toMatch(/lastExecution|continuation|新的画布标题/);
 
-    const choose={...ask,mutationId:randomUUID(),parentTaskId:clarification.id,candidateId:"shape:subtitle",message:"第二个"};
+    const choose={...ask,constraints:undefined,mutationId:randomUUID(),parentTaskId:clarification.id,
+      candidateId:"shape:subtitle",message:"按原要求修改我指定的对象。"};
     // Use identical documents in both projects so a revision/shape match cannot mask an ownership bug.
     const copy=await saveEditorDocument(workspaceId,foreign,owner,{revision:0,format:"novart-native-v1",
       mutationId:randomUUID(),canvas:await encodeOwnedCanvas(document)});
@@ -255,8 +259,10 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
       expect(observations[2]).toContain(value);
     expect(observations[2]!.replaceAll("\\","")).toMatch(/"candidateId"\s*:\s*"shape:subtitle"/);
     expect(observations[2]).not.toMatch(/lastExecution|previewId|visualReceipt/);
+    expect(seen.at(-4)).toContain("candidate_mismatch");
     expect(seen.at(-3)).toContain("candidate_mismatch");
-    expect(seen.at(-2)).toContain("candidate_mismatch");
+    expect(seen.at(-2)).toContain("goal_mismatch");
+    expect(seen.at(-2)).toContain("size");
     expect(seen.at(-2)).not.toContain("previewId");
     expect(visualIds).toHaveLength(1);
     expect((await readEditorDocument(workspaceId,projectId,owner)).checksum).toBe(persisted.checksum);
@@ -265,6 +271,20 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     // Even when its list of changes matches the recomputed plan, approval must reject it.
     const current=await prisma.asyncTask.findUniqueOrThrow({where:{id:selected.id}});
     const original=JSON.parse(JSON.stringify(current.resultJson));
+    // A historical worker might have checkpointed an exact but invalid resize.
+    // Both recovery and approval must recompute the parent's constraints.
+    const wrong=previewSolObjects(parsed,[...second,{id:"shape:subtitle",action:"resize",width:120,height:36}]);
+    if(!wrong.ok)throw new Error("Expected resize fixture");
+    const invalid={...original.preview,operations:wrong.operations,changes:[{
+      before:solObjectReadback(parsed,wrong.affected)[0],after:solObjectReadback(wrong.document,wrong.affected)[0]}]};
+    const storedInput=JSON.parse(JSON.stringify(current.inputJson));
+    const invalidInput={...storedInput,canvasCheckpoint:invalid};
+    await prisma.asyncTask.update({where:{id:selected.id},data:{inputJson:invalidInput,resultJson:{...original,preview:invalid}}});
+    const oldToken={id:selected.id,previewId:invalid.previewId};
+    await expect(approveSolObjects(workspaceId,projectId,owner,{...oldToken,action:"approve-objects"})).rejects.toMatchObject({status:409});
+    await prisma.asyncTask.update({where:{id:selected.id},data:{status:"FAILED",resultJson:{}}});
+    await expect(recoverSolObjects(workspaceId,projectId,owner,{...oldToken,action:"recover-objects"})).rejects.toMatchObject({status:409});
+    await prisma.asyncTask.update({where:{id:selected.id},data:{status:"SUCCEEDED",inputJson:storedInput,resultJson:original}});
     const legacy=structuredClone(original);
     const sideEffect={...legacy.preview.changes[0].after,id:"shape:shape",kind:"shape"};
     legacy.preview.operations.push({id:"shape:shape",action:"move",dx:8,dy:0});
@@ -291,15 +311,18 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     expect(confirmed.checksum).toBe(manual.checksum);
     expect(confirmed.revision).toBe(manual.revision);
     scenario="fresh";
-    const fresh={...ask,mutationId:randomUUID(),parentTaskId:clarification.id,revision:manual.revision,requery:true};
+    const fresh={...ask,message:"按原目标重新查找",constraints:undefined,
+      mutationId:randomUUID(),parentTaskId:clarification.id,revision:manual.revision,requery:true};
     await expect(submitSolObjects(workspaceId,projectId,owner,{...fresh,candidateId:"shape:subtitle"}))
       .rejects.toMatchObject({status:422});
     const restart=await submitSolObjects(workspaceId,projectId,owner,fresh);
     await runSolObjects(restart.id);
     expect(await readSolObjects(workspaceId,projectId,owner,restart.id)).toMatchObject({
-      status:"SUCCEEDED",requery:true,goal:ask.message,candidates:[{id:"shape:subtitle"}],
+      status:"SUCCEEDED",requery:true,goal:ask.message,editIntent:{message:ask.message,constraints:ask.constraints},candidates:[{id:"shape:subtitle"}],
       trace:{skills:["targeted-revision"],toolReads:expect.arrayContaining(["observe_canvas","query_objects"])}});
     expect(observations.at(-1)).toContain("requery");
+    expect(observations.at(-1)).toContain("editRequest");
+    expect(observations.at(-1)).toContain(ask.message);
     expect(observations.at(-1)).not.toMatch(/新的画布标题|candidateId|candidates|previewId|lastExecution|visualReceipt/);
     expect(seen.at(-3)).toContain("read_current_objects_first");
     expect(seen.at(-1)).toContain("read_current_objects_first");
@@ -352,11 +375,11 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     const [written,repeat]=await Promise.all([apply(),apply()]);
     expect(written.execution).toEqual(repeat.execution);
     expect(written).toMatchObject({status:"FAILED",execution:{revision:manual.revision+1,
-      objects:[{id:"shape:subtitle",text:"仅改第二个标题"}]}});
+      objects:[{id:"shape:subtitle",text:"午后清风"}]}});
     expect(requests).toBe(afterFailure);
     const savedAfterFailure=await readEditorDocument(workspaceId,projectId,owner);
     expect(savedAfterFailure.revision).toBe(manual.revision+1);
-    expect((await decodeOwnedCanvas(savedAfterFailure.canvas)).items.find(i=>i.id==="shape:subtitle")?.text).toBe("仅改第二个标题");
+    expect((await decodeOwnedCanvas(savedAfterFailure.canvas)).items.find(i=>i.id==="shape:subtitle")?.text).toBe("午后清风");
 
     second[0]!.value="下一次中断";
     const stalled=await interrupted(savedAfterFailure.revision);

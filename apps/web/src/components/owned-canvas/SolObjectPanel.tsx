@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { canvasEndState, type SolCanvasConstraints, SolCanvasTaskRequest, SolCanvasTaskView, type StudioGenerationView } from "@brandai/contracts";
+import { resolveCanvasEdit, type SolCanvasConstraints, SolCanvasTaskRequest, SolCanvasTaskView, type StudioGenerationView } from "@brandai/contracts";
 import type { z } from "zod";
 import { useCanvasBrief } from "./useCanvasBrief";
 import { SolCanvasDeliveries } from "./SolCanvasDeliveries";
@@ -62,7 +62,6 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   const [linked,setLinked]=useState<Props["source"]>();
   const [follow,setFollow]=useState<string>();
   const [candidateId,setCandidateId]=useState<string>();
-  const goals=canvasEndState({message,selectedIds,candidateId,constraints});
   const [requeryRevision,setRequeryRevision]=useState<number>();
   const pinned=useRef<string|undefined>(undefined);
   const parentTaskId=follow??linked?.briefId;
@@ -72,6 +71,9 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   const sourceStale=!!(receipt?.withdrawnAt || receipt?.sessionStopped || receipt?.references?.stale || receipt?.memoryStale);
   const parentRevision=follow ? row?.execution?.revision??row?.revision : linked?.revision;
   const requery=requeryRevision!==undefined && requeryRevision===revision && !!parentTaskId;
+  const prior=follow && row?.id===follow && !row.execution && (row.question || requery) ? row.editIntent : undefined;
+  const edit=resolveCanvasEdit({message,selectedIds,candidateId,constraints},prior);
+  const goals=edit?.goals;
   const outdated=!requery && !!parentTaskId && parentRevision!==undefined && revision!==parentRevision;
   const consentKey=JSON.stringify([workspaceId,projectId,userId,readOnly,revision,selectedIds,frameId,activePanel,parentTaskId,candidateId,requery]);
   const scopeVersion=useRef(0);
@@ -129,7 +131,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   },[base,userId,reload,linked,activePanel]);
 
   async function submit(){
-    if(action.current || !activePanel || outdated || (parentTaskId && sourceStale) || readOnly || active(row) || retryBlocked || (!pending.current && !message.trim()))return;
+    if(!edit || action.current || !activePanel || outdated || (parentTaskId && sourceStale) || readOnly || active(row) || retryBlocked || (!pending.current && !message.trim()))return;
     action.current=true;setBusy(true);setError("");
     try{
       if(!pending.current){
@@ -182,7 +184,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     setRequeryRevision(undefined);
     setFollow(undefined);setCandidateId(undefined);setLinked(undefined);setError("");setVisual(false);
   }
-  const inferred=canvasEndState({message,selectedIds,candidateId});
+  const inferred=resolveCanvasEdit({message,selectedIds,candidateId},prior)?.goals;
   const limits=[["degrees","角度归零"],["keepSize","保持尺寸"],["keepCenter","保持中心"],["onlyTargets","只改指定对象"]] as const;
   const frozen=busy || readOnly || !!pending.current;
   const currentRevision=row?.execution?.revision??row?.revision;
@@ -196,6 +198,8 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
       {parentTaskId && <div className="space-y-1 rounded-lg bg-muted p-2 text-xs" aria-label="本次续作">
         <p className="font-medium">继续{follow?"画布任务":"原对话"} · 版本 {parentRevision}</p>
         <p className="break-words">{row?.goal??linked?.goal??row?.message}</p>
+        {prior && prior.message!==row?.goal && <p className="break-words">改稿要求 · {prior.message}</p>}
+        {!edit && <p role="alert">选区或角度与原要求冲突。请核对选择，或解除关联后重新提交。</p>}
         {candidateId && <p>已指定 {row?.candidates?.find(item=>item.id===candidateId)?.label} · {candidateId}</p>}
         {requery && <p role="status">沿用原目标，在版本 {revision} 重新查找。旧候选和审批已失效。</p>}
         {outdated && <p role="status">画布已更新，旧候选和审批已失效。</p>}
@@ -245,7 +249,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
               else if(key==="degrees")next.degrees=0;
               else next[key]=true;
               setConstraints(Object.keys(next).length?next:undefined);
-            }}>{active?"✓ ":""}{label}</button>;
+            }}>{active?"✓ ":""}{key==="degrees" && goals?.degrees ? "最终角度 "+goals.degrees+"°" : label}</button>;
         })}</div>
         {goals && <p className="text-muted-foreground">要求中已明确的限制会自动勾选。无法满足时不会生成可保存的预演。</p>}
       </fieldset>}
@@ -256,7 +260,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         ? "选区或版本已变化，请先读取原任务，或编辑需求后重新确认审稿范围。"
         : "原提交包含一次视觉审稿。请先读取任务，重试会沿用原提交编号和审稿范围。"}</p>}
       <div className="flex flex-wrap gap-2">
-        <button className={button} type="submit" disabled={!loaded || !activePanel || outdated || (!!parentTaskId && sourceStale) || readOnly || busy || retryBlocked || active(row) || (!pending.current && !message.trim())}>
+        <button className={button} type="submit" disabled={!edit || !loaded || !activePanel || outdated || (!!parentTaskId && sourceStale) || readOnly || busy || retryBlocked || active(row) || (!pending.current && !message.trim())}>
           {pending.current?"重试原提交":"准备画布操作"}</button>
         <button className={button} type="button" disabled={busy} onClick={()=>{setError("");setReload(n=>n+1);}}>读取任务</button>
         {!!pending.current && !busy && <button className={button} type="button" onClick={()=>{pending.current=undefined;setRetryBlocked(false);setReload(n=>n+1);}}>编辑需求</button>}

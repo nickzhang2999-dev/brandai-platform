@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
-import { canvasEndState, SolCanvasTaskRequest } from "@brandai/contracts";
+import { canvasEndState, resolveCanvasEdit, SolCanvasTaskRequest } from "@brandai/contracts";
 import { emptyOwnedDocument } from "../src/lib/owned-canvas-model";
 import { previewSolObjects, querySolObjects, solObjectReadback } from "../src/lib/sol-object-harness";
 
@@ -47,4 +47,22 @@ it("does not guess a target for free text, negations or quoted copy",()=>{
     expect(canvasEndState({...request,message})).toBeUndefined();
   expect(canvasEndState({...request,selectedIds:[]})).toBeUndefined();
   expect(canvasEndState({...request,message:"第二个",candidateId:other})).toEqual({ids:[other],onlyTargets:true});
+});
+
+it("retains an unresolved edit across a new search without trusting client intent or stale candidates",()=>{
+  const initial={message:"把活动标题改成“午后清风”",selectedIds:[id,other],constraints:{keepSize:true,keepCenter:true} as const};
+  const ask=resolveCanvasEdit(initial)!;
+  const search=resolveCanvasEdit({message:"沿用目标，在当前版本重新查找",selectedIds:[other,id]},ask.intent)!;
+  expect(search.intent.message).toBe(initial.message);
+  const choose={message:"按原要求修改我指定的对象。",candidateId:other,selectedIds:[]};
+  const answer=resolveCanvasEdit(choose,search.intent)!;
+  expect(answer.goals).toEqual({ids:[other],keepCenter:true,keepSize:true,onlyTargets:true});
+  expect(previewSolObjects(doc,[{...move,id:other}],answer.goals)).toMatchObject({ok:false,field:"center"});
+  expect(previewSolObjects(doc,[{id:other,action:"resize",width:60,height:240}],answer.goals)).toMatchObject({ok:false,field:"size"});
+  expect(resolveCanvasEdit({...choose,candidateId:"shape:outside"},search.intent)).toBeNull();
+  expect(resolveCanvasEdit({message:"查找",selectedIds:[id]},search.intent)).toBeNull();
+  expect(resolveCanvasEdit({...choose,constraints:{degrees:35}},{message:"扶正"})).toBeNull();
+  expect(SolCanvasTaskRequest.safeParse({...request,editIntent:ask.intent}).success).toBe(false);
+  const source=resolveCanvasEdit({message:"只修改指定标题，保持尺寸",selectedIds:[id]})!;
+  expect(resolveCanvasEdit(choose,source.intent)?.goals).toEqual({ids:[other],keepSize:true,onlyTargets:true});
 });

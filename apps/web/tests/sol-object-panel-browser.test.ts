@@ -202,7 +202,8 @@ it.skipIf(!process.env.TEST_CHROME)("links an explicit conversation and reopens 
       const body=SolCanvasTaskRequest.parse(await req.json());
       current=SolCanvasTaskView.parse({...task,id:body.candidateId?task.id:id,mutationId:body.mutationId,goal,
         sourceBriefId:briefId,status:"SUCCEEDED",message:body.message,parentTaskId:body.parentTaskId,
-        ...(body.candidateId?{recommendation:"已定位第二处标题"}:{question,candidates:[heading,second]})});
+        ...(body.candidateId?{recommendation:"已定位第二处标题"}:{
+          editIntent:{message:"把标题改成午后清风，保持中心、保持尺寸"},question,candidates:[heading,second]})});
       return Response.json(current);
     },
     exercise:async(page:Page,requests:Array<ReturnType<typeof SolCanvasTaskRequest.parse>>)=>{
@@ -210,7 +211,7 @@ it.skipIf(!process.env.TEST_CHROME)("links an explicit conversation and reopens 
       await enter.click();
       const panel=page.getByRole("region",{name:"Sol 画布设计"});
       await panel.getByText(goal).waitFor();
-      await panel.getByLabel("画布设计要求").fill("调整标题");
+      await panel.getByLabel("画布设计要求").fill("把标题改成午后清风，保持中心、保持尺寸");
       const submit=panel.getByRole("button",{name:"准备画布操作"});
       await submit.click();
       await panel.getByText("Sol 待确认 · "+question).waitFor();
@@ -228,6 +229,12 @@ it.skipIf(!process.env.TEST_CHROME)("links an explicit conversation and reopens 
       expect(await panel.getByRole("checkbox").isChecked()).toBe(false);
       await candidate.click();
       await panel.getByText(/已指定 随行杯/).waitFor();
+      await panel.getByText(/改稿要求 · 把标题改成午后清风/).waitFor();
+      for(const name of [/保持中心/,/保持尺寸/,/只改指定对象/]){
+        const guard=panel.getByRole("button",{name});
+        expect(await guard.getAttribute("aria-pressed")).toBe("true");
+        expect(await guard.isDisabled()).toBe(true);
+      }
       await submit.click();
       await panel.getByText("已定位第二处标题").waitFor();
       expect(requests).toHaveLength(2);

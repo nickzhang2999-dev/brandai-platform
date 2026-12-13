@@ -685,7 +685,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     let canvasTurn=false;
     let archiveTurn:"locate"|"edit"|undefined;
     let titleId="";
-    const archiveReads:string[]=[];
+    const archiveReads:string[]=[],editObservations:string[]=[];
     const canvasObservations:string[]=[];
     const operations=[{id:scope.target.shapeId,action:"move",dx:32,dy:0}];
     if(skill==="brand-guidance"){
@@ -783,6 +783,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         steps.push(["skill",{name:"targeted-revision"}],["observe_canvas",{}],["read_work_result",{}],
           ["query_objects",{mode:"find",kind:"text",text:"活动标题"}]);
         if(archiveTurn==="edit")steps.push(["preview_objects",{operations:[{id:titleId,action:"text",value:"午后清风"}]}]);
+        if(i===2 && archiveTurn==="edit")editObservations.push(toolReceipts.at(-1)!);
         if(i===3)archiveReads.push(toolReceipts.at(-1)!);
       }
       const step=steps[i];
@@ -1197,6 +1198,9 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
             const ready=await readSolObjects(ws,p.id,owner,choose.id);
             expect(ready,ready?.error??"archive preview").toMatchObject({status:"SUCCEEDED",sourceBriefId:row.id,
               goal:expect.stringContaining(term),preview:{changes:[{after:{id:titleId,text:"午后清风"}}]}});
+            expect(editObservations).toHaveLength(1);
+            for(const required of [term,"editRequest","将活动标题改为午后清风",titleId])
+              expect(editObservations[0]).toContain(required);
             expect(archiveReads).toHaveLength(2);
             for(const packet of archiveReads){
               for(const [index,module] of before.modules.entries()){
