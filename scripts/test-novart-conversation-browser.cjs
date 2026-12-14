@@ -25,6 +25,7 @@ const messageReads = new Map();
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf6EAAAAASUVORK5CYII=', 'base64');
 const references = [1, 2].map(number => ({referenceId: `shape:image${number}`, shapeId: `shape:image${number}`, name: `图片${number}`, assetId: `asset${number}`,
   assetSha256: String(number).repeat(64), width: 1080, height: 1920, purpose: 'REFERENCE'}));
+let homeResult='NOT_ACCEPTED';
 const fixture = {workspaceId: 'fixture-workspace', projectId: 'fixture-project', userId: 'fixture-user'};
 const check = label => report.checks.push(label);
 const json = (res, value, status = 200) => {res.writeHead(status, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'}); res.end(JSON.stringify(value));};
@@ -46,6 +47,11 @@ async function handle(req, res) {
   }
   if (url.pathname === '/studio/generation' && req.method === 'POST') {generationPosts++; return json(res, {error: 'No provider is configured in this interaction fixture'}, 424);}
   if (url.pathname === '/api/studio/brand-knowledge/status') return json(res, {workspaceId:fixture.workspaceId,brandName:'隔离测试品牌',applicationEnabled:true,confirmedCount:0,draftCount:0,savedDraftAvailable:false});
+  if (url.pathname === '/studio/home-receipt') {
+    assert.equal(req.method,'GET'); assert.equal(req.headers['x-novart-user'],fixture.userId);
+    assert.equal(url.searchParams.get('workspaceId'),fixture.workspaceId);
+    return json(res,{requestId:url.searchParams.get('requestId'),projectId:fixture.projectId,checksum:'a'.repeat(64),status:homeResult});
+  }
   if (url.pathname.endsWith('/studio-conversation')) {
     assert.equal(req.headers['x-novart-user'], fixture.userId);
     if (url.pathname.includes('/projects/fixture-other-project/')) {assert.equal(req.method,'GET');await new Promise(resolve=>setTimeout(resolve,600));return json(res,{messages:[],nextCursor:null,draft:null});}
@@ -106,7 +112,7 @@ function Fixture(){const panel=useRef<any>(null),[selected,setSelected]=useState
  const run=(fn:any)=>{try{Promise.resolve(fn()).catch(e=>setNotice(e.message))}catch(e:any){setNotice(e.message)}};
  return <><fieldset><legend>交互测试夹具 · 非业务验收</legend><button onClick={()=>setSelected([refs[0]])}>选择图片1</button><button onClick={()=>setSelected([refs[1],refs[0]])}>选择图片2和1</button><button onClick={()=>run(()=>panel.current.addReferences(selected))}>加入当前选择</button><button onClick={()=>run(()=>panel.current.addReferences([refs[1]],refs[1].referenceId))}>固定快捷目标图片2</button><button onClick={()=>run(async()=>{await panel.current.flush();setNotice('离页草稿已确认')} )}>模拟品牌离页保存</button><p role="status">{notice}</p></fieldset>
  <button onClick={()=>setProjectId('fixture-other-project')}>切换另一个项目</button><button onClick={()=>run(()=>panel.current.startHome('首页生成一张海报','605a9288-8aae-4ccd-8ced-99c05e32b2bd',[Object.fromEntries(Object.entries(refs[0]).reverse())]))}>首页开始创作</button><button onClick={()=>run(()=>panel.current.quickEdit(refs[0],'后来的快捷编辑不应篡改原请求'))}>直接快捷修改图片1</button>
- <div className="fixture-panel"><OwnedConversationPanel ref={panel} {...${JSON.stringify(fixture)}} projectId={projectId} readOnly={readOnly} api={ownedApi} prepare={async()=>{(window as any).__conversationPrepareCalls=((window as any).__conversationPrepareCalls||0)+1;return {documentRevision:1,workflowRevision:0}}} selectedReferenceIds={references=>references.filter(ref=>selected.some(value=>value.shapeId===ref.shapeId)).map(ref=>ref.referenceId)} onAddReference={()=>setNotice("打开素材库")} onAdvancedSettings={()=>{(window as any).__advancedSettingsOpened=((window as any).__advancedSettingsOpened||0)+1;}} onNotice={setNotice} onGeneration={()=>{}} onInsert={async()=>{}} onInsertLayers={async()=>{}} /></div></>}
+ <div className="fixture-panel"><OwnedConversationPanel imageNotice={new URL(location.href).searchParams.has('offline')?'生图服务尚未配置。':null} ref={panel} {...${JSON.stringify(fixture)}} projectId={projectId} readOnly={readOnly} api={ownedApi} prepare={async()=>{(window as any).__conversationPrepareCalls=((window as any).__conversationPrepareCalls||0)+1;return {documentRevision:1,workflowRevision:0}}} selectedReferenceIds={references=>references.filter(ref=>selected.some(value=>value.shapeId===ref.shapeId)).map(ref=>ref.referenceId)} onAddReference={()=>setNotice("打开素材库")} onAdvancedSettings={()=>{(window as any).__advancedSettingsOpened=((window as any).__advancedSettingsOpened||0)+1;}} onNotice={setNotice} onGeneration={()=>{}} onInsert={async()=>{}} onInsertLayers={async()=>{}} /></div></>}
 createRoot(document.getElementById('root')!).render(<Fixture/>);`);
   await esbuild.build({entryPoints:[entry],outfile:path.join(directory,'app.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',tsconfig:path.join(repo,'apps/web/tsconfig.json'),nodePaths:[path.join(repo,'apps/web/node_modules')],define:{'process.env.NODE_ENV':'"development"'},logLevel:'silent'});
   fs.writeFileSync(path.join(directory, 'schemas.ts'), `export {StudioConversationInput,StudioConversationDraftInput,StudioConversationMessage} from '${absolute('packages/contracts/src/studio-conversation')}';export {StudioGenerationView,StudioGenerationArchiveRetryInput} from '${absolute('packages/contracts/src/studio-generation')}';export {parseStudioConversationIntent} from '${absolute('apps/web/src/lib/studio-conversation-intent')}';`);
@@ -297,6 +303,22 @@ createRoot(document.getElementById('root')!).render(<Fixture/>);`);
   await page.reload();await ready();assert.equal(await page.locator('[data-message-id]').count(),1);await button('首页开始创作').click();await button('检查上次提交').waitFor({state:'hidden'});assert.equal(postInputs.length,homePosts+1);
   assert.equal(await page.evaluate(key=>localStorage.getItem(key),'deepflare:conversation-pending:'+JSON.stringify([fixture.userId,fixture.workspaceId,fixture.projectId])),null);
   check('home-start-lost-receipt-confirms-reordered-reference-keys-from-history-without-second-post');
+
+  stage='home-unaccepted-draft-released';
+  const homeKey='deepflare:conversation-pending:'+JSON.stringify([fixture.userId,fixture.workspaceId,fixture.projectId]);
+  const originalHome=postInputs.at(-1);messages=[];
+  await page.evaluate(([key,data])=>localStorage.setItem(key,JSON.stringify(data)),[homeKey,originalHome]);
+  await page.reload();await ready();await page.getByText(/还没收到这次创作/).waitFor();
+  assert.equal(postInputs.length,homePosts+1);homeResult='RELEASED';
+  await button('检查上次提交').click();await button('检查上次提交').waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(key=>localStorage.getItem(key),homeKey),null);assert.equal(postInputs.length,homePosts+1);
+  check('released-home-journal-unlocks-on-read-without-a-second-send');
+  stage='no-image-service';await page.goto(origin+'/?offline');await ready();
+  await page.getByText(/生图服务尚未配置/).waitFor();
+  await input().fill('保留这个草稿');await saved();assert(await button('发送').isDisabled());
+  await input().press('Enter');assert.equal(postInputs.length,homePosts+1);assert.equal(draft.text,'保留这个草稿');
+  check('disabled-service-blocks-image-send-but-keeps-draft-editing');
+  await page.goto(origin);await ready();
 
   stage = 'composer-target-choice';await show([]);await button('选择图片2和1').click();await button('加入当前选择').click();await saved();
   const targetChoice=(number=1)=>page.getByRole('button',{name:`设为修改对象 图片${number}`,exact:true});

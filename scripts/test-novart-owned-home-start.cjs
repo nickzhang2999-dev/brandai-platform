@@ -87,7 +87,7 @@ function harness(options = {}) {
   }
   {
     const requestId=randomUUID(),originalFile=file(),record={version:1,creationMode:'image',items:[{id:randomUUID(),file:originalFile,name:'fixture.png',taskId:null,uploadStarted:false}],submitted:{requestId,projectId:'project-fixture',brief:'保留原需求',projectName:'原项目',startCreation:true,creationStarted:false,creationAccepted:false}};
-    const f=harness({stored:record});await f.ready();await flush(()=>!f.module.snapshot().checkingRecovery);
+    const f=harness({stored:record});await f.ready();await flush(()=>!f.module.snapshot().checkingRecovery&&!f.module.snapshot().busy);
     await f.get('ns-mode-copywriting').listeners.click();
     assert.equal(f.data.submitted.requestId,requestId,'Selecting a mode cannot discard the original request');
     assert.match(f.get('ns-home-mode-status').children[0].textContent,/上次项目尚未交接完成/);
@@ -98,11 +98,12 @@ function harness(options = {}) {
   }
   {
     const requestId=randomUUID(),record={version:1,creationMode:'image',items:[],submitted:{requestId,projectId:'project-fixture',brief:'结果还未确认',projectName:'原项目',startCreation:true,creationStarted:true,creationAccepted:false}};
-    const f=harness({stored:record});await f.ready();await flush(()=>!f.module.snapshot().checkingRecovery);
+    const f=harness({stored:record});await f.ready();await flush(()=>!f.module.snapshot().checkingRecovery&&!f.module.snapshot().busy);
     await f.get('ns-mode-copywriting').listeners.click();
     assert.equal(f.data.submitted.requestId,requestId);assert.equal(f.module.snapshot().creationMode,'image');
     assert.match(f.get('ns-home-mode-status').children[0].textContent,/提交结果还未确认/);
-    assert.ok(findControl(f,'继续原项目'));assert.equal(findControl(f,'保留原项目并切换文案'),undefined);
+    assert.equal(f.get('ns-create').querySelector('span').textContent,'核对状态');
+    assert.equal(findControl(f,'继续原项目'),undefined);assert.equal(findControl(f,'保留原项目并切换文案'),undefined);
     assert.equal(f.creates.length,0);assert.equal(f.posts.length,0);count++;
   }
   {
@@ -201,12 +202,16 @@ function harness(options = {}) {
     const f=harness({autoAck:false});await f.ready();f.get('ns-home-brief').value='月光下的森林';await f.create();const run=f.resume();await flush(()=>f.posts.length===1);const first=f.posts[0].value;
     await f.module.resume(f.entry,true);assert.equal(f.posts.length,1,'Repeated start while waiting must stay in the same run');
     f.fire(30000);await run;assert.equal(f.data.submitted.requestId,first.requestId);assert.equal(f.get('ns-home-brief').value,first.text);
-    const retry=f.resume();await flush(()=>f.posts.length===2);assert.deepEqual(f.posts[1].value,first);assert.equal(f.creates.length,1);f.ack(f.posts[1].value);await retry;assert.equal(f.module.hasDraft(),false);count++;
+    await f.resume();assert.equal(f.posts.length,1,'A timed-out receipt cannot authorize replay');
+    assert.equal(f.creates.length,1);assert.equal(f.module.hasDraft(),true);count++;
   }
   {
     const f=harness({autoAck:false});await f.ready();f.get('ns-home-brief').value='另一份需求';await f.create();const run=f.resume();await flush(()=>f.posts.length===1);const first=f.posts[0].value;
     f.ack(first,{status:'failed',error:'Synthetic editor save rejected'});await run;assert(f.module.hasDraft());
-    const recovered=harness({stored:f.data});await recovered.ready();await recovered.create();await recovered.resume();assert.equal(recovered.creates.length,0);assert.equal(recovered.posts[0].value.requestId,first.requestId);assert.equal(recovered.posts[0].value.text,first.text);count++;
+    const recovered=harness({stored:f.data});await recovered.ready();await flush(()=>!recovered.module.snapshot().busy);
+    await recovered.create();await recovered.resume();assert.equal(recovered.creates.length,0);
+    assert.equal(recovered.posts.length,0,'An unverified recovery cannot send on mount or status check');
+    assert.equal(recovered.data.submitted.requestId,first.requestId);assert.equal(recovered.data.submitted.brief,first.text);count++;
   }
   {
     const requestId=randomUUID(),f=harness({stored:{version:1,items:[],submitted:{requestId,projectId:'project-fixture',brief:'旧版仅保存需求',projectName:'旧项目'}}});await f.ready();await f.create();await f.resume();assert.equal(f.creates.length,0);assert.equal(f.posts.length,0,'Historical records are upload-only, never retrospective paid creation');assert.equal(f.module.hasDraft(),false);count++;
@@ -245,7 +250,9 @@ function harness(options = {}) {
   }
   {
     const f=harness({autoAck:false});await f.ready();f.get('ns-home-brief').value='首图结果未知不能结束交接';await f.create();const run=f.resume();await flush(()=>f.posts.length===1);assert.equal(f.data.submitted.creationStarted,true);const original=f.posts[0].value;
-    f.fire(30000);await run;const end=findControl(f,'结束交接并进入项目');assert(!end||end.disabled);const restored=harness({stored:f.data});await restored.ready();const homeEnd=findControl(restored,'结束交接，保留项目');assert(!homeEnd||homeEnd.disabled);await restored.create();await restored.resume();assert.equal(restored.posts[0].value.requestId,original.requestId);assert.equal(restored.creates.length,0);assert.equal(restored.module.hasDraft(),false);count++;
+    f.fire(30000);await run;const end=findControl(f,'结束交接并进入项目');assert(!end||end.disabled);const restored=harness({stored:f.data});await restored.ready();const homeEnd=findControl(restored,'结束交接，保留项目');assert(!homeEnd||homeEnd.disabled);await flush(()=>!restored.module.snapshot().busy);await restored.create();await restored.resume();
+    assert.equal(restored.posts.length,0);assert.equal(restored.data.submitted.requestId,original.requestId);
+    assert.equal(restored.creates.length,0);assert.equal(restored.module.hasDraft(),true);count++;
   }
   {
     const f=harness({respond:({task,mutationId})=>task(mutationId,'FAILED')});await f.ready();await f.add();await f.create();await f.resume();let release;const held=new Promise(resolve=>{release=resolve;});const restored=harness({stored:f.data,respond:async({task,mutationId})=>{await held;return task(mutationId,'FAILED');}});await restored.ready();assert.equal(findControl(restored,'移除 fixture.png').disabled,true);

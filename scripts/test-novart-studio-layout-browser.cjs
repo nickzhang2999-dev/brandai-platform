@@ -309,12 +309,12 @@ async function verifyModeRecovery(browser,origin) {
     await page.waitForFunction(()=>window.NovartStudio.snapshot().homeStart.creationMode==='copywriting'&&!window.NovartStudio.snapshot().homeStart.submittedRequestId);
     assert.equal(await page.locator('#ns-home-brief').inputValue(),'旧需求和原项目必须保留');
     check('safe old handoff exposes explicit mode recovery without creating another project');
-    await seed(true);await page.locator('#ns-mode-copywriting').click({force:true});
+    await seed(true);await page.waitForFunction(()=>!window.NovartStudio.snapshot().homeStart.busy);await page.locator('#ns-mode-copywriting').click({force:true});
     assert.match(await page.locator('#ns-home-mode-status').textContent(),/提交结果还未确认/);
     assert.equal(await page.locator('#ns-home-mode-status').getByRole('button',{name:'保留原项目并切换文案',exact:true}).count(),0);
-    assert.equal(await page.locator('#ns-home-mode-status').getByRole('button',{name:'继续原项目',exact:true}).count(),1);
+    assert.equal(await page.locator('#ns-create span').textContent(),'核对状态');
     assert.equal(await page.locator('#ns-mode-image').getAttribute('aria-pressed'),'true');
-    check('unknown submission keeps original request and only offers its continuation');
+    check('unknown submission keeps original request and only offers a read-only check');
   } finally {await ctx.close();}
   const failing=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
   try {

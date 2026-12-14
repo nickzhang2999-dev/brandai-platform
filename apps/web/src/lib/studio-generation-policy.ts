@@ -52,10 +52,29 @@ export async function requireStudioGenerationServices(pilot?: {scope:PilotScope;
     if (!(await getEffectiveStorage()).configured) throw new ApiException(503,"对象存储尚未配置。");
     return;
   }
+  const reason = await studioImageBlocker();
+  if (reason === "image") throw new ApiException(503, "真实图片生成服务尚未配置，请联系管理员。演示模型不会用于产品生成。");
+  if (reason === "storage") throw new ApiException(503, "对象存储尚未配置，暂时无法保存生成图片。");
+}
+
+async function studioImageBlocker() {
   const [settings, storage] = await Promise.all([getEffectiveAiSettings(), getEffectiveStorage()]);
   const provider = settings.image.provider.trim().toLowerCase();
-  if (!provider || provider === "mock" || !settings.image.apiKey.trim()) throw new ApiException(503, "真实图片生成服务尚未配置，请联系管理员。演示模型不会用于产品生成。");
-  if (!storage.configured) throw new ApiException(503, "对象存储尚未配置，暂时无法保存生成图片。");
+  if (!provider || provider === "mock" || !settings.image.apiKey.trim()) return "image";
+  return storage.configured ? null : "storage";
+}
+
+// Bootstrap hint for ordinary Studio only. Never expose the route or credentials,
+// never call a provider, and keep the authoritative check on the write path.
+export async function studioImageNotice() {
+  try {
+    const reason = await studioImageBlocker();
+    if (reason === "image") return "生图服务尚未配置。";
+    if (reason === "storage") return "图片存储尚未配置，暂时无法出图。";
+    return null;
+  } catch {
+    return "暂时无法确认生图服务状态。";
+  }
 }
 
 /** Read authoritative saved workflow and native shapes under the same Project

@@ -1243,7 +1243,7 @@
     legacyBlocked:() => createBusy || createUncertain || recoveryDecisionBusy,
     composing:() => homeComposing, reloadProjects:() => loadProjects(true),project,openProject,
     current:entry => frames.get(entry.id) === entry && route.page === 'workspace' && route.projectId === entry.id && activeId === entry.id && !entry.slot.inert,
-    goProjects:() => go('/projects'),invalidateAssets:id => assetCache.delete(id),
+    goHome:() => go('/home'),goProjects:() => go('/projects'),invalidateAssets:id => assetCache.delete(id),
     refreshImportedFrame:entry => {
       if (frames.get(entry.id) !== entry || activeId !== entry.id || route.page !== 'workspace') return;
       clearTimeout(entry.timer); entry.focusCleanup?.(); entry.slot.remove(); frames.delete(entry.id); ensureWorkspace(entry.id);

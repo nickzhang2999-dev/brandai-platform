@@ -1,5 +1,6 @@
 import { ZodError } from "zod";
 import { ApiException } from "./api";
+import { studioImageNotice } from "./studio-generation-policy";
 import { studioSession } from "./studio-session";
 import { studioTaskIntent } from "./studio-task-intent";
 import { studioAsset, studioHtml, studioManifest } from "./studio-assets";
@@ -7,6 +8,7 @@ import { readWorkbenchJson } from "./workbench-request";
 import { isWorkbenchSameOrigin } from "./workbench-origin";
 import { EditorDocumentError } from "./editor-document-codec";
 import { readEditorDocument } from "./editor-documents";
+import { readHomeReceipt, releaseHomeDraft } from "./studio-home";
 import * as state from "./studio-state";
 import { readStudioWorkflow, readStudioWorkflowAssets, saveStudioWorkflow, studioWorkflowImage } from "./studio-workflow";
 import { submitStudioMaterial, readStudioMaterialUpload, listStudioMaterials } from "./studio-materials";
@@ -46,7 +48,7 @@ export async function studioRoute(req: Request) {
       }
       const asset = await studioAsset("/studio.html", true);
       if (!asset) throw new ApiException(503, "工作台资源尚未构建。");
-      return new Response(studioHtml(asset.bytes.toString("utf8"), { ...session, workspaceId, readOnly }, bootstrapSha256), {
+      return new Response(studioHtml(asset.bytes.toString("utf8"), { ...session, workspaceId, readOnly, imageNotice: workspaceId ? await studioImageNotice() : null }, bootstrapSha256), {
         headers: { ...headers, "Content-Type": "text/html; charset=utf-8", "X-Frame-Options": "SAMEORIGIN",
           "Content-Security-Policy": "default-src 'self' data: blob: https:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline' https:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'" },
       });
@@ -63,6 +65,7 @@ export async function studioRoute(req: Request) {
       }
       switch (pathname) {
         case "/compare": return new Response(null, { status: 302, headers: { Location: `/studio${workspaceId ? "?workspaceId=" + encodeURIComponent(workspaceId) : ""}#/projects`, ...headers } });
+        case "/studio/home-receipt": return json(await readHomeReceipt(workspaceId, user.id, { requestId: url.searchParams.get("requestId") }));
         case "/studio/state": return json(await state.readStudioState(workspaceId, user.id));
         case "/studio/project-library": case "/compare/api/projects": return json(await state.studioProjects(workspaceId, user.id));
         case "/compare/api/context": return json(await state.studioContext(workspaceId, user.id, project));
@@ -81,6 +84,7 @@ export async function studioRoute(req: Request) {
       }
     }
     if (req.method === "POST") {
+      if (pathname === "/studio/home-release") return json(await releaseHomeDraft(workspaceId, user.id, await readWorkbenchJson(req, 1024)));
       if (pathname === "/studio/material-upload") return json(await submitStudioMaterial(workspaceId, user.id, req), 202);
       if (!['/studio/state', '/compare/api/create', '/compare/api/context', '/studio/project-archive', '/studio/draft', '/workflow', '/studio/generation', '/studio/generation/retry-archive', '/studio/generation/compliance/retry'].includes(pathname)) throw new ApiException(503, "此功能正在接入，内容仍保留在当前页面。");
       const body = await readWorkbenchJson(req, 270 * 1024);

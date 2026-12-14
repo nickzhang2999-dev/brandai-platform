@@ -18,6 +18,13 @@ export const WorkbenchShellState = z.object({
 }).strict();
 export const WorkbenchShellSaveInput = WorkbenchShellState.extend({ group: z.enum(["profile", "brand", "favorites"]) }).strict();
 export const WorkbenchProjectCreateInput = z.object({ projectName: NativeProjectName, brief: z.string().max(6000), requestId: z.string().uuid() }).strict();
+export const WorkbenchHomeQuery = WorkbenchProjectCreateInput.pick({ requestId: true });
+export const WorkbenchHomeRelease = WorkbenchHomeQuery.extend({
+  projectId: WorkbenchProjectReference.shape.projectId, checksum: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+export const WorkbenchHomeReceipt = WorkbenchHomeRelease.extend({
+  status: z.enum(["NOT_ACCEPTED", "RELEASED", "RUNNING", "CLARIFICATION", "SUCCEEDED", "FAILED", "UNKNOWN"]),
+}).strict();
 export const WorkbenchContextSaveInput = WorkbenchProjectReference.extend({ revision, brief: z.string().max(6000), notes: z.string().max(4000) }).strict();
 export const WorkbenchArchiveInput = WorkbenchProjectReference.extend({ archived: z.boolean(), revision, projectVersion: NativeProjectVersion }).strict();
 // The native restore path requires text, and owns all other composer fields.

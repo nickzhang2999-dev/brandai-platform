@@ -19,7 +19,7 @@ import { SolMark } from "./SolPersonalization";
 type Draft = Omit<StudioConversationDraftInput, "revision">;
 type Input = z.infer<typeof StudioConversationInput>;
 export type OwnedConversationHandle = { ready(): boolean; flush(): Promise<void>; confirmed(): boolean; chooseCanvasTarget(reference: StudioConversationReference | null, implicit?: boolean): void; addReferences(refs: StudioConversationReference[], quickEditTargetId?: string): void; configureReferences(refs: StudioConversationReference[], managedHashes: string[], targetId?: string): void; restoreText(text: string): void; stageWritingPrompt(text: string): void; sizeSelection(): Draft["sizeSelection"]; quickEdit(ref: StudioConversationReference, text: string): Promise<void>; startHome(text: string, mutationId: string, refs: StudioConversationReference[]): Promise<void> };
-type Props = { desk?: SolDesk; start?: ReactNode; workspaceId: string; projectId: string; userId: string; readOnly: boolean;
+type Props = { imageNotice?: string | null; desk?: SolDesk; start?: ReactNode; workspaceId: string; projectId: string; userId: string; readOnly: boolean;
   api: ReturnType<typeof createOwnedEditorApi> | null;
   prepare(target?: StudioConversationReference): Promise<{ documentRevision: number; workflowRevision: number; outputFrameId?: string }>;
   projectContext?: { enabled: boolean; available: boolean; blocked: boolean; onChange(value: boolean): void; onOpen(): void; prepare(): Promise<number | undefined> };
@@ -92,13 +92,23 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
         const restored = page.draft ? draftValue(page.draft) : empty();
         confirmedDraft.current = restored; updateDraft(restored); readyRef.current = true; setReady(true);
       }
-      if (latest.current.desk && pending.current && !sendBusy.current) {
+      if (pending.current && (latest.current.desk || pending.current.homeStart) && !sendBusy.current) {
         const operation = pending.current;
         const found = page.messages.find(message => message.mutationId === operation.mutationId);
         if (found && ownedConversationAcknowledges(operation, found)) {
           localStorage.removeItem(keyRef.current); pending.current = null; setUnknown(false);
           if (!operation.decision && draftRef.current.text.trim() === operation.text.trim()
             && same(draftRef.current.references,operation.references) && draftRef.current.quickEditTargetId===operation.quickEditTargetId) updateDraft({ ...draftRef.current, text: "" });
+        } else if (!found && operation.homeStart) {
+          const result = await context.homeReceipt(operation.mutationId);
+          if (!mounted.current || api.current !== context || pending.current !== operation || sendBusy.current) return;
+          if (result.status !== "RELEASED") throw new Error(result.status === "NOT_ACCEPTED"
+            ? "还没收到这次创作，请回首页继续创作或编辑需求。" : "原任务仍需核对，已保留需求和引用。");
+          // Only the original closed request can leave this project's journal.
+          const current = localStorage.getItem(keyRef.current);
+          if (current && StudioConversationInput.parse(JSON.parse(current)).mutationId !== operation.mutationId)
+            throw new Error("另一页面有新的提交，请刷新项目后核对。");
+          localStorage.removeItem(keyRef.current); pending.current = null; setUnknown(false);
         } else if (readyRef.current) throw new Error("还没有对应的回执，保留原编号，稍后再查询。");
       }
       if (order >= cursorOrder.current) { cursorOrder.current = order; setNextCursor(page.nextCursor); }
@@ -146,6 +156,10 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
   const send = useCallback(async (home?: { mutationId: string }, decision?: { messageId: string; optionId: string; kind: ConversationDecisionKind }) => {
     const context = api.current;
     if (!context || !readyRef.current || latest.current.readOnly || composing.current || sendBusy.current) return;
+    if (latest.current.imageNotice) {
+      latest.current.onNotice(latest.current.imageNotice + "需求仍可编辑，服务开通后请刷新页面。");
+      return;
+    }
     // Home and quick-edit can start outside the visible composer.
     const epoch = !home && latest.current.desk?.active ? sendEpoch.current : undefined;
     sendBusy.current = true; setSending(true);
@@ -296,6 +310,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
   }, [flush]);
   const desk = props.desk;
   const locked = props.readOnly || !ready || sending || unknown;
+  const sendBlocked = locked || !!props.imageNotice;
   const target = draft.references.find(value => value.referenceId === draft.quickEditTargetId);
   const referenceOnly = draft.references.filter(value => value.referenceId !== draft.quickEditTargetId);
   const sizePreview = ownedConversationSizePreview(draft, props.outputFrameId);
@@ -392,7 +407,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
           {desk?<SolMark prefs={desk.prefs} size={18}/>: <span aria-hidden="true" className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-soft text-sm text-primary">✦</span>}
           <div className="min-w-0 flex-1 space-y-2">
             {message.clarification && <p className="rounded-xl border border-border p-3 text-xs leading-6">{message.clarification}</p>}
-            {ownedConversationChoices(message, "clarification").length > 0 && <div className="space-y-2" data-testid="conversation-clarification-options"><p className="text-xs text-muted-foreground">选择后会开始创作并消耗额度。</p><div className="flex flex-wrap gap-2">{ownedConversationChoices(message, "clarification").map(option => <button key={option.id} type="button" className={button} disabled={locked} onClick={() => void send(undefined, { messageId: message.messageId, optionId: option.id, kind: "clarification" }).catch(() => undefined)}>{option.label}</button>)}</div></div>}
+            {ownedConversationChoices(message, "clarification").length > 0 && <div className="space-y-2" data-testid="conversation-clarification-options"><p className="text-xs text-muted-foreground">选择后会开始创作并消耗额度。</p><div className="flex flex-wrap gap-2">{ownedConversationChoices(message, "clarification").map(option => <button key={option.id} type="button" className={button} disabled={sendBlocked} onClick={() => void send(undefined, { messageId: message.messageId, optionId: option.id, kind: "clarification" }).catch(() => undefined)}>{option.label}</button>)}</div></div>}
             {message.status === "CLARIFICATION" && message.intent?.modelStatus !== "UNKNOWN" && !message.intent?.options?.length && <div className="flex flex-wrap gap-2"><button className={button} disabled={locked} onClick={() => clarify(message)}>参考生成新图</button>{message.references.filter(value => value.shapeId).map(value => <button key={value.referenceId} className={button} disabled={locked} onClick={() => clarify(message, value.referenceId)}>修改{value.name}</button>)}</div>}
             {message.intent?.modelStatus === "UNKNOWN" && <p className="text-xs leading-6 text-muted-foreground">这次判断结果尚未确认，请检查任务状态；不会再次调用模型。</p>}
             {!!message.intent?.options?.length && !message.originalInput && message.intent.modelStatus !== "UNKNOWN" && <p className="text-xs text-muted-foreground">这条历史需求缺少原始设置，请重新选择图片并确认尺寸后提交。</p>}
@@ -400,14 +415,17 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
             {message.error && !message.generation && <p role="alert" className="p-2 text-xs leading-6">{message.error}</p>}
             {active(message) && !message.generation && <p className="p-2 text-xs text-muted-foreground">{Date.now() >= deadline(message) ? "等待较久，请读取任务确认；不会重复调用模型。" : "需求已提交，正在核对图片和尺寸…"}</p>}
             {message.generation && <OwnedGenerationCard onRework={props.onRework} compact editInstruction={message.text} isImagePlaced={props.isImagePlaced} activityNotice={active(message) && Date.now() >= deadline(message) ? "等待较久，请读取任务确认；不会重复调用模型。" : undefined} task={message.generation} api={props.api} canEdit={!props.readOnly} recoveryDisabled={locked} onReedit={() => reedit(message)} onTask={task => acceptGeneration(message.messageId, task)} onNotice={props.onNotice} onInsert={image => props.onInsert(image, message.intent?.action === "modify" ? message.references.find(ref => ref.referenceId === message.intent?.targetReferenceId)?.shapeId : undefined)} onInsertLayers={props.onInsertLayers} />}
-            {ownedConversationChoices(message, "correction").length > 0 && <details className="rounded-xl border border-border p-3 text-xs" data-testid="conversation-correction-options"><summary className="cursor-pointer">判断错了</summary><p className="my-2 leading-6 text-muted-foreground">选择下面的处理方式会重新生成并消耗额度，原图和当前输入都会保留。</p><div className="flex flex-wrap gap-2">{ownedConversationChoices(message, "correction").map(option => <button key={option.id} type="button" className={button} disabled={locked} onClick={() => void send(undefined, { messageId: message.messageId, optionId: option.id, kind: "correction" }).catch(() => undefined)}>{option.label}</button>)}</div></details>}
+            {ownedConversationChoices(message, "correction").length > 0 && <details className="rounded-xl border border-border p-3 text-xs" data-testid="conversation-correction-options"><summary className="cursor-pointer">判断错了</summary><p className="my-2 leading-6 text-muted-foreground">选择下面的处理方式会重新生成并消耗额度，原图和当前输入都会保留。</p><div className="flex flex-wrap gap-2">{ownedConversationChoices(message, "correction").map(option => <button key={option.id} type="button" className={button} disabled={sendBlocked} onClick={() => void send(undefined, { messageId: message.messageId, optionId: option.id, kind: "correction" }).catch(() => undefined)}>{option.label}</button>)}</div></details>}
           </div>
         </div>
       </article>)}
       {props.activity}
     </div>
     {error && <div role="alert" className="mx-3.5 mb-2 rounded-xl bg-accent-soft p-3 text-xs leading-6">{error}{ready && !unknown && <button className="ml-2 underline" onClick={() => { setError(""); void flush().catch(() => undefined); }}>确认草稿</button>}</div>}
-    {unknown && <div className="mx-3.5 mb-2 space-y-2 rounded-xl border border-border p-3"><p className="text-xs leading-6">上次提交的结果还没确认，需求和引用先保留不动。点“检查上次提交”会读取同一次请求，不会重复扣费。</p><button className={button} disabled={sending || !pending.current || props.readOnly} onClick={() => desk ? void read() : void send().catch(() => undefined)}>检查上次提交</button></div>}
+    {unknown && <div className="mx-3.5 mb-2 space-y-2 rounded-xl border border-border p-3"><p className="text-xs leading-6">{pending.current?.homeStart ? "需求和引用已保留。检查只读取原任务，不会发起生成。" : "上次提交的结果还没确认，需求和引用先保留不动。"}</p><button className={button} disabled={sending || !pending.current || props.readOnly} onClick={() => desk || pending.current?.homeStart ? void read() : void send().catch(() => undefined)}>检查上次提交</button></div>}
+    {props.imageNotice && <p role="status" className="mx-3.5 mb-2 rounded-xl bg-accent-soft px-3 py-2 text-xs leading-5">
+      {props.imageNotice}可以先编辑草稿，服务开通后刷新页面。
+    </p>}
     {desk ? <SolComposer desk={desk} value={draft.text} inputRef={input}
       onChange={text=>edit({text})} maxLength={4000} label="对话设计需求"
       onCompose={active=>{
@@ -416,10 +434,10 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
         if(!active)timer.current=setTimeout(()=>void flush().catch(()=>undefined),700);
       }}
       placeholder={target?"想改哪里？有哪些细节要保留？":"描述画面，或添加参考图…"}
-      action="发送" disabled={locked || !draft.text.trim()} locked={locked} busy={sending}
+      action="发送" disabled={sendBlocked || !draft.text.trim()} locked={locked} busy={sending}
       onSend={()=>void send().catch(()=>undefined)} empty={!messages.length && !writingPrompt && !error && (!Array.isArray(props.activity) || !props.activity.length)}
       notice={<>{handoff}<div className="sd-bill">
-        <span>直接出图 · 可能消耗额度{draft.psdLayerMode?"，含额外分层":""}</span>
+        <span>{props.imageNotice ? "仅保存草稿" : draft.psdLayerMode ? "直接出图 · 含额外分层，可能消耗额度" : "直接出图 · 可能消耗额度"}</span>
         <span>{draft.sizeSelection.ratioKey} · {draft.sizeSelection.resolutionTier}{props.projectContext?.enabled?" · 项目资料":""}</span>{draftStatus}
       </div>{props.projectContext?.blocked && <p>项目资料待确认，请打开本轮设置。</p>}</>}
       extra={references} settings={<>{rules}{contextFields}<div className="flex flex-wrap gap-2">{spec}</div>{sizeHints}{advanced}</>}/> :
@@ -451,7 +469,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
       {spec}
           <button type="button" className={compact} data-testid="conversation-settings" aria-label="生成设置" aria-expanded={settingsOpen} aria-controls={settingsPanelId} onClick={() => setSettingsOpen(value => !value)}>更多</button>
       {draftStatus}
-        <button type="button" className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-40" disabled={locked || !draft.text.trim()} onClick={() => void send().catch(() => undefined)}>{sending ? "提交中" : "发送"}<span aria-hidden="true">↑</span></button>
+        <button type="button" className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-40" disabled={sendBlocked || !draft.text.trim()} onClick={() => void send().catch(() => undefined)}>{sending ? "提交中" : "发送"}<span aria-hidden="true">↑</span></button>
           <div id={settingsPanelId} hidden={!settingsOpen} className="mt-2 w-full min-w-0 shrink-0 basis-full space-y-3 rounded-2xl border border-border bg-card p-4 shadow-lg" data-testid="conversation-settings-panel">
       {advanced}
           </div>

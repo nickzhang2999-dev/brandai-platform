@@ -4,6 +4,8 @@
 window.createHomeStart = function createHomeStart(host) {
   'use strict';
   const $ = id => document.getElementById(id), {api, node, button, notify} = host;
+  const imageNotice = window.__NOVART_PRODUCT__?.imageNotice;
+  const draftOnly = () => creationMode === 'image' && Boolean(imageNotice);
   const legacyKey = 'owned-home-start-v1', limit = 10 * 1024 * 1024, budgetMs = 120000;
   const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
   const identity = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value);
@@ -13,6 +15,15 @@ window.createHomeStart = function createHomeStart(host) {
   const types = ['image/png','image/jpeg','image/webp'];
   let items = [], submitted = null, busy = false, loaded = false, draftError = '', latestEntry = null, recoveryBlocked = false;
   let checkingRecovery = false, modeSwitching = false, creationMode = 'image', modeError = '', requestedMode = null;
+  // A persisted handoff is not permission to send again on reload/navigation.
+  let receipt = null, lastResult = null, sendOnce = null;
+  const needsCheck = () => submitted?.startCreation === true && creationMode === 'image' && submitted.creationStarted === true;
+  const missingProject = () => submitted?.startCreation === true && creationMode === 'image' && !submitted.projectId;
+  const canContinue = () => needsCheck() && receipt?.requestId === submitted.requestId && receipt.status === 'NOT_ACCEPTED';
+  const resultText = {
+    RUNNING:'原任务已受理，正在处理。', CLARIFICATION:'助手需要你补充信息。', SUCCEEDED:'作品已生成并保存。',
+    FAILED:'原任务未完成。请在项目中核对结果，系统没有重新提交。', RELEASED:'已保留原项目，需求和原图可以继续编辑。',
+  };
   let saveQueue = Promise.resolve(), recoveryWrites = 0, recoveryRevision = 0, recoverySavedRevision = 0;
   const runs = new Map(), states = new Map(), waiters = new Map();
   const dbPromise = new Promise((resolve, reject) => {
@@ -126,7 +137,7 @@ window.createHomeStart = function createHomeStart(host) {
       const previous = submitted;
       // Explicitly ending the handoff keeps source files as editable drafts.
       // Fresh identities are only used after a new user submission; no network write here.
-      const drafts = items.map(item => ({...item,id:crypto.randomUUID(),taskId:null,taskStatus:null,uploadStarted:false,material:null,saved:false,error:'',failureKind:null}));
+      const drafts = editableItems();
       await replaceRecovery(drafts,null); releaseHandoff(previous);
     });
   }
@@ -176,8 +187,66 @@ window.createHomeStart = function createHomeStart(host) {
     return {kind:'unknown',message:'图片处理失败，可以重新上传、移除图片，或结束交接后编辑已有项目。'};
   }
   function recordFailure(item, task) { const failure = uploadFailure(task); item.error = failure.message; item.failureKind = failure.kind; }
+  async function checkHome(release = false) {
+    if (!needsCheck() && !missingProject()) return;
+    const original = submitted;
+    await recoveryAction(async () => {
+      if (original !== submitted || (!needsCheck() && !missingProject())) return;
+      const { requestId, projectId, projectName, brief } = original;
+      const expected = receipt;
+      receipt = null;
+      try {
+        const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([projectName.trim(),brief])));
+        const checksum = Array.from(new Uint8Array(digest),byte => byte.toString(16).padStart(2,'0')).join('');
+        if (release && !(expected?.status === 'NOT_ACCEPTED' && expected.requestId === requestId && expected.checksum === checksum)) throw new Error();
+        const value = release ? await api('/studio/home-release',{projectId,requestId,checksum})
+          : await api('/studio/home-receipt?requestId=' + encodeURIComponent(requestId));
+        if (!identity(value?.projectId) || projectId && value.projectId !== projectId || value.requestId !== requestId || value.checksum !== checksum ||
+          !['NOT_ACCEPTED','RELEASED','RUNNING','SUCCEEDED','CLARIFICATION','FAILED','UNKNOWN'].includes(value.status)) throw new Error();
+        // Never discard a newer tab's identity or a draft changed during I/O.
+        if (submitted !== original || !pendingMatches(await dbTask('readonly'))) throw new Error();
+        if (!projectId) {
+          await replaceRecovery(items,{...original,projectId:value.projectId,creationStarted:value.status !== 'NOT_ACCEPTED'});
+        }
+        receipt = value;
+        $('ns-create-status').textContent = '';
+        if (value.status === 'NOT_ACCEPTED' || value.status === 'UNKNOWN') return;
+        const previousItems = items, released = value.status === 'RELEASED';
+        if (released) {
+          localStorage.setItem('novart-m24-home-brief',brief);
+          $('ns-home-brief').value = brief;
+        }
+        await replaceRecovery(released ? editableItems() : [],null);
+        if (!released) {
+          previousItems.forEach(item => { if (item.url) URL.revokeObjectURL(item.url); });
+          if ($('ns-home-brief').value === brief) $('ns-home-brief').value = '';
+          try { if (localStorage.getItem('novart-m24-home-brief') === brief) localStorage.removeItem('novart-m24-home-brief'); } catch {}
+        }
+        sendOnce = null; lastResult = value; states.delete(value.projectId); hide(); host.invalidateAssets(value.projectId);
+        modeError = ''; requestedMode = null; $('ns-create-status').textContent = '';
+        if (released && latestEntry && current(latestEntry)) host.goHome?.();
+        if (released) $('ns-home-brief').focus();
+        notify(resultText[value.status]);
+      } catch {
+        receipt = null;
+        $('ns-create-status').textContent = '暂时无法核对原任务。已保留需求和原图，请稍后再查。';
+      }
+    });
+    const entry = latestEntry;
+    if (submitted === original && entry?.id === original.projectId && current(entry)) showPending(entry);
+  }
+  function showPending(entry) {
+    const available = canContinue();
+    paint(entry,{kind:'error',review:true,title:available ? '需求已保存，尚未受理' : '正在等待原任务回执',
+      detail:available ? draftOnly() ? imageNotice + '可以返回首页编辑。' : '可以继续这次创作，或保留项目并返回首页编辑。' : '核对状态只读取原任务，不会发起生成。'});
+  }
+  function editableItems() {
+    return items.map(item => ({...item,id:crypto.randomUUID(),taskId:null,taskStatus:null,uploadStarted:false,material:null,saved:false,error:'',failureKind:null}));
+  }
   async function inspectRecovery() {
-    if (checkingRecovery || busy || runs.size || !submitted?.projectId || recoveryBlocked) return;
+    if (checkingRecovery || busy || runs.size || !submitted || recoveryBlocked) return;
+    if (needsCheck() || missingProject()) { await checkHome(); return; }
+    if (!submitted.projectId) return;
     const submission = submitted, deadline = Date.now() + 20000;
     checkingRecovery = true; render();
     try {
@@ -195,6 +264,12 @@ window.createHomeStart = function createHomeStart(host) {
     if (!loaded) return '正在读取上次草稿，请稍候再切换创作类型。';
     if (recoveryBlocked) return '上次草稿暂时无法读取。请保留原需求和图片，恢复浏览器存储后刷新重试。';
     if (modeSwitching) return '正在保存创作类型，请稍候。';
+    if (missingProject()) return busy || checkingRecovery ? '正在确认项目是否创建成功…' : '还没收到项目回执，需求和原图已保留。';
+    if (needsCheck()) {
+      if (busy || checkingRecovery || runs.size) return '正在核对原任务…';
+      return canContinue() ? draftOnly() ? imageNotice + '原项目已保存，可以先编辑需求。' : '项目已保存，暂未查到创作记录。可以继续创作，或先编辑需求。'
+        : '上次创作的提交结果还未确认。核对状态不会再次提交。';
+    }
     if (busy || checkingRecovery || runs.size) return '上次创作正在交接，请等待处理完成。';
     if (submitted) return canEndHandoff()
       ? '上次项目尚未交接完成。可以继续原项目，或保留原项目和首页草稿后切换类型。'
@@ -204,9 +279,17 @@ window.createHomeStart = function createHomeStart(host) {
   function renderModeStatus(reason) {
     const status = $('ns-home-mode-status'); if (!status) return;
     status.replaceChildren();
-    const message = modeError || reason;
+    const message = modeError || reason || (draftOnly() ? imageNotice + '可以先保存项目，服务开通后再生成。' : '');
     status.hidden = !message;
     if (message) status.append(node('span','',message));
+    if (needsCheck()) {
+      if (!busy && !checkingRecovery && !runs.size && canContinue()) {
+        status.append(button('编辑需求','ns-text-button',() => checkHome(true)));
+        if (!draftOnly()) status.append(button('核对状态','ns-text-button',() => checkHome()));
+      }
+      return;
+    }
+    if (missingProject()) return;
     if (submitted && !busy && !checkingRecovery && !modeSwitching && !runs.size && !recoveryBlocked) {
       status.append(button('继续原项目','ns-text-button',create));
       if (requestedMode && requestedMode !== creationMode && canEndHandoff()) {
@@ -225,7 +308,7 @@ window.createHomeStart = function createHomeStart(host) {
     for (const value of ['image','copywriting']) { const tab = $('ns-mode-' + value); if (tab) { tab.disabled = false; tab.setAttribute('aria-disabled',String(Boolean(modeReason))); tab.setAttribute('aria-pressed',String(creationMode === value)); tab.setAttribute('aria-describedby','ns-home-mode-status'); tab.title = modeReason; } }
     renderModeStatus(modeReason);
     $('ns-home-brief').placeholder = creationMode === 'copywriting' ? '描述你想写的内容，例如：为新品写一句标题和一段介绍…' : '描述你的设计想法，也可以带上图片…';
-    const help = $('ns-home-brief-help'); if (help) help.textContent = creationMode === 'copywriting' ? '最多 2000 个字符。打开工作台后发送需求；附图会带入参考资料。' : '最多 4000 个字符。点击生成图片会提交一次生成；只添加图片时先放入画布。';
+    const help = $('ns-home-brief-help'); if (help) help.textContent = creationMode === 'copywriting' ? '最多 2000 个字符。打开工作台后发送需求；附图会带入参考资料。' : draftOnly() ? '最多 4000 个字符。保存需求和参考图，不会启动生成。' : '最多 4000 个字符。点击生成图片会提交一次生成；只添加图片时先放入画布。';
     const examples = [
       ['品牌口号','为品牌写三句简洁有记忆点的口号，突出品牌特点。'],
       ['产品介绍','写一段清晰自然的产品介绍，突出使用场景，不编造功能和功效。'],
@@ -238,7 +321,10 @@ window.createHomeStart = function createHomeStart(host) {
     });
     $('ns-create-blank').disabled = frozen || recoveryBlocked || host.legacyBlocked();
     $('ns-create').disabled = busy || checkingRecovery || modeSwitching || !loaded || recoveryBlocked || host.legacyBlocked() || (!submitted && items.some(item => !validFile(item.file)));
-    $('ns-create').querySelector('span').textContent = busy ? '正在创建…' : submitted ? '继续这个项目' : creationMode === 'copywriting' ? '打开文案工作台' : items.length && !$('ns-home-brief').value.trim() ? '放入画布' : '生成图片';
+    const label = $('ns-create').querySelector('span');
+    if (needsCheck()) label.textContent = busy || runs.size ? '请稍候…' : canContinue() && !draftOnly() ? '继续创作' : '核对状态';
+    else if (missingProject()) label.textContent = busy ? '正在核对…' : '恢复原项目';
+    else label.textContent = busy ? '正在创建…' : submitted ? '继续这个项目' : creationMode === 'copywriting' ? '打开文案工作台' : items.length && !$('ns-home-brief').value.trim() ? '放入画布' : draftOnly() ? '保存到项目' : '生成图片';
   }
   function render() {
     const list = $('hs-attachments'); list.hidden = !items.length; list.replaceChildren();
@@ -251,7 +337,17 @@ window.createHomeStart = function createHomeStart(host) {
     }
     $('hs-draft-note').textContent = draftError;
     const recovery = $('hs-recovery'); recovery.hidden = !submitted; recovery.replaceChildren();
-    if (submitted) recovery.append(node('span','',submitted.startCreation ? '需求已保留。继续会确认同一次创作，不会新建重复生成请求。' : '项目和原图恢复记录仍保留。继续会使用同一项目，不会自动生成图片。'),button('继续这个项目','ns-text-button',create));
+    if (needsCheck() || missingProject()) {
+      recovery.hidden = Boolean($('ns-home-mode-status'));
+      if (!recovery.hidden) {
+        recovery.append(node('span','',modeBlockReason()));
+        if (canContinue() && !busy) recovery.append(button('编辑需求','ns-text-button',() => checkHome(true)));
+      }
+    } else if (lastResult && !submitted) {
+      const result = lastResult;
+      recovery.hidden = false;
+      recovery.append(node('span','',resultText[result.status]),button(result.status === 'RELEASED' ? '查看原项目' : '打开项目','ns-text-button',() => host.openProject(result.projectId)));
+    } else if (submitted) recovery.append(node('span','',submitted.startCreation ? '需求已保留。继续会确认同一次创作，不会新建重复生成请求。' : '项目和原图恢复记录仍保留。继续会使用同一项目，不会自动生成图片。'),button('继续这个项目','ns-text-button',create));
     if (submitted && canEndHandoff()) { const end = button('结束交接，保留项目','ns-text-button',endHandoff); end.disabled = busy || checkingRecovery || Boolean(runs.size); recovery.append(end); }
     controls();
   }
@@ -266,30 +362,48 @@ window.createHomeStart = function createHomeStart(host) {
   }
   async function create() {
     if (busy || checkingRecovery || modeSwitching || !loaded || recoveryBlocked || host.legacyBlocked() || host.composing()) return;
+    if (needsCheck() && (!canContinue() || draftOnly())) return checkHome();
+    if (missingProject()) {
+      await checkHome();
+      if (!missingProject() || busy || !submitted) return;
+    }
+    lastResult = null;
     const brief = $('ns-home-brief').value;
     if (!submitted && creationMode === 'copywriting' && (!brief.trim() || brief.length > 2000)) { $('ns-create-status').textContent = '请填写 1–2000 个字符的文案需求，原草稿仍保留。'; $('ns-home-brief').focus(); return; }
     if (!submitted && brief.length > 4000) { $('ns-create-status').textContent = '创作需求最多 4000 个字符，完整草稿仍保留。请缩短后再开始。'; $('ns-home-brief').focus(); return; }
     if (!submitted && !items.length && !brief.trim()) { $('ns-create-status').textContent = '先写一句需求，或打开空白画布。'; $('ns-home-brief').focus(); return; }
     if (!submitted && items.some(item => !validFile(item.file))) return;
+    const onlyCreate = missingProject();
     busy = true; render(); const origin = location.hash;
     try {
       // Only a new explicit click opts into first creation. Historical saved
       // handoffs without this flag keep their original upload-only meaning.
-      if (!submitted) submitted = {requestId:crypto.randomUUID(),brief,creationMode,projectName:Array.from(brief.trim().split('\n')[0] || '图片创作').slice(0,32).join(''),projectId:null,startCreation:Boolean(brief.trim()),creationStarted:false,creationAccepted:false};
+      if (!submitted) submitted = {requestId:crypto.randomUUID(),brief,creationMode,projectName:Array.from(brief.trim().split('\n')[0] || '图片创作').slice(0,32).join(''),projectId:null,startCreation:Boolean(brief.trim()) && !draftOnly(),creationStarted:false,creationAccepted:false};
       // Persist both creation identity and every upload identity before writes.
-      await persist(); $('ns-create-status').textContent = '正在创建项目并保存需求…';
+      if (!submitted.projectId) await persist();
+      else if (!pendingMatches(await dbTask('readonly'))) throw new Error('另一页面已更新原项目，请刷新后核对。');
+      $('ns-create-status').textContent = '正在创建项目并保存需求…';
       if (!submitted.projectId) {
         const response = await api('/compare/api/create',{requestId:submitted.requestId,projectName:submitted.projectName,brief:submitted.brief});
         if (!identity(response?.projectId)) throw new Error('项目创建结果还没确认，请继续同一次请求。');
         submitted.projectId = response.projectId; await persist();
+        if (onlyCreate) { $('ns-create-status').textContent = '已找回项目。请确认需求后继续创作。'; return; }
       }
       await host.reloadProjects();
       if (!host.project(submitted.projectId)) throw new Error('项目已创建，项目库还未同步，请稍后继续。');
-      $('ns-create-status').textContent = submitted.startCreation ? '项目已创建，打开画布后开始这次创作。' : '项目已创建，打开画布后继续保存图片。';
-      if (location.hash === origin) host.openProject(submitted.projectId);
+      $('ns-create-status').textContent = submitted.startCreation ? '项目已创建，打开画布后开始这次创作。' : items.length ? '项目已创建，打开画布后继续保存图片。' : '需求已保存到项目。';
+      if (location.hash === origin) {
+        sendOnce = submitted.requestId;
+        states.delete(submitted.projectId);
+        host.openProject(submitted.projectId);
+      }
       else notify('项目和需求已保留在项目库，打开后继续。');
     } catch (error) { $('ns-create-status').textContent = (typeof error?.message === 'string' ? error.message.slice(0,240) : '创建尚未确认，请继续。') + ' 需求和原图仍保留。'; }
-    finally { busy = false; render(); if (latestEntry) void resume(latestEntry); }
+    finally {
+      busy = false; render();
+      if (missingProject() && !onlyCreate) await checkHome();
+      else if (latestEntry && !onlyCreate) void resume(latestEntry);
+    }
   }
   function hide() {
     $('hs-handoff').hidden = true; $('ns-frames').classList.remove('hs-transferring');
@@ -302,20 +416,27 @@ window.createHomeStart = function createHomeStart(host) {
     if (state.kind === 'error') {
       const actions = node('div','hs-handoff-actions');
       const invalidFile = items.find(item => item.id === state.failedId)?.failureKind === 'invalid';
-      const retry = button(state.failedId ? invalidFile ? '更换失败图片' : '重新上传失败图片' : '继续确认','ns-primary',() => {
-        if (invalidFile) selectReplacement(entry,state.failedId);
-        else if (state.failedId) void retryFailed(entry,state.failedId);
-        else void resume(entry,true);
-      });
-      retry.disabled = busy || checkingRecovery; actions.append(retry);
-      if (state.failedId) {
-        const item = items.find(value => value.id === state.failedId);
-        if (item && failedItem(item)) { const remove = button('移除失败图片','ns-text-button',async () => {
-          const removed = await removeItem(item);
-          if (removed && submitted?.projectId === entry.id) paint(entry,{kind:'error',title:'失败图片已移除',detail:'项目和已保存素材仍保留。可结束本次交接后继续编辑，不会自动提交创作。'});
-        }); remove.disabled = busy || checkingRecovery; actions.append(remove); }
+      if (needsCheck()) {
+        if (canContinue()) {
+          if (!draftOnly()) actions.append(button('继续创作','ns-primary',() => { sendOnce = submitted.requestId; void resume(entry,true); }));
+          actions.append(button('编辑需求','ns-text-button',() => checkHome(true)));
+        } else actions.append(button('核对状态','ns-primary',() => checkHome()));
+      } else {
+        const retry = button(state.failedId ? invalidFile ? '更换失败图片' : '重新上传失败图片' : '继续确认','ns-primary',() => {
+          if (invalidFile) selectReplacement(entry,state.failedId);
+          else if (state.failedId) void retryFailed(entry,state.failedId);
+          else void resume(entry,true);
+        });
+        retry.disabled = busy || checkingRecovery; actions.append(retry);
+        if (state.failedId) {
+          const item = items.find(value => value.id === state.failedId);
+          if (item && failedItem(item)) { const remove = button('移除失败图片','ns-text-button',async () => {
+            const removed = await removeItem(item);
+            if (removed && submitted?.projectId === entry.id) paint(entry,{kind:'error',title:'失败图片已移除',detail:'项目和已保存素材仍保留。可结束本次交接后继续编辑，不会自动提交创作。'});
+          }); remove.disabled = busy || checkingRecovery; actions.append(remove); }
+        }
+        if (canEndHandoff()) { const end = button('结束交接并进入项目','ns-text-button',endHandoff); end.disabled = busy || checkingRecovery; actions.append(end); }
       }
-      if (canEndHandoff()) { const end = button('结束交接并进入项目','ns-text-button',endHandoff); end.disabled = busy || checkingRecovery; actions.append(end); }
       actions.append(button('返回项目库','ns-text-button',() => host.goProjects())); box.append(actions);
     }
     $('ns-frames').classList.add('hs-transferring'); entry.frame.inert = true;
@@ -387,6 +508,7 @@ window.createHomeStart = function createHomeStart(host) {
   }
   async function run(entry) {
     const deadline = Date.now() + budgetMs;
+    if (needsCheck() && (draftOnly() || sendOnce !== submitted.requestId || !canContinue())) { showPending(entry); return; }
     try {
       await saveQueue;
       // A sibling tab may have finished this same recovery job while this page
@@ -423,10 +545,18 @@ window.createHomeStart = function createHomeStart(host) {
         paint(entry,{kind:'loading',title:'正在确认画布保存',detail:'素材已保存，等待画布确认第 '+(items.indexOf(item)+1)+' 张图片。'});
         await waitForSaved(entry,item,deadline); item.saved = true; await persist(); render();
       }
+      if (submitted.startCreation && !submitted.creationAccepted && draftOnly()) {
+        if (needsCheck()) { showPending(entry); return; }
+        // This older handoff never reached submission. Keep the project brief.
+        submitted.startCreation = false;
+      }
       if (submitted.startCreation === true && !submitted.creationAccepted) {
         if (!submitted.brief.trim() || submitted.brief.length > 4000) throw new Error('创作需求长度不符合要求，请保留原始需求并在项目中继续编辑。');
         if (!current(entry) || !entry.ready) throw new Error('画布暂时不可用，需求和已保存素材仍保留。');
         paint(entry,{kind:'loading',title:submitted.creationMode === 'copywriting' ? '正在打开文案创作' : '正在开始创作',detail:submitted.creationMode === 'copywriting' ? '需求已保存，正在带入文案工作台。' : '需求和参考图已保存，正在提交这次创作。'});
+        // Only a fresh click can re-enter a previously started image handoff.
+        if (needsCheck() && (sendOnce !== submitted.requestId || !canContinue())) { showPending(entry); return; }
+        sendOnce = null; receipt = null;
         submitted.creationStarted = true; await persist();
         await waitForCreation(entry,submitted,deadline);
         submitted.creationAccepted = true; await persist();
@@ -437,7 +567,7 @@ window.createHomeStart = function createHomeStart(host) {
       completed.forEach(item => { if (item.url) URL.revokeObjectURL(item.url); });
       if ($('ns-home-brief').value === previous.brief) { $('ns-home-brief').value = ''; try { localStorage.removeItem('novart-m24-home-brief'); } catch {} }
       states.delete(entry.id); host.invalidateAssets(entry.id); render();
-      if (current(entry)) { hide(); notify(previous.creationMode === 'copywriting' ? '需求已带入文案工作台，确认后即可生成。' : previous.startCreation ? '创作已提交，可以在对话中查看进度。' : '图片和需求已保存，可以继续编辑。'); if (!previous.startCreation) host.showRequirements(entry); }
+      if (current(entry)) { hide(); notify(previous.creationMode === 'copywriting' ? '需求已带入文案工作台，确认后即可生成。' : previous.startCreation ? '创作已提交，可以在对话中查看进度。' : completed.length ? '图片和需求已保存，可以继续编辑。' : '需求已保存，没有启动生成。'); if (!previous.startCreation) host.showRequirements(entry); }
     } catch (error) {
       paint(entry,{kind:'error',title:submitted?.startCreation ? '创作交接尚未完成' : '图片交接尚未完成',detail:(typeof error?.message === 'string' ? error.message.slice(0,300) : '请稍后继续确认。') + ' 需求和原图仍保留。',failedId:error.failedId});
     }
@@ -456,6 +586,7 @@ window.createHomeStart = function createHomeStart(host) {
     })();
     runs.set(entry.id,task);
     try { await task; } finally { runs.delete(entry.id); render(); }
+    if (states.get(entry.id)?.kind === 'error' && needsCheck() && !states.get(entry.id)?.sibling && !states.get(entry.id)?.review) await checkHome();
   }
   function canvasUnavailable(entry) {
     if (submitted?.projectId !== entry.id) return;
@@ -474,7 +605,7 @@ window.createHomeStart = function createHomeStart(host) {
     finally { modeSwitching = false; render(); }
   }
   for (const value of ['image','copywriting']) $('ns-mode-' + value)?.addEventListener('click', () => changeMode(value));
-  $('ns-home-brief').addEventListener('input',controls);
+  $('ns-home-brief').addEventListener('input',() => { if (lastResult) { lastResult = null; render(); } else controls(); });
   const composer = $('ns-composer');
   composer.addEventListener('dragover',event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); composer.classList.add('hs-drag'); } });
   composer.addEventListener('dragleave',event => { if (!composer.contains(event.relatedTarget)) composer.classList.remove('hs-drag'); });
@@ -538,6 +669,6 @@ window.createHomeStart = function createHomeStart(host) {
   }).catch(() => { recoveryBlocked = true; draftError = '原图恢复记录暂不可用，请保留本页和原文件，检查存储空间后刷新。'; })
     .finally(async () => { loaded = true; render(); await inspectRecovery(); if (latestEntry) void resume(latestEntry); });
   render();
-  return {create,hasDraft:() => Boolean(items.length || submitted),resume,canvasUnavailable,confirmLeave,routeChanged() { hide(); },busy:() => busy || modeSwitching,
+  return {create,hasDraft:() => Boolean(items.length || submitted),resume,canvasUnavailable,confirmLeave,routeChanged() { hide(); if (location.hash === '#/home' && needsCheck()) void inspectRecovery(); },busy:() => busy || modeSwitching,
     snapshot:() => ({loaded,busy,creationMode,recoveryPending:recoveryWrites > 0,recoveryError:draftError,recoveryBlocked,attachmentCount:items.length,readyCount:items.filter(item=>item.material).length,failedCount:items.filter(failedItem).length,checkingRecovery,canEndHandoff:canEndHandoff(),submittedRequestId:submitted?.requestId || null,running:[...runs.keys()]})};
 };
