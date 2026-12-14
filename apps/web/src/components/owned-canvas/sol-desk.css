@@ -1,0 +1,96 @@
+/* All geometry and user choices stay within the conversation. Canvas pixels and exports never inherit them. */
+[data-sol-mode] aside.sol-desk[aria-label="创作面板"] {
+  width:min(var(--desk-width),44vw); min-width:min(326px,46vw); position:relative;
+  background:rgb(var(--card)); container-type:inline-size; isolation:isolate;
+  --desk-muted:rgb(var(--muted-fg)); --desk-soft:rgb(var(--fg)/.048);
+}
+.sol-desk[data-reduce] *, .sol-desk[data-reduce] *::after {transition:none!important;animation:none!important;scroll-behavior:auto!important}
+.sol-desk :is(button,summary) {cursor:pointer}
+.sol-desk button:disabled {cursor:default;opacity:.48}
+.sd-head,.sd-actions,.sd-pophead,.sd-chips,.sd-option,.sd-search,.sd-hint,.sol-answer {display:flex;align-items:center}
+.sd-head {height:56px;flex:none;padding:0 13px;gap:3px;border-bottom:1px solid var(--sol-line)}
+.sd-head button,.sd-actions button,.sd-pophead button,.sd-chips button {
+  display:inline-flex;align-items:center;justify-content:center;height:32px;min-width:32px;
+  border-radius:9px;position:relative;color:var(--desk-muted);transition:background .15s,color .15s
+}
+.sd-head button svg:not([width="13"]),.sd-actions button:not(.sd-mode) svg {stroke-width:1.75}
+.sd-head button:not(.sd-person) svg,.sd-actions button:not(.sd-mode) svg {width:17px;height:17px}
+.sol-desk :is(.sd-head,.sd-actions,.sd-chips,.sd-pophead) button:not(:disabled):hover,.sd-head button[aria-pressed=true],.sd-actions button[aria-expanded=true] {
+  background:var(--desk-soft);color:rgb(var(--fg))
+}
+.sd-head button[data-pending]::after {content:"";height:6px;width:6px;border-radius:50%;background:rgb(var(--primary));position:absolute;right:4px;top:4px}
+.sd-head .sd-person {font-size:17px;min-width:0;gap:8px;max-width:calc(100% - 115px);padding:0 6px;margin-right:auto}
+.sd-person strong,.sd-option span,.sd-chips button span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sd-person strong {font-weight:600;color:rgb(var(--fg))}
+.sol-desk .sol-channel,.sol-desk .sd-stack {display:flex;min-height:0;min-width:0;flex:1;flex-direction:column;position:relative}
+.sol-desk .sol-thread {
+  flex:1;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;
+  padding:20px;scrollbar-width:thin;scrollbar-color:rgb(var(--fg)/.14) transparent;
+  font-size:var(--desk-font);line-height:1.75
+}
+.sol-thread > * + * {margin-top:var(--desk-gap)}
+.sol-thread > details {margin-top:10px}
+.sol-thread:has(.sd-welcome) {display:flex;flex-direction:column}
+.sol-thread .sol-user {width:fit-content;max-width:88%;margin-left:auto;white-space:pre-wrap;line-height:1.75;overflow-wrap:anywhere;font-size:var(--desk-font);background:var(--desk-bubble);padding:10px 14px;border-radius:18px 18px 4px 18px}
+.sol-answer {align-items:flex-start;gap:9px;white-space:pre-wrap}
+.sol-answer>:first-child {flex:none;margin-top:4px}
+.sol-answer>div {min-width:0;flex:1}
+.sol-thread .sd-welcome {margin:auto 0;padding:28px clamp(2px,5cqw,36px);overflow-wrap:anywhere}
+.sd-welcome h3 {font-size:clamp(18px,5cqw,22px);font-weight:600;line-height:1.45;letter-spacing:-.02em;margin:18px 0 7px}
+.sd-welcome p,.sd-pop small {font-size:12px;color:var(--desk-muted)}
+.sd-welcome p {margin-bottom:19px}
+.sd-welcome button {display:flex;align-items:center;gap:8px;font-size:13px;margin-top:9px;border:1px solid var(--sol-line);border-radius:24px;padding:6px 14px}
+.sd-welcome button svg,.sd-option[aria-pressed=true] {color:var(--desk-ink)}
+.sd-welcome button:hover,.sd-option:hover {background:var(--desk-soft)}
+.sd-bottom {padding:5px 14px 14px;flex:none;min-width:0;font-size:12px;line-height:1.55;max-height:65%;overflow:auto;scrollbar-width:thin}
+.sd-box {border:1px solid rgb(var(--fg)/.14);padding:9px;border-radius:21px;box-shadow:0 3px 12px rgb(var(--fg)/.045);transition:border-color .15s,box-shadow .15s}
+.sd-box:focus-within {border-color:color-mix(in srgb,var(--desk-color) 62%,rgb(var(--fg)/.15));box-shadow:0 4px 16px color-mix(in srgb,var(--desk-color) 8%,transparent)}
+.sd-box>textarea {display:block;width:100%;min-height:46px;max-height:120px;resize:none;padding:4px 6px;line-height:1.62;outline:none;font-size:var(--desk-font);background:transparent;scrollbar-width:thin}
+.sd-box>textarea::placeholder {color:rgb(var(--muted-fg)/.84)}
+.sd-actions {margin-top:5px;gap:1px}
+.sd-actions .sd-mode {padding:0 6px;color:rgb(var(--fg));gap:4px;font-size:13px}
+.sd-fill {flex:1;text-align:right;font-size:10px;color:var(--desk-muted)}
+.sd-actions .sd-send {margin-left:4px;border-radius:50%;background:rgb(var(--fg));color:rgb(var(--card))}
+.sol-desk .sd-actions .sd-send:not(:disabled):hover {color:rgb(var(--card));background:var(--desk-ink)}
+.sd-actions .sd-send:disabled {background:rgb(var(--fg)/.075);color:rgb(var(--fg)/.34);opacity:1}
+.sd-chips {flex-wrap:wrap;gap:4px;padding:1px 3px 5px;max-height:76px;overflow:auto}
+.sd-chips>span {display:inline-flex;align-items:center;max-width:100%;background:var(--desk-soft);border-radius:8px;padding:2px 3px}
+.sd-chips button {min-width:20px;height:23px;gap:5px;font-size:11px;max-width:155px}
+.sd-chips button:first-child {color:rgb(var(--fg)/.8);padding-left:3px}
+.sd-chips img,.sd-option img {width:20px;height:20px;object-fit:contain;border-radius:4px}
+.sd-pop {position:absolute;bottom:65px;z-index:12;left:15px;right:15px;padding:6px;overflow:auto;max-height:calc(100% - 76px);border:1px solid var(--sol-line);border-radius:16px;background:rgb(var(--card));box-shadow:0 10px 38px rgb(var(--fg)/.13);overscroll-behavior:contain}
+.sd-pophead {justify-content:space-between;font-size:12px;padding-left:11px;color:var(--desk-muted)}
+.sd-option {width:100%;border-radius:10px;gap:11px;font-size:13px;text-align:left;padding:10px 12px}
+.sd-option small {display:block;font-size:11px;font-weight:400;margin-top:2px}
+.sd-option span {flex:1}
+.sd-search {gap:7px;border-radius:9px;margin:2px 5px 5px;background:var(--desk-soft);padding:8px 10px}
+.sd-search input {background:transparent;outline:none;flex:1;min-width:0;font-size:13px}
+.sd-settings {padding:5px 8px 8px}
+.sd-settings>*+* {margin-top:12px}
+.sd-hint,.sd-notice,.sd-warn {gap:8px;padding:4px 5px 8px;color:var(--desk-muted);font-size:12px;overflow-wrap:anywhere}
+.sd-notice:empty {display:none}
+.sd-warn button,.sd-link {color:var(--desk-ink);text-decoration:underline;text-underline-offset:3px}
+.sd-latest {display:flex;align-items:center;gap:4px;font-size:11px;margin:0 auto 5px;padding:4px 12px;border:1px solid var(--sol-line);border-radius:20px;background:rgb(var(--card))}
+.sd-bill {display:flex;flex-wrap:wrap;gap:5px;align-items:center;font-size:11px;color:var(--desk-muted)}
+.sd-history {flex:1;overflow:auto;padding:12px 16px}
+.sd-history nav {display:flex;gap:5px;flex-wrap:wrap;margin:2px 0 16px}
+.sd-history nav button {font-size:12px;background:var(--desk-soft);padding:6px 12px;border-radius:15px}
+@media(max-width:767px){
+  [data-sol-mode=canvas]:has(.sol-desk:not([hidden])) [data-testid=owned-notice] {
+    bottom:auto;top:106px;left:9px;right:9px;width:fit-content;max-width:calc(100vw - 18px);max-height:110px;overflow:auto;
+  }
+  [data-sol-mode=canvas] .sd-layout:has(.sol-desk:not([hidden])) {flex-direction:column}
+  [data-sol-mode] aside.sol-desk[aria-label="创作面板"] {inset:auto;width:100%;height:clamp(284px,52dvh,580px);min-height:0;flex:none;border:0;border-top:1px solid var(--sol-line);box-shadow:none}
+  .sd-head {height:43px}
+  .sd-bottom {padding:4px 10px 9px}
+  .sol-desk .sol-thread {padding:12px 14px}
+  .sol-thread .sd-welcome {padding:5px}
+  .sd-welcome h3 {font-size:16px;display:inline;margin-left:8px}
+  .sd-welcome p {display:none}
+  .sd-welcome button {display:inline-flex;margin:7px 5px 0 0;font-size:12px;padding:5px 10px}
+  .sd-welcome>span,.sd-welcome>svg {display:inline-flex;vertical-align:middle;max-width:24px}
+}
+@media(max-height:560px) and (max-width:767px){
+  [data-sol-mode] aside.sol-desk[aria-label="创作面板"] {height:calc(100dvh - 100px)}
+}
+@media(prefers-reduced-motion:reduce) {.sol-desk * {scroll-behavior:auto!important;transition:none!important;animation:none!important}}

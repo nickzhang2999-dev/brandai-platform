@@ -4,13 +4,28 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
+async function tool(page,name) {
+  if(await page.getByRole('button',{name:'工作方式 · '+name,exact:true}).isVisible())return;
+  await page.getByRole('button',{name:/^工作方式/}).click();
+  await page.getByRole('button',{name:new RegExp('^'+name)}).click();
+}
+const waitSaved=page=>page.locator('[data-testid=owned-editor][data-save-state=saved]').waitFor();
+const settings=page=>page.getByRole('button',{name:'本轮设置',exact:true}).click();
+const reference=async(page,id)=>{
+  await page.getByRole('button',{name:'引用画布对象',exact:true}).click();
+  await page.locator('[data-reference="shape:target-'+id+'"]').click();
+};
 exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,setStage,state,delays,seed,fixture,resetComposer,placeFixtureModuleAtX})=>{
   const input=()=>page.getByRole('textbox',{name:'对话设计需求',exact:true});
   const image=id=>page.locator('[data-owned-id="shape:target-'+id+'"]');
-  const ready=async()=>{await page.waitForFunction(()=>document.querySelector('[data-testid="owned-conversation"]')?.dataset.conversationReady==='true');};
+  const ready=async()=>{
+    await page.waitForFunction(()=>document.querySelector('[data-testid="owned-conversation"]')?.dataset.conversationReady==='true');
+    await tool(page,'对话改图');
+    await waitSaved(page);
+  };
   const saved=async()=>{await page.waitForFunction(()=>document.querySelector('[data-testid="conversation-draft-status"]')?.dataset.saved==='true');};
   const target=async id=>{await fixtureSettled(()=>state().conversationDraft?.quickEditTargetId==='shape:target-'+id);await saved();};
-  const opener=page.getByText('Sol 设计助手',{exact:true});
+  const opener=()=>tool(page,'设计方案');
   const followUp=page.getByRole('textbox',{name:'设计需求',exact:true});
   const reworkCheck=()=>require('./check-owned-rework.cjs').run({page,fixture,check,state,seed,ready,image});
   if(process.env.NOVART_OWNED_TARGET_ONLY==='rework')return reworkCheck();
@@ -20,7 +35,6 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   }
   await ready();await seed();await page.reload();await image('b').waitFor();await ready();
   setStage('target-click-and-resolving-lock');
-  await input().fill('测试夹具：保留草稿，不调用模型');await saved();
   const reads=state().materialReads;delays([1200,60]);
   await image('a').click();await fixtureSettled(()=>state().materialReads===reads+1);
   assert.equal(await input().isDisabled(),true);assert.equal(await page.getByRole('button',{name:'发送',exact:true}).isDisabled(),true);
@@ -51,38 +65,44 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   await image('b').click({modifiers:['Shift']});await page.waitForTimeout(1100);
   assert.equal(await page.locator('[data-owned-id][data-selected="true"]').count(),2);assert.equal(await input().isDisabled(),false);
   assert.equal(state().conversationDraft.quickEditTargetId,'shape:target-b');check('multiselection-cancels-pending-single-target-lookup');
+  await input().fill('测试夹具：保留草稿，不调用模型');await saved();
   setStage('sol-canvas-focus-and-selection');
   const findCanvas=url=>url.pathname.endsWith('/sol-poster-brief') && url.searchParams.has('canvasTask');
   await page.route(findCanvas,route=>route.fulfill({body:'null',contentType:'application/json'}));
-  const designTab=page.getByRole('tab',{name:'画布设计',exact:true});
+  const openCanvasChat=()=>tool(page,'画布设计');
   const instructions=page.getByRole('textbox',{name:'画布设计要求',exact:true});
   const allowReview=page.getByRole('checkbox',{name:/允许一次.*视觉审稿/});
-  await designTab.click();
+  await openCanvasChat();
+  await waitSaved(page);
   await instructions.fill('选中两张图，先调整间距');
   await image('b').click({modifiers:['Shift']});
-  await page.getByText('已选 1 个对象',{exact:true}).waitFor();
+  assert.equal(await page.locator('[data-owned-id][data-selected=true]').count(),1);
+  assert.equal(await page.locator('[data-mode=objects] [data-object-id]').count(),2,'Draft stays pinned while the canvas selection changes');
   await image('a').click();await image('b').click({modifiers:['Shift']});
-  await page.getByText('已选 2 个对象',{exact:true}).waitFor();
-  assert.equal(await designTab.getAttribute('aria-selected'),'true');
-  await allowReview.check();
+  assert.equal(await page.locator('[data-mode=objects] [data-object-id]').count(),2);
+  assert.equal(await page.getByRole('button',{name:'工作方式 · 画布设计'}).isVisible(),true);
+  await settings(page);await allowReview.check();
   await page.getByRole('button',{name:'收起面板',exact:true}).click();
   await page.getByRole('button',{name:'展开画布设计',exact:true}).click();
   assert.equal(await instructions.inputValue(),'选中两张图，先调整间距');
-  assert.equal(await allowReview.isChecked(),false,'Reopening must not renew a single-use visual grant');
+  await settings(page);assert.equal(await allowReview.isChecked(),false,'Reopening must not renew a single-use visual grant');
   assert.equal(await page.locator('[data-owned-id][data-selected="true"]').count(),2);
-  await page.getByRole('tab',{name:'对话改图',exact:true}).click();
+  await tool(page,'对话改图');
   assert.equal(await input().inputValue(),'测试夹具：保留草稿，不调用模型');
   assert.equal(state().conversationDraft.quickEditTargetId,'shape:target-b','Design selection cannot retarget the hidden image composer');
-  await designTab.click();assert.equal(await instructions.inputValue(),'选中两张图，先调整间距');
+  await openCanvasChat();assert.equal(await instructions.inputValue(),'选中两张图，先调整间距');
   assert.equal(state().conversationPosts.length,0);
-  await page.getByRole('tab',{name:'对话改图',exact:true}).click();
+  await tool(page,'对话改图');
   await page.unroute(findCanvas);
   check('sol-canvas-select-collapse-restore-clears-visual-consent-and-preserves-both-composers');
   setStage('sol-edit-selected-result');
   await page.getByRole('button',{name:'项目内容',exact:true}).click();
   const projectSide=page.getByTestId('owned-project-content');
-  await projectSide.locator('[data-image-id="shape:target-a"]').click(); await target('a');
+  await projectSide.locator('[data-image-id="shape:target-a"]').click();
   await projectSide.getByRole('button',{name:'收起项目内容',exact:true}).click();
+  assert.equal(state().conversationDraft.quickEditTargetId,'shape:target-b');
+  await reference(page,'a');await target('a');
+  check('image-draft-keeps-its-target-until-an-explicit-reference');
   const product = state().conversationDraft.references.find(ref => ref.assetId === 'target-a');
   const ids = ['1','2','3'].map(n => 'sgr_' + n.repeat(32));
   const now = new Date().toISOString();
@@ -95,7 +115,7 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
     if(route.request().method()!=='GET') briefPosts++;
     return route.fulfill({headers:{'X-Sol-Conversation':'1','X-Sol-Pilot':'1','X-Sol-Agent':'1','X-Sol-Appearance':'1'},json:[brief]});
   });
-  await opener.click();
+  await opener();
   let release;
   const hold = new Promise(resolve => {release=resolve;});
   const receiptUrl=url=>url.pathname.endsWith('/studio/generation') && url.searchParams.get('requestId')===ids[1];
@@ -104,11 +124,12 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
     await route.fulfill({status:503,json:{error:'夹具延迟读取失败'}});
   });
   const selectScene=page.getByRole('button',{name:'修改这张图',exact:true}).nth(1);
-  await selectScene.click(); assert.equal(await input().isDisabled(),true);
+  const backgroundInput=page.locator('textarea[aria-label="对话设计需求"]');
+  await selectScene.click(); assert.equal(await backgroundInput.isDisabled(),true);
   await page.keyboard.press('Enter'); assert.equal(state().conversationPosts.length,0);
   release();
-  const cancel=page.getByRole('button',{name:'取消切换并沿用输入框中的对象'});
-  await cancel.waitFor();assert.equal(await input().isDisabled(),true);
+  const cancel=page.getByRole('button',{name:'取消这次改稿选择'});
+  await cancel.waitFor();assert.equal(await backgroundInput.isDisabled(),true);
   await page.unroute(receiptUrl);
   const assetUrl='/api/workspaces/'+fixture.workspaceId+'/assets/target-b/raw';
   await page.route(receiptUrl,route=>route.fulfill({json:{requestId:ids[1],mutationId:crypto.randomUUID(),projectId:fixture.projectId,
@@ -116,21 +137,24 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
     archiveProcessingExpiresAt:null,displayText:'场景图',resultState:'READY',results:[{versionId:'version-b',assetId:'target-b',
       assetSha256:product.assetSha256,width:192,height:128,mimeType:"image/png",url:assetUrl}],error:null,archiveError:null,canRetryArchive:false}}));
   const selectedScene=page.locator('[data-owned-id="shape:target-b"][data-selected="true"]');
-  await selectScene.click(); await selectedScene.waitFor(); assert.equal(await input().isEnabled(),true);
+  await selectScene.click(); await selectedScene.waitFor();await waitSaved(page); assert.equal(await backgroundInput.isEnabled(),true);
   assert.equal(state().conversationDraft.quickEditTargetId,'shape:target-a');
   assert.equal(state().conversationPosts.length,0);
   await image('a').click(); await target('a');
-  await page.getByLabel('从新需求开始').uncheck();
+  await settings(page);await page.getByLabel('从新需求开始').uncheck();await page.keyboard.press('Escape');
   const instruction='把第二张的墙色改暖，保留商品、桌面和文字';
-  await followUp.fill(instruction); await page.getByRole('button',{name:'准备修改这张图'}).click();
-  await selectedScene.waitFor();
+  await followUp.fill(instruction);
+  assert.equal(await page.getByRole('button',{name:'准备修改这张图'}).isDisabled(),true);
+  await page.getByRole('button',{name:'按当前选区重新确认'}).click();
+  await page.getByRole('button',{name:'准备修改这张图'}).click();
+  await selectedScene.waitFor();await waitSaved(page);
   assert.equal(await followUp.inputValue(),instruction);
-  assert.equal(await page.getByLabel('这次要 Sol 做什么').inputValue(),'prepare-edit');
-  assert.equal(await input().inputValue(),'测试夹具：保留草稿，不调用模型');
+  await settings(page);assert.equal(await page.getByLabel('这次要 Sol 做什么').inputValue(),'prepare-edit');await page.keyboard.press('Escape');
+  assert.equal(await backgroundInput.inputValue(),'测试夹具：保留草稿，不调用模型');
   assert.equal(state().conversationDraft.quickEditTargetId,'shape:target-a');
   assert.equal(briefPosts,0);assert.equal(state().conversationPosts.length,0);
   check('sol-edit-pins-archived-scene-and-keeps-instruction-in-scoped-agent-without-changing-studio-draft');
-  await opener.click(); await page.unroute(receiptUrl);
+  await tool(page,'对话改图'); await page.unroute(receiptUrl);
   check('sol-edit-locks-before-task-read-and-binds-the-selected-archived-image-after-recovery');
   setStage('sol-ordered-delivery-edit');
   await page.unroute('**/sol-poster-brief');
@@ -157,10 +181,11 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
       archiveProcessingExpiresAt:null,displayText:'第二张主题稿',resultState:archived?'READY':'RUNNING',results,error:null,archiveError:null,canRetryArchive:false}});
   });
   try {
-    await opener.click();await page.getByText('第二张主题稿',{exact:true}).waitFor();
-    await page.getByLabel('这次要 Sol 做什么').selectOption('suggest');
-    await page.getByLabel('从新需求开始').uncheck();
-    await image('a').click();await target('a');
+    await opener();await page.getByText('第二张主题稿',{exact:true}).waitFor();
+    await settings(page);await page.getByLabel('这次要 Sol 做什么').selectOption('suggest');
+    await page.getByLabel('从新需求开始').uncheck();await page.keyboard.press('Escape');
+    await image('a').click();await target('a');await waitSaved(page);
+    await followUp.fill('');
     const submit=name=>page.getByRole('button',{name,exact:true});
     const exactInstruction='这两张里改第二张，把背景改暖，第一张保持原样';
     await followUp.fill(exactInstruction);await submit('准备修改这张图').click();
@@ -188,7 +213,7 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
     check('sol-ordinal-text-direction-continues-as-a-text-turn');
     archived=true;
     await followUp.fill(exactInstruction);await submit('准备修改这张图').click();
-    await selectedScene.waitFor();
+    await selectedScene.waitFor();await waitSaved(page);
     await page.getByText('本次改稿对象 · 第二张主题稿 · 归档版本 version-b',{exact:true}).waitFor();
     assert.equal(await followUp.inputValue(),exactInstruction);assert.equal(posts.length,2);
     await followUp.fill('只改第一张，把背景改暖');await submit('发送给 Sol').click();
@@ -203,13 +228,13 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
     check('sol-ordinal-edit-pins-the-second-archive-before-sending-an-edit-plan');
     await page.getByText('合成验收，只检查请求',{exact:true}).waitFor();
   } finally {
-    await opener.click();await page.unroute(receiptUrl);await page.unroute('**/sol-poster-brief');
+    await tool(page,'对话改图');await page.unroute(receiptUrl);await page.unroute('**/sol-poster-brief');
     await seed();await page.reload();await image('b').waitFor();await ready();
   }
   setStage('sol-edit-visual-comparison');
   await checkEditComparison({page,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp});
   setStage('reopened-draft-has-stale-target');
-  await image('b').click(); await target('b');
+  await reference(page,'b'); await target('b');
   const storedTarget=()=>state().conversationDraft.references.find(ref=>ref.referenceId==='shape:target-b');
   const correctHash=storedTarget().assetSha256;
   storedTarget().assetSha256='0'.repeat(64);
@@ -234,9 +259,9 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   const draft=structuredClone(state().conversationDraft);
   await page.getByTestId('owned-conversation').evaluate(element=>{window.targetConversationNode=element;});
   setStage('tabs-preserve-composer');
-  await page.getByRole('tab',{name:'任务记录',exact:true}).click();assert.equal(await input().isVisible(),false);
-  await page.getByRole('tab',{name:'对话改图',exact:true}).click();assert.equal(await input().inputValue(),draft.text);
-  await page.getByRole('tab',{name:'AI 文案',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[data-testid="writing-workbench"]')?.dataset.ready==='true');
+  await page.getByRole('button',{name:'任务记录',exact:true}).click();assert.equal(await input().isVisible(),false);
+  await page.getByRole('button',{name:'对话改图',exact:true}).click();assert.equal(await input().inputValue(),draft.text);
+  await page.getByRole('button',{name:'添加与工具',exact:true}).click();await page.getByRole('button',{name:'AI 文案',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[data-testid="writing-workbench"]')?.dataset.ready==='true');
   await page.getByTestId('writing-workbench').getByRole('button',{name:'返回画布',exact:true}).click();
   assert.equal(await input().inputValue(),draft.text);assert.equal(await page.getByTestId('owned-conversation').evaluate(element=>element===window.targetConversationNode),true);
   assert.deepEqual(state().conversationDraft,draft);assert.equal(state().conversationPosts.length,0);
@@ -247,7 +272,7 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   await page.screenshot({path:path.join(screenshots,'04-target-mobile.png')});await page.setViewportSize({width:1366,height:850});
   setStage('one-step-workflow-apply');
   await page.getByRole('button',{name:'取消修改对象',exact:true}).click();await saved();
-  await page.getByLabel('生成设置',{exact:true}).click();await page.getByRole('button',{name:'素材用途与输出画框',exact:true}).click();
+  await settings(page);await page.getByRole('button',{name:'素材用途与输出画框',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('[data-testid="owned-workflow"]')?.dataset.workflowState==='ready');
   const candidate=await page.getByRole('combobox',{name:'添加画布素材用途',exact:true}).locator('option').evaluateAll(options=>options.find(option=>option.value&&option.textContent.includes('图片1'))?.value);
   assert.ok(candidate);await page.getByRole('combobox',{name:'添加画布素材用途',exact:true}).selectOption(candidate);await page.getByRole('button',{name:'添加用途',exact:true}).click();
@@ -262,10 +287,11 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   assert.equal(state().conversationPosts.length,0);check('advanced-workflow-completes-with-one-save-and-one-apply-preserving-exact-and-frame');
   setStage('frozen-input-does-not-follow-later-click');
   // Change the reference rule explicitly before selecting it as a modification target.
-  await page.getByLabel('生成设置',{exact:true}).click();await page.getByRole('button',{name:'素材用途与输出画框',exact:true}).click();
+  await settings(page);await page.getByRole('button',{name:'素材用途与输出画框',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('[data-testid="owned-workflow"]')?.dataset.workflowState==='ready');
   await page.getByRole('combobox',{name:'素材用途 1',exact:true}).selectOption('ADAPTIVE');await page.getByRole('button',{name:'完成并应用到对话',exact:true}).click();
   await page.getByRole('dialog',{name:'素材与画框',exact:true}).waitFor({state:'hidden'});await saved();
+  await input().fill('');await saved();
   await page.getByRole('button',{name:'图层',exact:true}).click();await page.getByRole('button',{name:'选择图层 图片1',exact:true}).click();await page.getByRole('button',{name:'图层',exact:true}).click();await target('a');
   await input().fill('测试夹具：保持原尺寸并改变颜色');await saved();
   await page.getByRole('button',{name:'发送',exact:true}).click();await fixtureSettled(()=>state().conversationPosts.length===1);
@@ -274,6 +300,10 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   assert.equal(state().conversationPosts.length,1);assert.deepEqual(state().conversationPosts[0],frozen);assert.equal(state().conversationDraft.quickEditTargetId,'shape:target-a');assert.equal(await input().isDisabled(),true);
   check('unknown-submit-retains-original-target-and-request-when-another-image-is-clicked');
   await page.reload();await ready();await page.getByRole('button',{name:'检查上次提交',exact:true}).waitFor();assert.equal(state().conversationPosts.length,1);assert.equal(state().conversationDraft.quickEditTargetId,'shape:target-a');
+  await page.getByRole('button',{name:'检查上次提交',exact:true}).click();
+  await page.getByRole('alert').filter({hasText:'还没有对应的回执'}).waitFor();
+  assert.deepEqual(state().conversationPosts,[frozen]);
+  assert.equal(await input().isDisabled(),true);
   check('refresh-with-unknown-request-is-read-only-and-restores-frozen-target');
   setStage('sol-closed-detail-placement');
   await page.evaluate(()=>{localStorage.clear();sessionStorage.clear();});
@@ -294,15 +324,16 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   await command({action:'open-panel',panel:'canvas'});
   const editorDraft=editor.getByRole('textbox',{name:'画布设计要求',exact:true});
   const grant=editor.getByRole('checkbox',{name:/允许一次.*视觉审稿/});
+  await waitSaved(editor);
   await editorDraft.fill('这个工作页的未发送输入');
-  await grant.check();
+  await settings(editor);await grant.check();
   await editor.getByRole('button',{name:'返回项目库',exact:true}).click();
   await page.waitForFunction(()=>window.receipts.some(r=>r.action==='navigate'&&r.route==='projects'));
   await command({action:'frame-active',active:false});
-  await page.waitForFunction(()=>document.querySelector('iframe').contentDocument.querySelector('section[aria-label="Sol 画布设计"] input[type=checkbox]')?.checked===false);
+  await editor.getByRole('button',{name:'本轮设置'}).and(editor.locator('[aria-expanded=false]')).waitFor();
   await command({action:'frame-active',active:true});
   await command({action:'open-panel',panel:'canvas'});
-  assert.equal(await grant.isChecked(),false);
+  await settings(editor);assert.equal(await grant.isChecked(),false);
   assert.equal(await editorDraft.inputValue(),'这个工作页的未发送输入');
   assert.equal(state().conversationPosts.length,0);
   await page.unroute(findCanvas);
@@ -354,7 +385,7 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
       results:[{versionId:'older-version',assetId:'target-c',assetSha256:product.assetSha256,width:192,height:128,
         mimeType:'image/png',url:'/api/workspaces/'+fixture.workspaceId+'/assets/target-c/raw'}]}});
   });
-  await designTab.click();
+  await openCanvasChat();
   const works=page.getByRole('region',{name:'原对话作品'});
   await works.getByRole('button',{name:/查看任务 · 第 1 稿/}).click();
   await page.getByRole('status').filter({hasText:'历史任务暂时无法核对'}).waitFor();
@@ -373,7 +404,7 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
     return [img.currentSrc,img.naturalWidth,img.naturalHeight];
   });
   assert.deepEqual(decoded,[origin+'/api/workspaces/'+fixture.workspaceId+'/assets/target-c/raw',192,128]);
-  await designTab.click();
+  await page.getByRole('button',{name:'画布设计',exact:true}).click();
   await works.getByText(/归档版本 older-version/).waitFor();
   assert.deepEqual(lookups,[ids[0],ids[1]]);
   assert.deepEqual(unexpectedWrites,[]);
@@ -427,12 +458,12 @@ async function checkEditComparison({page,fixture,check,fixtureSettled,state,seed
   });
   const button=name=>page.getByRole('button',{name,exact:true});
   const selected=id=>page.locator('[data-owned-id="shape:target-'+id+'"][data-selected="true"]');
-  const compare=button('核对修改前后'), confirm=button('确认使用 1 次视觉检查');
+  const compare=button('核对修改前后'), confirm=page.locator('[data-sol-brief-panel] .sol-thread').getByRole('button',{name:'确认使用 1 次视觉检查',exact:true});
   try {
     const draft='合成测试的未提交文字草稿';
     await page.getByRole('textbox',{name:'对话设计需求',exact:true}).fill('保留普通画布草稿');await saved();
     await image('a').click();await selected('a').waitFor();
-    await opener.click();await button('打开改稿任务').waitFor();
+    await opener();await button('打开改稿任务').waitFor();await waitSaved(page);await followUp.fill('');
     assert.equal(await compare.count(),0);
     visionAvailable=true;
     await button('刷新记录').click();await compare.waitFor();
@@ -458,15 +489,20 @@ async function checkEditComparison({page,fixture,check,fixtureSettled,state,seed
     await button('取消视觉对照').click();assert.equal(await confirm.count(),0);
     check('sol-edit-comparison-preparation-is-read-only-and-blocks-wrong-selected-asset');
 
-    await page.getByLabel('这次要 Sol 做什么').selectOption('review');
+    await waitSaved(page);
+    const reconfirm=button('按当前选区重新确认');
+    if(await reconfirm.isVisible())await reconfirm.click();
+    await tool(page,'仅讨论');
+    await settings(page);
     await page.getByRole('checkbox',{name:'缺少视觉报告时，允许模型检查本次选中的图片一次'}).check();
-    await button('发送给 Sol').click();await page.getByText('合成测试捕获单图请求',{exact:true}).waitFor();
+    await page.keyboard.press('Escape');
+    await button('只讨论作品').click();await page.getByText('合成测试捕获单图请求',{exact:true}).waitFor();
     assert.equal(posts.length,1);
     assert.equal(posts[0].conversation.access,'review');assert.equal(posts[0].conversation.inspectImage,true);
     assert.equal(posts[0].conversation.compareEditFor,undefined);assert.deepEqual(posts[0].target,sourceTarget);
     check('sol-single-image-review-keeps-existing-authorization');
 
-    await compare.click();await confirm.waitFor();await selected('b').waitFor();
+    await tool(page,'设计方案');await compare.click();await confirm.waitFor();await selected('b').waitFor();
     assert.equal(posts.length,1);assert.equal(await confirm.isEnabled(),true);
     await confirm.click();
     const result=page.getByRole('region',{name:'视觉对照结果'});
@@ -476,7 +512,7 @@ async function checkEditComparison({page,fixture,check,fixtureSettled,state,seed
     assert.deepEqual(posts[1].target,outputTarget);assert.equal(await followUp.inputValue(),draft);
     check('sol-explicit-two-image-review-submits-one-archived-edit-identity');
 
-    await page.reload();await ready();await opener.click();
+    await page.reload();await ready();await opener();
     await result.getByText(`原稿 · 归档版本 ${sourceVersionId} · ${sourceSha256.slice(0,12)}`,{exact:true}).waitFor();
     await result.getByText(`修改稿 · 归档版本 ${outputVersionId} · ${outputSha256.slice(0,12)}`,{exact:true}).waitFor();
     await result.getByText('视觉对照 · 机器未发现不符项。请在改稿任务的「核对修改前后」确认人工验收。',{exact:true}).waitFor();
@@ -524,7 +560,7 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
   const exportBlocked=message=>page.getByRole('status').filter({hasText:message});
   const canvasSaved=()=>page.getByTestId('owned-editor').and(page.locator('[data-save-state="saved"]')).waitFor();
   async function reopenDetail() {
-    await page.reload();await ready();await opener.click();await downloadButton.waitFor();await canvasSaved();
+    await page.reload();await ready();await opener();await downloadButton.waitFor();await canvasSaved();
   }
   async function downloadDetailPage() {
     await canvasSaved();
@@ -576,10 +612,10 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     return route.fulfill({json:change ? {kind:'layer',change} : detail});
   });
   try {
+    await image('b').click();await target('b');await canvasSaved();
     await input().fill('已有草稿，排版时保留');
     await fixtureSettled(()=>state().conversationDraft?.text==='已有草稿，排版时保留');await saved();
-    await image('b').click();await target('b');
-    await opener.click();await closed.waitFor();await plan().waitFor();
+    await opener();await closed.waitFor();await plan().waitFor();
     await followUp.fill('还在编辑的 Sol 草稿');
     assert.equal(await page.getByRole('button',{name:'生成海报简报',exact:true}).isDisabled(),true);
     assert.equal(await page.getByRole('button',{name:'修改这张图',exact:true}).count(),0);
@@ -594,7 +630,7 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     assert.equal(shape(imageId).meta.novartVersionId,detail.modules[1].image.versionId);
     assert.equal(await image('b').getAttribute('data-selected'),'true');
     assert.equal(await followUp.inputValue(),'还在编辑的 Sol 草稿');
-    assert.equal(await input().inputValue(),'已有草稿，排版时保留');
+    assert.equal(await page.locator('textarea[aria-label="对话设计需求"]').inputValue(),'已有草稿，排版时保留');
 
     const otherImages=[shape('shape:target-a'),shape('shape:target-b')];
     await page.getByText('调整多个模块的排版',{exact:true}).click();
@@ -663,7 +699,7 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     await moduleImage.click();await moduleImage.and(page.locator('[data-selected="true"]')).waitFor();
     await surface.focus();await page.keyboard.press('Delete');
     await fixtureSettled(()=>!shape(imageId));await canvasSaved();
-    await page.reload();await ready();await opener.click();
+    await page.reload();await ready();await opener();
     await exportBlocked('缺少第 2 个模块图片').waitFor();
     assert.equal(await downloadButton.isDisabled(),true);
     currentReceipt={...receipt,sessionStopped:true};
@@ -772,7 +808,7 @@ async function checkClosedDetailPlacement({page,surface,fixture,check,fixtureSet
     assert.equal(shape(frameId+'_title_1').props.text,'面料与尺寸');
     if(process.env.NOVART_DETAIL_EXPORT_FILE){
       currentReceipt=receipt;mayLayout=true;
-      await opener.click();
+      await opener();
       fs.writeFileSync(process.env.NOVART_DETAIL_EXPORT_FILE,await downloadDetailPage());
     }
     check('sol-closed-detail-layout-saves-editable-archives-without-changing-selection');
@@ -809,7 +845,7 @@ async function checkClosedLayerChange({page,fixture,check,fixtureSettled,state,s
   });
   const confirm=page.getByRole('button',{name:'确认设置不透明度 60%',exact:true});
   try {
-    await image('a').click();await target('a');await opener.click();
+    await image('a').click();await target('a');await opener();
     await page.getByText('文字规划尚未启用，可以查看已有方案。',{exact:true}).waitFor();
     await confirm.click();
     await page.getByText('图层修改已保存。',{exact:true}).waitFor();
@@ -821,7 +857,7 @@ async function checkClosedLayerChange({page,fixture,check,fixtureSettled,state,s
 
     await page.reload();await image('a').waitFor();await ready();
     assert.equal(await image('a').evaluate(element=>getComputedStyle(element).opacity),'0.6');
-    await opener.click();await confirm.waitFor();
+    await opener();await confirm.waitFor();
     stopped=true;
     await page.getByRole('button',{name:'刷新记录',exact:true}).click();
     await confirm.and(page.locator(':disabled')).waitFor();

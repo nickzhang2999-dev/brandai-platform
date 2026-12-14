@@ -125,10 +125,28 @@ function CompareDialog({ doc, comparison, close }: ComparisonProps & { close(): 
   </dialog>;
 }
 
-export function SolCompareButton({ doc, comparison }: ComparisonProps) {
+function InlineProof({doc, scope, label}: {doc:OwnedCanvasDocument;scope:SolProof;label:string}) {
+  const { url, error } = usePreview(doc,scope);
+  return <span className="min-w-0 space-y-1 text-center text-xs">
+    <span className="grid h-24 place-items-center overflow-hidden rounded-xl bg-muted">
+      {url ?
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img className="h-24 max-w-full object-contain" src={url} draggable={false} alt={label}/> :
+        error ? "点开查看" : <LoaderCircle className="motion-safe:animate-spin" size={16}/>}
+    </span>
+    <span className="block">{label}</span>
+  </span>;
+}
+
+export function SolCompareButton({ doc, comparison, inline }: ComparisonProps & {inline?:boolean}) {
   const [open, setOpen] = useState(false);
   return <>
-    <button type="button" className={secondary + " w-full"} onClick={() => setOpen(true)}><Scan size={15}/>对照修改前后</button>
+    {inline && comparison?.scopes.length===1 ?
+      <button type="button" aria-label="对照修改前后" title="放大对照修改前后" className="grid w-full grid-cols-2 gap-2 rounded-xl" onClick={()=>setOpen(true)}>
+        <InlineProof doc={doc} scope={comparison.scopes[0]!} label="原稿"/>
+        <InlineProof doc={comparison.after} scope={comparison.scopes[0]!} label="预演"/>
+      </button> :
+      <button type="button" className={secondary + " w-full"} onClick={() => setOpen(true)}><Scan size={15}/>对照修改前后</button>}
     {open && <CompareDialog doc={doc} comparison={comparison} close={() => setOpen(false)} />}
   </>;
 }

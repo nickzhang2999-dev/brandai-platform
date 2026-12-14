@@ -411,7 +411,10 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
     const initial=await snapshot('01-original');
     assert.equal(initial.revision,brief.documentRevision);
     assert.equal(initial.writes,0);
-    if(!preview)await screenshot('01-editor');
+    if(!preview){
+      await require('./check-sol-desk.cjs').run({page,check,screenshot,title,id:headingId(wide),product,state,requests});
+      await screenshot('01-editor');
+    }
     const originals=[];
     for(const [i,f] of frames.entries()) {
       const {bytes,receipt}=await download(f,'01-original');
@@ -425,7 +428,8 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
     }
     save('archives.json',{brief,receipts});
     await node(page,product).click();
-    await page.getByText('Sol 设计助手',{exact:true}).click();
+    await page.getByRole('button',{name:/^工作方式/}).click();
+    await page.getByRole('button',{name:/^设计方案/}).click();
     await button(page,'在画布中继续').click();
     // Neither original is in the recent task feed. Use the actual lookup for
     // each older work, including after the browser cache is gone.
@@ -443,7 +447,7 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
           return [img.naturalWidth,img.naturalHeight,Array.from(new Uint8Array(sha256),n=>n.toString(16).padStart(2,'0')).join('')];
         });
         assert.deepEqual(actual,[f.w,f.h,originals[i].sha256],'The displayed archive must match the original download, including same-size substitutions');
-        await page.getByRole('tab',{name:'画布设计',exact:true}).click();
+        await page.getByRole('button',{name:'画布设计',exact:true}).click();
         await works.getByText(new RegExp('归档版本 version-'+f.id)).waitFor();
       }
     };
@@ -477,7 +481,7 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
     await button(page,'沿用目标，在新版本重新查找').click();
     await page.getByRole('textbox',{name:'画布设计要求'}).fill('把标题“'+title+'”改为“'+replacement+'”，加大字号并加深颜色。');
     await button(page,'准备画布操作').click();
-    const choices=page.getByRole('list',{name:'上次查找的对象'}).getByRole('button');
+    const choices=page.getByRole('list',{name:'上次查找的对象'}).locator('button[aria-pressed]');
     await choices.nth(1).waitFor();
     for(const [i,f] of frames.entries()) {
       const content=await choices.nth(i).innerText();
@@ -495,6 +499,8 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
     assert.ok(shown.includes(headingId(wide)) && !shown.includes(headingId(square)) && shown.includes(replacement));
     assert.equal(hash(state().canvas),moved.sha256);
     assert.equal(state().writes,moved.writes);
+    await affected.getByRole('img',{name:'原稿'}).waitFor();
+    await affected.getByRole('img',{name:'预演'}).waitFor();
     await screenshot('05-preview');
     await button(affected,'对照修改前后').click();
     const compare=page.getByRole('dialog',{name:'整图对照'});
@@ -524,7 +530,7 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
     page=await restart();page.on('pageerror',error=>report.errors.push(error.name));
     await open();
     assert.equal(hash(state().canvas),final.sha256);
-    await page.getByRole('tab',{name:'画布设计',exact:true}).click();
+    await page.getByRole('button',{name:'工作方式 · 画布设计',exact:true}).waitFor();
     await page.getByRole('region',{name:'已保存对象'}).getByText('已回读版本 '+final.revision,{exact:false}).waitFor();
     await page.getByRole('region',{name:'原对话作品'}).waitFor();
     await screenshot('07-new-browser-before-lookup');

@@ -23,6 +23,7 @@ export type OwnedCanvasProps = {
   onExport?: (format: "png" | "svg", scope?: { itemIds?: string[]; frameId?: string }) => Promise<void>;
   onReplaceImage?: (itemId: string, files: File[]) => Promise<Pick<OwnedCanvasItem, "url" | "assetId" | "assetSha256" | "versionId"> | null>;
   clipboardScope?: string;
+  highlightId?: string;
   focusImageId?: string;
   focusRequest?: number;
   localFocus?: boolean;
@@ -73,7 +74,7 @@ const CanvasNode = memo(function CanvasNode({ item, selected, locked, culled, zI
 });
 function textStyle(item: OwnedCanvasItem) { const layout = getOwnedTextLayout(item); return { color: item.fill ?? "#202027", fontFamily: layout.fontFamily, fontSize: layout.fontSize, fontWeight: layout.fontWeight, fontStyle: layout.fontStyle, textAlign: layout.textAlign, lineHeight: layout.lineHeight, letterSpacing:layout.letterSpacing }; }
 
-export function OwnedCanvas({ document: incoming, onChange, readOnly = false, onUploadFiles, onOpenMaterials, onExport, pngExportControl, originalDownloadUrl, onReplaceImage, onSelectionChange, onImageSelect, onImageAction, onQuickEdit, imageTools, clipboardScope, focusImageId, focusRequest = 0, localFocus = false, editFocusedTitle = false, selectSolLayersIndividually = false }: OwnedCanvasProps) {
+export function OwnedCanvas({ document: incoming, onChange, readOnly = false, onUploadFiles, onOpenMaterials, onExport, pngExportControl, originalDownloadUrl, onReplaceImage, onSelectionChange, onImageSelect, onImageAction, onQuickEdit, imageTools, clipboardScope, highlightId, focusImageId, focusRequest = 0, localFocus = false, editFocusedTitle = false, selectSolLayersIndividually = false }: OwnedCanvasProps) {
   const scene = useRef(new OwnedCanvasScene());
   const world = useRef<HTMLDivElement>(null), grid = useRef<HTMLDivElement>(null), cameraFrame = useRef<number | null>(null);
   const [view, setView] = useState(incoming), live = useRef(incoming), emitted = useRef<OwnedCanvasDocument | null>(null);
@@ -174,6 +175,24 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
     if (editingRef.current && !existing.has(editingRef.current)) { editingRef.current = null; editBefore.current = null; setEditing(null); }
   }, [incoming, clipboardScope, choose, updateView, selectable]);
   const startText = useCallback((item: OwnedCanvasItem) => { if (lockedRef.current || !selectable(item) || cropDraft) return; editBefore.current = live.current; editingRef.current = item.id; finishRequested.current = false; setEditing(item.id); setText(item.text ?? ""); choose([item.id]); }, [choose, selectable, cropDraft]);
+  // Keep a desktop viewport from putting the artwork behind the phone composer.
+  // A responsive fit is local to this view, like locating an archived design.
+  const compactView = useRef<{doc:OwnedCanvasDocument; camera:OwnedCanvasDocument["camera"]} | null>(null);
+  useEffect(()=>{
+    if (!selectSolLayersIndividually || !viewport.width || !viewport.height || gesture.current || editingRef.current) return;
+    if (!window.matchMedia("(max-width:767px)").matches) {
+      if (compactView.current?.doc === incoming) updateView({...incoming,camera:compactView.current.camera});
+      compactView.current=null;
+      return;
+    }
+    if (compactView.current || !incoming.items.length || viewport.height<175) return;
+    const flags=getSceneFlags(incoming.items);
+    const box=bounds(incoming.items.filter(item=>!flags.get(item.id)?.hidden));
+    if (!box) return;
+    const zoom=clamp(Math.min((viewport.width-32)/Math.max(1,box.w),(viewport.height-135)/Math.max(1,box.h)),.05,2);
+    compactView.current={doc:incoming,camera:live.current.camera};
+    updateView({...live.current,camera:{zoom,x:viewport.width/2-(box.x+box.w/2)*zoom,y:viewport.height/2+9-(box.y+box.h/2)*zoom}});
+  },[viewport,selectSolLayersIndividually,incoming,updateView]);
   const lastFocused = useRef<string | undefined>(undefined);
   useEffect(() => {
     const key = JSON.stringify([focusImageId,focusRequest]);
@@ -428,6 +447,7 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
   const viewFlags = flagsFor(view.items), selectedExpanded = new Set(expandSelection(view.items, selected));
   const blockedSelection = view.items.some(item => selectedExpanded.has(item.id) && viewFlags.get(item.id)?.locked);
   const canMutate = !locked && !blockedSelection && chosen.length > 0 && !cropDraft && !editing;
+  const highlighted = highlightId && !viewFlags.get(highlightId)?.hidden ? view.items.find(item=>item.id===highlightId) : undefined;
   const selectionCorners = single ? corners(single) : selectionBox ? [{ x: selectionBox.x, y: selectionBox.y }, { x: selectionBox.x + selectionBox.w, y: selectionBox.y }, { x: selectionBox.x + selectionBox.w, y: selectionBox.y + selectionBox.h }, { x: selectionBox.x, y: selectionBox.y + selectionBox.h }] : [];
   const displayPoint = (point: Point) => { const p = worldToScreen(point, view.camera); return { left: p.x, top: p.y }; };
   const imageSelection = chosen.filter(item => item.kind === "image");
@@ -478,6 +498,9 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
     <div ref={world} className="oc-world" style={{ transform: cameraTransform(view.camera) }}>
       {renderEntries.filter(({ item }) => !viewFlags.get(item.id)?.hidden).map(({ item, zIndex }) => <CanvasNode key={item.id} item={cropDraft?.id === item.id ? { ...item, crop: cropDraft.crop } : item} selected={selectedIds.has(item.id)} locked={!!viewFlags.get(item.id)?.locked} culled={culled.has(item.id)} zIndex={zIndex} editingContent={editing === item.id ? <textarea ref={editor} className="oc-text-edit" data-owned-ui aria-label="编辑画布文字" value={text} style={textStyle(item)} onChange={event => setText(event.target.value)} onPointerDown={stop} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; if (finishRequested.current) setTimeout(finishText, 0); }} onBlur={finishText} onKeyDown={event => { event.stopPropagation(); if (!composing.current && !event.nativeEvent.isComposing && (event.key === "Escape" || event.key === "Enter" && (event.ctrlKey || event.metaKey))) { event.preventDefault(); finishText(); root.current?.focus(); } }} /> : null} />)}
     </div>
+    {highlighted && !editing && !cropDraft && <div aria-hidden="true" className="oc-selection" data-sol-highlight={highlighted.id}>
+      <svg className="oc-selection-lines"><polygon style={{strokeDasharray:"5 3",strokeWidth:2,fill:"rgb(var(--primary)/.09)"}}
+        points={corners(highlighted).map(point=>{const p=displayPoint(point);return p.left+","+p.top;}).join(" ")}/></svg></div>}
     {selectionBox && !editing && !cropDraft && <div className="oc-selection"><svg className="oc-selection-lines" aria-hidden="true"><polygon points={selectionCorners.map(point => { const p = displayPoint(point); return `${p.left},${p.top}`; }).join(" ")} /></svg>{canMutate && <>{selectionCorners.map((point, index) => <button key={index} tabIndex={-1} aria-label={`调整${["左上", "右上", "右下", "左下"][index]}尺寸`} className={`oc-handle oc-handle-${["nw", "ne", "se", "sw"][index]}`} style={displayPoint(point)} onPointerDown={event => startTransform(event, "resize", ["nw", "ne", "se", "sw"][index] as Corner)} />)}<button tabIndex={-1} aria-label="旋转选中元素" className="oc-rotation" style={{ ...displayPoint({ x: (selectionCorners[0]!.x + selectionCorners[1]!.x) / 2, y: (selectionCorners[0]!.y + selectionCorners[1]!.y) / 2 }), marginTop: -32 }} onPointerDown={event => startTransform(event, "rotate")}><Icon name="rotate" /></button></>}</div>}
     {marquee && <div className="oc-marquee" style={{ ...displayPoint(marquee), width: marquee.w * view.camera.zoom, height: marquee.h * view.camera.zoom }} />}
     {guides.map((guide, index) => <div key={index} data-testid="owned-snap-guide" className={`oc-snap-guide oc-snap-${guide.axis}`} style={guide.axis === "x" ? { left: displayPoint({ x: guide.value, y: 0 }).left } : { top: displayPoint({ x: 0, y: guide.value }).top }} />)}

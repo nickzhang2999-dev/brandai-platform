@@ -19,8 +19,8 @@
   height: 34px; padding:0 10px; border-radius: 9px; white-space:nowrap; font-weight:500;
   cursor:pointer; flex-shrink:0;
 }
-.sol-head svg,.sol-launches svg {flex-shrink:0; stroke-width:1.7}
-.sol-head button:hover:enabled, .sol-launches button:hover {background:rgb(var(--muted))}
+.sol-head svg {flex-shrink:0; stroke-width:1.7}
+.sol-head button:hover:enabled {background:rgb(var(--muted))}
 .sol-head button:disabled {opacity:.45;cursor:not-allowed}
 .sol-identity, .sol-head-actions, .sol-save, .sol-wordmark {display:flex;align-items:center}
 .sol-identity {min-width:0;gap:10px}
@@ -80,41 +80,6 @@
   transform:rotate(-7deg);box-shadow:8px 6px 0 0 rgb(var(--accent-soft)),8px 6px 0 1px rgb(var(--primary)/.18)
 }
 [data-sol-mode] aside[aria-label="创作面板"] {border-color:var(--sol-line);min-width:0}
-[data-sol-mode] [aria-label="创作方式"] {gap:3px;padding:10px 10px 0;border-color:var(--sol-line)}
-[data-sol-mode] [aria-label="创作方式"] button {
-  display:flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;
-  padding:9px 4px 13px;font-weight:500;font-size:12px;
-}
-[data-sol-mode] [aria-label="创作方式"] [role=tab] {flex:auto}
-[data-sol-mode] [aria-label="创作方式"] button:hover {color:rgb(var(--accent-deep))}
-[data-sol-mode] [aria-label="创作方式"] [aria-selected=true] {font-weight:600;color:rgb(var(--accent-deep))}
-[data-sol-mode] [data-sol-brief-panel] {border-color:var(--sol-line)}
-/* Keep the project draft and target lock visible while the Sol task is open. */
-[data-sol-mode] [data-sol-brief-panel][open] {flex:3;min-height:0;max-height:100%}
-[data-sol-mode] aside:has([data-sol-brief-panel][open]) fieldset:has([data-testid=owned-conversation]) {flex:2;min-height:0}
-[data-sol-mode] aside:has([data-sol-brief-panel][open]) [data-testid=conversation-composer] {max-height:100%}
-[data-sol-mode] aside:has([data-sol-brief-panel][open]) .sol-start {display:none}
-[data-sol-mode] [data-testid=conversation-composer] {border-top:none}
-[data-sol-mode] [data-testid=conversation-composer] textarea {font-size:14px}
-[data-sol-mode] [data-testid=conversation-composer] :has(>textarea:focus) {outline:2px solid rgb(var(--ring)/.3);outline-offset:1px;border-radius:12px}
-.sol-start {margin:clamp(6px,4vh,44px) auto 16px;max-width:340px;text-align:left}
-.sol-start-mark {
-  color:rgb(var(--accent-deep));display:inline-flex;align-items:center;justify-content:center;
-  background:rgb(var(--accent-soft));width:40px;height:40px;border-radius:14px;
-}
-.sol-start h2 {font-weight:600;letter-spacing:-.025em;font-size:20px;margin:13px 0 5px}
-.sol-start p {font-size:13px;line-height:1.7;color:rgb(var(--muted-fg))}
-.sol-launches {display:grid;gap:8px;margin-top:22px}
-.sol-launches button {
-  display:flex;align-items:center;gap:12px;border:1px solid var(--sol-line);background:rgb(var(--card));border-radius:14px;
-  color:rgb(var(--accent-deep));padding:12px;font-size:13px;text-align:left
-}
-.sol-launches button span {min-width:0;flex:1;color:rgb(var(--fg));font-weight:600}
-.sol-launches button small {display:block;color:rgb(var(--muted-fg));font-size:11px;margin-top:4px;font-weight:400}
-.sol-launches svg:last-child {color:rgb(var(--muted-fg))}
-@media(min-width:1200px) {
-  [data-sol-mode] aside[aria-label="创作面板"] {width:clamp(380px,24vw,408px)}
-}
 @media(max-width:1250px) {
   .sol-head-actions>button span {display:none}
   .sol-modes button {padding:0 12px}

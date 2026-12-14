@@ -6,21 +6,34 @@ const {chromium}=require("playwright");
 const web=path.resolve(__dirname,"..");
 const fromWeb=createRequire(path.join(web,"package.json"));
 const fromVite=createRequire(createRequire(fromWeb.resolve("vitest/package.json")).resolve("vite/package.json"));
-module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,handoff=false,objectPanel=false,savedDocument,memoryHandler,researchHandler,editTargets={},generations=[],styleOptions=[],readOnly=false,maskSource,exercise}){
+module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,handoff=false,briefDesk=false,objectPanel=false,objectDesk=false,savedDocument,memoryHandler,researchHandler,editTargets={},generations=[],styleOptions=[],readOnly=false,maskSource,exercise}){
+  const deskImport='import {DEFAULT_SOL_PREFERENCES} from "./src/components/owned-canvas/SolPersonalization";';
+  const deskFixture=`
+    const [draft,setDraft]=React.useState(""),[mode,switchMode]=React.useState("${objectPanel?"objects":"plan"}"),[reset,setReset]=React.useState(0);
+    const noop=()=>{};
+    window.changeDesk=switchMode;window.setDraft=setDraft;
+    window.resetDesk=window.resetFixture=()=>{setDraft("");setReset(n=>n+1);};
+    const desk={active:true,draft,setDraft,mode,switchMode,reset,readOnly:config.readOnly,stale:false,prefs:DEFAULT_SOL_PREFERENCES,
+      ${objectPanel ? 'items:config.savedDocument?.items??[],ids:selection.selectedIds,' : 'items:[{id:selected.shapeId,kind:"image",name:"测试作品",url:"/product"}],ids:[selected.shapeId],'}
+      bind:noop,personalize:noop,plus:noop,notice:noop,highlight:noop,locate:noop};`;
   const entry=(objectPanel ? [
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolObjectPanel} from "./src/components/owned-canvas/SolObjectPanel";',
+    objectDesk ? deskImport : '',
     'const config='+JSON.stringify({workspaceId,projectId,userId,scope,readOnly,savedDocument})+';',
     'function Fixture(){',
     '  const [revision,setRevision]=React.useState(config.scope.revision); window.reviseFixture=setRevision;',
     '  const [selection,setSelection]=React.useState(config.scope); window.selectFixture=setSelection;',
+    objectDesk ? deskFixture : '',
     '  return <SolObjectPanel {...config} revision={revision} selectedIds={selection.selectedIds} frameId={selection.frameId}',
+    objectDesk ? ' desk={desk}' : '',
     '    prepare={async()=>({...selection,revision:window.savedRevision??revision})} refresh={async saved=>{window.refreshedFixture=saved;setRevision(saved);}}/>;',
     '}',
     'createRoot(document.getElementById("root")).render(<Fixture/>);',
   ] : [
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolPosterBriefPanel} from "./src/components/owned-canvas/SolPosterBriefPanel";',
+    briefDesk ? deskImport : '',
     handoff ? 'import {SolObjectPanel} from "./src/components/owned-canvas/SolObjectPanel";' : '',
     detail ? 'import {OwnedCanvas} from "./src/components/owned-canvas/OwnedCanvas";' : '',
     'import {OwnedImageMask} from "./src/components/owned-canvas/OwnedImageMask";',
@@ -34,8 +47,10 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     'const [selected,setSelected]=React.useState(config.scope.target);',
     'const [paint,setPaint]=React.useState(null);',
     'const [heading,setHeading]=React.useState(null);',
+    briefDesk ? deskFixture : '',
     handoff ? 'const [show,setShow]=React.useState(false),[source,setSource]=React.useState(),[focusBrief,setFocus]=React.useState();' : '',
     handoff ? 'return <><div hidden={show}><SolPosterBriefPanel {...config} activePanel={!show} focusBrief={focusBrief} onContinueCanvas={(briefId,goal,revision)=>{setSource({briefId,goal,revision});setShow(true);}}' : 'return <><SolPosterBriefPanel {...config}',
+    briefDesk ? ' desk={desk}' : '',
     ' name="测试作品" selectionId={selected.shapeId} selectionAssetId={selected.assetId} selectionHash={selected.assetSha256}',
     'maskOpen={!!paint} onPaintEdit={config.maskSource && (async (row,instruction,submit)=>setPaint({row,instruction,submit}))}',
     'prepare={async archiveTarget=>{await window.beforeSolPrepare?.();return {...config.scope,target:archiveTarget??{shapeId:selected.shapeId,assetSha256:selected.assetSha256}};}}',
@@ -71,7 +86,7 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
       await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
     });
     await page.goto(base);
-    if(!objectPanel)await page.locator("summary").first().click();
+    if(!objectPanel && !briefDesk)await page.locator("summary").first().click();
     if(exercise)return await exercise(page,requests);
     if(memoryHandler){
       const note="留白让包装成为视觉中心";

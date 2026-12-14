@@ -1,0 +1,74 @@
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { SolObjectSelection } from "@brandai/contracts";
+import type { OwnedCanvasItem } from "../../lib/owned-canvas-model";
+import { ownedImageName } from "../../lib/owned-canvas-model";
+
+export type DeskMode = "objects" | "plan" | "discuss" | "image";
+type Pin = { ids: string[]; revision: number };
+type Draft = { text: string; pin?: Pin };
+type Slot = { current: Draft; previous?: Draft };
+const blank = (): Slot => ({ current: { text: "" } });
+
+export function parseSlot(raw: string | null): Slot {
+  if (!raw) return blank();
+  const parse = (draft: Draft): Draft => {
+    if (typeof draft.text !== "string" || draft.text.length > 600) throw Error();
+    if (!draft.pin) {
+      if (draft.text) throw Error();
+      return { text: "" };
+    }
+    const { revision, ids } = draft.pin;
+    if (!Number.isSafeInteger(revision)) throw Error();
+    return { text: draft.text, pin: { revision, ids: SolObjectSelection.parse(ids) } };
+  };
+  try {
+    const value = JSON.parse(raw);
+    return { current: parse(value.current), previous: value.previous ? parse(value.previous) : undefined };
+  } catch { return blank(); }
+}
+
+export function objectName(item: OwnedCanvasItem) {
+  if (item.kind === "image") return ownedImageName(item);
+  const label = item.text?.trim().replace(/\s+/g, " ");
+  return label?.slice(0, 45) || ({ text: "文字", frame: "画框", stroke: "画笔", shape: "形状" })[item.kind];
+}
+
+// Only unsent text and explicit references live in the current tab. Never persist
+// a permission, approved action, service status or executable request here.
+export function useSolDraft(scope: string, kind: "objects" | "plan", selected: string[], revision?: number) {
+  const key = "deepflare:sol-draft:v1:" + kind + ":" + scope;
+  const [state, set] = useState({ key: "", slot: blank(), lost: false });
+  const live = useRef(state);
+  useLayoutEffect(() => {
+    let slot = blank(), lost = false;
+    try { slot = parseSlot(sessionStorage.getItem(key)); } catch { lost = true; }
+    set(live.current = { key, slot, lost });
+  }, [key]);
+  const save = useCallback((edit: (slot: Slot) => Slot) => {
+    if (live.current.key !== key) return;
+    const slot = edit(live.current.slot);
+    let lost = false;
+    try {
+      if (!slot.current.text && !slot.current.pin && !slot.previous) sessionStorage.removeItem(key);
+      else sessionStorage.setItem(key, JSON.stringify(slot));
+    } catch { lost = true; }
+    set(live.current = { key, slot, lost });
+  }, [key]);
+  const { current, previous } = state.key === key ? state.slot : blank();
+  const ids = current.pin?.ids ?? selected;
+  const pin = (value: string[]) => ({ ids: [...value], revision: revision ?? -1 });
+  const invalid = !SolObjectSelection.safeParse(ids).success;
+  return {
+    ids, invalid, pinned: !!current.pin,
+    stale: invalid || !!current.pin && current.pin.revision !== revision,
+    storageError: state.lost, draft: current.text, previous: previous?.text,
+    setDraft(value: string) {
+      save(slot => ({ ...slot, current: { text: value, pin: value ? slot.current.pin ?? pin(selected) : undefined } }));
+    },
+    bind(value: string[]) { save(slot => ({...slot, current: { ...slot.current, pin: pin(value) } })); },
+    newChat() {
+      save(slot => ({ current: { text: "" }, previous: slot.current.text ? slot.current : slot.previous }));
+    },
+    restore() { save(slot => slot.previous ? { current: slot.previous, previous: slot.current.text ? slot.current : undefined } : slot); },
+  };
+}

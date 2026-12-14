@@ -88,7 +88,7 @@ function safeDimensions(bounds: { w: number; h: number }) {
   if (bounds.w > MAX_SIDE || bounds.h > MAX_SIDE || bounds.w * bounds.h > MAX_PIXELS) throw new Error("导出范围超过 8192 像素或 1600 万像素，请缩小内容范围后重试。");
 }
 
-function rasterSize(bytes: Uint8Array, mime: string): { w: number; h: number } | null {
+export function rasterSize(bytes: Uint8Array, mime: string): { w: number; h: number } | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (mime === "image/png" && bytes.length >= 24) return { w: view.getUint32(16), h: view.getUint32(20) };
   if (mime === "image/jpeg") {

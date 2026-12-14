@@ -7,7 +7,7 @@ exports.run = async ({page, fixture, check, fixtureSettled, fixturePng, contract
   const selected = () => page.locator('[data-owned-id][data-selected="true"]');
   const button = name => page.getByRole('button',{name,exact:true});
   const layerButton = id => page.locator(`[data-layer-id="${id}"] .oc-layer-select`);
-  const composer = page.getByRole('textbox',{name:'对话设计需求',exact:true});
+  const composer = page.locator('textarea[aria-label=对话设计需求]');
   const instruction = page.getByRole('textbox',{name:'设计需求',exact:true});
   const prepare = button('准备图层改稿'), approve = button('确认只改此图层一次');
   const apply = button('确认替换此图层');
@@ -82,8 +82,10 @@ exports.run = async ({page, fixture, check, fixtureSettled, fixturePng, contract
   assert.equal(await composer.isDisabled(),true);
   await layerButton(secondId).click();
   assert.deepEqual(await selected().evaluateAll(m=>m.map(item=>item.dataset.ownedId)),[secondId]);
-  await page.getByText('Sol 设计助手',{exact:true}).click();
+  await page.getByRole('button',{name:/^工作方式/}).click();
+  await page.getByRole('button',{name:/^设计方案/}).click();
   await page.getByText('图层改图当前不可用，已有改稿仍可查看。',{exact:true}).waitFor();
+  await page.waitForFunction(()=>document.querySelector('[data-testid=owned-editor]').dataset.saveState==='saved');
   await instruction.fill('把这一层改成暖紫色，保留其他两层');
   assert.equal(await prepare.isDisabled(),true);
   assert.equal(posts.length,0);
@@ -176,12 +178,14 @@ exports.run = async ({page, fixture, check, fixtureSettled, fixturePng, contract
   await page.reload();
   await page.locator(`[data-owned-id="${secondId}"]`).waitFor();
   await button('图层').click();await layerButton(secondId).click();
-  await page.getByText('Sol 设计助手',{exact:true}).click();
+  await page.getByRole('button',{name:/^工作方式/}).click();
+  await page.getByRole('button',{name:/^设计方案/}).click();
   await page.getByText('选中图层已使用此归档版本。',{exact:true}).waitFor();
   assert.equal(await apply.count(),0);
   assert.equal(state().writes,writes+1);
   check('switching-selection-aborts-delayed-apply-and-explicit-replacement-is-in-place-after-reopen');
   paidReady=true;await refreshSol();
+  await page.waitForFunction(()=>document.querySelector('[data-testid=owned-editor]').dataset.saveState==='saved');
   await instruction.fill('继续只改这个图层');
   await prepare.click();
   await fixtureSettled(()=>followUpTarget!==undefined);

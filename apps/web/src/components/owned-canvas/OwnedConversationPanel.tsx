@@ -13,10 +13,13 @@ import type { ReworkAction } from "./OwnedEditReview";
 import { OwnedGenerationCard } from "./OwnedGenerationCard";
 import type { createOwnedEditorApi, DecompositionTask, GenerationTask, PersistentImage } from "./owned-editor-api";
 
+import { SolComposer, type SolDesk } from "./SolDesk";
+import { SolMark } from "./SolPersonalization";
+
 type Draft = Omit<StudioConversationDraftInput, "revision">;
 type Input = z.infer<typeof StudioConversationInput>;
-export type OwnedConversationHandle = { ready(): boolean; flush(): Promise<void>; confirmed(): boolean; chooseCanvasTarget(reference: StudioConversationReference | null): void; addReferences(refs: StudioConversationReference[], quickEditTargetId?: string): void; configureReferences(refs: StudioConversationReference[], managedHashes: string[], targetId?: string): void; restoreText(text: string): void; stageWritingPrompt(text: string): void; sizeSelection(): Draft["sizeSelection"]; quickEdit(ref: StudioConversationReference, text: string): Promise<void>; startHome(text: string, mutationId: string, refs: StudioConversationReference[]): Promise<void> };
-type Props = { start?: ReactNode; workspaceId: string; projectId: string; userId: string; readOnly: boolean;
+export type OwnedConversationHandle = { ready(): boolean; flush(): Promise<void>; confirmed(): boolean; chooseCanvasTarget(reference: StudioConversationReference | null, implicit?: boolean): void; addReferences(refs: StudioConversationReference[], quickEditTargetId?: string): void; configureReferences(refs: StudioConversationReference[], managedHashes: string[], targetId?: string): void; restoreText(text: string): void; stageWritingPrompt(text: string): void; sizeSelection(): Draft["sizeSelection"]; quickEdit(ref: StudioConversationReference, text: string): Promise<void>; startHome(text: string, mutationId: string, refs: StudioConversationReference[]): Promise<void> };
+type Props = { desk?: SolDesk; start?: ReactNode; workspaceId: string; projectId: string; userId: string; readOnly: boolean;
   api: ReturnType<typeof createOwnedEditorApi> | null;
   prepare(target?: StudioConversationReference): Promise<{ documentRevision: number; workflowRevision: number; outputFrameId?: string }>;
   projectContext?: { enabled: boolean; available: boolean; blocked: boolean; onChange(value: boolean): void; onOpen(): void; prepare(): Promise<number | undefined> };
@@ -54,7 +57,8 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
   const ownedTargetId = useRef<string | null>(null);
   const updateDraft = useCallback((value: Draft) => { draftRef.current = value; setDraft(value); }, []);
   const edit = (value: Partial<Draft>) => updateDraft({ ...draftRef.current, ...value });
-  const chooseCanvasTarget = useCallback((reference: StudioConversationReference | null) => {
+  const chooseCanvasTarget = useCallback((reference: StudioConversationReference | null, implicit = false) => {
+    if (implicit && (composing.current || draftRef.current.text.trim())) return;
     requireOwnedConversationTargetEditable({ ready: readyRef.current, readOnly: latest.current.readOnly, submitting: sendBusy.current, uncertain: !!pending.current || unknown });
     const next = chooseOwnedConversationTarget(draftRef.current, reference, ownedTargetId.current);
     ownedTargetId.current = next.ownedTargetId;
@@ -83,9 +87,22 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
     try {
       const page = await context.list(); if (!mounted.current || api.current !== context) return;
       for (const message of page.messages) accept(message, order);
+      if (!readyRef.current) {
+        revision.current = page.draft?.revision ?? 0;
+        const restored = page.draft ? draftValue(page.draft) : empty();
+        confirmedDraft.current = restored; updateDraft(restored); readyRef.current = true; setReady(true);
+      }
+      if (latest.current.desk && pending.current && !sendBusy.current) {
+        const operation = pending.current;
+        const found = page.messages.find(message => message.mutationId === operation.mutationId);
+        if (found && ownedConversationAcknowledges(operation, found)) {
+          localStorage.removeItem(keyRef.current); pending.current = null; setUnknown(false);
+          if (!operation.decision && draftRef.current.text.trim() === operation.text.trim()
+            && same(draftRef.current.references,operation.references) && draftRef.current.quickEditTargetId===operation.quickEditTargetId) updateDraft({ ...draftRef.current, text: "" });
+        } else if (readyRef.current) throw new Error("还没有对应的回执，保留原编号，稍后再查询。");
+      }
       if (order >= cursorOrder.current) { cursorOrder.current = order; setNextCursor(page.nextCursor); }
       setError("");
-      if (!readyRef.current) { revision.current = page.draft?.revision ?? 0; const restored = page.draft ? draftValue(page.draft) : empty(); confirmedDraft.current = restored; updateDraft(restored); readyRef.current = true; setReady(true); }
     } catch (failure) { if (mounted.current && api.current === context) setError(explain(failure)); }
     finally { if (api.current === context) pollBusy.current = false; }
   }, [accept, updateDraft]);
@@ -266,6 +283,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
     window.addEventListener("beforeunload", leaving); window.addEventListener("pagehide", saveOnLeave); document.addEventListener("visibilitychange", hiding);
     return () => { window.removeEventListener("beforeunload", leaving); window.removeEventListener("pagehide", saveOnLeave); document.removeEventListener("visibilitychange", hiding); };
   }, [flush]);
+  const desk = props.desk;
   const locked = props.readOnly || !ready || sending || unknown;
   const target = draft.references.find(value => value.referenceId === draft.quickEditTargetId);
   const referenceOnly = draft.references.filter(value => value.referenceId !== draft.quickEditTargetId);
@@ -285,25 +303,82 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
     ownedTargetId.current = null; updateDraft({ text: message.text, references: message.references, quickEditTargetId: target?.referenceId ?? null, sizeSelection: message.intent?.sizeSelection ?? draftRef.current.sizeSelection, ...(message.generation?.psdLayerMode ? { psdLayerMode: message.generation.psdLayerMode, ...(message.generation.psdLayerMode === "MANUAL" && message.generation.psdLayerCount ? { psdLayerCount: message.generation.psdLayerCount } : {}) } : {}) });
     props.onNotice("需求已放回输入框，请确认图片和内容后点击发送。"); input.current?.focus();
   }
-  return <section className="flex h-full min-h-0 flex-col" data-testid="owned-conversation" data-conversation-ready={ready}>
+  const rules = <>
+      <details className="text-[11px] text-muted-foreground" data-testid="conversation-brand-rules"><summary className="cursor-pointer">品牌规范</summary><div className="pt-1"><BrandRuleStatus workspaceId={props.workspaceId} userId={props.userId} /></div></details>
+  </>;
+  const handoff = <>
+      {writingPrompt !== null && <section role="region" aria-label="确认写作交接" className="space-y-2 rounded-xl border border-border bg-accent-soft p-2 text-xs">
+        <p>输入区已有未发送内容。可将这份文字追加到末尾，原草稿、引用、修改对象和规格都保留；仍需你点击发送。</p>
+        <details><summary>查看待交接文字</summary><p className="max-h-32 overflow-y-auto whitespace-pre-wrap">{writingPrompt}</p></details>
+        {writingHandoffError && <p role="alert">{writingHandoffError}</p>}
+        <button ref={appendWritingButton} type="button" className={button} disabled={locked} onClick={() => {
+          if (composing.current) { setWritingHandoffError("请先完成当前中文输入，再追加。"); return; }
+          const text = draftRef.current.text ? `${draftRef.current.text}\n\n${writingPrompt}` : writingPrompt;
+          if (text.length > 4000) { setWritingHandoffError("追加后超过 4000 字，请先精简输入区内容；两份文字都保留。"); return; }
+          updateDraft({ ...draftRef.current, text }); setWritingPrompt(null); setWritingHandoffError(""); input.current?.focus();
+        }}>追加到现有需求</button><button type="button" className={button} onClick={() => { setWritingPrompt(null); setWritingHandoffError(""); }}>取消交接</button>
+      </section>}
+  </>;
+  const references = <>
+        <section aria-label="本轮修改对象" data-testid="conversation-target" className={desk ? "" : "px-3 pt-2.5"}>
+          {target ? <div className="flex items-center gap-2 rounded-xl bg-muted px-2 py-1.5">
+            <a href={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(target.assetId)}/raw`} target="_blank" rel="noreferrer" aria-label="查看本轮底图原图">
+              <img src={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(target.assetId)}/raw`} alt="本轮底图" className="h-9 w-10 shrink-0 rounded object-contain" />
+            </a>
+            <span className="min-w-0 flex-1"><strong className="block truncate text-xs"><span>本轮底图 · </span><span>{target.name}</span></strong><span className="block text-xs text-muted-foreground">{target.width} × {target.height} · 图像指纹 {target.assetSha256.slice(0, 8)}</span></span>
+            <button type="button" className="shrink-0 rounded-full px-1 text-muted-foreground disabled:opacity-40" aria-label="取消修改对象" disabled={locked} onClick={() => { try { chooseCanvasTarget(null); } catch (failure) { setError(explain(failure)); } }}>×</button>
+          </div> : desk ? null : <p className="text-[11px] leading-5 text-muted-foreground">选中画布图片，或直接描述</p>}
+        </section>
+        {!!referenceOnly.length && <section aria-label="仅参考图片" className="px-3 pt-2"><div className="flex gap-1.5 overflow-x-auto pb-0.5">{referenceOnly.map(value => <div key={value.referenceId} className="relative w-16 shrink-0 rounded-lg border border-border p-1">
+          <img src={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(value.assetId)}/raw`} alt="" className="h-9 w-full rounded object-contain" loading="lazy" />
+          <button type="button" aria-label={`移除参考 ${value.name}`} className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full border border-border bg-card text-[11px] leading-none text-muted-foreground disabled:opacity-40" disabled={locked} onClick={() => edit({ references: draft.references.filter(ref => ref.referenceId !== value.referenceId) })}>×</button>
+          <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">{value.name}</span>
+          {value.shapeId && <button type="button" className="block truncate text-[10px] text-primary disabled:opacity-40" aria-label={`设为修改对象 ${value.name}`} title={value.purpose === "EXACT" ? "请先在素材用途中明确调整严格保留规则" : undefined} disabled={locked || value.purpose === "EXACT"} onClick={() => { try { chooseCanvasTarget(value); } catch (failure) { setError(explain(failure)); } }}>设为修改对象</button>}
+        </div>)}</div></section>}
+  </>;
+  const contextFields = <>
+        {props.projectContext && <div className="mx-3 mb-2 space-y-1 rounded-xl bg-muted px-2.5 py-2 text-xs" data-testid="conversation-project-context">
+          <div className="flex flex-wrap items-center justify-between gap-2"><label className="flex items-center gap-2"><input type="checkbox" aria-label="沿用项目资料" checked={props.projectContext.enabled} disabled={locked || !props.projectContext.available && !props.projectContext.enabled} onChange={event => props.projectContext?.onChange(event.target.checked)} />沿用项目资料</label><button type="button" className="text-primary underline" onClick={props.projectContext.onOpen}>查看资料</button></div>
+          {props.projectContext.blocked && <p className="leading-5 text-muted-foreground">资料有未保存修改，请先确认</p>}
+        </div>}
+  </>;
+  const spec = <>
+          {props.onAddReference && <button type="button" className={compact + " mr-auto"} aria-label="添加参考图片" title="从素材库添加参考图片" disabled={locked} onClick={props.onAddReference}>＋ 参考</button>}
+          <label className="text-xs"><span className="sr-only">比例</span><select aria-label="对话图片比例" className={compact + " max-w-[68px]"} value={draft.sizeSelection.ratioKey} disabled={locked} onChange={event => edit({ sizeSelection: { ratioKey: event.target.value as Draft["sizeSelection"]["ratioKey"], resolutionTier: draft.sizeSelection.resolutionTier, ...(event.target.value === "custom" ? { customRatio: { width: 1, height: 1 } } : {}) } })}>{GenerationAspectRatioKey.options.map(value => <option key={value} value={value}>{value === "custom" ? "自定义" : value}</option>)}</select></label>
+          <label className="text-xs"><span className="sr-only">画质</span><select aria-label="对话图片画质" className={compact + " max-w-[62px]"} value={draft.sizeSelection.resolutionTier} disabled={locked} onChange={event => edit({ sizeSelection: { ...draft.sizeSelection, resolutionTier: event.target.value as "1K" | "2K" } })}><option>1K</option><option>2K</option></select></label>
+  </>;
+  const advanced = <>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" aria-label="同时准备可编辑PSD" checked={!!draft.psdLayerMode} disabled={locked} onChange={event => edit({ psdLayerMode: event.target.checked ? "AUTO" : undefined, psdLayerCount: undefined })} />同时准备 PSD</label>
+            {draft.psdLayerMode && <><div className="flex flex-wrap items-center gap-2"><select aria-label="PSD分层方式" className={button} disabled={locked} value={draft.psdLayerMode} onChange={event => edit({ psdLayerMode: event.target.value as "AUTO" | "MANUAL", psdLayerCount: event.target.value === "MANUAL" ? 4 : undefined })}><option value="AUTO">按内容自动分层</option><option value="MANUAL">指定层数</option></select>{draft.psdLayerMode === "MANUAL" && <input aria-label="PSD图层数量" className="w-16 rounded border border-border" type="number" min={2} max={10} value={draft.psdLayerCount} disabled={locked} onChange={event => edit({ psdLayerCount: Number(event.target.value) })} />}</div><p className="text-xs text-muted-foreground">会额外使用分层服务额度，原图先可用。</p></>}
+            {props.onAdvancedSettings && <button className={button} type="button" onClick={() => { setSettingsOpen(false); props.onAdvancedSettings?.(); }}>素材用途与输出画框</button>}
+  </>;
+  const sizeHints = <>
+      {draft.sizeSelection.ratioKey === "custom" && <div className="flex gap-2 px-1">{(["width", "height"] as const).map(axis => <input key={axis} aria-label={axis === "width" ? "自定义比例宽" : "自定义比例高"} className="w-20 rounded border border-border bg-background px-2 py-1 text-xs" type="number" min={1} max={10000} disabled={locked} value={draft.sizeSelection.customRatio?.[axis] ?? 1} onChange={event => edit({ sizeSelection: { ...draft.sizeSelection, customRatio: { width: 1, height: 1, ...draft.sizeSelection.customRatio, [axis]: Number(event.target.value) } } })} />)}</div>}
+      <p className="text-[11px] leading-5 text-muted-foreground" role="status" data-testid="conversation-size-preview" data-source={sizePreview.source}>{sizePreview.text}</p>
+      <details className="text-[11px] text-muted-foreground"><summary className="cursor-pointer">尺寸规则</summary><p className="mt-1 leading-5">需求里写明尺寸时以文字为准；改图未写明则保留原图像素；其余用上方下拉。发送后仍会按素材和模型能力校验。</p></details>
+  </>;
+  const draftStatus = <>
+        <span role="status" className="min-w-0 truncate text-[11px] text-muted-foreground" data-testid="conversation-draft-status" data-saved={ready && !saving && same(draft, confirmedDraft.current!)}>{!ready ? "恢复中…" : saving || !same(draft, confirmedDraft.current!) ? "保存中…" : ""}</span>
+  </>;
+  return <section className={desk?"sol-channel":"flex h-full min-h-0 flex-col"} data-testid="owned-conversation" data-conversation-ready={ready}>
     {(error || paused) && <div className="flex shrink-0 justify-end px-3.5 pt-2"><button className="rounded-full px-2 py-1 text-xs text-muted-foreground disabled:opacity-40" disabled={sending || saving} onClick={() => { setPaused(false); void read(); }}>检查任务状态</button></div>}
-    <div ref={history} className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-3.5 pb-3 pt-4" onScroll={event => { const node = event.currentTarget; follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80; }} aria-label="项目对话记录">
+    <div ref={history} className={desk?"sol-thread":"min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-3.5 pb-3 pt-4"} onScroll={event => { const node = event.currentTarget; follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80; }} aria-label="项目对话记录">
       {nextCursor && <button className={button + " w-full"} onClick={() => { const context = api.current, order = ++requestOrder.current; if (context) void context.list(nextCursor).then(page => { if (!mounted.current || api.current !== context) return; page.messages.forEach(message => accept(message, order)); if (order >= cursorOrder.current) { cursorOrder.current = order; setNextCursor(page.nextCursor); } }).catch(failure => { if (mounted.current && api.current === context) setError(explain(failure)); }); }}>读取更早对话</button>}
       {/* Empty state: one short line. The long explanation wrapped mid-phrase in a
           360px pane and pushed the composer down; the placeholder carries the rest. */}
-      {!messages.length && (props.start ?? <div className="mx-auto max-w-[15rem] py-10 text-center"><p className="mb-3 text-xl text-accent" aria-hidden="true">✦</p><p className="text-xs leading-6 text-muted-foreground">选中画布图片，或直接描述想法</p></div>)}
+      {!desk && !messages.length && (props.start ?? <div className="mx-auto max-w-[15rem] py-10 text-center"><p className="mb-3 text-xl text-accent" aria-hidden="true">✦</p><p className="text-xs leading-6 text-muted-foreground">选中画布图片，或直接描述想法</p></div>)}
       {messages.map(message => <article key={message.messageId} className="space-y-3" data-message-id={message.messageId}>
         {/* 用户需求：右侧气泡 + 头像，与参考稿一致 */}
         <div className="flex items-start justify-end gap-2">
-          <div className="min-w-0 max-w-[calc(100%-36px)] rounded-2xl rounded-tr-sm bg-accent-soft px-3 py-2.5 text-sm leading-6">
+          <div className={desk?"sol-user":"min-w-0 max-w-[calc(100%-36px)] rounded-2xl rounded-tr-sm bg-accent-soft px-3 py-2.5 text-sm leading-6"}>
             <p className="whitespace-pre-wrap break-words">{message.text}</p>
             {message.references.length > 0 && <p className="mt-1 text-xs text-muted-foreground">{message.references.map(value => value.name).join("、")}</p>}
           </div>
-          <span aria-hidden="true" className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[11px] text-primary">你</span>
+          {!desk && <span aria-hidden="true" className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[11px] text-primary">你</span>}
         </div>
         {/* 助手结果：左侧头像 + 正文 */}
         <div className="flex items-start gap-2">
-          <span aria-hidden="true" className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-soft text-sm text-primary">✦</span>
+          {desk?<SolMark prefs={desk.prefs} size={18}/>: <span aria-hidden="true" className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-soft text-sm text-primary">✦</span>}
           <div className="min-w-0 flex-1 space-y-2">
             {message.clarification && <p className="rounded-xl border border-border p-3 text-xs leading-6">{message.clarification}</p>}
             {ownedConversationChoices(message, "clarification").length > 0 && <div className="space-y-2" data-testid="conversation-clarification-options"><p className="text-xs text-muted-foreground">选择后会开始创作并消耗额度。</p><div className="flex flex-wrap gap-2">{ownedConversationChoices(message, "clarification").map(option => <button key={option.id} type="button" className={button} disabled={locked} onClick={() => void send(undefined, { messageId: message.messageId, optionId: option.id, kind: "clarification" }).catch(() => undefined)}>{option.label}</button>)}</div></div>}
@@ -321,7 +396,22 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
       {props.activity}
     </div>
     {error && <div role="alert" className="mx-3.5 mb-2 rounded-xl bg-accent-soft p-3 text-xs leading-6">{error}{ready && !unknown && <button className="ml-2 underline" onClick={() => { setError(""); void flush().catch(() => undefined); }}>确认草稿</button>}</div>}
-    {unknown && <div className="mx-3.5 mb-2 space-y-2 rounded-xl border border-border p-3"><p className="text-xs leading-6">上次提交的结果还没确认，需求和引用先保留不动。点“检查上次提交”会读取同一次请求，不会重复扣费。</p><button className={button} disabled={sending || !pending.current || props.readOnly} onClick={() => void send().catch(() => undefined)}>检查上次提交</button></div>}
+    {unknown && <div className="mx-3.5 mb-2 space-y-2 rounded-xl border border-border p-3"><p className="text-xs leading-6">上次提交的结果还没确认，需求和引用先保留不动。点“检查上次提交”会读取同一次请求，不会重复扣费。</p><button className={button} disabled={sending || !pending.current || props.readOnly} onClick={() => desk ? void read() : void send().catch(() => undefined)}>检查上次提交</button></div>}
+    {desk ? <SolComposer desk={desk} value={draft.text} inputRef={input}
+      onChange={text=>edit({text})} maxLength={4000} label="对话设计需求"
+      onCompose={active=>{
+        composing.current=active;
+        if(timer.current)clearTimeout(timer.current);
+        if(!active)timer.current=setTimeout(()=>void flush().catch(()=>undefined),700);
+      }}
+      placeholder={target?"想改哪里？有哪些细节要保留？":"描述画面，或添加参考图…"}
+      action="发送" disabled={locked || !draft.text.trim()} locked={locked} busy={sending}
+      onSend={()=>void send().catch(()=>undefined)} empty={!messages.length && !writingPrompt && !error && (!Array.isArray(props.activity) || !props.activity.length)}
+      notice={<>{handoff}<div className="sd-bill">
+        <span>直接出图 · 可能消耗额度{draft.psdLayerMode?"，含额外分层":""}</span>
+        <span>{draft.sizeSelection.ratioKey} · {draft.sizeSelection.resolutionTier}{props.projectContext?.enabled?" · 项目资料":""}</span>{draftStatus}
+      </div>{props.projectContext?.blocked && <p>项目资料待确认，请打开本轮设置。</p>}</>}
+      extra={references} settings={<>{rules}{contextFields}<div className="flex flex-wrap gap-2">{spec}</div>{sizeHints}{advanced}</>}/> :
     <div className="mt-auto flex min-h-0 max-h-[65%] shrink-0 flex-col border-t border-border bg-card" data-testid="conversation-composer">
       <div className="flex shrink-0 items-center justify-between gap-2 px-3.5 pt-2.5">
         <span className="truncate text-xs font-medium text-muted-foreground">{composerCollapsed ? `${draft.text.length ? `草稿 ${draft.text.length} 字 · ` : ""}${draft.references.length ? `${draft.references.length} 张引用 · ` : ""}${target ? "有修改对象" : "创作新图"}` : "生图需求"}</span>
@@ -332,65 +422,32 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
         </button>
       </div>
       <div id="conversation-composer-controls" hidden={composerCollapsed} className="min-h-0 space-y-2 overflow-y-auto overscroll-contain px-3 pb-2 pt-1.5" style={{ display: composerCollapsed ? "none" : "block" }}>
-      <details className="text-[11px] text-muted-foreground" data-testid="conversation-brand-rules"><summary className="cursor-pointer">品牌规范</summary><div className="pt-1"><BrandRuleStatus workspaceId={props.workspaceId} userId={props.userId} /></div></details>
-      {writingPrompt !== null && <section role="region" aria-label="确认写作交接" className="space-y-2 rounded-xl border border-border bg-accent-soft p-2 text-xs">
-        <p>输入区已有未发送内容。可将这份文字追加到末尾，原草稿、引用、修改对象和规格都保留；仍需你点击发送。</p>
-        <details><summary>查看待交接文字</summary><p className="max-h-32 overflow-y-auto whitespace-pre-wrap">{writingPrompt}</p></details>
-        {writingHandoffError && <p role="alert">{writingHandoffError}</p>}
-        <button ref={appendWritingButton} type="button" className={button} disabled={locked} onClick={() => {
-          if (composing.current) { setWritingHandoffError("请先完成当前中文输入，再追加。"); return; }
-          const text = draftRef.current.text ? `${draftRef.current.text}\n\n${writingPrompt}` : writingPrompt;
-          if (text.length > 4000) { setWritingHandoffError("追加后超过 4000 字，请先精简输入区内容；两份文字都保留。"); return; }
-          updateDraft({ ...draftRef.current, text }); setWritingPrompt(null); setWritingHandoffError(""); input.current?.focus();
-        }}>追加到现有需求</button><button type="button" className={button} onClick={() => { setWritingPrompt(null); setWritingHandoffError(""); }}>取消交接</button>
-      </section>}
+      {rules}
+      {handoff}
 
       {/* 一个大框装下修改对象、参考图、输入和"沿用项目资料"：
           边框只在最外层出现一次，内部各段不再画框，避免被切成多条。 */}
       <div className="overflow-hidden rounded-2xl border border-border bg-background focus-within:border-primary/50">
-        <section aria-label="本轮修改对象" data-testid="conversation-target" className="px-3 pt-2.5">
-          {target ? <div className="flex items-center gap-2 rounded-xl bg-muted px-2 py-1.5">
-            <a href={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(target.assetId)}/raw`} target="_blank" rel="noreferrer" aria-label="查看本轮底图原图">
-              <img src={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(target.assetId)}/raw`} alt="本轮底图" className="h-12 w-14 shrink-0 rounded object-contain" />
-            </a>
-            <span className="min-w-0 flex-1"><strong className="block truncate text-xs"><span>本轮底图 · </span><span>{target.name}</span></strong><span className="block text-xs text-muted-foreground">{target.width} × {target.height} · 图像指纹 {target.assetSha256.slice(0, 8)}</span></span>
-            <button type="button" className="shrink-0 rounded-full px-1 text-muted-foreground disabled:opacity-40" aria-label="取消修改对象" disabled={locked} onClick={() => { try { chooseCanvasTarget(null); } catch (failure) { setError(explain(failure)); } }}>×</button>
-          </div> : <p className="text-[11px] leading-5 text-muted-foreground">选中画布图片，或直接描述</p>}
-        </section>
-        {!!referenceOnly.length && <section aria-label="仅参考图片" className="px-3 pt-2"><div className="flex gap-1.5 overflow-x-auto pb-0.5">{referenceOnly.map(value => <div key={value.referenceId} className="relative w-16 shrink-0 rounded-lg border border-border p-1">
-          <img src={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(value.assetId)}/raw`} alt="" className="h-9 w-full rounded object-contain" loading="lazy" />
-          <button type="button" aria-label={`移除参考 ${value.name}`} className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full border border-border bg-card text-[11px] leading-none text-muted-foreground disabled:opacity-40" disabled={locked} onClick={() => edit({ references: draft.references.filter(ref => ref.referenceId !== value.referenceId) })}>×</button>
-          <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">{value.name}</span>
-          {value.shapeId && <button type="button" className="block truncate text-[10px] text-primary disabled:opacity-40" aria-label={`设为修改对象 ${value.name}`} title={value.purpose === "EXACT" ? "请先在素材用途中明确调整严格保留规则" : undefined} disabled={locked || value.purpose === "EXACT"} onClick={() => { try { chooseCanvasTarget(value); } catch (failure) { setError(explain(failure)); } }}>设为修改对象</button>}
-        </div>)}</div></section>}
+      {references}
         <div className="relative">
           {target && <span className="block px-3 pt-2 text-xs font-medium">修改与保留要求</span>}
           <textarea ref={input} aria-label="对话设计需求" className="block max-h-56 min-h-[88px] w-full resize-none bg-transparent px-3 pb-6 pt-3 text-sm leading-6 outline-none" placeholder={draft.quickEditTargetId ? "写明要改哪里，以及需要保留哪些内容" : "输入想法，或添加图片作为参考"} value={draft.text} maxLength={4000} disabled={locked} onChange={event => edit({ text: event.target.value })} onCompositionStart={() => { composing.current = true; if (timer.current) clearTimeout(timer.current); }} onCompositionEnd={() => { composing.current = false; if (timer.current) clearTimeout(timer.current); timer.current = setTimeout(() => void flush().catch(() => undefined), 700); }} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !composing.current) { event.preventDefault(); if (draftRef.current.text.trim()) void send().catch(() => undefined); } }} />
           <span aria-hidden="true" className="pointer-events-none absolute bottom-1.5 right-3 text-[10px] text-muted-foreground">{draft.text.length}/4000</span>
         </div>
-        {props.projectContext && <div className="mx-3 mb-2 space-y-1 rounded-xl bg-muted px-2.5 py-2 text-xs" data-testid="conversation-project-context">
-          <div className="flex flex-wrap items-center justify-between gap-2"><label className="flex items-center gap-2"><input type="checkbox" aria-label="沿用项目资料" checked={props.projectContext.enabled} disabled={locked || !props.projectContext.available && !props.projectContext.enabled} onChange={event => props.projectContext?.onChange(event.target.checked)} />沿用项目资料</label><button type="button" className="text-primary underline" onClick={props.projectContext.onOpen}>查看资料</button></div>
-          {props.projectContext.blocked && <p className="leading-5 text-muted-foreground">资料有未保存修改，请先确认</p>}
-        </div>}
+      {contextFields}
         {/* 设置展开体必须占独立整行；侧栏宽度还会被多层内边距扣减，不能强制全部控件不换行。 */}
         <div className="flex flex-wrap items-center gap-1 border-t border-border px-3 py-2" aria-label="本轮输出规格">
-          {props.onAddReference && <button type="button" className={compact + " mr-auto"} aria-label="添加参考图片" title="从素材库添加参考图片" disabled={locked} onClick={props.onAddReference}>＋ 参考</button>}
-          <label className="text-xs"><span className="sr-only">比例</span><select aria-label="对话图片比例" className={compact + " max-w-[68px]"} value={draft.sizeSelection.ratioKey} disabled={locked} onChange={event => edit({ sizeSelection: { ratioKey: event.target.value as Draft["sizeSelection"]["ratioKey"], resolutionTier: draft.sizeSelection.resolutionTier, ...(event.target.value === "custom" ? { customRatio: { width: 1, height: 1 } } : {}) } })}>{GenerationAspectRatioKey.options.map(value => <option key={value} value={value}>{value === "custom" ? "自定义" : value}</option>)}</select></label>
-          <label className="text-xs"><span className="sr-only">画质</span><select aria-label="对话图片画质" className={compact + " max-w-[62px]"} value={draft.sizeSelection.resolutionTier} disabled={locked} onChange={event => edit({ sizeSelection: { ...draft.sizeSelection, resolutionTier: event.target.value as "1K" | "2K" } })}><option>1K</option><option>2K</option></select></label>
+      {spec}
           <button type="button" className={compact} data-testid="conversation-settings" aria-label="生成设置" aria-expanded={settingsOpen} aria-controls={settingsPanelId} onClick={() => setSettingsOpen(value => !value)}>更多</button>
-        <span role="status" className="min-w-0 truncate text-[11px] text-muted-foreground" data-testid="conversation-draft-status" data-saved={ready && !saving && same(draft, confirmedDraft.current!)}>{!ready ? "恢复中…" : saving || !same(draft, confirmedDraft.current!) ? "保存中…" : ""}</span>
+      {draftStatus}
         <button type="button" className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-40" disabled={locked || !draft.text.trim()} onClick={() => void send().catch(() => undefined)}>{sending ? "提交中" : "发送"}<span aria-hidden="true">↑</span></button>
           <div id={settingsPanelId} hidden={!settingsOpen} className="mt-2 w-full min-w-0 shrink-0 basis-full space-y-3 rounded-2xl border border-border bg-card p-4 shadow-lg" data-testid="conversation-settings-panel">
-            <label className="flex items-center gap-2 text-xs"><input type="checkbox" aria-label="同时准备可编辑PSD" checked={!!draft.psdLayerMode} disabled={locked} onChange={event => edit({ psdLayerMode: event.target.checked ? "AUTO" : undefined, psdLayerCount: undefined })} />同时准备 PSD</label>
-            {draft.psdLayerMode && <><div className="flex flex-wrap items-center gap-2"><select aria-label="PSD分层方式" className={button} disabled={locked} value={draft.psdLayerMode} onChange={event => edit({ psdLayerMode: event.target.value as "AUTO" | "MANUAL", psdLayerCount: event.target.value === "MANUAL" ? 4 : undefined })}><option value="AUTO">按内容自动分层</option><option value="MANUAL">指定层数</option></select>{draft.psdLayerMode === "MANUAL" && <input aria-label="PSD图层数量" className="w-16 rounded border border-border" type="number" min={2} max={10} value={draft.psdLayerCount} disabled={locked} onChange={event => edit({ psdLayerCount: Number(event.target.value) })} />}</div><p className="text-xs text-muted-foreground">会额外使用分层服务额度，原图先可用。</p></>}
-            {props.onAdvancedSettings && <button className={button} type="button" onClick={() => { setSettingsOpen(false); props.onAdvancedSettings?.(); }}>素材用途与输出画框</button>}
+      {advanced}
           </div>
         </div>
       </div>
-      {draft.sizeSelection.ratioKey === "custom" && <div className="flex gap-2 px-1">{(["width", "height"] as const).map(axis => <input key={axis} aria-label={axis === "width" ? "自定义比例宽" : "自定义比例高"} className="w-20 rounded border border-border bg-background px-2 py-1 text-xs" type="number" min={1} max={10000} disabled={locked} value={draft.sizeSelection.customRatio?.[axis] ?? 1} onChange={event => edit({ sizeSelection: { ...draft.sizeSelection, customRatio: { width: 1, height: 1, ...draft.sizeSelection.customRatio, [axis]: Number(event.target.value) } } })} />)}</div>}
-      <p className="text-[11px] leading-5 text-muted-foreground" role="status" data-testid="conversation-size-preview" data-source={sizePreview.source}>{sizePreview.text}</p>
-      <details className="text-[11px] text-muted-foreground"><summary className="cursor-pointer">尺寸规则</summary><p className="mt-1 leading-5">需求里写明尺寸时以文字为准；改图未写明则保留原图像素；其余用上方下拉。发送后仍会按素材和模型能力校验。</p></details>
+      {sizeHints}
       </div>
-    </div>
+    </div>}
   </section>;
 });

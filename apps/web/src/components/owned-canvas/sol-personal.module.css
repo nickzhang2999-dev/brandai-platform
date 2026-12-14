@@ -1,0 +1,141 @@
+.mark {
+  display:inline-grid; place-items:center; flex:none; position:relative;
+  overflow:hidden; vertical-align:middle; color:var(--ink); pointer-events:none;
+}
+.mark[data-icon=star]::before {
+  content:""; position:absolute; inset:0;
+  clip-path:polygon(50% 0,58% 31%,85% 12%,68% 40%,100% 50%,68% 60%,85% 88%,58% 69%,50% 100%,42% 69%,15% 88%,32% 60%,0 50%,32% 40%,15% 12%,42% 31%);
+  background:conic-gradient(from 45deg,currentColor,color-mix(in srgb,currentColor 68%,white),currentColor,var(--mark),currentColor);
+}
+.mark svg, .mark img { display:block; width:100%; height:100%; object-fit:cover; stroke-width:1.95 }
+.mark[data-icon=photo] { border-radius:50%; background:rgb(var(--muted)) }
+
+.modal {
+  --line:rgb(var(--border));
+  --secondary:rgb(var(--muted-fg));
+  --soft:color-mix(in srgb,var(--tint) 10%,rgb(var(--card)));
+  position:fixed; inset:0 calc(var(--side) + 22px) 0 auto; margin:auto 0; padding:0;
+  width:436px; max-width:calc(100vw - 24px); max-height:calc(100dvh - 32px);
+  border-radius:22px; border:1px solid var(--line); overflow:hidden;
+  background:rgb(var(--card)); color:rgb(var(--card-fg));
+  box-shadow:0 24px 72px rgb(var(--fg)/.11),0 4px 16px rgb(var(--fg)/.065);
+  font:14px/1.55 Inter,"PingFang SC","Microsoft YaHei UI",sans-serif;
+}
+.modal::backdrop { background:linear-gradient(to right,rgb(var(--fg)/.10) calc(100% - var(--side)),transparent calc(100% - var(--side))) }
+.modal *, .modal { box-sizing:border-box }
+.modal form { height:min(542px,100dvh - 34px); display:flex; flex-direction:column; margin:0 }
+.modal button, .modal input { font:inherit; color:inherit; border:0; background:transparent; padding:0 }
+.modal button { display:inline-flex; gap:5px; align-items:center; justify-content:center; cursor:pointer }
+.modal button:focus-visible, .modal input:focus-visible, .colors label:focus-within {
+  outline:2px solid var(--ink); outline-offset:2px; border-radius:6px;
+}
+.head, .tabs, .actions, .identity, .field, .icons, .colors, .row, .segments, .toggle { display:flex; align-items:center }
+.head, .tabs, .actions { flex:none; padding-inline:25px }
+.head { justify-content:space-between; padding-block:20px 7px; padding-right:21px }
+.head h2 { font-size:19px; font-weight:650; margin:0 }
+.head button { color:var(--secondary); width:30px; height:30px; border-radius:9px }
+.head button:hover, .actions button:not([type=submit]):hover { background:rgb(var(--muted)) }
+.tabs { border-bottom:1px solid var(--line); gap:28px }
+.tabs button { position:relative; height:44px; color:var(--secondary); font-weight:500 }
+.tabs button:focus-visible { outline-offset:-3px }
+.tabs button:hover { color:inherit }
+.tabs button[aria-selected=true] { font-weight:620; color:var(--ink) }
+.tabs button[aria-selected=true]::after { content:""; position:absolute; bottom:-1px; left:0; right:0; height:2px; background:var(--ink) }
+.body { padding:22px 25px 15px; flex:1; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin }
+.identity { gap:16px }
+.hero { display:grid; place-items:center; width:72px; height:72px; border-radius:21px; background:var(--soft); flex:none }
+.hero .mark[data-icon=photo] { border-radius:16px }
+.name { min-width:0; flex:1 }
+.name label, .field { font-weight:560 }
+.name div {
+  display:flex; align-items:center; gap:6px; height:41px; margin-top:7px; padding-inline:12px;
+  border:1px solid rgb(var(--fg)/.15); border-radius:11px;
+}
+.name div:focus-within { border-color:var(--ink) }
+.name input, .name input:focus-visible { min-width:0; flex:1; outline:none }
+.name span, .field label { color:var(--secondary); font-size:12px; font-weight:400 }
+.field { justify-content:space-between; margin:22px 0 12px; min-height:26px }
+.field:first-child { margin-top:0 }
+.field button { color:var(--ink); font-size:13px; font-weight:500; min-height:30px }
+.field button:hover { text-decoration:underline }
+.field label { cursor:pointer }
+.icons { gap:8px }
+.icons button {
+  flex:1; min-width:0; aspect-ratio:1; border-radius:12px; background:rgb(var(--muted));
+}
+.icons button[aria-pressed=true] { background:var(--soft); box-shadow:inset 0 0 0 1.5px var(--ink) }
+.icons button[aria-pressed=false]:not(:hover) .mark { color:var(--secondary); --mark:currentColor!important }
+.icons .mark[data-icon=photo] { border-radius:8px }
+.colors { justify-content:space-between; padding-inline:5px }
+.colors button, .colors label { width:29px; height:29px; border-radius:50%; cursor:pointer }
+.colors button { color:rgb(var(--card)) }
+.colors button[aria-pressed=true], .colors label[data-custom=true] {
+  box-shadow:0 0 0 3px rgb(var(--card)),0 0 0 4.5px var(--ink);
+}
+.colors label { position:relative; display:grid; place-items:center; border:1px solid rgb(var(--fg)/.2); color:var(--secondary) }
+.colors label[data-custom=true] { background:var(--tint); color:var(--ink) }
+.colors label[data-custom=true] svg { background:rgb(var(--card)); border-radius:50% }
+.colors input { position:absolute; inset:0; opacity:0; width:100%; height:100%; cursor:pointer }
+.help { display:block; color:var(--secondary); font-size:12px; margin-top:8px }
+.colors + .help { margin-top:16px }
+.sample { display:flex; flex-direction:column; padding:14px; border:1px solid var(--line); border-radius:15px; margin-bottom:21px }
+.sample > span { align-self:flex-end; padding:5px 10px; background:rgb(var(--muted)); border-radius:18px 18px 5px 18px }
+.sample > span[data-bubble="1"] { background:var(--soft) }
+.sample > span[data-bubble="2"] { background:transparent; padding:0; color:var(--secondary) }
+.sample div { display:flex; gap:8px }
+.sample .mark { margin-top:3px }
+.row { justify-content:space-between; gap:8px; margin-top:18px }
+.row .segments { width:64% }
+.segments { background:rgb(var(--muted)); padding:3px; border-radius:10px; gap:2px }
+.segments button { flex:1; color:var(--secondary); font-size:13px; min-height:30px; border-radius:8px }
+.segments button[aria-pressed=true] { color:var(--ink); background:rgb(var(--card)); font-weight:600; box-shadow:0 1px 4px rgb(var(--fg)/.08) }
+.toggle { justify-content:space-between; gap:15px; padding-block:14px; cursor:pointer }
+.toggle + .toggle { border-top:1px solid var(--line) }
+.toggle .help { margin-top:4px }
+.toggle input {
+  appearance:none; flex:none; width:36px; height:21px; margin:0; padding:2px; border-radius:12px;
+  background:rgb(var(--muted-fg)/.5); cursor:pointer;
+}
+.toggle input::before { content:""; display:block; width:17px; height:17px; border-radius:50%; background:rgb(var(--card)); box-shadow:0 1px 2px rgb(var(--fg)/.15) }
+.toggle input:checked { background:var(--ink) }
+.toggle input:checked::before { transform:translateX(15px) }
+.alert { font-size:13px; color:rgb(var(--destructive)); margin:0; padding:4px 25px 10px }
+.actions { border-top:1px solid var(--line); padding:15px 20px; gap:10px }
+.actions button { min-height:39px; padding:0 14px; border-radius:10px }
+.actions button:first-child { margin-right:auto; padding-inline:6px; color:var(--secondary); font-size:13px }
+.actions button[type=submit] { color:rgb(var(--card)); background:rgb(var(--fg)); font-weight:550; padding-inline:16px }
+.actions button[type=submit]:hover { opacity:.9 }
+.actions button:disabled { opacity:.5; cursor:default }
+.notice {
+  position:fixed; z-index:110; inset:auto auto 36px 50%; transform:translateX(-50%); padding:10px 16px;
+  color:rgb(var(--card)); background:rgb(var(--fg)); pointer-events:none; font-size:13px; border-radius:12px;
+}
+@media (prefers-reduced-motion:no-preference) {
+  .modal[open][data-reduce=false] { animation:appear .16s ease-out }
+  .modal[data-reduce=false] .toggle input::before { transition:transform .14s }
+}
+@keyframes appear { from { opacity:0; transform:translateY(5px) } }
+@media (max-width:1100px) {
+  .modal { inset:0; margin:auto }
+  .modal::backdrop { background:rgb(var(--fg)/.20) }
+}
+@media (max-width:760px) {
+  .modal { max-width:calc(100vw - 18px); border-radius:19px }
+  .head { padding:15px 15px 5px 19px }
+  .tabs { padding:0 19px; justify-content:space-between; gap:6px }
+  .body { padding:20px 18px 12px }
+  .identity { gap:12px }
+  .hero { width:62px; height:62px; border-radius:18px }
+  .icons { gap:6px }
+  .icons button { border-radius:10px }
+  .colors button, .colors label { width:min(27px,7.5vw); height:min(27px,7.5vw) }
+  .actions { padding:14px 12px; gap:4px }
+  .actions button, .actions button[type=submit] { padding:0 9px }
+  .alert { padding-inline:18px }
+}
+@media (max-width:360px) {
+  .tabs, .body { padding-inline:13px }
+  .icons { gap:4px }
+  .row .segments { width:70% }
+  .segments button { font-size:12px }
+}

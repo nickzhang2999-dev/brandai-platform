@@ -2,9 +2,9 @@
 
 import {useEffect, useRef, type ReactNode} from "react";
 import {
-  ArrowLeft, ArrowUpRight, ChevronDown, CloudAlert, CircleCheck, CloudUpload, Download,
-  FolderOpen, Frame, GalleryHorizontalEnd, ImagePlus, LoaderCircle, PanelRightOpen,
-  ScanEye, Shapes, Sparkles,
+  ArrowLeft, ChevronDown, CloudAlert, CircleCheck, CloudUpload, Download,
+  FolderOpen, Frame, GalleryHorizontalEnd, LoaderCircle, PanelRightOpen,
+  ScanEye,
 } from "lucide-react";
 import "./sol-studio.css";
 
@@ -91,16 +91,4 @@ export function SolStudioHeader(p: Props) {
       </>}
     </div>
   </header>;
-}
-
-export function SolStart({onCanvas,onUpload,readOnly}:{onCanvas:()=>void;onUpload:()=>void;readOnly:boolean}){
-  return <div className="sol-start">
-    <span className="sol-start-mark"><Sparkles size={21}/></span>
-    <h2>今天想做点什么？</h2>
-    <p>{readOnly?"当前项目只读，可以浏览作品和审稿。":"在下方描述想法，或从已有作品开始。"}</p>
-    <div className="sol-launches">
-      <button type="button" onClick={onCanvas}><Shapes size={18}/><span>调整画布排版<small>选择文字、图片或整个画框</small></span><ArrowUpRight size={15}/></button>
-      {!readOnly && <button type="button" onClick={onUpload}><ImagePlus size={18}/><span>上传商品素材<small>把产品图放到画布上</small></span><ArrowUpRight size={15}/></button>}
-    </div>
-  </div>;
 }
