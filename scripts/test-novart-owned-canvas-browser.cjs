@@ -39,6 +39,7 @@ const report = {isolated:true, realBackend:false, realProvider:false, realAuthen
   checks:[], externalRequests:[], errors:[]};
 let stage = 'build-fixture', browser, server, contracts;
 const writingFixture = require('./writing-workbench-fixture.cjs').createWritingFixture({contracts:()=>contracts,json,body,onGenerate:()=>{copywritingPosts++;}});
+let workflowReadBarrier;
 let canvas = '', revision = 0, readOnly = false, writes = 0, failRestore = false, conflict = false, delayMaterials = 0, delayDocument = 0, delayConversation = 0, delayWorkflow = 0;
 let documentReadGate = null;
 let draft = {projectId:fixture.projectId,revision:0,inputForm:null,updatedAt:null,referenceIssues:[]};
@@ -162,7 +163,7 @@ async function handle(req,res) {
   }
   if(url.pathname==='/workflow/assets') return json(res,currentWorkflowAssets());
   if(url.pathname==='/workflow') {
-    if(req.method==='GET'){if(delayWorkflow)await new Promise(resolve=>setTimeout(resolve,delayWorkflow));return json(res,workflowView());}
+    if(req.method==='GET'){if(workflowReadBarrier)await workflowReadBarrier;if(delayWorkflow)await new Promise(resolve=>setTimeout(resolve,delayWorkflow));return json(res,workflowView());}
     const value=contracts.StudioWorkflowSaveInput.safeParse(JSON.parse((await body(req)).toString()));
     if(!value.success||value.data.projectId!==fixture.projectId) return json(res,{error:'Fixture workflow input rejected'},422);
     if(readOnly) return json(res,{error:'只读项目'},403);
@@ -344,6 +345,11 @@ async function fixtureSettled(condition) {const deadline=Date.now()+10000;while(
   }
   if(targetOnly) {
     await require('./check-owned-target-interactions.cjs').runOwnedTargetChecks({page,surface,origin,fixture,check,fixtureSettled,
+      holdWorkflowRead:()=>{
+        let release;
+        workflowReadBarrier=new Promise(resolve=>{release=resolve;});
+        return ()=>{workflowReadBarrier=undefined;release();};
+      },
       setStage:value=>{stage=value;},state:()=>({conversationDraft,conversationWrites,conversationPosts,workflowWrites,workflow,draft,materialReads,writes,revision,shapes:shapes()}),
       placeFixtureModuleAtX:async(id,x)=>{
         const document=await contracts.decodeOwnedCanvas(canvas);

@@ -15,7 +15,7 @@ const reference=async(page,id)=>{
   await page.getByRole('button',{name:'引用画布对象',exact:true}).click();
   await page.locator('[data-reference="shape:target-'+id+'"]').click();
 };
-exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,setStage,state,delays,seed,fixture,resetComposer,placeFixtureModuleAtX})=>{
+exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,setStage,state,delays,seed,fixture,resetComposer,placeFixtureModuleAtX,holdWorkflowRead})=>{
   const input=()=>page.getByRole('textbox',{name:'对话设计需求',exact:true});
   const image=id=>page.locator('[data-owned-id="shape:target-'+id+'"]');
   const ready=async()=>{
@@ -34,6 +34,25 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
     return checkClosedDetailPlacement({page,surface,fixture,check,fixtureSettled,state,seed,ready,saved,opener,image,followUp,target,input,placeFixtureModuleAtX});
   }
   await ready();await seed();await page.reload();await image('b').waitFor();await ready();
+  {
+    setStage('change-mode-while-preparing-direct-image');
+    await input().fill('用这张图准备主图');await saved();
+    const workflowPath=url=>url.origin===origin && url.pathname==='/workflow';
+    const release=holdWorkflowRead();
+    const waiting=page.waitForRequest(request=>workflowPath(new URL(request.url())),{timeout:5000});
+    try {
+      await input().press('Enter');await waiting;
+      await tool(page,'仅讨论');
+      assert.equal(state().conversationPosts.length,0);
+    } finally {release();}
+    await tool(page,'对话改图');
+    await page.locator('[data-testid=owned-notice]:visible').filter({hasText:'工作方式或项目资料已切换'}).waitFor({timeout:5000});
+    assert.equal(state().conversationPosts.length,0);
+    assert.equal(await input().inputValue(),'用这张图准备主图');
+    await input().fill('');await saved();
+    await page.reload();await image('b').waitFor();await ready();
+    check('switching-to-discussion-cancels-unsubmitted-direct-image-and-keeps-draft');
+  }
   setStage('target-click-and-resolving-lock');
   const reads=state().materialReads;delays([1200,60]);
   await image('a').click();await fixtureSettled(()=>state().materialReads===reads+1);

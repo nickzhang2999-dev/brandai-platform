@@ -149,6 +149,19 @@ exports.run = async ({page, fixture, check, fixtureSettled, fixturePng, contract
   await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(el=>el.textContent==='确认替换此图层'&&!el.disabled));
   check('archived-layer-remains-readable-with-binding-off-and-only-a-matching-alpha-proof-is-actionable');
 
+  setStage('layer-replacement-mode-change');
+  archiveGate=new Promise(resolve=>{releaseArchive=resolve;});
+  const loading=page.waitForRequest(request=>request.url().includes(`requestId=${requestId}`));
+  await apply.click();await loading;
+  await page.getByRole('button',{name:/^工作方式/}).click();
+  await page.getByRole('button',{name:/^仅讨论/}).click();
+  await button('工作方式 · 仅讨论').waitFor();
+  releaseArchive();archiveGate=undefined;
+  await page.getByRole('button',{name:/^工作方式/}).click();
+  await page.getByRole('button',{name:/^设计方案/}).click();
+  await page.getByRole('alert').filter({hasText:'未替换图层'}).waitFor({timeout:5000});
+  assert.equal(state().canvas,original);assert.equal(state().writes,writes);
+  check('switching-to-discussion-aborts-pending-layer-replacement-without-saving');
   setStage('layer-replacement-switch-and-save');
   archiveGate=new Promise(resolve=>{releaseArchive=resolve;});
   const inFlight=page.waitForRequest(request=>request.url().includes(`requestId=${requestId}`));

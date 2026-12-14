@@ -50,7 +50,7 @@ type Props = {
   rework?: ReworkReceipt | null;
   onCloseRework?: () => void;
   layerSelection?: "layer" | "group";
-  onReplaceLayer: (row: SolPosterReceipt, versionId: string, assetSha256: string) => Promise<void>;
+  onReplaceLayer: (row: SolPosterReceipt, versionId: string, assetSha256: string, stillCurrent: () => boolean) => Promise<void>;
   onReadTasks: (ids: string[]) => Promise<void>;
   onEditTask: (requestId:string,versionId?:string) => Promise<ArchivedTarget>;
   onPaintEdit?: (row:SolPosterReceipt,instruction:string,submit:(mask:string)=>Promise<void>) => Promise<void>;
@@ -258,6 +258,13 @@ export function SolPosterBriefPanel(input: Props) {
   const displayRows=desk ? (showAll || boundary<0 ? history : history.slice(0,boundary)).slice().reverse() : history;
   // A cached project remains mounted. A later return cannot revive a pending visual authorization.
   const panelEpoch=useRef(0);
+  // Revoking and then restoring a grant still cancels the earlier preparation.
+  // Scope changes affect unsent work only. Submitted operations keep their receipts.
+  useLayoutEffect(()=>{
+    panelEpoch.current++;
+  },[access,inspectImage,locateEditRegion,returnFor,iteration,sourceChoice,selectedStyleId,reuse,
+    startFresh,editTarget,compareTarget,props.layerSelection,props.selectionAssetId,props.rework,
+    canInspect,canEdit,canGenerate,canText,maskReady,agentMode,sessionMode]);
   useLayoutEffect(()=>{
     panelEpoch.current++;
     if(props.activePanel!==false && desk?.active!==false)return;
@@ -471,7 +478,7 @@ export function SolPosterBriefPanel(input: Props) {
     (discuss && (!sessionMode || !agentMode || !!props.layerSelection || !!pending)));
   const deskBlocked=channelBlocked || !!(desk?.stale && !comparisonReady && !reworkSelected);
   async function sendPreparedRequest(request:SolPosterInput, scope:AbortController,epoch:number) {
-    if(desk && ((request.conversation?.detailSelection ? channelBlocked : deskBlocked) || epoch!==panelEpoch.current || (discuss && request.conversation?.access!=="review")))
+    if(epoch!==panelEpoch.current || (request.conversation?.detailSelection ? channelBlocked : deskBlocked) || (discuss && request.conversation?.access!=="review"))
       throw new Error("会话或选区已切换，请核对当前需求后再发送。");
     localStorage.setItem(journal,JSON.stringify(request)); setPending(request);
     const res = await fetch(endpoint, { method:"POST", headers:{ "Content-Type":"application/json","X-Novart-User":props.userId },
@@ -641,7 +648,13 @@ export function SolPosterBriefPanel(input: Props) {
     const instruction=row.review?.editInstruction;
     if(!props.onPaintEdit || !maskReady || !instruction || locked.current || props.maskOpen || !canApproveEdit(row))return;
     locked.current=true;setBusy(true);setError("");
-    try { await props.onPaintEdit(row,instruction,mask=>approveEdit(row,mask)); }
+    const epoch=panelEpoch.current;
+    try {
+      await props.onPaintEdit(row,instruction,async mask=>{
+        if(epoch!==panelEpoch.current)throw new Error("本轮授权或画布已变化，请重新打开蒙版并确认。");
+        await approveEdit(row,mask);
+      });
+    }
     catch(e){setError(errorText(e));}
     finally{locked.current=false;setBusy(false);}
   }
@@ -731,7 +744,8 @@ export function SolPosterBriefPanel(input: Props) {
     if (!scope || scope.signal.aborted || locked.current || props.readOnly || !ready) return;
     locked.current=true;setBusy(true);setError("");setNotice("");
     try {
-      await props.onReplaceLayer(row,versionId,assetSha256);
+      const epoch=panelEpoch.current;
+      await props.onReplaceLayer(row,versionId,assetSha256,()=>!scope.signal.aborted && epoch===panelEpoch.current);
       if (!scope.signal.aborted) setNotice("已保存选中图层的修改。可在记录里回看原图层。");
     } catch(e) { if (!scope.signal.aborted) setError(errorText(e)); }
     finally { locked.current=false;if (!scope.signal.aborted) setBusy(false); }

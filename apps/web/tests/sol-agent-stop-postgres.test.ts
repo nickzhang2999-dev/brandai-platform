@@ -1128,10 +1128,23 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
             expect(issued).toBeGreaterThan(0);
             const ledger=()=>prisma.solPilotUsage.findMany({where:{bindingId:owner},orderBy:{operation:"asc"}});
             const usage=await ledger();
+            const canvasRequest={action:"plan-objects",mutationId:randomUUID(),selectedIds:[],
+              message:"列出标题",revision:scope.documentRevision};
+            const canvasStatus=()=>GET(new Request("http://localhost/brief?canvasTask=&canvasMutation="+canvasRequest.mutationId,
+              {headers:{"X-Novart-User":owner}}),{params:Promise.resolve({wsId:ws,projectId:p.id})});
+            expect((await canvasStatus()).headers.get("X-Sol-Canvas-Submit")).toBe("ready");
             vi.stubEnv("SOL_PILOT_BINDING_ID","");
-            vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","paused");
-            vi.stubEnv("SOL_DSH_ENABLED","0");
             try {
+              const rejected=await post(canvasRequest);
+              expect(rejected.status).toBe(503);
+              expect(await rejected.json()).toMatchObject({code:"SOL_CANVAS_NOT_SUBMITTED",mutationId:canvasRequest.mutationId});
+              const stillReadable=await canvasStatus();
+              expect(stillReadable.headers.get("X-Sol-Canvas-Submit")).toBe("paused");
+              expect(await stillReadable.json()).toBeNull();
+              expect(await ledger()).toEqual(usage);
+              expect(modelRequests).toBe(issued);
+              vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","paused");
+              vi.stubEnv("SOL_DSH_ENABLED","0");
               const closed=await post(assemble);
               expect(closed.status).toBe(200);
               expect(await closed.json()).toEqual(before);

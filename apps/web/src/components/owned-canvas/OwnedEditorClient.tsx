@@ -804,7 +804,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       throw new Error("选区、素材或项目已变化，请重新选择。");
     return { target: { shapeId: item.id, assetSha256: item.assetSha256 }, documentRevision: saved.revision, contextRevision: state.server.revision };
   }
-  async function replaceSolLayer(row: SolPosterReceipt, versionId: string, expectedHash: string) {
+  async function replaceSolLayer(row: SolPosterReceipt, versionId: string, expectedHash: string, stillCurrent: () => boolean) {
     const api = apiRef.current, source = row.layerEdit;
     if (!api || !source || !row.editRequestId) throw new Error("图层改稿回执未准备好。");
     function currentLayer(doc: OwnedCanvasDocument | null) {
@@ -824,8 +824,11 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
       if (!archive || archive.versionId !== versionId || archive.assetSha256 !== expectedHash)
         throw new Error("改稿版本或透明度核验结果已变化，请重新读取归档。");
       await requireReadableImage(api, archive);
+      currentLayer(docRef.current);
+      if (!stillCurrent()) throw new Error("会话或授权已切换，未替换图层。请核对后重新确认。");
       const { document: current } = await prepareLayers();
       const layer = currentLayer(current);
+      if (!stillCurrent()) throw new Error("会话或授权已切换，未替换图层。请核对后重新确认。");
       changeDocument({ ...current, items: current.items.map(item => item.id === layer.id ? {
         ...item, url: archive.url, assetId: archive.assetId, assetSha256: archive.assetSha256, versionId: archive.versionId,
       } : item) });

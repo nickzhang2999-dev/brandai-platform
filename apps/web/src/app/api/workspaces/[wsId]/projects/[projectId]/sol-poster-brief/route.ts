@@ -1,5 +1,5 @@
 import { ApiException, requireUser } from "@/lib/api";
-import { approveSolObjects, recoverSolObjects, readSolObjects, submitSolObjects } from "@/lib/sol-object-task";
+import { approveSolObjects, recoverSolObjects, readSolObjects, submitSolObjects, CanvasSubmissionClosed, canvasSubmissionReady } from "@/lib/sol-object-task";
 import { isWorkbenchSameOrigin } from "@/lib/workbench-origin";
 import { readWorkbenchJson } from "@/lib/workbench-request";
 import { readCanvasBrief, posterBriefPage, inspectPosterDrafts, createPosterBrief, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, prepareSolCanvas, stopPosterWork } from "@/lib/sol-poster-brief";
@@ -20,7 +20,10 @@ async function handle(req: Request, ctx: Context) {
       const original=params.get("canvasSource");
       if(original!==null)return Response.json(await readCanvasBrief(wsId,projectId,user.id,original),{headers:{"Cache-Control":"no-store"}});
       const canvas=params.get("canvasTask");
-      if(canvas!==null)return Response.json(await readSolObjects(wsId,projectId,user.id,canvas || undefined,params.get("canvasBrief")??undefined,params.get("canvasMutation")??undefined),{headers:{"Cache-Control":"no-store"}});
+      if(canvas!==null){
+        const task=await readSolObjects(wsId,projectId,user.id,canvas || undefined,params.get("canvasBrief")??undefined,params.get("canvasMutation")??undefined);
+        return Response.json(task,{headers:{"Cache-Control":"no-store","X-Sol-Canvas-Submit":canvasSubmissionReady(wsId,user.id)?"ready":"paused"}});
+      }
       const {rows,canArrangeDetail}=await posterBriefPage(wsId, projectId, user.id, new URL(req.url).searchParams.get("before"));
       let budget;
       let maskedEdit = false;
@@ -75,6 +78,9 @@ async function handle(req: Request, ctx: Context) {
       return Response.json(await confirmSolEdit(wsId,projectId,user.id,input),{status:202});
     return Response.json(await createPosterBrief(wsId, projectId, user.id, input), { status: 202 });
   } catch (e) {
+    if(e instanceof CanvasSubmissionClosed)
+      return Response.json({error:e.message,code:"SOL_CANVAS_NOT_SUBMITTED",mutationId:e.mutationId},
+        {status:503,headers:{"Cache-Control":"no-store"}});
     return Response.json({ error: e instanceof ApiException ? e.message : e instanceof ZodError ? "请重新选择已保存的商品图片。" : "暂时无法读取简报。" },
       { status: e instanceof ApiException ? e.status : e instanceof ZodError ? 422 : 503 });
   }

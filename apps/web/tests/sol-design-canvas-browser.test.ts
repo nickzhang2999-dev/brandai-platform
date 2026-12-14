@@ -30,7 +30,7 @@ function receipt(fields:Partial<SolPosterReceipt>={}):SolPosterReceipt{
     result:{choices,approvedCopy:"",visualRequirements:"",rules:[]},conversation:{message:"给我一张主图",audience:"",question:null,resumed:false,reusedDirection:false},...fields};
 }
 async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any[],view:{rows:SolPosterReceipt[];budget:string|null;appearance:boolean;pilot:boolean;reads:number})=>Promise<void>,
-  options:{generations?:object[];styleOptions?:{assetId:string;name:string}[];readOnly?:boolean;onStop?:(briefId:string)=>Promise<SolPosterReceipt>;
+  options:{briefDesk?:boolean;generations?:object[];styleOptions?:{assetId:string;name:string}[];readOnly?:boolean;onStop?:(briefId:string)=>Promise<SolPosterReceipt>;
     inputAudit?:(mode:string)=>Response;memoryHandler?:(req:Request)=>Promise<Response>;selectionAssetId?:string;maskSource?:{url:string;width:number;height:number}}={}) {
   const view={rows:initial,budget:JSON.stringify(allowance) as string|null,appearance:true,pilot:true,reads:0};
   const handler=async(req:Request)=>{
@@ -769,3 +769,36 @@ withBrowser("rejects a changed archived version and never submits the prior prod
     expect(await page.getByRole("button",{name:"发送给 Sol",exact:true}).isEnabled()).toBe(true);
   },{generations:[{requestId:archived,status:"SUCCEEDED",results:[{versionId:"archive-before"},{versionId:"version-second"}]}]});
 },30_000);
+
+withBrowser("revoking return review during preparation cancels the generation confirmation",async()=>{
+  await panel([receipt()],async(page,requests)=>{
+    const grant=page.getByRole("checkbox",{name:/在结果返回后再审阅一轮/});
+    await grant.check();
+    await page.evaluate("window.beforeSolPrepare=()=>new Promise(resolve=>window.finishPrepare=resolve)");
+    await page.getByRole("button",{name:/确认简报，生成一张外观图/}).click();
+    await page.waitForFunction("!!window.finishPrepare");
+    await grant.uncheck();
+    expect(requests).toHaveLength(0);
+    await page.evaluate("window.finishPrepare()");
+    await page.getByText(/请重新确认出图/).waitFor({timeout:3500});
+    expect(requests).toHaveLength(0);
+  },{briefDesk:true});
+});
+
+withBrowser("a mask opened under a previous grant cannot be submitted from discussion",async()=>{
+  const image=await sharp({create:{width:100,height:100,channels:3,background:"navy"}}).png().toBuffer();
+  const maskSource={url:"data:image/png;base64,"+image.toString("base64"),width:100,height:100};
+  const edit=receipt({result:null,review:{recommendation:"局部改色",editInstruction:"保留桌面，墙改暖色。",versionId:null,checkedHash:null,evidence:[]}});
+  await panel([edit],async(page,requests)=>{
+    await page.getByRole("checkbox",{name:/在结果返回后再审阅一轮/}).check();
+    await page.getByRole("button",{name:"手动标记修改区域",exact:true}).click();
+    const dialog=page.getByRole("dialog",{name:"涂抹要修改的区域"});
+    await dialog.locator("img").evaluate(img=>(img as HTMLImageElement).decode());
+    await page.getByRole("button",{name:"工作方式 · 设计方案"}).click();
+    await page.getByRole("button",{name:/^仅讨论/}).click();
+    await dialog.getByTestId("owned-inpaint-mask").click({position:{x:30,y:30}});
+    await dialog.getByRole("button",{name:"确认局部改图一次"}).click();
+    await dialog.getByText(/重新打开蒙版/).waitFor({timeout:3500});
+    expect(requests).toHaveLength(0);
+  },{briefDesk:true,maskSource});
+});

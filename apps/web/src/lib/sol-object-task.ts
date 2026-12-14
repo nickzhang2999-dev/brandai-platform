@@ -12,7 +12,7 @@ import { getConfirmedRules } from "./rules";
 import { planSessionBrief, SolSessionReplyError } from "./sol-brief-session";
 import { taskExecutionJournal } from "./sol-execution-journal";
 import { previewSolObjects, querySolObjects, solObjectReadback } from "./sol-object-harness";
-import { pilotAccount, pilotModel, pilotScope } from "./sol-pilot-binding";
+import { pilotAccount, pilotModel, pilotScope, PilotBindingUnavailable } from "./sol-pilot-binding";
 import { SOL_FRESH_TURN_MINIMUM } from "./sol-pilot-budget";
 import { reserveSolText, settleSolText } from "./sol-text-reservation";
 import { requireSessionKnowledge, sessionKnowledge, sessionKnowledgeTools } from "./sol-session-knowledge";
@@ -33,7 +33,7 @@ function permit(workspaceId:string,userId:string){
   if(!pilotAccount(workspaceId,userId) || posterPlanner(workspaceId)!=="dsh")
     throw new ApiException(403,"当前账号尚未开放 Sol 画布设计。");
   if(process.env.DEEPFLARE_V2_NATIVE_DISPATCH==="paused")
-    throw new ApiException(503,"Sol 已暂停，可查看已有计划和执行结果。");
+    throw new PilotBindingUnavailable("Sol 已暂停，可查看已有计划和执行结果。");
 }
 function owner(workspaceId:string,projectId:string,userId:string):Prisma.AsyncTaskWhereInput{
   return {workspaceId,kind,refId:projectId,inputJson:{path:["userId"],equals:userId}};
@@ -118,15 +118,39 @@ function allowedText(operations:NonNullable<SolCanvasTaskView["preview"]>["opera
   return !operations.some(op=>op.action==="text" && excluded.some(term=>term && op.value.includes(term)));
 }
 
+// Issued only before the transaction starts. An I/O error during creation or
+// readback must never certify that the mutation was not submitted.
+export class CanvasSubmissionClosed extends ApiException {
+  constructor(readonly mutationId:string, reason:string){super(503,reason);}
+}
+function objectPilot(workspaceId:string,userId:string,inspect:boolean){
+  const pilot=pilotScope(workspaceId,userId);
+  pilotModel(pilot,"text");
+  if(inspect)pilotModel(pilot,"vision");
+  return pilot;
+}
+export function canvasSubmissionReady(workspaceId:string,userId:string){
+  try { permit(workspaceId,userId); objectPilot(workspaceId,userId,false); return true; }
+  catch(error){
+    if(error instanceof ApiException && (error.status===403 || error.status===503))return false;
+    throw error;
+  }
+}
+
 export async function submitSolObjects(workspaceId:string,projectId:string,userId:string,raw:unknown){
-  permit(workspaceId,userId);
   const parsed=SolCanvasTaskRequest.safeParse(raw);
   if(!parsed.success)throw new ApiException(422,"请核对已选对象与画布需求，重新确认审稿范围。");
   const request=parsed.data;
-  await requireStudioMaterialProject(workspaceId,userId,projectId,true);
-  const pilot=pilotScope(workspaceId,userId);
-  pilotModel(pilot,"text");
-  if(request.inspect)pilotModel(pilot,"vision");
+  let pilot;
+  try {
+    permit(workspaceId,userId);
+    await requireStudioMaterialProject(workspaceId,userId,projectId,true);
+    pilot=objectPilot(workspaceId,userId,!!request.inspect);
+  } catch(error){
+    if(error instanceof PilotBindingUnavailable)
+      throw new CanvasSubmissionClosed(request.mutationId,error.message);
+    throw error;
+  }
   const scope=owner(workspaceId,projectId,userId), id="sco_"+hash([workspaceId,projectId,userId,request.mutationId]);
   const row=await prisma.$transaction(async tx=>{
     await scopeLock(tx,workspaceId);

@@ -56,14 +56,21 @@ function changes(before:ObjectReadback,after:ObjectReadback){
 
 class CanvasRejection extends Error {}
 
-async function canvasRequest(endpoint:string,userId:string,body?:object,signal?:AbortSignal){
+async function canvasRequest(endpoint:string,userId:string,body?:object,signal?:AbortSignal,onAvailability?:(paused:boolean)=>void){
   const response=await fetch(endpoint,{method:body?"POST":"GET",cache:"no-store",
     headers:{"Content-Type":"application/json","X-Novart-User":userId},
     ...(body && {body:JSON.stringify(body)}),signal:AbortSignal.any([AbortSignal.timeout(15000),...(signal?[signal]:[])])});
   const result=await response.json();
+  if(!signal?.aborted && onAvailability){
+    if(response.ok)onAvailability(response.headers.get("X-Sol-Canvas-Submit")==="paused");
+    else if(response.status===403)onAvailability(true);
+  }
   if(!response.ok){
     const reason=typeof result?.error==="string"?result.error:"画布任务请求未完成。";
-    if([400,401,403,404,409,413,422].includes(response.status))throw new CanvasRejection(reason);
+    const refused=response.status===503 && result?.code==="SOL_CANVAS_NOT_SUBMITTED" &&
+      body && "action" in body && body.action==="plan-objects" && "mutationId" in body &&
+      typeof body.mutationId==="string" && result.mutationId===body.mutationId;
+    if(refused || [400,401,403,404,409,413,422].includes(response.status))throw new CanvasRejection(reason);
     throw new Error(reason);
   }
   return SolCanvasTaskView.nullable().parse(result);
@@ -92,6 +99,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   const query=useRef<AbortController|undefined>(undefined);
   const composer=useRef<HTMLTextAreaElement>(null);
   const [visual,setVisual]=useState(false);
+  const [submissionPaused,setSubmissionPaused]=useState(false);
   const [constraints,setConstraints]=useState<SolCanvasConstraints>();
   const [busy,setBusy]=useState(false);
   const [loaded,setLoaded]=useState(false);
@@ -224,7 +232,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         if(linked)params.set("canvasBrief",linked.briefId);
         const mutationId=unresolved.current??pending.current?.mutationId;
         if(mutationId && !id)params.set("canvasMutation",mutationId);
-        const result=await canvasRequest(base+"?"+params,userId,undefined,controller.signal);
+        const result=await canvasRequest(base+"?"+params,userId,undefined,controller.signal,setSubmissionPaused);
         if(controller.signal.aborted)return;
         if(!action.current){
           if(mutationId!==(unresolved.current??pending.current?.mutationId))return;
@@ -251,7 +259,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     return ()=>{controller.abort();clearTimeout(timer);};
   },[base,userId,reload,linked,activePanel,desk?.reset,acceptTurn]);
 
-  const blocked=!!desk?.stale || !edit || !loaded || !activePanel || outdated || (!!parentTaskId && sourceStale) ||
+  const blocked=submissionPaused || !!desk?.stale || !edit || !loaded || !activePanel || outdated || (!!parentTaskId && sourceStale) ||
     readOnly || busy || retryBlocked || !!unresolved.current || active(row) || (!pending.current && !message.trim());
   async function submit(){
     if(blocked || action.current || unresolved.current)return;
@@ -356,7 +364,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
       {!!selectedIds.length && <p className="text-xs leading-5 text-muted-foreground">选中同一商品图和文字可沿用该商品的设计经验。多个商品请分开选。</p>}
       <label className="flex min-h-9 cursor-pointer items-center gap-2 rounded-xl bg-background px-2.5 py-2 text-xs">
         <input className="accent-primary" type="checkbox" checked={visual}
-          disabled={frozen || revision===undefined || !!desk && active(row)} onChange={event=>setVisual(event.currentTarget.checked)}/>
+          disabled={submissionPaused || frozen || revision===undefined || !!desk && active(row)} onChange={event=>setVisual(event.currentTarget.checked)}/>
         允许一次{frameId?"所选画框":"整张画布"}视觉审稿
         <Eye aria-hidden size={15} className="ml-auto shrink-0 text-muted-foreground"/>
       </label>
@@ -518,6 +526,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         </div>}
       </div>}
       notice={unresolved.current && !busy ? <span>提交结果待核对。请读取原任务，暂不重复发送。</span>
+        :submissionPaused?<span>暂未开放画布任务。草稿会保留，可在本轮设置中重新读取。</span>
         :visual?<span>已允许一次{frameId?"所选画框":"整张画布"}视觉审稿</span>
         :working && message.trim()?<span>保留补充内容，完成后由你发送。</span>:undefined}
       empty={empty && !readOnly}/> :

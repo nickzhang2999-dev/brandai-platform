@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useRef, useState, type ReactNode } from "react";
+import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { GenerationAspectRatioKey, StudioConversationInput, StudioConversationMessage, type StudioConversationDraftInput, type StudioConversationReference, type StudioConversationMessage as Message } from "@brandai/contracts";
 import type { z } from "zod";
 import { NovartApiError } from "../../lib/novart-api-client";
@@ -139,9 +139,15 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
     } catch (failure) { if (mounted.current && api.current === context) setError(explain(failure)); throw failure; }
     finally { if (api.current === context) { saveBusy.current = false; setSaving(false); } }
   }, []);
+  const sendEpoch = useRef(0);
+  useLayoutEffect(() => {
+    sendEpoch.current++;
+  }, [props.desk?.active, props.desk?.reset, props.readOnly, props.projectContext?.enabled]);
   const send = useCallback(async (home?: { mutationId: string }, decision?: { messageId: string; optionId: string; kind: ConversationDecisionKind }) => {
     const context = api.current;
     if (!context || !readyRef.current || latest.current.readOnly || composing.current || sendBusy.current) return;
+    // Home and quick-edit can start outside the visible composer.
+    const epoch = !home && latest.current.desk?.active ? sendEpoch.current : undefined;
     sendBusy.current = true; setSending(true);
     try {
       if (decision && pending.current) throw new Error("请先检查上次提交，再选择这条需求的处理方式。");
@@ -154,6 +160,11 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
         if (!mounted.current || api.current !== context) return;
         const projectContextRevision = !decision && latest.current.projectContext?.enabled ? await latest.current.projectContext.prepare() : undefined;
         if (!mounted.current || api.current !== context || latest.current.readOnly) return;
+        if (epoch !== undefined && epoch !== sendEpoch.current) {
+          // This is a local cancellation, not a failed draft save. Keep autosave available.
+          latest.current.onNotice("工作方式或项目资料已切换，本次未发送。请核对后再提交。");
+          return;
+        }
         const source = decision ? messagesRef.current.find(message => message.messageId === decision.messageId) : undefined;
         if (decision && !source) throw new Error("原任务暂不可用，请读取最新对话。");
         const references = source?.originalInput?.references ?? draftRef.current.references;

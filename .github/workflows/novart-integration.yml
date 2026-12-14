@@ -151,10 +151,12 @@ jobs:
                   'engine-export-includes-offscreen-images-from-the-full-document',
                   'gzip-save-reopen-retains-all-226-records-camera-stacking-text-and-brush'} <= set(engine['checks'])
           target_checks = {
+              'switching-to-discussion-cancels-unsubmitted-direct-image-and-keeps-draft',
               'explicit-image-click-locks-composer-during-material-lookup',
               'rapid-a-to-b-selection-ignores-late-a-response-without-submitting',
               'multiselection-cancels-pending-single-target-lookup',
               'sol-edit-locks-before-task-read-and-binds-the-selected-archived-image-after-recovery',
+              'image-draft-keeps-its-target-until-an-explicit-reference',
               'stale-saved-edit-target-cannot-submit-after-project-reopen',
               'sol-edit-pins-archived-scene-and-keeps-instruction-in-scoped-agent-without-changing-studio-draft',
               'programmatic-insert-and-focus-never-replace-user-selected-modification-target',
@@ -189,6 +191,7 @@ jobs:
               'sol-canvas-open-archived-delivery-without-auto-placement-or-model-submit',
           }
           sol_layer_edit_checks = {
+              'switching-to-discussion-aborts-pending-layer-replacement-without-saving',
               'real-layer-list-preserves-group-and-selects-one-png-without-model-access',
               'layer-proposal-and-one-explicit-approval-bind-the-same-shape-and-png',
               'archived-layer-remains-readable-with-binding-off-and-only-a-matching-alpha-proof-is-actionable',
@@ -352,7 +355,7 @@ jobs:
             tests/sol-object-panel-browser.test.ts tests/sol-design-canvas-browser.test.ts \
             tests/sol-desk-browser.test.ts tests/sol-personal-browser.test.ts
           node -e 'const r = require(process.argv[1])
-            if (!r.success || r.numPassedTests < 34 || r.numPassedTests !== r.numTotalTests)
+            if (!r.success || r.numPassedTests < 38 || r.numPassedTests !== r.numTotalTests)
               throw Error("Incomplete Sol browser suite")' "$RUNNER_TEMP/sol-browser.json"
       - name: Verify complete project delivery ZIPs against PostgreSQL
         run: SOL_AGENT_TEST_DB="$DATABASE_URL" pnpm -F web exec vitest run tests/project-delivery-integrity-postgres.test.ts
@@ -547,7 +550,7 @@ jobs:
           docker run --rm --network host --entrypoint pnpm \
             -e DATABASE_URL -e SOL_AGENT_TEST_DB -e AUTH_SECRET "$WEB_IMAGE" \
             -F web exec vitest run tests/sol-agent-stop-postgres.test.ts \
-              -t 'runs the native brand-guidance skill|inspection text hold protects|reads per-draft delivery receipts|keeps a clarification and selective text revision|bounded iteration (finished|verified-pair|inconclusive-pair|lost-pair)$'
+              -t 'runs the native brand-guidance skill|runs the native product-detail skill|inspection text hold protects|reads per-draft delivery receipts|keeps a clarification and selective text revision|bounded iteration (finished|verified-pair|inconclusive-pair|lost-pair)$'
       - name: Verify Sol canvas, visual recovery and budgets in the DSH image
         if: github.ref == 'refs/heads/df-2-sol'
         shell: bash
