@@ -97,7 +97,7 @@ function contentClipConflict(items: OwnedCanvasItem[], previous: Map<string, Own
 
 // Restrict occluders to known solid fills. A transparent PNG, a star, and
 // the bounding box of a line cannot establish that the pixels underneath vanish.
-function fillAlpha(fill: string | undefined) {
+export function fillAlpha(fill: string | undefined) {
   if (fill === undefined || fill === "white" || fill === "black") return 1;
   if (fill === "transparent" || fill === "none") return 0;
   if (fill.startsWith("#")) {

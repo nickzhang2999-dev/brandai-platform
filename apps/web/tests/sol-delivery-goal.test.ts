@@ -90,6 +90,25 @@ describe("server evaluation of saved designer turns",()=>{
     for(const invalid of [[1,4],[1,1],[]])expect(reviseDirections(items,suggestions,invalid)).toBeUndefined();
     expect(reviseDirections(items,suggestions.slice(1),[1,3])).toBeUndefined();
   });
+  it("separates cancellations, questions and exclusive commands before inferring edit scope",()=>{
+    const select=(text:string)=>directionSelection(text,[2],3);
+    for(const message of ["取消对第二个方向的修改。","请取消修改第二个方向","取消这次对第２个方案的调整。"]){
+      expect(select(message)).toEqual([]);
+      expect(singleDirectionRevision(message)).toBeUndefined();
+    }
+    expect(select("取消修改第二个方向，只改第三个方向。")).toEqual([3]);
+    expect(select("再帮我只改第三个方向")).toEqual([3]);
+    expect(select("只改第三个方向。如果可以，把颜色调亮。")).toEqual([3]);
+    expect(select("能否改第三个方向？")).toEqual([2]);
+    expect(select("如果不行，修改所有方向。")).toEqual([2]);
+    expect(select("如果是红色，取消对第二个方向的修改。")).toEqual([2]);
+    expect(select("如果不能换色，先不改。只改第三个方向。")).toEqual([3]);
+    expect(select("如果要取消对第二个方向的修改呢？")).toEqual([2]);
+    expect(select("标题改为「取消修改第二个方向」")).toEqual([2]);
+    expect(select("再调整第三个方向。可以吗？")).toEqual([2,3]);
+    expect(directionSelection("只改第二个方向。可以吗？",undefined,3)).toEqual([2]);
+    expect(directionSelection("只改第二个方向，如果可以，把颜色调亮。",undefined,3)).toEqual([2]);
+  });
   it("keeps every unselected direction when only one ordinal was revised",()=>{
     const newItem={title:"纸的轨迹",idea:"穿过三层折页"};
     const other={title:"不该修改",idea:"错误"};

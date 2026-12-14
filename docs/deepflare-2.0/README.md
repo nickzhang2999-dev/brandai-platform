@@ -6,7 +6,7 @@
 
 [总工程待办](https://chatgpt.com/space/page_6ea8e6ff08c88191849334dba5847d70)按 DF-01 至 DF-16 跟踪能力和完成条件。[阶段看板](https://chatgpt.com/space/page_f02185bbd75c8191a495252875e04dc0)记录当前阻碍及决策。[架构规划](https://chatgpt.com/space/page_d0226e736a3c81918acfab992b6bfe45)解释方案取舍。本分支按 [TODO](TODO.md) 执行，详情看[验证记录](verification.md)。旧条目保留其原日期和适用范围。
 
-当前本地阶段见[Sol 工作画布、作品与审稿](logs/2026-12-14-sol-studio.md)与[文字方向续作](logs/2026-12-13-sol-direction-scope.md)。已获独立源码评审的历史基线为 `66e5acfe`。新候选的远端验证、真实同单交付和真人签收分别待验。
+当前本地阶段见[Sol 工作画布、作品与审稿](logs/2026-12-14-sol-studio.md)与[文字方向续作](logs/2026-12-13-sol-direction-scope.md)。评审版 `98b52684` 的两条远端检查通过，独立复核发现改稿范围与审批问题。见[修正及本地验证](logs/2026-12-14-sol-close.md)。修正版远端检查、真实同单交付和真人签收分别待验。
 
 ## 初期背景
 

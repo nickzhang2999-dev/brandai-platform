@@ -6,8 +6,7 @@ import { ArrowUpRight, ChevronLeft, ChevronRight, Download, ImageOff, Layers, Lo
 import { exportOwnedSvg, selectOwnedExportScene, type OwnedExportScope } from "../../lib/owned-canvas-export";
 import { getSceneFlags } from "../../lib/owned-canvas-operations";
 import type { OwnedCanvasDocument } from "../../lib/owned-canvas-model";
-import type { SolCanvasTaskView } from "@brandai/contracts";
-import { compareSolProofs, collectSolProofs, isProofText, proofTextPlacement, type SolProof } from "./sol-proof-scenes";
+import { type compareSolProofs, collectSolProofs, isProofText, proofTextPlacement, type SolProof } from "./sol-proof-scenes";
 
 type Props = {
   document: OwnedCanvasDocument;
@@ -97,12 +96,10 @@ function ComparePicture({ doc, scope, label }: { doc: OwnedCanvasDocument; scope
   </figure>;
 }
 
-function CompareDialog({ doc, proposal, close }: { doc: OwnedCanvasDocument; proposal: NonNullable<SolCanvasTaskView["preview"]>; close(): void }) {
+type ComparisonProps = { doc: OwnedCanvasDocument; comparison: ReturnType<typeof compareSolProofs> };
+function CompareDialog({ doc, comparison, close }: ComparisonProps & { close(): void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [index, setIndex] = useState(0);
-  const comparison = useMemo(() => {
-    try { return compareSolProofs(doc, proposal); } catch { return undefined; }
-  }, [doc, proposal]);
   const scope = comparison?.scopes[index];
   useEffect(() => {
     const dialog = ref.current!;
@@ -121,16 +118,18 @@ function CompareDialog({ doc, proposal, close }: { doc: OwnedCanvasDocument; pro
         <ComparePicture doc={doc} scope={scope} label="当前画布" />
         <ComparePicture doc={comparison.after} scope={scope} label="拟修改效果" />
       </div>
-      <p className="mt-4 text-xs text-muted-foreground">按整幅内容适应窗口。尚未保存，返回预演后可核对数值并确认。</p>
+      <p className="mt-4 text-xs text-muted-foreground">
+        {comparison.moveHint ?? "按整幅内容适应窗口。"}尚未保存，返回预演后可核对数值并确认。
+      </p>
     </> : <p role="alert">无法核对当前画布和预演记录。请返回并重新预演。</p>}
   </dialog>;
 }
 
-export function SolCompareButton({ doc, proposal }: { doc: OwnedCanvasDocument; proposal: NonNullable<SolCanvasTaskView["preview"]> }) {
+export function SolCompareButton({ doc, comparison }: ComparisonProps) {
   const [open, setOpen] = useState(false);
   return <>
     <button type="button" className={secondary + " w-full"} onClick={() => setOpen(true)}><Scan size={15}/>对照修改前后</button>
-    {open && <CompareDialog doc={doc} proposal={proposal} close={() => setOpen(false)} />}
+    {open && <CompareDialog doc={doc} comparison={comparison} close={() => setOpen(false)} />}
   </>;
 }
 

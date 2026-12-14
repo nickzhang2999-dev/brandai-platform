@@ -6,11 +6,11 @@ const {chromium}=require("playwright");
 const web=path.resolve(__dirname,"..");
 const fromWeb=createRequire(path.join(web,"package.json"));
 const fromVite=createRequire(createRequire(fromWeb.resolve("vitest/package.json")).resolve("vite/package.json"));
-module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,handoff=false,objectPanel=false,memoryHandler,researchHandler,editTargets={},generations=[],styleOptions=[],readOnly=false,maskSource,exercise}){
+module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,handoff=false,objectPanel=false,savedDocument,memoryHandler,researchHandler,editTargets={},generations=[],styleOptions=[],readOnly=false,maskSource,exercise}){
   const entry=(objectPanel ? [
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolObjectPanel} from "./src/components/owned-canvas/SolObjectPanel";',
-    'const config='+JSON.stringify({workspaceId,projectId,userId,scope,readOnly})+';',
+    'const config='+JSON.stringify({workspaceId,projectId,userId,scope,readOnly,savedDocument})+';',
     'function Fixture(){',
     '  const [revision,setRevision]=React.useState(config.scope.revision); window.reviseFixture=setRevision;',
     '  const [selection,setSelection]=React.useState(config.scope); window.selectFixture=setSelection;',

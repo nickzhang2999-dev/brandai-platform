@@ -29,6 +29,34 @@ const executed = SolCanvasTaskView.parse({
   ...plan, execution: { revision: 8, objects: [revisedHeading, revisedProduct] },
 });
 
+it.skipIf(!process.env.TEST_CHROME)("blocks approval when a same-version preview differs from the saved canvas",async()=>{
+  const { emptyOwnedDocument }=await import("../src/lib/owned-canvas-model");
+  const savedDocument={...emptyOwnedDocument(),items:[
+    {id:scope.frameId,kind:"frame",x:0,y:0,w:800,h:400,rotation:0,opacity:1},
+    {id:heading.id,kind:"text",text:heading.text,frameId:scope.frameId,x:20,y:40,w:500,h:200,rotation:0,opacity:1},
+  ]};
+  const suspect={...plan,preview:{...preview,operations:preview.operations.slice(0,1),
+    changes:[{before:heading,after:{...revisedHeading,x:120}}]}};
+  await require("./sol-panel-browser.cjs")({
+    workspaceId,projectId,userId,scope,endpoint,objectPanel:true,savedDocument,
+    handler:async (request:Request)=>{
+      expect(request.method).toBe("GET");
+      return Response.json(suspect);
+    },
+    exercise:async(page:Page,requests:Array<{action:string}>)=>{
+      const approve=page.getByRole("button",{name:"确认并保存 1 个对象"});
+      await approve.waitFor();
+      expect(await approve.isDisabled()).toBe(true);
+      await page.getByRole("button",{name:"对照修改前后"}).click();
+      await page.getByRole("dialog").getByRole("alert").waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({state:"hidden"});
+      expect(await approve.isDisabled()).toBe(true);
+      expect(requests).toHaveLength(0);
+    },
+  });
+});
+
 type ObjectFixture = Window & {
   reviseFixture: (revision: number) => void;
   selectFixture: (selection: { selectedIds: string[] }) => void;

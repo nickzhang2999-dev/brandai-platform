@@ -1129,7 +1129,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
     const bounds = images.length ? getOwnedBounds(current, { itemIds: images.map(item => item.id) }) : { x: 0, y: 0, w: 640, h: 480 };
     const size = resolveGenerationSize(conversationRef.current?.sizeSelection() ?? { ratioKey: ratio, resolutionTier: quality }), scale = Math.max(0.5, (bounds.w + 80) / size.width, (bounds.h + 80) / size.height);
     const w = size.width * scale, h = size.height * scale, id = "shape:" + crypto.randomUUID();
-    changeDocument({ ...current, items: [{ id, kind: "frame", x: bounds.x + bounds.w / 2 - w / 2, y: bounds.y + bounds.h / 2 - h / 2, w, h, rotation: 0, opacity: 1, parentId: current.pageId, text: "输出画框", fill: "#ffffff" }, ...current.items] });
+    changeDocument({ ...current, items: [{ id, kind: "frame", x: bounds.x + bounds.w / 2 - w / 2, y: bounds.y + bounds.h / 2 - h / 2, w, h, rotation: 0, opacity: 1, parentId: current.pageId, fill: "#ffffff" }, ...current.items] });
     setOutputFrameId(id); setNotice("已按当前输出比例创建新画框，原画框和图片保持不变。保存后可提交严格保留创作。");
   }
 
@@ -1278,7 +1278,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, solBriefEnab
               if (!generations.some(task => task.requestId === id)) viewedArchives.current.add(id);
               void openExistingTask("STUDIO_GENERATION", id, true).catch(error => setNotice(messageOf(error)));
             }}
-            savedDocument={saveState==="saved" && document ? document : undefined}
+            savedDocument={saveState==="saved" && document ? document : null}
             source={canvasSource} onOpenBrief={briefId => { setHandoff({ scope: solScope, canvasSource, focusBrief: { briefId } }); setPanel("generate"); }}
             workspaceId={workspaceId} projectId={projectId} userId={userId} readOnly={!canEdit} revision={view?.revision}
             selectedIds={selectedIds}

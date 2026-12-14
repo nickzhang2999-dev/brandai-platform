@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Check, CircleCheck, Eye, Focus, LoaderCircle, RefreshCw, Scan, Sparkles } from "lucide-react";
 import { resolveCanvasEdit, type SolCanvasConstraints, SolCanvasTaskRequest, SolCanvasTaskView, type StudioGenerationView } from "@brandai/contracts";
 import type { z } from "zod";
 import { useCanvasBrief } from "./useCanvasBrief";
 import type { OwnedCanvasDocument } from "../../lib/owned-canvas-model";
+import { compareSolProofs } from "./sol-proof-scenes";
 import { SolCompareButton } from "./SolProofDesk";
 import { SolCanvasDeliveries } from "./SolCanvasDeliveries";
 import { SolVisualReceiptDetails } from "./SolVisualReceiptDetails";
@@ -13,7 +14,7 @@ import { SolVisualReceiptDetails } from "./SolVisualReceiptDetails";
 type Props={
   workspaceId:string;projectId:string;userId:string;readOnly:boolean;revision?:number;
   selectedIds:string[];frameId?:string;
-  savedDocument?:OwnedCanvasDocument;
+  savedDocument?:OwnedCanvasDocument|null;
   source?:{briefId:string;goal?:string;revision?:number};activePanel?:boolean;
   onOpenBrief?:(briefId:string)=>void;
   generations?:z.infer<typeof StudioGenerationView>[];
@@ -80,6 +81,14 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   const origin=useCanvasBrief(base,userId,activePanel?sourceBriefId:undefined,reload);
   const receipt=origin?.receipt;
   const sourceStale=!!(receipt?.withdrawnAt || receipt?.sessionStopped || receipt?.references?.stale || receipt?.memoryStale);
+  // Compare native values once per saved revision. Rendering still waits for an explicit request.
+  const proposal=activePanel && !sourceStale && !row?.execution && row?.revision===revision ? row?.preview : undefined;
+  const comparison=useMemo(()=>{
+    if(!savedDocument || !proposal)return;
+    try{return compareSolProofs(savedDocument,proposal);}catch{return undefined;}
+  },[savedDocument,proposal]);
+  const mismatch=!!(proposal && savedDocument && !comparison);
+  const cannotApprove=mismatch || savedDocument===null || sourceStale || !proposal;
   const parentRevision=follow ? row?.execution?.revision??row?.revision : linked?.revision;
   const requery=requeryRevision!==undefined && requeryRevision===revision && !!parentTaskId;
   const prior=follow && row?.id===follow && !row.execution && (row.question || requery) ? row.editIntent : undefined;
@@ -169,6 +178,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   async function reviewPreview(actionName:"approve-objects"|"recover-objects"){
     const previewId=actionName==="recover-objects"?row?.recoverablePreviewId:row?.preview?.previewId;
     if(!row || !previewId || action.current || !activePanel || pending.current || readOnly)return;
+    if(actionName==="approve-objects" && cannotApprove)return;
     action.current=true;setBusy(true);setError("");
     try{
       const before=scopeVersion.current;
@@ -285,9 +295,10 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
           </details>}
       </div>)}
       {activePanel && !sourceStale && savedDocument && revision===row.revision &&
-        <SolCompareButton key={row.preview.previewId} doc={savedDocument} proposal={row.preview}/>}
+        <SolCompareButton key={row.preview.previewId} doc={savedDocument} comparison={comparison}/>}
+      {mismatch && <p className="text-xs" role="status">画布与预演记录不一致，已暂停确认。请重新预演。</p>}
       {revision!==undefined && revision!==row.revision && <p className="text-xs">画布版本已更新，请重新预演。</p>}
-      <button className={primary+" w-full"} type="button" disabled={frozen || sourceStale || !activePanel || revision!==row.revision} onClick={()=>void reviewPreview("approve-objects")}>
+      <button className={primary+" w-full"} type="button" disabled={frozen || cannotApprove} onClick={()=>void reviewPreview("approve-objects")}>
         确认并保存 {row.preview.changes.length} 个对象</button>
     </section>}
     {row?.execution && <section aria-label="已保存对象" className="space-y-2 rounded-xl border border-success/25 bg-success/5 p-3 text-xs leading-5">

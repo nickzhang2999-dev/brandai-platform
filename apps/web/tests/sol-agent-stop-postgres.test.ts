@@ -388,7 +388,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
   });
   it.skipIf(!process.env.SOL_DSH_EXECUTABLE).each([
     "connection interruption","context limit","compacted checkpoint","invalid answer",
-    "continued work","repeated continuation","color detail","legacy color detail","cancel revision",
+    "continued work","repeated continuation","color detail","legacy color detail","cancel revision","cancel named revision","conditional detail",
   ])(
     "keeps a clarification and selective text revision in the same authorized session after %s without image jobs",async(failureMode)=>{
     const {p,scope}=await designProject();
@@ -396,12 +396,15 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     const compacting=failureMode==="compacted checkpoint";
     const colorDetail=failureMode==="color detail" || failureMode==="legacy color detail";
     const followUp=colorDetail ? "红绸换成蓝绸，其余要求不变。" : failureMode==="repeated continuation" ? "继续" : undefined;
-    const invalid=failureMode==="invalid answer" || failureMode==="cancel revision" || failureMode==="continued work" || !!followUp;
+    const cancelRevision=failureMode==="cancel revision" || failureMode==="cancel named revision";
+    const conditional=failureMode==="conditional detail";
+    const invalid=failureMode==="invalid answer" || cancelRevision || conditional || failureMode==="continued work" || !!followUp;
     const resumeMessage=failureMode==="continued work" ? "继续刚才的工作" : "继续";
     // Force a fresh skill read on two paths so the old worker can actually return all three wrong edits.
-    const reloadSkill=failureMode==="continued work" || failureMode==="color detail";
+    const reloadSkill=conditional || failureMode==="continued work" || failureMode==="color detail";
     let failingFollowUp=false;
-    const revision="只改第二个方向，把风换成断续的红绸。其他两个方向不要改。";
+    const revision=conditional ? "只改第二个方向。如果可以，把风换成断续的红绸。" :
+      "只改第二个方向，把风换成断续的红绸。其他两个方向不要改。";
     const unfinished=invalid ? revision : "补充一个橱窗光线方向。";
     const testRoot=await mkdtemp(join(tmpdir(),"sol-text-directions-"));
     const home=join(testRoot,"worker-home");
@@ -582,8 +585,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(await ledger()).toEqual(held);
       await replaceWorkerHome("before-resume");
 
-      if(failureMode==="cancel revision"){
-        const cancelled=await submit("取消这次修改。",failure.id);
+      if(cancelRevision){
+        const cancelled=await submit(failureMode==="cancel named revision" ? "取消对第二个方向的修改。" : "取消这次修改。",failure.id);
         expect(cancelled).toMatchObject({status:"SUCCEEDED",review:{recommendation:expect.stringContaining("已取消")}});
         expect(cancelled.review?.directions).toBeUndefined();
         expect(cancelled.planningRecord).toBeUndefined();
@@ -630,7 +633,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         historicalSkill:{briefId:second.id,name:"product-imagery"}}});
       expect(saved.inputJson).toMatchObject({session:{id:previous.sessionId,resume:true},sessionParentId:second.id,
         input:{conversation:{parentId}},modelSteps:replyCost});
-      if(colorDetail || failureMode==="continued work")
+      if(colorDetail || conditional || failureMode==="continued work")
         expect(saved.inputJson).toMatchObject({directionScope:{briefId:second.id,ordinals:[2]}});
       const restored=await prisma.solSessionCheckpoint.findUniqueOrThrow({where:{sessionId:previous.sessionId}});
       expect(restored).toMatchObject({...activeCheckpoint,taskId:third.id});

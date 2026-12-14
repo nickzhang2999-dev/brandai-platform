@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emptyOwnedDocument, type OwnedCanvasItem } from "../src/lib/owned-canvas-model";
+import { decodeOwnedCanvas, encodeOwnedCanvas } from "../src/lib/owned-canvas-codec";
 import { exportOwnedSvg, selectOwnedExportScene } from "../src/lib/owned-canvas-export";
 import { previewSolObjects, solObjectReadback } from "../src/lib/sol-object-harness";
 import { compareSolProofs, collectSolProofs, isProofText, proofTextPlacement } from "../src/components/owned-canvas/sol-proof-scenes";
@@ -28,6 +29,32 @@ describe("Sol proof desk shares the native editor export scope", () => {
     expect(compareSolProofs(doc(frame, copy, other, { ...second, locked: true }), proposal)).toBeUndefined();
     proposal.changes[1]!.after.text = "不相符";
     expect(compareSolProofs(source, proposal)).toBeUndefined();
+  });
+
+  it("reports world movement even when each preview fits the same artwork to its own bounds", async () => {
+    const local = doc({ ...frame, fill: "#ffffff" });
+    const saved = await decodeOwnedCanvas(await encodeOwnedCanvas(local));
+    const plan = previewSolObjects(saved, [{ action: "move", id: frame.id, dx: 56, dy: -7.5 }]);
+    if (!plan.ok) throw new Error(plan.code);
+    const before = solObjectReadback(saved, plan.affected)[0]!;
+    const after = solObjectReadback(plan.document, plan.affected)[0]!;
+    const proposal = { previewId: crypto.randomUUID(), operations: plan.operations, changes: [{ before, after }] };
+    const comparison = compareSolProofs(local, proposal);
+    expect(comparison?.scopes.map(p => p.scope)).toEqual([{}, { frameId: frame.id }]);
+    expect(comparison?.moveHint).toContain("向右移动 56 px，向上移动 7.5 px");
+    expect(compareSolProofs(saved, proposal)?.moveHint).toEqual(comparison?.moveHint);
+    expect(compareSolProofs(doc({ ...local.items[0]!, locked: true }), proposal)).toBeUndefined();
+  });
+
+  it("does not treat fully transparent native text as copy or a frame heading", () => {
+    for (const fill of ["rgba(0, 0, 0, 0)", "rgba(2,3,4,0%)", "#fff0", "#FEFEFE00"]) {
+      const invisible = { ...copy, id: "shape:invisible", fill, text: "Invisible", fontSize: 90 };
+      expect(isProofText(invisible)).toBe(false);
+      expect(collectSolProofs(doc(frame, invisible, copy)).pieces[0]?.title).toBe(copy.text);
+    }
+    for (const fill of ["rgba(0, 0, 0, 0.1)", "#fff1", "#FEFEFE01", "#000"]) {
+      expect(isProofText({ ...copy, fill })).toBe(true);
+    }
   });
 
   it("keeps frame order, equal titles and ancestor visibility without exposing hidden siblings", async () => {

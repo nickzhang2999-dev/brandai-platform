@@ -1,5 +1,6 @@
 import { SolCanvasReadback, type SolCanvasTaskView } from "@brandai/contracts";
 import { previewSolObjects, solObjectReadback } from "../../lib/sol-object-harness";
+import { fillAlpha } from "../../lib/sol-object-frame-impact";
 import { assertOwnedDocumentWritable, ownedImageName, type OwnedCanvasDocument, type OwnedCanvasItem } from "../../lib/owned-canvas-model";
 import { getSceneFlags } from "../../lib/owned-canvas-operations";
 import { corners, rotate } from "../../lib/owned-canvas-engine/geometry";
@@ -14,6 +15,22 @@ export type SolProof = {
 };
 
 type Proposal = NonNullable<SolCanvasTaskView["preview"]>;
+
+// Fitting each side to its own bounds can make a translation look unchanged.
+function moveHint({ operations, changes }: Proposal) {
+  if (!operations.some(op => op.action === "move")) return;
+  const note = "两图分别适应窗口，整体平移可能看不出差别。";
+  const first = changes[0]!;
+  const dx = first.after.x - first.before.x, dy = first.after.y - first.before.y;
+  if (operations.some(op => op.action !== "move") || !changes.every(({ before, after }) =>
+    Math.abs(after.x - before.x - dx) <= 1e-8 && Math.abs(after.y - before.y - dy) <= 1e-8)) return note;
+  const distance = (n: number) => Number(Math.abs(n).toFixed(4)) || Math.abs(n);
+  const axes = [
+    Math.abs(dx) > 1e-8 && `向${dx > 0 ? "右" : "左"}移动 ${distance(dx)} px`,
+    Math.abs(dy) > 1e-8 && `向${dy > 0 ? "下" : "上"}移动 ${distance(dy)} px`,
+  ].filter(Boolean);
+  return axes.length ? `本次${axes.join("，")}。${note}` : note;
+}
 
 // Recompute on a snapshot only. A client render is never an approval or a write.
 export function compareSolProofs(doc: OwnedCanvasDocument, proposal: Proposal) {
@@ -36,7 +53,7 @@ export function compareSolProofs(doc: OwnedCanvasDocument, proposal: Proposal) {
   if (scopes.length < affected.size || proposal.changes.some(c => c.before.kind === "frame")) {
     scopes.unshift({id: doc.pageId, scope: {}, title: "全画布", label: "全画布", locked: false});
   }
-  return { after: plan.document, scopes };
+  return { after: plan.document, scopes, moveHint: scopes[0]?.scope.frameId ? undefined : moveHint(proposal) };
 }
 
 // Frame children have world coordinates. Use the same inverse transform as native SVG export.
@@ -56,7 +73,7 @@ export function proofTextPlacement(item: OwnedCanvasItem, frame?: OwnedCanvasIte
 
 export function isProofText(item: OwnedCanvasItem) {
   return item.kind === "text" && item.opacity > 0 && !!item.text?.trim()
-    && item.fill !== "transparent" && item.fill !== "none";
+    && fillAlpha(item.fill) !== 0;
 }
 
 // Prefer a written heading to a large folio number. Keep the original editable text unchanged.

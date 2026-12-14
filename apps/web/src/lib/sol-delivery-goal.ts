@@ -41,10 +41,38 @@ function directionInstruction(message:string){
   });
 }
 
+// Identify control clauses before looking for edit verbs: "取消修改" must not become "修改".
+// Keep a clear command in one clause even when a later detail is conditional or a question.
+const directionName=String.raw`第\s*(?:\d+|[一二两三四五六七八九十]+)\s*(?:个|条|种|款|项|套)?\s*(?:创意)?(?:方向|构思|想法|方案|提案)`;
+const cancelRevision=new RegExp(
+  "^(?:先|暂时)?取消(?:这次|本次|上次|刚才的?)?\\s*(?:(?:对\\s*)?"+directionName+"\\s*的?\\s*(?:"+editVerb+"|改稿)|"+
+  "(?:"+editVerb+"|改稿)(?:\\s*"+directionName+")?)?(?:了|吧)?$","u");
+function revisionClauses(message:string) {
+  const clauses:string[]=[];
+  let stopped=false;
+  const sentences=directionInstruction(message).split(/(?<=\?)|[。!;\n]/u);
+  for(const sentence of sentences){
+    for(const part of sentence.split(",")){
+      const clause=part.trim().replace(/^请\s*/u,"");
+      // The outcome of "如果…，修改全部" is still hypothetical until the next sentence.
+      if(/(?:如果|假如|是否|能否|要不要)/u.test(clause))break;
+      if(!clause || clause.includes("?"))continue;
+      if(cancelEdit.test(clause) || cancelRevision.test(clause)){
+        stopped=true;
+        clauses.length=0;
+      }else clauses.push(clause);
+    }
+  }
+  return {clauses,stopped};
+}
+
 export function singleDirectionRevision(message:string):number|undefined {
+  return singleSelection(revisionClauses(message).clauses);
+}
+
+function singleSelection(parts:string[]):number|undefined {
   // A negative clause may protect a sibling. Keep its scope separate from the requested edit.
-  const instruction=directionInstruction(message);
-  const clauses=instruction.split(/[,。!?;\n]|(?=(?:其他|其它|其余|剩下的)[^,。!?;\n]{0,12}(?:不要|别|不动|不改|保持|沿用))/u);
+  const clauses=parts.flatMap(part=>part.split(/(?=(?:其他|其它|其余|剩下的).{0,12}(?:不要|别|不动|不改|保持|沿用))/u));
   const protectedPositions=new Set<number>();
   let target:number|undefined;
   for(const part of clauses){
@@ -75,23 +103,22 @@ export function singleDirectionRevision(message:string):number|undefined {
 // a detail, not permission to revise the whole set. [] records a cancellation.
 export function directionSelection(message:string, pending:number[]|undefined, count:number):number[]|undefined {
   const current=pending?.length ? pending : undefined;
-  const instruction=directionInstruction(message).trim();
-  if(/[?]|(?:如果|假如|是否|能否|要不要)/u.test(instruction))return current;
-  const clauses=instruction.split(/[,。!;\n]/u).map(c=>c.trim().replace(/^请/u,"")).filter(Boolean);
+  const {clauses,stopped}=revisionClauses(message);
+  const instruction=clauses.join(",");
   const first=clauses[0]??"";
-  const stop=clauses.some(c=>cancelEdit.test(c) || /^取消(?:这次|本次|上次|刚才的)?(?:修改|调整|改动|改稿)?$/u.test(c));
   const protectedItems=new Set<number>();
   for(const c of clauses){
     if(preserveDirection.test(c) && /(?:方向|方案|构思|提案|第.+项)/u.test(c))
       for(const m of c.matchAll(/第\s*([0-9]+|[一二两三四五六七八九十]+)/gu))protectedItems.add(quantity(m[1]!));
   }
   const allowed=(selected:number[])=>selected.filter(i=>!protectedItems.has(i));
-  const single=singleDirectionRevision(message);
+  const single=singleSelection(clauses);
   if(single){
-    const add=!stop && current && (/^(?:另外|再|也|同时|还要)/u.test(first) || /(?:方向|方案)也/u.test(first));
+    const command=clauses.find(c=>c.includes("第") && !preserveDirection.test(c)) ?? first;
+    const exclusive=onlyEdit.test(command.split("第",1)[0]!) || /(?:只|仅)(?:把|将|对)?\s*第/u.test(command);
+    const add=!stopped && !exclusive && current && (/^(?:另外|再|也|同时|还要)/u.test(command) || /(?:方向|方案)也/u.test(command));
     return allowed(add ? [...new Set([...current,single])].sort((a,b)=>a-b) : [single]);
   }
-  if(current && stop)return [];
   const command=first.replace(/^(?:改为|改成|现在|这次)/u,"");
   // A subset must explicitly name the items. A whole-set command cannot override a protected sibling.
   const subset=command.match(/^(?:只|仅)?(?:修改|调整|改|重写)(第.+(?:方向|方案))$/u);
@@ -101,6 +128,7 @@ export function directionSelection(message:string, pending:number[]|undefined, c
     if(parts.length>1 && names.every(m=>m!==null))
       return allowed([...new Set(names.map(m=>quantity(m![1]!)))].sort((a,b)=>a-b));
   }
+  if(stopped)return [];
   if(!current)return;
   const all=/^(?:把)?(?:全部|所有|每个|每一个)(?:的)?(?:创意)?(?:方案|方向)?(?:都)?(?:修改|重写|调整|改|重做)(?:一下|一遍|掉|了)?$/u;
   const editAll=/^(?:修改|重写|调整|改|重做)(?:全部|所有)(?:的)?(?:创意)?(?:方案|方向)$/u;
