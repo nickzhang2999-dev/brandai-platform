@@ -29,6 +29,11 @@ function receipt(fields:Partial<SolPosterReceipt>={}):SolPosterReceipt{
     status:"SUCCEEDED",goalStatus:"delivered",target,documentRevision:2,contextRevision:1,error:null,
     result:{choices,approvedCopy:"",visualRequirements:"",rules:[]},conversation:{message:"给我一张主图",audience:"",question:null,resumed:false,reusedDirection:false},...fields};
 }
+const submittedId="spb_"+"f".repeat(64);
+async function waitForSubmittedMessage(page:Page,message:string){
+  // While the POST is pending, the composer itself also matches getByText.
+  await page.locator('article[data-brief-id="'+submittedId+'"]').getByText(message,{exact:true}).waitFor();
+}
 async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any[],view:{rows:SolPosterReceipt[];budget:string|null;appearance:boolean;pilot:boolean;reads:number})=>Promise<void>,
   options:{briefDesk?:boolean;generations?:object[];styleOptions?:{assetId:string;name:string}[];readOnly?:boolean;onStop?:(briefId:string)=>Promise<SolPosterReceipt>;
     inputAudit?:(mode:string)=>Response;memoryHandler?:(req:Request)=>Promise<Response>;selectionAssetId?:string;maskSource?:{url:string;width:number;height:number}}={}) {
@@ -51,7 +56,7 @@ async function panel(initial:SolPosterReceipt[],exercise:(page:Page,requests:any
         expiresAt:now,archiveExpiresAt:null,archiveProcessingExpiresAt:null,displayText:"等待出图",resultState:"PENDING",results:[],error:null,archiveError:null,canRetryArchive:false},{headers});
     }
     if(body.action)return Response.json({error:"本场景没有授权这项操作"},{status:422});
-    const submitted=receipt({id:"spb_"+"f".repeat(64),mutationId:body.mutationId,target:body.target,
+    const submitted=receipt({id:submittedId,mutationId:body.mutationId,target:body.target,
       conversation:{...initial[0]!.conversation!,message:body.conversation.message,question:null}});
     view.rows=[submitted,...view.rows];return Response.json(submitted,{headers});
   };
@@ -179,7 +184,7 @@ withBrowser("clears a new reference choice without clearing the named follow-up 
     expect(requests).toHaveLength(0);
     expect(await page.getByLabel("从新需求开始").isChecked()).toBe(false);
     await page.getByRole("button",{name:"发送给 Sol",exact:true}).click();
-    await page.getByText(draft,{exact:true}).waitFor();
+    await waitForSubmittedMessage(page,draft);
     expect(requests).toHaveLength(1);
     expect(requests[0].conversation).toMatchObject({parentId:initial.id,message:draft});
     expect(requests[0].conversation).not.toHaveProperty("reference");
@@ -385,7 +390,7 @@ withBrowser("shows unavailable whole-image editing before all preparation paths 
     expect(await need.inputValue()).toBe(brief);
     await mode.selectOption("review");
     await send.click();
-    await page.getByText(brief,{exact:true}).waitFor();
+    await waitForSubmittedMessage(page,brief);
     expect(requests).toHaveLength(1);
     expect(requests[0].conversation).toMatchObject({access:"review",message:brief});
   },{generations:[{requestId:archived,status:"SUCCEEDED",results:[{assetId:"asset-second",assetSha256:"b".repeat(64),versionId:"version-second"}]}]});
@@ -427,7 +432,7 @@ withBrowser("retains only an explicit project-scoped composition pointer and rem
     await page.getByLabel("沿用本项目已记住的构图").check();
     await page.getByLabel("设计需求",{exact:true}).fill("按我选中的构图再拟文案");
     await page.getByRole("button",{name:"发送给 Sol"}).click();
-    await page.getByText("按我选中的构图再拟文案",{exact:true}).waitFor();
+    await waitForSubmittedMessage(page,"按我选中的构图再拟文案");
     expect(requests[0].conversation.direction).toEqual(choices);
     view.rows=[{...initial,memoryStale:true}];
     await page.reload();await page.locator("summary").first().click();
@@ -540,7 +545,7 @@ withBrowser("answers a general question in the composer, preserving the separate
     expect(await page.getByRole("button",{name:"发送给 Sol"}).isDisabled()).toBe(true);
     await page.getByLabel("设计需求",{exact:true}).fill("这次突出防水收纳");
     await page.getByRole("button",{name:"发送给 Sol"}).click();
-    await page.getByText("这次突出防水收纳",{exact:true}).waitFor();
+    await waitForSubmittedMessage(page,"这次突出防水收纳");
     expect(requests[0]?.conversation).toMatchObject({message:"这次突出防水收纳",parentId:first});
     expect(requests[0]?.conversation).not.toHaveProperty("audience");
     view.rows=[receipt({goalStatus:"waiting_user",conversation:{...question.conversation!,question:"这张海报主要给谁看？",questionKind:"audience"}})];
@@ -600,7 +605,7 @@ withBrowser("keeps old groups isolated while a current archived edit resumes its
     expect(await page.getByLabel("从新需求开始").isChecked()).toBe(false);
     await page.getByLabel("设计需求",{exact:true}).fill("只改第二张的背景");
     await page.getByRole("button",{name:"发送给 Sol"}).click();
-    await page.getByText("只改第二张的背景",{exact:true}).waitFor();
+    await waitForSubmittedMessage(page,"只改第二张的背景");
     expect(requests[0]).toMatchObject({target:{shapeId:"shape:second",assetSha256:"b".repeat(64)},styleAssetId:style.assetId,conversation:{parentId:first,access:"prepare-edit"}});
     view.rows=[initial,oldRow];
     await page.reload();await page.locator("summary").first().click();
@@ -608,7 +613,7 @@ withBrowser("keeps old groups isolated while a current archived edit resumes its
     expect(await page.getByLabel("从新需求开始").isChecked()).toBe(true);
     await page.getByLabel("设计需求",{exact:true}).fill("改这份旧活动");
     await page.getByRole("button",{name:"发送给 Sol"}).click();
-    await page.getByText("改这份旧活动",{exact:true}).waitFor();
+    await waitForSubmittedMessage(page,"改这份旧活动");
     expect(requests[1].conversation).not.toHaveProperty("parentId");
     expect(requests).toHaveLength(2);
   },{styleOptions:[style]});
@@ -716,7 +721,7 @@ withBrowser("reopens square and landscape drafts and targets only the requested 
     expect(requests).toHaveLength(0);
     expect(await page.getByLabel("设计需求",{exact:true}).inputValue()).toBe(message);
     await page.getByRole("button",{name:"发送给 Sol",exact:true}).click();
-    await page.getByText(message,{exact:true}).waitFor();
+    await waitForSubmittedMessage(page,message);
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({target:{shapeId:"shape:second",assetSha256:"b".repeat(64)},
       conversation:{access:"prepare-edit",parentId:first,message}});
