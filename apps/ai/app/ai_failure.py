@@ -11,7 +11,7 @@ logger = logging.getLogger("brandai.ai.failure")
 
 class AiFailureInfo(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    code: Literal["SOURCE_UNAVAILABLE", "PROVIDER_RATE_LIMITED", "PROVIDER_AUTH",
+    code: Literal["SOURCE_UNAVAILABLE", "PROVIDER_RATE_LIMITED", "PROVIDER_QUOTA_EXHAUSTED", "PROVIDER_AUTH",
                   "PROVIDER_REQUEST_REJECTED", "PROVIDER_UNAVAILABLE", "PROVIDER_TIMEOUT",
                   "PROVIDER_NETWORK", "PROVIDER_INVALID_RESPONSE", "AI_REQUEST_FAILED"]
     stage: Literal["source", "provider", "response", "unknown"]
@@ -26,6 +26,26 @@ class AiFailureResponse(BaseModel):
 
 class ImageResponseError(ValueError):
     """No usable image after a provider response; carries no provider text."""
+
+
+def provider_quota_exhausted(exc: BaseException) -> bool:
+    """Only trust structured provider errors. Never forward their body or message."""
+    if not isinstance(exc, httpx.HTTPStatusError) or getattr(exc, "_novart_failure_stage", None) != "provider":
+        return False
+    response = exc.response
+    if response.status_code != 429:
+        return False
+    try:
+        if len(response.content) > 16_384:
+            return False
+        body = response.json()
+    except (ValueError, RecursionError, httpx.ResponseNotRead):
+        return False
+    error = body.get("error") if isinstance(body, dict) else None
+    return isinstance(error, dict) and (
+        error.get("code") in ("credit_balance_exhausted", "insufficient_quota")
+        or error.get("type") == "insufficient_quota"
+    )
 
 
 def failure_response(exc: Exception, request_id: str | None) -> tuple[int, dict]:
@@ -43,7 +63,7 @@ def failure_response(exc: Exception, request_id: str | None) -> tuple[int, dict]
         stage, code = "response", "PROVIDER_INVALID_RESPONSE"
     elif stage == "provider":
         if status == 429:
-            code = "PROVIDER_RATE_LIMITED"
+            code = "PROVIDER_QUOTA_EXHAUSTED" if provider_quota_exhausted(exc) else "PROVIDER_RATE_LIMITED"
         elif status in (401, 403):
             code = "PROVIDER_AUTH"
         elif status is not None and status < 500:

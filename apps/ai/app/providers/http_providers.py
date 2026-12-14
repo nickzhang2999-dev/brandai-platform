@@ -551,6 +551,8 @@ class HttpImageProvider(ImageProvider):
                 record_image_response_prompt(body["prompt"])
                 return refs
         except Exception as exc:  # noqa: BLE001 — logged then re-raised
+            if isinstance(exc, httpx.HTTPError):
+                exc._novart_failure_stage = "provider"
             error = type(exc).__name__
             raise
         finally:

@@ -3,7 +3,8 @@ import { readBoundedAiJson } from "./ai-response";
 
 const messages: Record<AiFailureInfo["code"], string> = {
   SOURCE_UNAVAILABLE: "参考图片读取失败，尚未提交给图片模型。请检查图片后重新提交。",
-  PROVIDER_RATE_LIMITED: "图片模型暂时限制请求，本次未取得结果。系统不会自动重新生成；请稍后再试。",
+  PROVIDER_RATE_LIMITED: "图片服务限制请求，请管理员核对调用频率和可用额度。系统不会自动重发。",
+  PROVIDER_QUOTA_EXHAUSTED: "模型供应商的可用额度不足，请管理员检查上游余额或项目配额。系统不会自动重发。",
   PROVIDER_AUTH: "图片模型授权失败，请联系管理员检查模型配置。",
   PROVIDER_REQUEST_REJECTED: "图片模型未接受本次请求，请联系管理员核对图片和模型参数。",
   PROVIDER_UNAVAILABLE: "图片模型或网关暂时异常，本次未取得结果。系统不会自动重新生成；请稍后检查任务结果。",
