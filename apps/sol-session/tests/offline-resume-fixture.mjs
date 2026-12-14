@@ -13,6 +13,12 @@ const skills = ["design-research", "brand-poster"].map(name => ["skill", {name}]
 const tools = [["read_reference", {ref:"R-test"}], ["prepare_generation", {}]];
 const preview = ["preview_objects", {operations:[{id:"shape:fixture",action:"rotate",degrees:0}]}];
 const query = ["query_objects", {mode:"read",id:"shape:fixture"}];
+const revision = [["skill",{name:"targeted-revision"}]];
+const wrong = ["preview_objects", {operations:[{id:"shape:fixture",action:"rotate",degrees:-15}]}];
+const reordered = ["preview_objects", {operations:[{degrees:-15,action:"rotate",id:"shape:fixture"}]}];
+const page = (id,textOffset) => [["query_objects", {mode:"read",id,textOffset}]];
+const clarification = {question:"对象未改动。请选择允许编辑的目标。"};
+const proposed = {recommendation:"等待确认",previewId:"cd0c6000-722d-48b4-9045-78c46206374b"};
 const proposal = {primarySkill:"brand-poster",design:{items:[
   {title:"展陈",direction:"器物与倒影构成中轴。",ratio:"1:1"},
   {title:"近景",direction:"釉面纹理与远景山形呼应。",ratio:"16:9"},
@@ -21,6 +27,15 @@ const answers = {
   seed: [skills, "seeded"],
   recover: [tools, skills, tools, "continued"],
   stop: [tools, "stopped"],
+  repeat: [revision, [wrong], [reordered], [wrong], [wrong], [wrong], [wrong], clarification],
+  ignoreFinal: [revision, [wrong], [reordered], [wrong], [preview]],
+  page: [revision, page("shape:fixture",0), page("shape:fixture",0), page("shape:fixture",128),
+    page("shape:fixture",128), page("shape:other",128), page("shape:other",128), clarification],
+  prerequisite: [tools, tools, skills, tools, "continued"],
+  mixed: [revision, [wrong], [wrong], [wrong,query], [wrong], [wrong], [preview], proposed],
+  correct: [revision, [wrong,wrong], [wrong,wrong], [["preview_objects",{operations:[
+    {id:"shape:other",action:"rotate",degrees:-15}]}]], [wrong], [preview], proposed],
+  uncertain: [revision, [query], [query], [query], [query], "read unavailable"],
   canvas: [[["skill",{name:"targeted-revision"}]], [query], [preview],
     {primarySkill:"targeted-revision",recommendation:"扶正预演，等待确认。",previewId:"cd0c6000-722d-48b4-9045-78c46206374b"}],
   proposal: [[["skill",{name:"brand-poster"}]], [query, preview], proposal],
@@ -83,7 +98,14 @@ globalThis.fetch = async (input, init) => {
     }
     if (arm === "stop") assert.equal(body.tool_choice, "none");
   }
-  const item = answers[step++];
+  if ((arm === "repeat" || arm === "ignoreFinal") && step >= 2) {
+    const outcome = JSON.parse(body.messages.at(-1).content);
+    assert.equal(outcome.status, "goal_mismatch");
+    assert.equal("repeatAdvice" in outcome, step >= 3);
+    assert.equal(body.tool_choice === "none", step === 4);
+  }
+  const item = arm === "repeat" && body.tool_choice === "none" ? clarification : answers[step];
+  step++;
   assert(item, "unexpected model turn");
   const calls = Array.isArray(item);
   const answer = calls ? {

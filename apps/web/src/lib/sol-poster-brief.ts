@@ -1,4 +1,5 @@
 import { reserveSolText, settleSolText } from "./sol-text-reservation";
+import { solWorkActivity } from "./sol-work-activity";
 import { taskExecutionJournal } from "./sol-execution-journal";
 import { newSolVisualExecution, visualReceiptUpdate } from "./sol-visual-receipt";
 import { completeDelivery, requestedQuantity, directionSelection, reviseDirections, singleDirectionRevision } from "./sol-delivery-goal";
@@ -32,6 +33,7 @@ import { recordUsage } from "./usage";
 import { z } from "zod";
 import { archivedBrandRuleCount,checkArchivedBrief,prepareSolGenerationPrompt,promptSha256,readGenerationInputAudit,solDraftHasExcludedCopy,type GenerationInputAudit } from "./sol-generation-input";
 import { posterCopyPolicy } from "./sol-poster-copy";
+import { directionGoal } from "./sol-brief-goal";
 import { PosterSources, asSourceKey, searchPosterSources, sourceView, readReferenceEvidence, requireSelectedResearch, requireSelectedSource, sameSource } from "./sol-poster-references";
 import { planSessionBrief, requireSolSessionLog, SessionBinding, SolSessionReplyError, type SolTextSkill } from "./sol-brief-session";
 import { captureSolCheckpoint, requireSolCheckpointKey, restoreSolCheckpoint, type SolCheckpointScope } from "./sol-session-checkpoint";
@@ -107,6 +109,7 @@ async function previousTextReply(workspaceId:string,projectId:string,userId:stri
   // A clarification may sit between a saved answer and its revision. Follow only the actual parent chain.
   let next:string|undefined=parentId;
   let latestDirections:NonNullable<SolPosterReceipt["review"]>["directions"];
+  let groupId:string|undefined;
   let inherited:Omit<z.infer<typeof SolHistoricalSkill>,"briefId">&{briefId?:string} | undefined;
   for(let depth=0;next && depth<8;depth++){
     const previous=await prisma.asyncTask.findFirst({where:{id:next,kind,workspaceId,refId:projectId,status:"SUCCEEDED",
@@ -124,7 +127,10 @@ async function previousTextReply(workspaceId:string,projectId:string,userId:stri
         if(!sources?.selected || !sameSource(priorSource.selected,sources.selected))return;
         await requireSelectedSource(prisma,workspaceId,projectId,priorSource);
       }
-      latestDirections??=old;
+      if(old && !latestDirections){
+        latestDirections=old;
+        groupId=previous.id;
+      }
       const audit=nativeSkillAudit.safeParse((previous.resultJson as {audit?:unknown}|null)?.audit);
       if(stored.planner==="dsh" && audit.success){
         const name=SolSkillName.parse(audit.data.skill.split("/")[0]);
@@ -137,14 +143,20 @@ async function previousTextReply(workspaceId:string,projectId:string,userId:stri
           (!inherited || (inherited.name===name && inherited.libraryRevision===history.data.libraryRevision &&
             (!inherited.briefId || inherited.briefId===previous.id)))){
           const textSkill:SolTextSkill={...history.data,scope:target?"review":"directions"};
-          return {directions:latestDirections,textSkill};
+          return {directions:latestDirections,groupId,textSkill};
         }
       }
-      if(old && !target && !inherited)return {directions:latestDirections};
+      if(old && !target && !inherited)return {directions:latestDirections,groupId};
     }
     next=stored.session.resume ? stored.sessionParentId ?? stored.input.conversation?.parentId : undefined;
   }
-  if(latestDirections)return {directions:latestDirections};
+  if(latestDirections)return {directions:latestDirections,groupId};
+}
+
+function checkedDirections(prior:Awaited<ReturnType<typeof previousTextReply>>,scope?:DirectionScope) {
+  if(scope && (prior?.groupId!==scope.briefId || !prior.directions || hashStudioPayload(prior.directions)!==scope.hash))
+    throw new ApiException(409,directionConflict);
+  return prior?.directions;
 }
 
 const archivedEditNote="修改稿已归档，等待与原稿对照。可在画布核对，或另行授权一次双图视觉审阅。";
@@ -218,6 +230,7 @@ function receipt(row: Row) {
   });
   return SolPosterReceipt.parse({ ...(visualReceipts.length && {visualReceipts}),goalStatus,deliveryCount,memoryEvidence,memoryProduct:memoryEvidence?.length ? memoryProduct : undefined,
     id: row.id, withdrawnAt, mutationId: input.mutationId, target: input.target,
+    activity:withdrawnAt || sessionStopped ? undefined : solWorkActivity(inputJson,row.status),
     reworkReview: input.reworkReview,
     ...(layerTarget && {layerEdit:publicSolLayerTarget(layerTarget)}),
     returnState:oldUnmadeEdit || archivedEdit?"attention":resultJson?.returnState,
@@ -1629,7 +1642,7 @@ export async function runPosterBrief(id: string) {
       const legacyOrdinal=singleDirectionRevision(turn.message) ?? resumedDirection;
       const ordinals=directionScope?.ordinals ?? (legacyOrdinal ? [legacyOrdinal] : undefined);
       const designNotes=session.designNotes ?? turn.message;
-      const approvedCopy=posterCopyPolicy(designNotes,facts.approvedCopy).copy;
+      const {copy:approvedCopy,excluded}=posterCopyPolicy(designNotes,facts.approvedCopy);
       async function plan(referenceStyle:string[]|undefined, referencePlanning:boolean, resume = session!.resume) {
         if(reviewBudget || turn.detailSelection)referencePlanning=false;
         const request=SolPosterModelInput.parse({...facts,approvedCopy,audience:session!.audience,designNotes,
@@ -1638,11 +1651,15 @@ export async function runPosterBrief(id: string) {
           const reply=SolPosterModelReply.parse(await ai.solPosterBrief(request,signal,pilot));
           return {reply:{...reply,choices:turn.direction??reply.choices},audit:{planner,nextStep:"ready"}};
         }
-        const previousTextSkill=resume && turn.parentId && !turn.inspectImage && !turn.reference &&
-          (!turn.access || turn.access==="suggest" || turn.access==="review") && !returnedRequests?.length
-          ? (await previousTextReply(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources,
-            !ordinals ? {assetId,sha256:input.target.assetSha256} : undefined))?.textSkill
+        const mayInheritSkill=!turn.inspectImage && !turn.reference &&
+          (!turn.access || turn.access==="suggest" || turn.access==="review") && !returnedRequests?.length;
+        const prior=resume && turn.parentId && (mayInheritSkill || directionScope)
+          ? await previousTextReply(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources,
+            !ordinals ? {assetId,sha256:input.target.assetSha256} : undefined)
           : undefined;
+        const previousTextSkill=mayInheritSkill ? prior?.textSkill : undefined;
+        const original=checkedDirections(prior,directionScope);
+        const goal=directionScope && original ? directionGoal(original,directionScope.ordinals,session!.audience,excluded) : undefined;
         if(resume)await requireSolSessionLog({...session!,resume});
         const reservation=inspectionBudget??await reserveModelSteps(previousTextSkill ? 1 : SOL_FRESH_TURN_MINIMUM,reviewBudget);
         const abort=new AbortController();
@@ -1663,7 +1680,7 @@ export async function runPosterBrief(id: string) {
           },
         }));
         const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,reservation.reserved,abort.signal,textModel,referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,validate,reservation.pass),!!returnedRequests?.length,
-          {readReference:referencePlanning?referenceTool.read:undefined,searchMemory:reviewBudget || turn.detailSelection ? undefined : knowledge.recall,previousTextSkill})
+          {readReference:referencePlanning?referenceTool.read:undefined,searchMemory:reviewBudget || turn.detailSelection ? undefined : knowledge.recall,previousTextSkill,directionGoal:goal})
           .finally(()=>clearInterval(monitor));
         closeInvalidOutput=undefined;
         const tools=dsh.audit.reads.filter(read=>read.source==="agent").map(read=>read.name);
@@ -1700,11 +1717,10 @@ export async function runPosterBrief(id: string) {
           const question=review.question??"请确认需要修改的文字方向和具体要求。";
           review={question,recommendation:question,editInstruction:null,evidence:[],versionId:null,checkedHash:null};
         }else if(ordinals && review.directions && !needsSource){
-          const original=session!.resume && turn.parentId
-            ? (await previousTextReply(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources))?.directions
+          const prior=session!.resume && turn.parentId
+            ? await previousTextReply(row!.workspaceId,projectId,userId,session!.id,turn.parentId,sources)
             : undefined;
-          if(directionScope && (!original || hashStudioPayload(original)!==directionScope.hash))
-            throw new ApiException(409,directionConflict);
+          const original=checkedDirections(prior,directionScope);
           const items=original && !original.items.some(i=>i.draftNumber!==undefined) &&
             reviseDirections(original.items,review.directions.items,ordinals);
           const label=ordinals.join("、");

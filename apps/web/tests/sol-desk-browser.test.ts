@@ -144,3 +144,86 @@ test("only a matching preflight refusal unlocks the draft, an ambiguous 503 stay
       expect(requests).toHaveLength(2);
     }});
 },20000);
+
+const queuedObject={id:"sco_"+"a".repeat(64),mutationId:crypto.randomUUID(),status:"PENDING",message:"只调整第二处标题",revision:7,error:null};
+const activity={current:"model",partial:false,recent:[{action:"query_objects",result:"confirmed"},{action:"preview_objects",result:"blocked"}]};
+
+test("withdraws only a pending entry and restores only text on demand, never overwriting the next draft",async()=>{
+  let cancelled=false;
+  await require("./sol-panel-browser.cjs")({...config,objectPanel:true,objectDesk:true,scope:{selectedIds:[],revision:7},
+    handler:async(req:Request)=>{
+      if(req.method==="POST")cancelled=true;
+      return Response.json(cancelled ? {...queuedObject,status:"FAILED",cancelledBeforeStart:true,error:"已撤回排队任务，尚未开始执行。"} : queuedObject);
+    },
+    exercise:async(page:Page,requests:unknown[])=>{
+      const box=page.getByLabel("画布设计要求");
+      const button=page.getByRole("button",{name:"撤回排队任务"});
+      await button.waitFor();
+      await box.fill("这句话留在草稿里");
+      await button.click();
+      await page.getByText("已撤回排队任务，尚未开始执行。",{exact:true}).waitFor();
+      expect(await box.inputValue()).toBe("这句话留在草稿里");
+      const restore=page.getByRole("button",{name:"重新编辑原要求"});
+      expect(await restore.count()).toBe(0);
+      await box.clear();
+      await restore.click();
+      expect(await box.inputValue()).toBe(queuedObject.message);
+      expect(await button.count()).toBe(0);
+      expect(requests).toEqual([{action:"cancel-queued-objects",id:queuedObject.id,mutationId:queuedObject.mutationId}]);
+    }});
+},20000);
+
+test("a worker winning the claim leaves the original id active, with no false cancellation or redispatch",async()=>{
+  let claimed=false,finished=false;
+  await require("./sol-panel-browser.cjs")({...config,objectPanel:true,objectDesk:true,scope:{selectedIds:[],revision:7},
+    handler:async(req:Request)=>{
+      if(req.method==="POST"){
+        claimed=true;
+        return Response.json({error:"任务已离开队列，未撤回。请查看最新进度。"},{status:409});
+      }
+      return Response.json(finished?{...queuedObject,status:"SUCCEEDED",recommendation:"已核对原任务",activity:{...activity,current:null}}
+        :claimed?{...queuedObject,status:"RUNNING",activity}:queuedObject);
+    },
+    exercise:async(page:Page,requests:unknown[])=>{
+      const button=page.getByRole("button",{name:"撤回排队任务"});
+      await button.click();
+      await page.getByText(/已离开队列/).waitFor();
+      await page.getByText("等待模型回复…",{exact:true}).click();
+      const steps=page.getByRole("list",{name:"本轮已记录的操作"});
+      await steps.getByText("未执行").waitFor();
+      expect(await steps.getByText("查找画布对象").isVisible()).toBe(true);
+      expect(await button.count()).toBe(0);
+      expect(await page.getByText(/已撤回排队任务/).count()).toBe(0);
+      const box=page.getByLabel("画布设计要求");
+      await box.fill("补充意图");
+      await box.press("Enter");
+      finished=true;
+      await page.getByText("已核对原任务",{exact:true}).waitFor();
+      expect(await box.inputValue()).toBe("补充意图");
+      expect(await page.getByText(/已离开队列/).count()).toBe(0);
+      expect(requests).toHaveLength(1);
+    }});
+},20000);
+
+test("design dialogue reports compaction, keeps the next draft and shows verified history after completion",async()=>{
+  const receipt={id:"spb_"+"a".repeat(64),mutationId:crypto.randomUUID(),status:"RUNNING",target,product:"通勤手提袋",brand:"",
+    documentRevision:7,contextRevision:1,createdAt:new Date().toISOString(),error:null,result:null,
+    activity:{recent:[{action:"read_reference",result:"empty"}],partial:true,current:"summary"}};
+  let finished=false;
+  await require("./sol-panel-browser.cjs")({...config,briefDesk:true,scope:{target,documentRevision:7,contextRevision:1},
+    handler:async()=>Response.json([finished?{...receipt,status:"FAILED",error:"本次未取得完整方案",activity:{...receipt.activity,current:null}}:receipt],{headers}),
+    exercise:async(page:Page,requests:unknown[])=>{
+      const box=page.getByLabel("设计需求",{exact:true});
+      await page.getByText("整理上下文…",{exact:true}).click();
+      const steps=page.getByRole("list",{name:"本轮已记录的操作"});
+      await steps.getByText("未找到").waitFor();
+      await box.fill("保留原色");
+      await box.press("Enter");
+      finished=true;
+      await page.evaluate("window.dispatchEvent(new Event('focus'))");
+      await page.getByText("工作记录",{exact:true}).waitFor();
+      expect(await steps.isVisible()).toBe(true);
+      expect(await box.inputValue()).toBe("保留原色");
+      expect(requests).toHaveLength(0);
+    }});
+},20000);

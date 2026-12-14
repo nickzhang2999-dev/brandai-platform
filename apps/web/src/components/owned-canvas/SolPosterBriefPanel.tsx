@@ -2,6 +2,7 @@
 
 import { ArrowUp, ChevronDown, Crosshair, History, LoaderCircle, RefreshCw, Sparkles } from "lucide-react";
 import { SolComposer, type SolDesk } from "./SolDesk";
+import { SolWorkProgress } from "./SolWorkProgress";
 import { SolMark } from "./SolPersonalization";
 import { useCanvasBrief } from "./useCanvasBrief";
 import { SolVisualReceiptDetails } from "./SolVisualReceiptDetails";
@@ -974,6 +975,8 @@ export function SolPosterBriefPanel(input: Props) {
     return <article key={row.id} data-brief-id={row.id} className={desk?"min-w-0 space-y-2 [overflow-wrap:anywhere] focus-visible:outline-primary":solRecord}>
       {desk && questionText}
       {header}
+      {desk && row.activity && !stale(row) && !row.withdrawnAt && !row.sessionStopped && !error &&
+        <SolWorkProgress activity={row.activity} running={active(row)} expanded={desk.prefs.expanded} reduce={desk.prefs.reduce}/>}
       {stale(row)?<>
         {row.memoryHistory
           ? <><p>设计经验已更新。可以回看当时的建议，继续设计时请重新确认。</p>
@@ -1104,6 +1107,7 @@ export function SolPosterBriefPanel(input: Props) {
               disabled={!canProduce(row,false)}
               onClick={()=>void confirmAppearance(row)}>确认简报，生成一张外观图（1:1）</button>}
           {canGenerate && row.id===rows[0]?.id && !row.imageSet && productionReady(row) && <button type="button" className="min-h-10 w-full rounded-xl border border-border px-3 py-2 font-medium disabled:opacity-40" disabled={!canProduce(row,true)} onClick={()=>void confirmAppearance(row,true)}>{row.imageRequestId?"补齐场景图和卖点图（2 张）":"确认生成一组三张（外观、场景、卖点）"}</button>}</>
+        : desk && row.activity && active(row) && !row.error && !row.sessionStopped && !row.withdrawnAt ? null
         : <p role="status" className={row.error?"rounded-lg bg-destructive/10 p-2 text-destructive":"text-muted-foreground"}>{row.error ?? (row.status==="RUNNING" ? "正在规划…" : "已排队")}</p>}
       {row.visualReceipts?.map(receipt=><SolVisualReceiptDetails key={receipt.requestId} receipt={receipt}/>)}
         <div className={desk?"flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground":"contents"}>
@@ -1154,6 +1158,7 @@ export function SolPosterBriefPanel(input: Props) {
         busy={busy || rows.some(active)} locked={input.readOnly}
         empty={ready && !displayRows.length && !pending && !rework && !compareTarget}
         notice={inspectImage ? (canInspect?"已允许本次检查所选图片一次":"视觉检查暂不可用，请取消勾选后再发") :
+          rows.some(active) && message.trim() ? "补充内容已留在输入框，当前任务不会自动采用。" :
           startFresh ? "新对话，不沿用上一轮要求" : undefined}
         settings={<div className="space-y-3 text-xs leading-5 [overflow-wrap:anywhere]">
           {!rework && !props.layerSelection && sessionMode && options}

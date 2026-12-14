@@ -11,6 +11,7 @@ import { SolCompareButton } from "./SolProofDesk";
 import { SolCanvasDeliveries } from "./SolCanvasDeliveries";
 import { SolVisualReceiptDetails } from "./SolVisualReceiptDetails";
 import { SolComposer, type SolDesk } from "./SolDesk";
+import { SolWorkProgress } from "./SolWorkProgress";
 import { SolMark } from "./SolPersonalization";
 import { canvasReceiptJournal, canvasTranscript, previousTaskId, type CanvasTurn } from "./sol-object-chat";
 
@@ -104,6 +105,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   const [busy,setBusy]=useState(false);
   const [loaded,setLoaded]=useState(false);
   const [error,setError]=useState("");
+  const [withdrawal,setWithdrawal]=useState<{id:string;note:string}>();
   const [reload,setReload]=useState(0);
   const action=useRef(false);
   const pending=useRef<z.infer<typeof SolCanvasTaskRequest>|undefined>(undefined);
@@ -134,6 +136,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   const outdated=!requery && !!parentTaskId && parentRevision!==undefined && revision!==parentRevision;
   const consentKey=JSON.stringify([workspaceId,projectId,userId,readOnly,revision,selectedIds,frameId,activePanel,parentTaskId,candidateId,requery,desk?.reset]);
   const scopeVersion=useRef(0);
+  const readGeneration=useRef(0);
   const [retryBlocked,setRetryBlocked]=useState(false);
 
   const isDesk=!!desk;
@@ -171,7 +174,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     const el=thread.current;
     if(!el || !desk?.active || !atEnd.current)return;
     el.scrollTop=el.scrollHeight;
-  },[desk?.active,row?.id,row?.status,row?.execution?.revision,row?.preview?.previewId,error,busy]);
+  },[desk?.active,row?.id,row?.status,row?.activity?.recent.length,row?.execution?.revision,row?.preview?.previewId,error,busy]);
 
   useEffect(()=>{
     setLoadingHistory(false);setHistoryError("");
@@ -227,13 +230,14 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     const controller=new AbortController();
     let timer:ReturnType<typeof setTimeout>;
     const poll=async(id?:string)=>{
+      const generation=readGeneration.current;
       try{
         const params=new URLSearchParams({canvasTask:id??""});
         if(linked)params.set("canvasBrief",linked.briefId);
         const mutationId=unresolved.current??pending.current?.mutationId;
         if(mutationId && !id)params.set("canvasMutation",mutationId);
         const result=await canvasRequest(base+"?"+params,userId,undefined,controller.signal,setSubmissionPaused);
-        if(controller.signal.aborted)return;
+        if(controller.signal.aborted || generation!==readGeneration.current)return;
         if(!action.current){
           if(mutationId!==(unresolved.current??pending.current?.mutationId))return;
           setLoaded(true);
@@ -252,7 +256,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         }
         if(active(result))timer=setTimeout(()=>void poll(result!.id),1500);
       }catch(cause){
-        if(!controller.signal.aborted){setError(messageOf(cause));setLoaded(true);}
+        if(!controller.signal.aborted && generation===readGeneration.current){setError(messageOf(cause));setLoaded(true);}
       }
     };
     void poll(pending.current || unresolved.current?undefined:pinned.current);
@@ -297,6 +301,27 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
       }
       setError(messageOf(cause));
     }finally{action.current=false;setBusy(false);}
+  }
+  async function cancelQueued(){
+    if(!row?.mutationId || row.status!=="PENDING" || !activePanel || readOnly ||
+      action.current || pending.current || unresolved.current)return;
+    action.current=true;setBusy(true);setError("");
+    setWithdrawal(undefined);readGeneration.current++;
+    try{
+      const result=await canvasRequest(base,userId,{action:"cancel-queued-objects",id:row.id,mutationId:row.mutationId});
+      if(!result?.cancelledBeforeStart || result.status!=="FAILED" || result.id!==row.id || result.mutationId!==row.mutationId)
+        throw new Error("撤回结果尚未确认，请读取原任务。");
+      if(currentRow.current?.id!==row.id)return;
+      ownedTurn.current=undefined;
+      pinned.current=row.id;
+      setRow(result);setFollow(undefined);setCandidateId(undefined);setVisual(false);setConstraints(undefined);
+    }catch(cause){
+      if(currentRow.current?.id===row.id)setWithdrawal({id:row.id,note:cause instanceof CanvasRejection
+        ? cause.message : "撤回请求的结果未确认，以下以原任务进度为准。"});
+    }finally{
+      // Ignore any pending GET from before the atomic worker claim / cancellation.
+      readGeneration.current++;action.current=false;setBusy(false);setReload(n=>n+1);
+    }
   }
   async function reviewPreview(actionName:"approve-objects"|"recover-objects"){
     const previewId=actionName==="recover-objects"?row?.recoverablePreviewId:row?.preview?.previewId;
@@ -411,11 +436,20 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     </div>}
     {error && <p role="alert" className="rounded-lg bg-destructive/10 p-2.5 text-xs text-destructive">{error}</p>}
     {desk && (error || unresolved.current && !busy) && refreshButton}
-    {active(row) && <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+    {withdrawal && withdrawal.id===row?.id && active(row) && !error && <p role="status" className="text-xs text-muted-foreground">{withdrawal.note}</p>}
+    {desk && row?.activity && !sourceStale && !error
+      ? <SolWorkProgress key={row.id} activity={row.activity} running={active(row)} expanded={desk.prefs.expanded} reduce={desk.prefs.reduce}/>
+      : active(row) && !error && <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
       <LoaderCircle aria-hidden size={14} className={desk?.prefs.reduce?"":"motion-safe:animate-spin"}/>
       {row?.status==="PENDING"?"画布任务已提交，正在排队…":(desk?.prefs.name??"Sol")+" 正在检查画布…"}
     </p>}
-    {row?.error && <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-xs text-destructive">{row.recoveredFrom?"原会话中断 · ":""}{row.error}</p>}
+    {desk && activePanel && !readOnly && row?.status==="PENDING" && row.mutationId && !error &&
+      <button type="button" className="sd-link min-h-8 text-xs" disabled={frozen} onClick={()=>void cancelQueued()}>撤回排队任务</button>}
+    {row?.cancelledBeforeStart ? <div className="text-xs leading-5 text-muted-foreground">
+      <p role="status">已撤回排队任务，尚未开始执行。</p>
+      {!readOnly && row.message && !message.trim() && <button className="sd-link min-h-8" type="button" disabled={frozen}
+        onClick={()=>{setMessage(row.message!);setVisual(false);setConstraints(undefined);}}>重新编辑原要求</button>}
+    </div> : row?.error && <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-xs text-destructive">{row.recoveredFrom?"原会话中断 · ":""}{row.error}</p>}
     {!desk && empty && !readOnly && <div className="space-y-1 pt-3">
       <p className="text-base font-semibold">想先调整哪里？</p>
       <p className="text-xs leading-5 text-muted-foreground">直接描述目标，或在画布上选中对象。Sol 会先展示改动，等你确认后再保存。</p>

@@ -1,5 +1,5 @@
 import { ApiException, requireUser } from "@/lib/api";
-import { approveSolObjects, recoverSolObjects, readSolObjects, submitSolObjects, CanvasSubmissionClosed, canvasSubmissionReady } from "@/lib/sol-object-task";
+import { cancelQueuedSolObjects, approveSolObjects, recoverSolObjects, readSolObjects, submitSolObjects, CanvasSubmissionClosed, canvasSubmissionReady } from "@/lib/sol-object-task";
 import { isWorkbenchSameOrigin } from "@/lib/workbench-origin";
 import { readWorkbenchJson } from "@/lib/workbench-request";
 import { readCanvasBrief, posterBriefPage, inspectPosterDrafts, createPosterBrief, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, prepareSolCanvas, stopPosterWork } from "@/lib/sol-poster-brief";
@@ -63,6 +63,8 @@ async function handle(req: Request, ctx: Context) {
       return Response.json(await prepareSolCanvas(wsId,projectId,user.id,input));
     if (typeof input==="object" && input!==null && "action" in input && input.action==="audit-generation-inputs")
       return Response.json(await inspectPosterDrafts(wsId,projectId,user.id,input),{headers:{"Cache-Control":"no-store"}});
+    if (input && typeof input==="object" && "action" in input && input.action==="cancel-queued-objects")
+      return Response.json(await cancelQueuedSolObjects(wsId,projectId,user.id,input),{headers:{"Cache-Control":"no-store"}});
     if (input && typeof input==="object" && "action" in input && input.action==="plan-objects")
       return Response.json(await submitSolObjects(wsId,projectId,user.id,input),{status:202});
     if (input && typeof input==="object" && "action" in input && input.action==="recover-objects")

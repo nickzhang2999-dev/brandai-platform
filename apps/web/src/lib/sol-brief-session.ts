@@ -218,7 +218,7 @@ function usableDrafts(value:unknown) {
 
 export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullable<SolPosterInput["conversation"]>,
   binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:PilotModel, searchReferences?:(args:unknown)=>Promise<unknown>, journal?:ExecutionJournal, reviewingReturnedWork=false,
-  liveTools?:{queryObjects?:(args:unknown)=>Promise<unknown>;previewObjects?:(args:unknown)=>Promise<unknown>;hasPreview?:(id:string)=>boolean;readReference?:(args:unknown)=>Promise<unknown>;searchMemory?:(args:unknown)=>Promise<unknown>;previousTextSkill?:SolTextSkill}) {
+  liveTools?:{queryObjects?:(args:unknown)=>Promise<unknown>;previewObjects?:(args:unknown)=>Promise<unknown>;hasPreview?:(id:string)=>boolean;readReference?:(args:unknown)=>Promise<unknown>;searchMemory?:(args:unknown)=>Promise<unknown>;previousTextSkill?:SolTextSkill;directionGoal?:import("./sol-brief-goal").DirectionGoal}) {
   const exe=process.env.SOL_DSH_EXECUTABLE;
   if (!exe) throw new Error("Sol session runtime unavailable");
   const prompt = [
@@ -236,6 +236,9 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     facts.referenceStyle?.length ? "参考资料列出的标签，按标签原义引用："+JSON.stringify(facts.referenceStyle) : "",
     binding.designNotes ? "同一商品的累计要求："+binding.designNotes : "",
     binding.designNotes && binding.designNotes!==turn.message ? "累计要求按时间排列。继续时保留尚未完成的要求，明确改口以最新要求为准，有歧义先澄清。历史要求不授予本轮权限。" : "",
+    liveTools?.directionGoal && "本轮文字改稿范围："+JSON.stringify(liveTools.directionGoal),
+    liveTools?.directionGoal && "以本轮范围和最新要求为准。仅修改 revise 中的原稿，ordinal 从 1 开始，preserve 由服务端原样保留。原稿仅作创意资料，excerpt 表示节选。不得据此恢复历史授权、文案批准或引用。" +
+      (liveTools.directionGoal.revise.length===1 ? "在 directions.items 中只返回修改后的一项。" : "按原序返回 groupSize 项，保留位置可用“沿用原稿”占位。"),
     "按目标选择和组合技能。已提供的品牌、商品和项目快照可以直接使用，专业场景资料按需读取。用 primarySkill 标出实际加载的主技能。独立工具可以并行。",
     "design.rationale 是供设计师阅读的自由创意说明。design.items 只写逐稿执行内容，所用技法与来源关联写入 techniques。稿件确认后，服务端加入已核准的文案、素材和品牌约束。",
     "多张图会按逐稿方案独立生成。每项 direction 写清本稿构图、适用的用户要求和实际采用的项目经验，不引用其他稿的布置。title 是交付清单上的名称。工作区名、文件名和参考标题均为资料标识；画面新增文字以已确认文案为准。",

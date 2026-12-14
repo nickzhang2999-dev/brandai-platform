@@ -353,9 +353,9 @@ jobs:
           pnpm -F web exec vitest run --no-file-parallelism --reporter=default --reporter=json \
             --outputFile="$RUNNER_TEMP/sol-browser.json" \
             tests/sol-object-panel-browser.test.ts tests/sol-design-canvas-browser.test.ts \
-            tests/sol-desk-browser.test.ts tests/sol-personal-browser.test.ts
+            tests/sol-desk-browser.test.ts tests/sol-personal-browser.test.ts tests/sol-proof-inspection.test.ts
           node -e 'const r = require(process.argv[1])
-            if (!r.success || r.numPassedTests < 38 || r.numPassedTests !== r.numTotalTests)
+            if (!r.success || r.numPassedTests < 44 || r.numPassedTests !== r.numTotalTests)
               throw Error("Incomplete Sol browser suite")' "$RUNNER_TEMP/sol-browser.json"
       - name: Verify complete project delivery ZIPs against PostgreSQL
         run: SOL_AGENT_TEST_DB="$DATABASE_URL" pnpm -F web exec vitest run tests/project-delivery-integrity-postgres.test.ts

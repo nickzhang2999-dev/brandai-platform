@@ -51,6 +51,7 @@ const limit=Number(process.env.SOL_DSH_CALL_BUDGET ?? 8);
 if(!Number.isInteger(limit) || limit<1 || limit>8)throw new Error("Invalid inference budget");
 let remaining = limit;
 let researchNeedsFinalOutput = false;
+let stalledFinalOutput = false;
 let budgetDenied = false;
 const model = process.env.SOL_DSH_MODEL;
 const repairOnly = process.env.SOL_REPAIR_ONLY === "1";
@@ -69,11 +70,50 @@ function requireLiveMediaWindow() {
 }
 // Gateways may omit their ID. Never pass free-form response headers to the journal.
 const providerRequestIdPattern = /^(?:req_[a-z0-9]{16,64}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i;
+
+// Only compare complete, consecutive model steps in this process. A parallel
+// skill load, successful read or uncertain result breaks the failure streak.
+const previewFailures = new Set(["goal_mismatch","no_change","object_missing","object_protected",
+  "unsupported_document","unsupported_action","invalid_parameters","invalid_geometry","empty_style",
+  "outside_frame","too_many_affected","candidate_mismatch","product_mismatch","read_current_objects_first","excluded_copy"]);
+// Mirror the Rust skill_gate; e.g. content from a canvas snapshot isn't a denial.
+const gatedTools = new Set(["prepare_generation","prepare_edit","read_reference","search_references",
+  "preview_objects","read_skill_reference","query_objects","search_design_memory"]);
+function knownRejection(name, data) {
+  if (data?.status === "denied") return gatedTools.has(name) && (data.code === "access_denied" || data.code === "skill_required");
+  if (name === "preview_objects") return data?.ok === false && previewFailures.has(data.status);
+  if (name === "query_objects") return ["invalid_query","object_missing","disabled"].includes(data?.status);
+  if (name === "search_references" || name === "read_reference")
+    return ["invalid_query","invalid_request","unknown_reference","unsupported_filter","duplicate","limit","disabled"].includes(data?.status);
+  return false;
+}
+let attempts = 0, failures = [], previousFailures = [], repeats = 0;
+function toolReply(name, args, data) {
+  if (!knownRejection(name, data)) return data;
+  // Keep operation order and all offsets, ignoring JSON field order. Do not
+  // retain raw arguments, user copy or error details in the loop detector.
+  const encoded = JSON.stringify([name,args,data], (_key,v) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])) : v);
+  const key = createHash("sha256").update(encoded).digest("hex");
+  failures.push(key);
+  if (!previousFailures.includes(key)) return data;
+  return {...data, repeatAdvice:"相同请求已被拒绝。请按本轮权限补齐前提或更正参数，不要原样重试。仍无法推进时按技能要求说明阻塞或提问，不得声称已执行。"};
+}
+function finishToolStep() {
+  const batch = attempts && attempts === failures.length ? failures.sort() : [];
+  const same = batch.length === previousFailures.length && batch.every((key,i)=>key === previousFailures[i]);
+  repeats = !batch.length ? 0 : same ? repeats + 1 : 1;
+  previousFailures = batch;
+  attempts = 0;
+  failures = [];
+  return repeats >= 3;
+}
 globalThis.fetch = async (input, init) => {
   const target = new URL(input instanceof Request ? input.url : input);
   if (summaryRequestFailed) throw new Error("Sol stopped after an incomplete summary request");
   if (target.origin !== url.origin) throw new Error("Sol inference scope invalid");
-  if (remaining === 0) {
+  if (remaining === 0 || stalledFinalOutput) {
     budgetDenied = true;
     throw new Error("Sol turn budget exceeded");
   }
@@ -82,7 +122,9 @@ globalThis.fetch = async (input, init) => {
   let outbound = lunaEndpoint === target.href ? await lunaToolRequest(request) : request;
   // Keep the DSH history and tool schemas, including the provider's tool-history
   // validation. The last prepaid inference can only complete the current turn.
-  const finalOutput = (researchNeedsFinalOutput || remaining === 0) && !summarizing && outbound.method === "POST" && target.pathname.endsWith("/chat/completions");
+  const chat = !summarizing && outbound.method === "POST" && target.pathname.endsWith("/chat/completions");
+  if (chat && !repairOnly) stalledFinalOutput = finishToolStep();
+  const finalOutput = chat && (stalledFinalOutput || researchNeedsFinalOutput || remaining === 0);
   if (finalOutput) {
     const body = await outbound.clone().json();
     if (body.tools?.length) {
@@ -204,12 +246,15 @@ for (const [name, description] of Object.entries(tools)) {
     async execute(args, exec) {
       const data = await peer.request("sol/read", { name, args, sessionId:String(exec.agent.session.id) });
       if(name==="search_references" && data?.status==="research_paused" && data.finishTurn===true)researchNeedsFinalOutput=true;
-      return JSON.stringify(data);
+      return JSON.stringify(toolReply(name, args, data));
     }
   }));
 }
-ctx.tools.guard(() => repairOnly ? "Output correction cannot execute tools" :
-  researchNeedsFinalOutput || remaining === 0 ? "Final response cannot execute tools" : undefined);
+ctx.tools.guard(() => {
+  if (repairOnly) return "Output correction cannot execute tools";
+  if (researchNeedsFinalOutput || stalledFinalOutput || remaining === 0) return "Final response cannot execute tools";
+  attempts++;
+});
 const schemas = ctx.tools.schemas().map(s=>s.name).sort();
 if (JSON.stringify(schemas) !== JSON.stringify([...Object.keys(tools),"skill"].sort()))
   throw new Error("Unexpected model tool surface");

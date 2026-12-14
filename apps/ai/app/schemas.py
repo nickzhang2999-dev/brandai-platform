@@ -719,6 +719,35 @@ class ComplianceReport(BaseModel):
     score: Optional[int] = None
 
 
+# Mirrors for the Web desk. These describe evidence only and are not AI execution endpoints.
+SolActivityAction = Literal[
+    "query_objects", "preview_objects", "search_references", "read_reference", "search_design_memory",
+    "read_skill_reference", "get_brand_context", "get_project_context", "get_selected_product",
+    "observe_canvas", "inspect_visual", "read_work_result", "prepare_generation", "prepare_edit",
+    "skill", "summary", "repair",
+]
+
+
+class SolActivityItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: SolActivityAction
+    result: Literal["returned", "empty", "blocked", "failed", "confirmed"]
+
+
+class SolWorkActivity(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    recent: list[SolActivityItem] = Field(max_length=8)
+    current: SolActivityAction | Literal["model", "checking", "stopping"] | None
+    partial: bool = Field(strict=True)
+
+
+class SolCanvasQueueCancel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["cancel-queued-objects"]
+    id: str = Field(pattern=r"^sco_[a-f0-9]{64}$")
+    mutationId: str = Field(pattern=r"^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$")
+
+
 class SolVisualUsage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     inputTokens: int | None = Field(default=None, strict=True, ge=0, le=2147483647)

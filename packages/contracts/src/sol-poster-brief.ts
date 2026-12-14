@@ -224,7 +224,19 @@ export type SolPosterModelInput = z.infer<typeof SolPosterModelInput>;
 export const SolPosterModelReply = z.object({
   search: SolReferenceSearch.nullable().optional(), choices: SolPosterChoices, model: z.string().min(1), totalTokens: z.number().int().nonnegative().optional(),
 }).strict();
+// Display only. Never send model text, tool arguments, internal IDs or payment claims to the desk.
+export const SolWorkActivity = z.object({
+  recent:z.array(z.object({
+    action:z.union([SolReadTool,z.enum(["skill","summary","repair"])]),
+    result:z.enum(["returned","empty","blocked","failed","confirmed"]),
+  }).strict()).max(8),
+  current:z.union([SolReadTool,z.enum(["skill","summary","repair","model","checking","stopping"])]).nullable(),
+  partial:z.boolean(),
+}).strict();
+export type SolWorkActivity=z.infer<typeof SolWorkActivity>;
+
 export const SolPosterReceipt = z.object({
+  activity:SolWorkActivity.optional(),
   visualReceipts:z.array(SolVisualExecutionReceipt).max(2).optional(),
   layerEdit:StudioLayerEditTarget.optional(),
   reworkReview:StudioReworkReview.optional(),

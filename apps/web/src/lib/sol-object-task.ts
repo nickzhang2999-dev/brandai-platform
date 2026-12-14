@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
-import { resolveCanvasEdit, SolCanvasBriefId, SolCanvasReadback, SolCanvasPreview, SolCanvasTaskApproval, SolCanvasTaskRecovery, SolCanvasTaskId, SolCanvasTaskRequest, SolStoredCanvasTaskRequest, SolCanvasTaskView, SolPosterModelInput } from "@brandai/contracts";
+import { solWorkActivity } from "./sol-work-activity";
+import { resolveCanvasEdit, SolCanvasQueueCancel, SolCanvasBriefId, SolCanvasReadback, SolCanvasPreview, SolCanvasTaskApproval, SolCanvasTaskRecovery, SolCanvasTaskId, SolCanvasTaskRequest, SolStoredCanvasTaskRequest, SolCanvasTaskView, SolPosterModelInput } from "@brandai/contracts";
 import { ApiException } from "./api-exception";
 import { inspectSavedCanvas } from "./sol-canvas-vision";
 import { newSolVisualExecution, visualReceiptUpdate } from "./sol-visual-receipt";
@@ -43,6 +44,8 @@ function taskView(row:{id:string;status:string;error:string|null;inputJson:unkno
   const saved=resultSchema.parse(row.resultJson??{}),request=SolStoredCanvasTaskRequest.parse(stored.request);
   const checkpoint=row.status==="FAILED" && !saved.preview && SolCanvasPreview.safeParse(stored.canvasCheckpoint);
   return SolCanvasTaskView.parse({...(checkpoint && checkpoint.success && {recoverablePreviewId:checkpoint.data.previewId}),id:row.id,mutationId:request.mutationId,status:row.status,error:row.error,revision:request.revision,
+    activity:solWorkActivity(stored,row.status),
+    ...(row.status==="FAILED" && (row.resultJson as {cancelledBeforeStart?:unknown}|null)?.cancelledBeforeStart===true && {cancelledBeforeStart:true}),
     message:request.message,editIntent:stored.editIntent??resolveCanvasEdit(request)?.intent,
     parentTaskId:request.parentTaskId,candidateId:request.candidateId,
     goal:stored.goal,sourceBriefId:stored.sourceBriefId,requery:request.requery,memoryCount:sessionKnowledge.parse(stored).memoryEvidence?.length,
@@ -172,6 +175,30 @@ export async function submitSolObjects(workspaceId:string,projectId:string,userI
       inputJson:{userId,request,bindingId:pilot.bindingId,...(parent && {goal:parent.goal,sourceBriefId:parent.sourceBriefId,editIntent:parent.edit.intent})}}});
   });
   return taskView(row);
+}
+
+// A user can withdraw an unclaimed queue entry. The worker and this action
+// compete for the same PENDING row. A lost race must never be reported as a stop.
+export async function cancelQueuedSolObjects(workspaceId:string,projectId:string,userId:string,raw:unknown){
+  const {id,mutationId}=SolCanvasQueueCancel.parse(raw);
+  await requireStudioMaterialProject(workspaceId,userId,projectId,true);
+  if(!pilotAccount(workspaceId,userId))throw new ApiException(403,"当前账号尚未开放 Sol 画布设计。");
+  const missing=()=>new ApiException(404,"找不到这项排队任务。");
+  if(id!=="sco_"+hash([workspaceId,projectId,userId,mutationId]))throw missing();
+  return prisma.$transaction(async tx=>{
+    await scopeLock(tx,workspaceId);
+    await requireArtifactWrite(tx,workspaceId,projectId,userId);
+    const scope={...owner(workspaceId,projectId,userId),id,
+      AND:[{inputJson:{path:["request","mutationId"],equals:mutationId}}]};
+    const changed=await tx.asyncTask.updateMany({where:{...scope,status:"PENDING",expiresAt:{gt:new Date()}},
+      data:{status:"FAILED",error:"已撤回排队任务，尚未开始执行。",resultJson:{cancelledBeforeStart:true}}});
+    const row=await tx.asyncTask.findFirst({where:scope});
+    if(!row)throw missing();
+    const result=taskView(row);
+    if(!changed.count && !result.cancelledBeforeStart)
+      throw new ApiException(409,"任务已离开队列，未撤回。请查看最新进度。");
+    return result;
+  });
 }
 
 export async function readSolObjects(workspaceId:string,projectId:string,userId:string,rawId?:string,rawBrief?:string,mutationId?:string){

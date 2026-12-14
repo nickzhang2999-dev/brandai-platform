@@ -3,10 +3,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Download, ImageOff, Layers, LoaderCircle,
   LockKeyhole, LocateFixed, Maximize2, Minus, Plus, Scan, Search } from "lucide-react";
-import { exportOwnedSvg, selectOwnedExportScene, type OwnedExportScope } from "../../lib/owned-canvas-export";
+import { exportOwnedSvg, selectOwnedExportScene, type OwnedExportScope, type OwnedExportScene } from "../../lib/owned-canvas-export";
 import { getSceneFlags } from "../../lib/owned-canvas-operations";
-import type { OwnedCanvasDocument } from "../../lib/owned-canvas-model";
-import { type compareSolProofs, collectSolProofs, isProofText, proofTextPlacement, type SolProof } from "./sol-proof-scenes";
+import { ownedImageName, type OwnedCanvasDocument } from "../../lib/owned-canvas-model";
+import { type compareSolProofs, collectSolProofs, proofTextPlacement, type SolProof } from "./sol-proof-scenes";
+import { inspectProofCopy, measureProofImage } from "./sol-proof-inspection";
 
 type Props = {
   document: OwnedCanvasDocument;
@@ -26,7 +27,7 @@ const secondary = action + " h-9 border border-border bg-card px-3 hover:bg-mute
 const number = (n: number) => String(n).padStart(2, "0");
 const pageSize = 4;
 
-type Preview = { doc: OwnedCanvasDocument; proof: SolProof; attempt: number; url?: string; error?: string };
+type Preview = { doc: OwnedCanvasDocument; proof: SolProof; attempt: number; blob?: Blob; url?: string; error?: string };
 
 // Only the current gallery page or the focused artwork is mounted. An earlier document's
 // blob must never appear under a new revision, even if a slow image finishes out of order.
@@ -44,11 +45,12 @@ function usePreview(doc: OwnedCanvasDocument, proof: SolProof) {
             signal: init?.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal }),
         });
         if (controller.signal.aborted) return;
-        url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+        const blob = new Blob([svg], { type: "image/svg+xml" });
+        url = URL.createObjectURL(blob);
         const img = new Image();
         img.src = url;
         await img.decode();
-        if (!controller.signal.aborted) setResult({ doc, proof, attempt, url });
+        if (!controller.signal.aborted) setResult({ doc, proof, attempt, url, blob });
       } catch (error) {
         if (!controller.signal.aborted) setResult({ doc, proof, attempt, error: error instanceof Error && error.name === "Error"
           ? error.message : "无法读取这件作品，请检查素材后再试。" });
@@ -61,7 +63,7 @@ function usePreview(doc: OwnedCanvasDocument, proof: SolProof) {
     };
   }, [attempt, doc, proof]);
   const current = result?.doc === doc && result.proof === proof && result.attempt === attempt ? result : undefined;
-  return { url: current?.url, error: current?.error, retry: () => retry(n => n + 1) };
+  return { url: current?.url, blob: current?.blob, error: current?.error, retry: () => retry(n => n + 1) };
 }
 
 function Empty({ message }: { message: string }) {
@@ -216,14 +218,66 @@ function Gallery({ doc, pieces, selected, open }: {
   </section>;
 }
 
+const percent = (value: number) => Number((value * 100).toFixed(1)) + "%";
+
+function ImageMeasure({ scene, blob }: { scene: OwnedExportScene; blob: Blob }) {
+  const images = scene.document.items.filter(item => item.kind === "image" && item.opacity > 0
+    && proofTextPlacement(item, scene.frame) !== "outside");
+  const [selected, setSelected] = useState(images[0]?.id);
+  const [measure, setMeasure] = useState<"busy" | "error" | Awaited<ReturnType<typeof measureProofImage>>>();
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  if (!selected) return null;
+  const label = (i: number) => images[i]!.imageNumber ? ownedImageName(images[i]!) : "图层 " + (i + 1);
+  async function run(id: string) {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setMeasure("busy");
+    try {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
+      const result = await measureProofImage(scene, blob, id, signal);
+      if (!controller.signal.aborted) setMeasure(result);
+    } catch {
+      if (!controller.signal.aborted) setMeasure("error");
+    }
+  }
+  return <div className="space-y-2 border-b border-border px-5 py-4 text-xs leading-5">
+    <div className="flex items-center justify-between gap-2">
+      <h3 className="shrink-0 text-sm font-semibold">图片占宽</h3>
+      {images.length > 1
+        ? <select aria-label="选择测量图片" value={selected} className="min-w-0 truncate rounded-md border border-border bg-card p-1"
+            onChange={e => { request.current?.abort(); setSelected(e.target.value); setMeasure(undefined); }}>
+            {images.map((image, i) => <option key={image.id} value={image.id}>{label(i)}</option>)}
+          </select>
+        : <span className="truncate text-muted-foreground">{label(0)}</span>}
+      <button type="button" disabled={measure === "busy"} onClick={() => void run(selected)}
+        className="shrink-0 font-medium text-primary hover:underline disabled:opacity-60">
+        {measure === "busy" ? "测量中…" : measure ? "重新测量" : "测量占宽"}
+      </button>
+    </div>
+    <div aria-live="polite" data-testid="sol-proof-width" className="space-y-1">
+      {measure === "error" ? <p>这次无法测量，请对照整图检查或重试。</p> : typeof measure === "object" && <>
+        <p className="flex flex-wrap justify-between gap-x-3 font-medium tabular-nums">
+          <span>对象框 {percent(measure.box)}</span>
+          <span>{measure.visible ? "可见像素约 " + percent(measure.visible) : "没有达到阈值的像素"}</span>
+        </p>
+        <p className="text-muted-foreground">按整幅宽度估算，计入透明度、裁切和遮挡。仅统计可见度至少 50% 的像素，图片内的背景也会计入。</p>
+      </>}
+    </div>
+  </div>;
+}
+
 function Review({ document: doc, pieces, proof, readOnly, revision, onLocate, onActive, onExport }: Props & { pieces: SolProof[]; proof: SolProof }) {
-  const { url, error, retry } = usePreview(doc, proof);
+  const { url, blob, error, retry } = usePreview(doc, proof);
   const scene = useMemo(() => selectOwnedExportScene(doc, proof.scope), [doc, proof]);
   const { w, h } = scene.bounds;
   const items = scene.document.items;
   const flags = useMemo(() => getSceneFlags(doc.items), [doc]);
-  const copy = items.filter(isProofText).map(item => ({ item, placement: proofTextPlacement(item, scene.frame) }))
-    .filter(entry => entry.placement !== "outside");
+  const [checklist, setChecklist] = useState<{ scene: OwnedExportScene; text: string; noText: boolean }>();
+  const reference = checklist?.scene === scene ? checklist.text : "";
+  const noText = checklist?.scene === scene && checklist.noText;
+  const copy = useMemo(() => inspectProofCopy(scene, flags, reference, noText), [scene, flags, reference, noText]);
   const index = pieces.indexOf(proof);
   const [busy, setBusy] = useState(false);
   const [exportError, setExportError] = useState("");
@@ -291,15 +345,35 @@ function Review({ document: doc, pieces, proof, readOnly, revision, onLocate, on
             <div className="flex justify-between"><dt className="text-muted-foreground">图层</dt><dd>{items.length} 项 · {items.filter(i => flags.get(i.id)?.locked).length} 锁定</dd></div>
           </dl>
         </div>
+        {blob && <ImageMeasure key={url} scene={scene} blob={blob} />}
         <div className="flex-1 p-5">
-          <h3 className="flex items-center gap-2 text-sm font-semibold"><Scan size={16} />原生文字 <span className="font-normal text-muted-foreground">{copy.length}</span></h3>
+          <h3 className="flex items-center gap-2 text-sm font-semibold"><Scan size={16} />原生文字 <span className="font-normal text-muted-foreground">{copy.rows.length}</span></h3>
+          {copy.locked > 0 && <p className="mt-2 text-xs leading-5">{copy.locked} 处文字已锁定，请核对是否仍适用于本稿。</p>}
           <p className="mt-2 text-xs leading-5 text-muted-foreground">点文字回到画布定位。图片里的字和遮挡情况，请对照整图检查。</p>
+          <details className="mt-3 text-xs leading-5">
+            <summary className="cursor-pointer font-medium text-primary">对照本单文案</summary>
+            <label className="mt-2 flex min-h-8 cursor-pointer items-center gap-2">
+              <input type="checkbox" checked={noText}
+                onChange={e => setChecklist({ scene, text: reference, noText: e.target.checked })} />
+              本稿应无原生文字
+            </label>
+            {!noText && <textarea aria-label="本单文案清单" value={reference} rows={3} maxLength={8000} spellCheck={false}
+              onChange={e => setChecklist({ scene, text: e.target.value, noText: false })}
+              placeholder="粘贴本单文案，每个文字对象一行"
+              className="mt-2 w-full resize-y rounded-lg border border-border bg-background px-2.5 py-2 text-sm" />}
+            <p className="text-muted-foreground">{noText ? "只核对原生文字对象。" : "按整句核对，合并连续空白。"}仅供本次查看，不保存或批准文案。</p>
+            {copy.checking && <div role="status" className="mt-2">
+              {noText ? <span>当前画面有 {copy.rows.length} 处原生文字</span> : <span>画面中有 {copy.unmatched} 处文字未列入清单</span>}
+              {copy.missing.length > 0 && <p className="mt-1 break-words">未找到的清单文字 · {copy.missing.join("、")}</p>}
+            </div>}
+          </details>
           <div className="mt-3 divide-y divide-border">
-            {copy.map(({ item, placement }) => <button key={item.id} type="button" data-testid="sol-proof-copy" data-item-id={item.id}
+            {copy.rows.map(({ item, placement, locked, unmatched }) => <button key={item.id} type="button" data-testid="sol-proof-copy" data-item-id={item.id}
               onClick={() => onLocate(item.id)} className="group block w-full py-3 text-left text-sm hover:text-primary focus-visible:outline-primary">
               <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                <span className="flex items-center gap-1">{Math.round(item.fontSize ?? 24)} px
-                  {flags.get(item.id)?.locked && <><LockKeyhole size={12} />已锁定</>}
+                <span className="flex flex-wrap items-center gap-1">{Math.round(item.fontSize ?? 24)} px
+                  {locked && <><LockKeyhole size={12} />已锁定</>}
+                  {unmatched && <span className="font-semibold text-warning">{noText ? "本稿不应有文字" : "未列入清单"}</span>}
                   {placement === "clipped" && <span className="text-warning">超出画框</span>}
                 </span>
                 <ArrowUpRight size={14} />
@@ -343,5 +417,5 @@ export function SolProofDesk(props: Props) {
     <Empty message={pieces.length ? "原作品已隐藏或移除。请重新选择一件作品。" : "还没有可供审稿的作品，请先在画布中创作。"} />
     {pieces[0] && <button type="button" className={secondary} onClick={() => onActive(pieces[0]!.id)}>查看第一件作品</button>}
   </div>;
-  return <Review key={proof.id} {...props} pieces={pieces} proof={proof} />;
+  return <Review key={JSON.stringify([proof.id, props.revision])} {...props} pieces={pieces} proof={proof} />;
 }

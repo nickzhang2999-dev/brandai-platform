@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SolVisualExecutionReceipt } from "./ai";
-import { SolSkillName, SolReadTool, SolPosterConfirm } from "./sol-poster-brief";
+import { SolSkillName, SolReadTool, SolWorkActivity, SolPosterConfirm } from "./sol-poster-brief";
 import { StudioWorkflowTarget } from "./studio-workflow";
 
 const objectId = StudioWorkflowTarget.shape.shapeId;
@@ -121,6 +121,7 @@ export const SolCanvasPreview=z.object({
 });
 export const SolCanvasExecution=z.object({revision:z.number().int().nonnegative(),objects:z.array(SolCanvasReadback).max(32)});
 export const SolCanvasTaskView=z.object({
+  activity:SolWorkActivity.optional(),cancelledBeforeStart:z.literal(true).optional(),
   id:SolCanvasTaskId,mutationId:z.string().uuid().optional(),revision:z.number(),status:z.enum(["PENDING","RUNNING","FAILED","SUCCEEDED"]),
   message:canvasTask.shape.message.optional(),editIntent:canvasIntent.optional(),goal:z.string().max(4000).optional(),
   parentTaskId:parentTaskId.optional(),sourceBriefId:SolCanvasBriefId.optional(),candidateId:objectId.optional(),
@@ -139,6 +140,9 @@ export const SolCanvasTaskView=z.object({
   recoverablePreviewId:z.string().uuid().optional(),recoveredFrom:z.string().uuid().optional(),
 });
 export type SolCanvasTaskView=z.infer<typeof SolCanvasTaskView>;
+export const SolCanvasQueueCancel=z.object({
+  action:z.literal("cancel-queued-objects"),id:SolCanvasTaskId,mutationId:z.string().uuid(),
+}).strict();
 export const SolCanvasTaskApproval=z.object({
   action:z.literal("approve-objects"),id:SolCanvasTaskId,previewId:z.string().uuid(),
 }).strict();

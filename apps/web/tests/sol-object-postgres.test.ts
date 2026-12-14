@@ -8,7 +8,7 @@ import { prisma } from "@brandai/db";
 import { readEditorDocument, saveEditorDocument } from "../src/lib/editor-documents";
 import { decodeOwnedCanvas, encodeOwnedCanvas } from "../src/lib/owned-canvas-codec";
 import { emptyOwnedDocument, type OwnedCanvasItem } from "../src/lib/owned-canvas-model";
-import { approveSolObjects, dispatchSolObjects, recoverSolObjects, readSolObjects, runSolObjects, submitSolObjects } from "../src/lib/sol-object-task";
+import { cancelQueuedSolObjects, approveSolObjects, dispatchSolObjects, recoverSolObjects, readSolObjects, runSolObjects, submitSolObjects } from "../src/lib/sol-object-task";
 import { previewSolObjects, solObjectReadback } from "../src/lib/sol-object-harness";
 import { pilotTextLimit } from "../src/lib/sol-pilot-binding";
 import { reservePilotCalls, releaseUnusedPilotText } from "../src/lib/sol-pilot-budget";
@@ -67,6 +67,9 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
   };
   const seen:string[]=[], observations:string[]=[], visualIds:string[]=[];
   let requests=0,scenario:keyof typeof scenarios="plan";
+  let duringClaim:(()=>Promise<void>)|undefined;
+  let cancellationStatus:number|undefined;
+  let liveActivity:unknown;
   const server=createServer(async(req,res)=>{
     let body="";
     for await(const chunk of req)body+=chunk;
@@ -77,6 +80,10 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
       return;
     }
     const {messages}=JSON.parse(body) as {messages:{role:string;content:unknown}[]};
+    if(duringClaim){
+      const check=duringClaim;duringClaim=undefined;
+      await check().catch(()=>{cancellationStatus=-1;});
+    }
     const toolResults=messages.filter(message=>message.role==="tool").map(message=>JSON.stringify(message.content));
     const i=toolResults.length;
     if(i>0)seen.push(toolResults.at(-1)!);
@@ -134,6 +141,20 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     expect(requests).toBe(0);
     expect(await prisma.solPilotUsage.count({where:{bindingId:owner}})).toBe(0);
 
+    const queuedRequest={...frame,mutationId:randomUUID(),inspect:{scope:"rendered_frame",frameId:"shape:frame"}};
+    const queued=await submitSolObjects(workspaceId,projectId,owner,queuedRequest);
+    const cancel={action:"cancel-queued-objects",id:queued.id,mutationId:queuedRequest.mutationId};
+    await expect(cancelQueuedSolObjects(workspaceId,projectId,other,cancel)).rejects.toMatchObject({status:404});
+    await expect(cancelQueuedSolObjects(workspaceId,foreign,owner,cancel)).rejects.toMatchObject({status:404});
+    await expect(cancelQueuedSolObjects(workspaceId,projectId,owner,{...cancel,mutationId:randomUUID()})).rejects.toMatchObject({status:404});
+    expect((await readSolObjects(workspaceId,projectId,owner,queued.id))?.status).toBe("PENDING");
+    const withdrawals=await Promise.all([1,2].map(()=>cancelQueuedSolObjects(workspaceId,projectId,owner,cancel)));
+    for(const row of withdrawals)expect(row).toMatchObject({status:"FAILED",cancelledBeforeStart:true});
+    await runSolObjects(queued.id);
+    expect(await submitSolObjects(workspaceId,projectId,owner,queuedRequest)).toMatchObject({id:queued.id,cancelledBeforeStart:true});
+    expect(visualIds).toHaveLength(0);
+    expect(requests).toBe(0);
+    expect(await prisma.solPilotUsage.count({where:{bindingId:owner}})).toBe(0);
     // A concurrent task leaves just one text call. Do not spend vision on a turn that cannot finish.
     const pilot={workspaceId,projectId,userId:owner,bindingId:owner};
     const held=await prisma.$transaction(tx=>reservePilotCalls(tx,pilot,"text",pilotTextLimit(pilot)!-1));
@@ -152,10 +173,20 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
 
     const task=await submitSolObjects(workspaceId,projectId,owner,input);
     expect((await submitSolObjects(workspaceId,projectId,owner,input)).id).toBe(task.id);
+    duringClaim=async()=>{
+      liveActivity=(await readSolObjects(workspaceId,projectId,owner,task.id))?.activity;
+      cancellationStatus=await cancelQueuedSolObjects(workspaceId,projectId,owner,{...cancel,id:task.id,mutationId:input.mutationId})
+        .then(()=>200,(err:{status:number})=>err.status);
+    };
     await runSolObjects(task.id);
     await runSolObjects(task.id);
     const planned=await readSolObjects(workspaceId,projectId,owner,task.id);
     expect(planned,planned?.error??"object task").toMatchObject({status:"SUCCEEDED",preview:{operations:batch}});
+    expect(cancellationStatus).toBe(409);
+    expect(liveActivity).toMatchObject({current:"model"});
+    expect(planned?.activity?.current).toBeNull();
+    expect(planned?.activity?.recent).toEqual(expect.arrayContaining([
+      {action:"preview_objects",result:"blocked"},{action:"preview_objects",result:"confirmed"}]));
     expect(requests).toBe(7);
     expect(seen.join("\n")).toContain("object_protected");
     expect(seen.join("\n")).toContain("替换前标题");
@@ -235,6 +266,7 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     // Even an admitted editor can only continue their own work.
     await prisma.membership.create({data:{userId:other,workspaceId,role:"EDITOR"}});
     bindTestPilot(other,base+"/v1",owner);
+    await expect(cancelQueuedSolObjects(workspaceId,projectId,other,cancel)).rejects.toMatchObject({status:404});
     expect(await readSolObjects(workspaceId,projectId,other,clarification.id)).toBeNull();
     await expect(submitSolObjects(workspaceId,projectId,other,choose)).rejects.toMatchObject({status:409});
     bindTestPilot(owner,base+"/v1",owner);

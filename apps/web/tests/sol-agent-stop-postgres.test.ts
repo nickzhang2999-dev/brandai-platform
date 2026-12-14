@@ -424,6 +424,17 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     const retitled={...updated,title:"风中红绸"};
     const historicalAnswer="旧助手答复里的独立标记 "+id().slice(0,8);
     const incoming:string[]=[];
+    function expectRevisionPrompt(item:typeof updated){
+      // Check the current request rather than trusting the persisted selection,
+      // the preceding assistant response or a successful canned reply.
+      const prompt=incoming.at(-1);
+      expect(prompt).toContain("本轮文字改稿范围：");
+      expect(prompt).toContain(item.idea);
+      expect(prompt).toContain(JSON.stringify('"preserve":[1,3]').slice(1,-1));
+      expect(prompt).not.toContain(original[0]!.idea);
+      expect(prompt).not.toContain(original[2]!.idea);
+      expect(prompt).not.toContain("意外重写一");
+    }
     const restoredHistory:boolean[]=[];
     const checkpointMarker="COMPACTED_AUTHORIZED_REFERENCE_V1";
     let overflowSent=false;
@@ -523,6 +534,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         expect(revised,revised.error??"compacted turn").toMatchObject({goalStatus:"delivered",conversation:{resumed:true},
           review:{directions:{items:[original[0],updated,original[2]]}}});
         expect(overflowSent).toBe(true);
+        expectRevisionPrompt(original[1]!);
         expect(incoming).toHaveLength(priorPosts+3);
         expect(await ledger()).toEqual([{operation:"text",used:priorPosts+3}]);
         const journal=await prisma.asyncTask.findUniqueOrThrow({where:{id:revised.id}});
@@ -538,6 +550,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         expect(cold,cold.error??"cold worker restored compacted parent").toMatchObject({goalStatus:"delivered",
           conversation:{resumed:true},review:{directions:{items:[original[0],retitled,original[2]]}}});
         expect(summarySeenByColdWorker).toBe(true);
+        expectRevisionPrompt(updated);
+        expect(incoming.at(-1)).not.toContain(original[1]!.idea);
         expect(incoming).toHaveLength(priorPosts+4);
         const intact=await prisma.solSessionCheckpoint.findUniqueOrThrow({where:{sessionId:previous.sessionId}});
         expect(intact.taskId).toBe(cold.id);
@@ -594,6 +608,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         expect(await ledger()).toEqual(held);
         await replaceWorkerHome("after-cancellation");
         const next=await submit("再聊聊商品陈列",cancelled.id);
+        expect(incoming.at(-1)).not.toContain("本轮文字改稿范围：");
         expect(next, next.error??"checkpoint after cancellation").toMatchObject({status:"SUCCEEDED",conversation:{resumed:true}});
         expect((await prisma.asyncTask.findUniqueOrThrow({where:{id:next.id}})).inputJson).not.toHaveProperty("directionScope");
         expect(await prisma.studioGenerationRequest.count({where:{projectId:p.id}})).toBe(0);
@@ -617,6 +632,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         await replaceWorkerHome("before-second-resume");
       }
       const third=await submit(invalid?resumeMessage:revision,parentId);
+      expectRevisionPrompt(original[1]!);
       expect(incoming.at(-1)).toContain(unfinished);
       if(invalid)expect(third.conversation?.designNotes).toContain(revision+"\n"+(colorDetail?followUp+"\n":"")+resumeMessage);
       if(colorDetail)expect(incoming.at(-1)).toContain(followUp);
