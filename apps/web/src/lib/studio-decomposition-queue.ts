@@ -1,6 +1,21 @@
 import { createStudioBoundedQueue } from "./studio-bounded-queue";
 
-const producer = createStudioBoundedQueue("studio-decomposition");
+const producer = createStudioBoundedQueue("studio-decomposition", { waitForColdStart: true });
+
+/** Wake an existing ticket at its persisted due time. A delayed read is a
+ * different job from the active submission. Missing Redis delivery is safe:
+ * the existing recovery sweep reads the same PostgreSQL receipt. */
+export async function enqueueStudioLayerPoll(requestId: string, pollAfter: string): Promise<boolean> {
+  const due = Date.parse(pollAfter);
+  if (!Number.isFinite(due)) return false;
+  return producer.run(async (queue, assertCurrent) => {
+    assertCurrent();
+    await queue.add("decompose-poll", { requestId, pollAfter }, {
+      jobId: `poll-${requestId}-${due}`, delay: Math.max(0, due - Date.now()), attempts: 1,
+      removeOnComplete: true, removeOnFail: { age: 86400, count: 1000 },
+    });
+  });
+}
 
 /** Only the authoritative PENDING/private-archive outbox may call this helper.
  * A terminal Redis delivery can be replaced without resetting the durable

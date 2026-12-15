@@ -23,6 +23,10 @@ const CaptionStudioLayerPlan = z.object({ ...layerPlanFields,
 export const StudioLayerPlan = z.object({ ...layerPlanFields,
   sourceCaption: z.string().trim().min(1).max(2000), assessment: StudioLayerAssessment,
 }).strict().superRefine(validateLayerGroups);
+// Only the AI service may classify a rejected plan. No model text is forwarded.
+export const StudioLayerPlanFailure = z.object({ detail: z.object({
+  code: z.enum(["IMAGE_INVALID", "UNSPLITTABLE", "PLAN_FORMAT", "GROUP_CONFLICT", "EVIDENCE_INVALID", "OVER_BUDGET"]),
+}).strict() }).strict();
 export const StudioLayerPlanRequest = z.object({ imageUrl: z.string().regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/).max(45 * 1024 * 1024),
   maxLayers: z.number().int().min(2).max(10), intent: z.string().max(500).optional(), providerRetryPolicy: z.literal("never") }).strict();
 const layerPlanUsage = z.object({ provider: z.literal("HttpVLMProvider"), model: z.string().min(1).max(200), latencyMs: z.number().int().nonnegative() }).strict();

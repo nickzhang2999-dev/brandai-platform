@@ -7,7 +7,7 @@ const f = vi.hoisted(() => ({ role: vi.fn(), project: vi.fn(), document: vi.fn()
   settings: vi.fn(), storage: vi.fn(), asset: vi.fn(), uploadReceipt: vi.fn(), generatedReceipt: vi.fn(),
   find: vi.fn(), findOrThrow: vi.fn(), findFirst: vi.fn(), list: vi.fn(), create: vi.fn(), updateMany: vi.fn(), update: vi.fn(), count: vi.fn(),
   transaction: vi.fn(), lock: vi.fn(), workspace: vi.fn(), user: vi.fn(), membership: vi.fn(), saved: vi.fn(),
-  queue: vi.fn(), readBytes: vi.fn(), inspect: vi.fn(), layer: vi.fn(), budget: vi.fn(), paid: vi.fn(), poll: vi.fn(), plan: vi.fn(), usage: vi.fn(),
+  queue: vi.fn(), schedule: vi.fn(), readBytes: vi.fn(), inspect: vi.fn(), layer: vi.fn(), budget: vi.fn(), paid: vi.fn(), poll: vi.fn(), plan: vi.fn(), usage: vi.fn(),
   put: vi.fn(), get: vi.fn(), remove: vi.fn(), assetCreate: vi.fn(), linkCreate: vi.fn(),
   generationRequest: vi.fn(), archivedSource: vi.fn(),
 }));
@@ -16,7 +16,7 @@ vi.mock("../../../packages/db/src/index", () => ({ Prisma: { DbNull: "DB_NULL" }
   studioDecompositionRequest: { findUnique: f.find, findUniqueOrThrow: f.findOrThrow, findFirst: f.findFirst, findMany: f.list, create: f.create, updateMany: f.updateMany, update: f.update, count: f.count }, $transaction: f.transaction,
   studioGenerationRequest: { findUnique: f.generationRequest },
 } }));
-vi.mock("../src/lib/api", () => ({ ApiException: class extends Error { constructor(public status: number, message: string) { super(message); } } }));
+vi.mock("../src/lib/api", () => ({ ApiException: class extends Error { constructor(public status: number, message: string, public details?: unknown) { super(message); } } }));
 vi.mock("../src/lib/workspace", () => ({ requireWorkspaceRole: f.role }));
 vi.mock("../src/lib/editor-documents", () => ({ readEditorDocument: f.document }));
 vi.mock("../src/lib/owned-canvas-codec", () => ({ decodeOwnedCanvas: f.decode }));
@@ -27,7 +27,7 @@ vi.mock("../src/lib/studio-generation-artifacts-image", () => ({
   readArtifactImageBytes: f.readBytes, inspectArtifactImage: f.inspect,
 }));
 vi.mock("../src/lib/studio-decomposition-images", () => ({ inspectStudioLayer: f.layer, assertStudioLayerBudget: f.budget, STUDIO_LAYER_TOTAL_PIXELS: 40_000_000 }));
-vi.mock("../src/lib/studio-decomposition-queue", () => ({ enqueueStudioDecomposition: f.queue }));
+vi.mock("../src/lib/studio-decomposition-queue", () => ({ enqueueStudioDecomposition: f.queue, enqueueStudioLayerPoll: f.schedule }));
 vi.mock("../src/lib/ai", () => ({ ai: { decomposeSubmit: f.paid, decomposePoll: f.poll, studioLayerPlan: f.plan } }));
 vi.mock("../src/lib/usage", () => ({ recordUsage: f.usage }));
 vi.mock("../src/lib/s3", () => ({ uploadBuffer: f.put, getObjectStream: f.get, deleteObject: f.remove }));
@@ -38,7 +38,7 @@ vi.mock("../src/lib/image-preview", () => ({ nodeStreamToBuffer: async (stream: 
 import { submitStudioDecomposition, submitGeneratedStudioDecomposition, readStudioDecompositions, retryStudioLayerArchive, runStudioDecomposition, readStudioLayerAsset, dispatchStudioDecompositions, expireStudioDecompositions } from "../src/lib/studio-decomposition";
 import { encryptStudioBase, decryptStudioBase } from "../src/lib/studio-generation-base";
 import { newStudioLayerPlanning } from "../src/lib/studio-decomposition-planning";
-import { AiServiceFailure } from "../src/lib/ai-failure";
+import { AiServiceFailure, LayerPlanRejection } from "../src/lib/ai-failure";
 import { matchesOwnedDecomposition } from "../src/components/owned-canvas/owned-layer-options";
 
 // This suite proves service decisions with simulated persistence, not a real
@@ -82,6 +82,7 @@ function matches(value: any, where: any): boolean {
 function patch(value: any, data: any) { for (const [key, item] of Object.entries(data)) value[key] = item === "DB_NULL" ? null : structuredClone(item); }
 beforeEach(() => {
   vi.resetAllMocks(); rows = new Map(); objects = new Map(); publishedAssets = []; publishedLinks = [];
+  f.schedule.mockResolvedValue(true);
   vi.stubEnv("SETTINGS_ENC_KEY", "synthetic-decomposition-test-key"); vi.stubEnv("AUTH_SECRET", "synthetic-auth-test-key");
   f.role.mockResolvedValue({ role: "EDITOR" }); f.project.mockResolvedValue({ id: "p", archivedAt: null });
   f.document.mockResolvedValue({ revision: 4, readOnly: false, canvas: "owned-document", checksum: "document-checksum" });
@@ -134,6 +135,18 @@ describe("automatic PSD accepts only a real generated archive, never an unsaved 
     expect(first.requestId).toBe(replay.requestId); expect(first.sourceShapeId).toMatch(/^shape:generated-[a-f0-9]{40}$/);
     expect(f.create).toHaveBeenCalledOnce(); expect(f.document).not.toHaveBeenCalled(); expect(f.paid).not.toHaveBeenCalled();
     expect(f.generatedReceipt).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ workspaceId: "w", projectId: "p", status: "SUCCEEDED" }) }));
+  });
+  it.each(["PENDING", "RUNNING", "SUCCEEDED", "FAILED"])("never automatically layers an already handled generated asset (%s)", async status => {
+    automaticSource();
+    seed({ status, userId: "another-editor" });
+    await expect(submitGeneratedStudioDecomposition("generation-request")).rejects.toMatchObject({ status: 409, details: "GENERATED_LAYER_EXISTS" });
+    expect(f.create).not.toHaveBeenCalled(); expect(f.queue).not.toHaveBeenCalled(); expect(f.paid).not.toHaveBeenCalled();
+  });
+  it("does not confuse equal bytes from another generated asset with a prior paid request", async () => {
+    automaticSource();
+    seed({ id: "other", assetId: "another-asset" });
+    await expect(submitGeneratedStudioDecomposition("generation-request")).resolves.toMatchObject({ assetId: "source" });
+    expect(f.create).toHaveBeenCalledOnce();
   });
   it("registers an AUTO generation continuation with no client count and a durable pending semantic plan", async () => {
     const { generation } = automaticSource(); generation.jobData = { studioPsdLayerMode: "AUTO" } as any;
@@ -335,6 +348,36 @@ describe("once-only worker claim and atomic publication", () => {
 });
 
 describe("durable provider queue: restart recovery without paid resubmission", () => {
+  it("blocks concurrent manual submissions with different mutation IDs for the same active asset", async () => {
+    seed({ mutationId: "74ea8c02-ad47-4ba2-b59b-c72264451285" });
+    await expect(submitStudioDecomposition("w", "u", input)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("正在分层") });
+    expect(f.create).not.toHaveBeenCalled(); expect(f.queue).not.toHaveBeenCalled();
+  });
+  it("rejects a delayed read before submission, after supersession and after completion", async () => {
+    vi.useFakeTimers();
+    const now = Date.now(), due = new Date(now + 5000).toISOString();
+    seed(); await runStudioDecomposition("request", due);
+    expect(f.paid).not.toHaveBeenCalled(); expect(f.plan).not.toHaveBeenCalled();
+    queued(); f.poll.mockResolvedValueOnce({ status: "IN_PROGRESS" });
+    await runStudioDecomposition("request");
+    expect(f.schedule).toHaveBeenCalledWith("request", due);
+    await runStudioDecomposition("request", due);
+    vi.setSystemTime(now + 5000);
+    await runStudioDecomposition("request", new Date(now).toISOString());
+    expect(f.poll).toHaveBeenCalledOnce();
+    await runStudioDecomposition("request", due);
+    await runStudioDecomposition("request", due);
+    expect(row().status).toBe("SUCCEEDED"); expect(f.poll).toHaveBeenCalledTimes(2); expect(f.paid).not.toHaveBeenCalled();
+  });
+  it("retains the ticket and allows recovery sweep after delayed delivery failure", async () => {
+    vi.useFakeTimers(); queued(); f.schedule.mockRejectedValueOnce(new Error("unavailable"));
+    f.poll.mockResolvedValueOnce({ status: "IN_QUEUE" });
+    await runStudioDecomposition("request");
+    expect(f.schedule).toHaveBeenCalledWith("request", new Date(Date.now() + 15000).toISOString());
+    expect(row().outputJson.queue).toEqual(ticket);
+    vi.setSystemTime(Date.now() + 15000); await runStudioDecomposition("request");
+    expect(row().status).toBe("SUCCEEDED"); expect(f.paid).not.toHaveBeenCalled();
+  });
   function queued(overrides: Record<string, unknown> = {}) {
     return seed({ status: "RUNNING", providerStartedAt: new Date(), outputJson: { queue: ticket, result: null, publishedLayers: null },
       archiveExpiresAt: new Date(Date.now() + 86_400_000), ...overrides });
@@ -643,6 +686,14 @@ describe("semantic AUTO planning: simulated once-only paid boundaries, not model
     expect(row().error).not.toMatch(/upstream|secret|token/);
     expect(await readStudioDecompositions("w", "u", { projectId: "p", requestId: "request" })).toMatchObject({ layerMode: "AUTO", analysisStatus: "FAILED" });
   });
+  it.each(["IMAGE_INVALID", "UNSPLITTABLE", "PLAN_FORMAT", "GROUP_CONFLICT", "EVIDENCE_INVALID", "OVER_BUDGET"] as const)(
+    "persists only the classified planning feedback and never falls back to a paid submit for %s", async code => {
+      const error = new LayerPlanRejection(code);
+      seed({ planningJson: newStudioLayerPlanning("AUTO") }); f.plan.mockRejectedValue(error);
+      await runStudioDecomposition("request"); await runStudioDecomposition("request");
+      expect(row()).toMatchObject({ status: "FAILED", error: error.message, providerStartedAt: null });
+      expect(f.plan).toHaveBeenCalledOnce(); expect(f.paid).not.toHaveBeenCalled();
+    });
   it("unsupported or unsafe content plans do not enter the decomposition model", async () => {
     seed({ planningJson: newStudioLayerPlanning("AUTO") }); f.plan.mockRejectedValue(new Error("图片服务请求失败（HTTP 422）"));
     await runStudioDecomposition("request"); expect(f.paid).not.toHaveBeenCalled(); expect(row().error).toContain("未得到可靠的可拆分内容方案");

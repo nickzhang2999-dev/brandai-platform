@@ -4,22 +4,70 @@ import { isProofText, proofTextPlacement } from "./sol-proof-scenes";
 
 const normalize = (text: string) => text.trim().replace(/\s+/gu, " ");
 
+/** Append missing whole lines only. Never rewrite a user's list or truncate
+ * an approved price to fit the text field. */
+export function appendProofCopy(reference: string, projectCopy: string) {
+  const known = new Set(reference.split(/\r\n?|\n/u).map(normalize));
+  const lines = projectCopy.split(/\r\n?|\n/u).filter(line => {
+    const key = normalize(line);
+    if (!key || known.has(key)) return false;
+    known.add(key);
+    return true;
+  });
+  const next = reference + (reference && !/[\r\n]$/u.test(reference) && lines.length ? "\n" : "") + lines.join("\n");
+  return next.length > 8000
+    ? { text: reference, added: 0, tooLong: true }
+    : { text: next, added: lines.length, tooLong: false };
+}
+
+// Compare only a single price with identical surrounding text and currency.
+// Multiple amounts, percentages, dates and bare quantities stay manual.
+function priceLabel(text: string) {
+  const line = text.normalize("NFKC").replace(/\s+/gu, "");
+  const amounts = [...line.matchAll(/\d+(?:[.,]\d+)*/gu)];
+  const amount = amounts[0];
+  if (amounts.length !== 1 || !amount || !/^\d{1,9}(?:\.\d{1,2})?$/u.test(amount[0])) return;
+  const before = line.slice(0, amount.index), after = line.slice(amount.index! + amount[0].length);
+  if ((!/[¥$€£]$/u.test(before) && !after.startsWith("元")) || /[.,+-]$/u.test(before) || /^[.,%]/u.test(after)) return;
+  return { key: JSON.stringify([before, after]), amount: Number(amount[0]) };
+}
+
+type CopyWarning = { id: string; text: string; reasons: string[] };
+
 // The reference is a temporary manual checklist, never an approval or a source of authority.
 export function inspectProofCopy(scene: OwnedExportScene, flags: Map<string, OwnedSceneFlags>, reference: string, noText = false) {
-  const expected = new Set((noText ? "" : reference).split(/\r?\n/).map(normalize).filter(Boolean));
+  const expected = new Set((noText ? "" : reference).split(/\r\n?|\n/u).map(normalize).filter(Boolean));
   const checking = noText || expected.size > 0;
   const present = new Set<string>();
+  const warnings: CopyWarning[] = [];
+  const prices = new Map<string, number | null>();
+  for (const line of expected) {
+    const price = priceLabel(line);
+    if (price) prices.set(price.key, prices.has(price.key) && prices.get(price.key) !== price.amount ? null : price.amount);
+  }
   const rows = scene.document.items.flatMap(item => {
     if (!isProofText(item) || flags.get(item.id)?.hidden) return [];
     const placement = proofTextPlacement(item, scene.frame);
-    if (placement === "outside") return [];
     const text = normalize(item.text!);
+    if (placement === "outside") {
+      warnings.push({ id: item.id, text, reasons: ["文字框完全在画框外"] });
+      return [];
+    }
     present.add(text);
-    return [{ item, placement, locked: !!flags.get(item.id)?.locked, unmatched: checking && !expected.has(text) }];
+    const locked = !!flags.get(item.id)?.locked, unmatched = checking && !expected.has(text);
+    const reasons: string[] = [];
+    if (placement === "clipped") reasons.push("文字框部分出界");
+    if (locked && unmatched) reasons.push(noText ? "无字稿含锁定文字" : "锁定文字未列入清单");
+    const price = unmatched && prices.size ? priceLabel(text) : undefined;
+    const expectedAmount = price && prices.get(price.key);
+    if (price && expectedAmount != null && price.amount !== expectedAmount)
+      reasons.push("价格待核对 · 画面 " + price.amount + " / 清单 " + expectedAmount);
+    if (reasons.length) warnings.push({ id: item.id, text, reasons });
+    return [{ item, placement, locked, unmatched }];
   });
   rows.sort((a, b) => Number(b.unmatched) - Number(a.unmatched) || Number(b.locked) - Number(a.locked));
   return {
-    rows, locked: rows.filter(row => row.locked).length, checking,
+    rows, warnings, locked: rows.filter(row => row.locked).length, checking,
     unmatched: rows.filter(row => row.unmatched).length,
     missing: [...expected].filter(line => !present.has(line)),
   };

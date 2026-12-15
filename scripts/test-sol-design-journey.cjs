@@ -435,6 +435,18 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
     const initial=await snapshot('01-original');
     assert.equal(initial.revision,brief.documentRevision);
     assert.equal(initial.writes,0);
+    if (!preview && process.env.NOVART_OWNED_MASTER==='1') {
+      setStage('master-to-variants');
+      await require('./check-sol-master.cjs').run({page,product,check,requests,saved,read,screenshot});
+      if(routeError)throw routeError;
+      return;
+    }
+    if (!preview && process.env.NOVART_OWNED_IMPORT_HANDOFF==='1') {
+      setStage('import-handoff');
+      await require('./check-sol-import-handoff.cjs').run({page,origin,fixture,product,check,requests,assets,publish,saved,read,screenshot});
+      if(routeError)throw routeError;
+      return;
+    }
     if(!preview){
       await require('./check-sol-desk.cjs').run({page,check,screenshot,title,id:headingId(wide),product,state,requests});
       await screenshot('01-editor');

@@ -62,6 +62,7 @@ export async function registerStudioGeneratedPsd(requestId: string) {
     if (!(error instanceof ApiException) || error.status === 429) return;
     await storeOutbox(row.id, { status: "FAILED", decompositionRequestId: null,
       error: error.status === 403 ? "品牌编辑权限已变化，自动 PSD 已停止，原图片保留。"
+        : error.status === 409 && error.details === "GENERATED_LAYER_EXISTS" ? "这张图片已有分层记录，自动 PSD 未重复提交。请在任务记录中查看原任务。"
         : error.status === 503 ? "内容分析、分层服务或图层存储尚未配置，自动 PSD 暂不可用。原图片已保存，可继续编辑或下载。"
         : error.status === 404 ? "原图片或项目已不可用，自动 PSD 已停止。"
         : error.status === 422 && error.message.includes("PSD") ? "图片尺寸与层数超过 PSD 导出预算，未调用分层模型。请选择更少图层或更小尺寸，原图片保留。"

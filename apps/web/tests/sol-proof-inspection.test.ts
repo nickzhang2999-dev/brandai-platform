@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import { inspectProofCopy, visibleSpan } from "../src/components/owned-canvas/sol-proof-inspection";
+import { appendProofCopy, inspectProofCopy, visibleSpan } from "../src/components/owned-canvas/sol-proof-inspection";
 import { selectOwnedExportScene } from "../src/lib/owned-canvas-export";
 import { emptyOwnedDocument, type OwnedCanvasDocument, type OwnedCanvasItem } from "../src/lib/owned-canvas-model";
 import { getSceneFlags } from "../src/lib/owned-canvas-operations";
@@ -30,11 +30,32 @@ it("compares whole native labels in the exported scope, including inherited lock
   const check = (lines: string) => inspectProofCopy(scene, getSceneFlags(doc.items), lines);
   expect(check(" \n\t")).toMatchObject({ checking: false, locked: 2, unmatched: 0, missing: [] });
   const audit = check("A    B\nNEW");
+  expect(audit.warnings).toEqual([
+    { id: "shape:old", text: "A B OLD", reasons: ["文字框部分出界", "锁定文字未列入清单"] },
+    { id: "shape:out", text: "A B", reasons: ["文字框完全在画框外"] },
+  ]);
   expect(audit).toMatchObject({ locked: 2, unmatched: 1, missing: ["NEW"] });
   expect(audit.rows.map(r => [r.item.id, r.placement, r.unmatched])).toEqual([
     ["shape:old", "clipped", true], ["shape:t", "inside", false],
   ]);
   expect(doc).toEqual(original);
+});
+
+it("appends unique project lines without rewriting the working list or truncating a price", () => {
+  const working = "  手工文案\n标价  200元\n";
+  expect(appendProofCopy(working, "标价 200元\r\n新行\n 新行 ")).toEqual({ text: working + "新行", added: 1, tooLong: false });
+  expect(appendProofCopy(working, "手工文案")).toEqual({ text: working, added: 0, tooLong: false });
+  const full = "字".repeat(7996);
+  expect(appendProofCopy(full, "￥125")).toEqual({ text: full, added: 0, tooLong: true });
+});
+
+it("flags comparable single prices without guessing at units, quantity, currencies or multiple offers", () => {
+  const doc = { ...emptyOwnedDocument(), items: ["到手 ￥199.50", "折扣 50%", "容量 20ml", "售价 $12", "原价 90元", "第2件 15元", "特惠 €100"].map(
+    (text, n): OwnedCanvasItem => ({ id: "shape:t" + n, kind: "text", text, x: 20, y: 30 * n, w: 100, h: 20, rotation: 0, opacity: 1 })) };
+  const scene = selectOwnedExportScene(doc, {});
+  const audit = inspectProofCopy(scene, getSceneFlags(doc.items),
+    "到手¥189\n折扣 80%\n容量 30ml\n售价 £12\n原价 100元\n原价 110元\n第2件 18元\n特惠 €100.00");
+  expect(audit.warnings).toEqual([{ id: "shape:t0", text: "到手 ￥199.50", reasons: ["价格待核对 · 画面 199.5 / 清单 189"] }]);
 });
 
 it.skipIf(!process.env.TEST_CHROME)("checks transparent margins, foreground occlusion and locked copy without a new request or edit", async () => {
@@ -54,7 +75,7 @@ it.skipIf(!process.env.TEST_CHROME)("checks transparent margins, foreground occl
       'import {createRoot} from "react-dom/client";',
       'import {SolProofDesk} from "./src/components/owned-canvas/SolProofDesk";',
       'const root=createRoot(document.getElementById("root"));',
-      'window.renderProof=({doc,activeId,revision})=>{window.doc=doc;root.render(<SolProofDesk document={doc} readOnly',
+      'window.renderProof=({doc,activeId,revision,projectCopy})=>{window.doc=doc;root.render(<SolProofDesk document={doc} projectCopy={projectCopy} readOnly',
       '  mode="review" activeId={activeId} revision={revision} onLocate={id=>window.located=id} />)};',
     ].join("\n") },
     write: false, jsx: "automatic", bundle: true, platform: "browser", logLevel: "silent",
@@ -80,8 +101,8 @@ it.skipIf(!process.env.TEST_CHROME)("checks transparent margins, foreground occl
     });
     await page.goto(base);
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
-    const run = async (doc: OwnedCanvasDocument, activeId: string, revision: number) => {
-      await page.evaluate(input => (window as any).renderProof(input), { doc, activeId, revision });
+    const run = async (doc: OwnedCanvasDocument, activeId: string, revision: number, projectCopy?: { revision: number; text: string }) => {
+      await page.evaluate(input => (window as any).renderProof(input), { doc, activeId, revision, projectCopy });
       await page.getByText(new RegExp("画布版本 " + revision)).waitFor();
       await page.getByTestId("sol-proof-artwork").waitFor();
     };
@@ -103,10 +124,18 @@ it.skipIf(!process.env.TEST_CHROME)("checks transparent margins, foreground occl
     await measure.click();
     await width.getByText("没有达到阈值的像素").waitFor();
 
-    await run(serum, "shape:a", 3);
+    await run(serum, "shape:a", 3, { revision: 4, text: "精华液 · 30 mL\n晚间系列 / 精华液" });
     await page.getByText("对照本单文案", { exact: true }).click();
-    await page.getByLabel("本单文案清单").fill("晚间仪式\n精华液 · 30 mL\n晚间系列 / 精华液");
+    await page.getByLabel("本单文案清单").fill("晚间仪式");
+    const bring = page.getByRole("button", { name: "带入项目文案" });
+    await bring.click();
+    expect(await bring.isDisabled()).toBe(true);
+    expect(await page.getByLabel("本单文案清单").inputValue()).toBe("晚间仪式\n精华液 · 30 mL\n晚间系列 / 精华液");
     await page.getByText("画面中有 1 处文字未列入清单").waitFor();
+    const issue = page.locator('[data-proof-issue="shape:aLabel"]');
+    expect(await issue.textContent()).toContain("锁定文字未列入清单");
+    await issue.click();
+    expect(await page.evaluate(() => (window as any).located)).toBe("shape:aLabel");
     const stale = page.locator('[data-item-id="shape:aLabel"]');
     expect(await stale.textContent()).toMatch(/已锁定.*未列入清单.*MIRA\s+\/\s+NEW FORMULA/);
     await stale.click();
@@ -114,6 +143,7 @@ it.skipIf(!process.env.TEST_CHROME)("checks transparent margins, foreground occl
     expect(await page.evaluate(() => (window as any).doc)).toEqual(serum);
     const noText = page.getByRole("checkbox", { name: "本稿应无原生文字" });
     await noText.check();
+    expect(await bring.count()).toBe(0);
     await page.getByText("当前画面有 4 处原生文字").waitFor();
     expect(await page.getByText("本稿不应有文字", { exact: true }).count()).toBe(4);
     await noText.uncheck();

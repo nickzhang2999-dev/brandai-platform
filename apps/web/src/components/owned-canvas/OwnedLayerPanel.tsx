@@ -11,7 +11,7 @@ import { OwnedLayerWorkflow } from "./OwnedLayerWorkflow";
 import { OwnedLayerOptions } from "./OwnedLayerOptions";
 import { OwnedLayerComparison, OwnedLayerQualitySummary } from "./OwnedLayerComparison";
 import { requireOwnedLayerRepairSource } from "./owned-layer-repair";
-import { partitionOwnedLayerTasks, matchesOwnedDecomposition, ownedLayerTaskTitle, ownedLayerTaskStatus, ownedLayerTaskNotice, type OwnedLayerMode } from "./owned-layer-options";
+import { canChooseManualLayers, ownedLayerChoices, partitionOwnedLayerTasks, matchesOwnedDecomposition, ownedLayerTaskTitle, ownedLayerTaskStatus, ownedLayerTaskNotice, type OwnedLayerMode } from "./owned-layer-options";
 
 type Api = ReturnType<typeof createOwnedEditorApi>;
 type Props = {
@@ -27,6 +27,8 @@ const message = (error: unknown) => error instanceof Error ? error.message : "�
 export function OwnedLayerPanel({ api, workspaceId, projectId, userId, document, selectedIds, readOnly, onPrepare, onPlace, onTasks, backgroundRepair }: Props) {
   const [tasks, setTasks] = useState<DecompositionTask[]>([]), [layerMode, setLayerMode] = useState<OwnedLayerMode>("AUTO"), [layerCount, setLayerCount] = useState(4), [intent, setIntent] = useState("");
   const [refineSourceId, setRefineSourceId] = useState<string | null>(null);
+  const [newFor, setNewFor] = useState<string | null>(null);
+  const options = useRef<HTMLDetailsElement>(null), readVersion = useRef(0);
   const [comparisonId, setComparisonId] = useState<string | null>(null);
   const [pending, setPending] = useState(false), [busy, setBusy] = useState(false), [reading, setReading] = useState(false);
   const [blocked, setBlocked] = useState(false), [notice, setNotice] = useState("");
@@ -41,9 +43,16 @@ export function OwnedLayerPanel({ api, workspaceId, projectId, userId, document,
     activeScope.current = { api, workspaceId, projectId, userId };
   const sourceId = refineSourceId ?? (selectedIds.length === 1 ? selectedIds[0] : undefined);
   const source = document?.items.find(item => item.id === sourceId && item.kind === "image");
+  const choices = ownedLayerChoices(tasks, projectId, source);
+  const choiceId = JSON.stringify([sourceId, source?.assetId, source?.assetSha256, choices.latestId, choices.reuse?.requestId, choices.recovery?.requestId]);
+  const offerReuse = !pending && !!(choices.reuse || choices.recovery) && newFor !== choiceId;
+  const target = JSON.stringify([selectedIds, sourceId, source?.assetId, source?.assetSha256, readOnly]);
+  const latestTarget = useRef(target);
+  latestTarget.current = target;
+  useEffect(() => { setNewFor(null); }, [target]);
   const sourceLayer = source && tasks.flatMap(task => task.layers).find(layer => layer.assetId === source.assetId && layer.assetSha256 === source.assetSha256);
   const refining = !!sourceLayer;
-  const selectionKey = selectedIds.join(":");
+  const selectionKey = JSON.stringify(selectedIds);
   useEffect(() => { onTasks?.(tasks); }, [tasks, onTasks]);
   useEffect(() => { setRefineSourceId(null); }, [selectionKey]);
   let sourceError = "请选择一张已保存的图片。";
@@ -52,7 +61,10 @@ export function OwnedLayerPanel({ api, workspaceId, projectId, userId, document,
     catch (error) { sourceError = message(error); }
   }
   const current = (context: typeof activeScope.current) => alive.current && activeScope.current === context;
-  const accept = (task: DecompositionTask) => setTasks(values => [task, ...values.filter(value => value.requestId !== task.requestId)].slice(0, 50));
+  const accept = (task: DecompositionTask) => {
+    readVersion.current++;
+    setTasks(values => [task, ...values.filter(value => value.requestId !== task.requestId)].slice(0, 50));
+  };
   const confirm = useCallback((values: DecompositionTask[]) => {
     const input = operation.current;
     if (input && values.some(task => matchesOwnedDecomposition(input, task))) {
@@ -62,13 +74,14 @@ export function OwnedLayerPanel({ api, workspaceId, projectId, userId, document,
   }, []);
   const refresh = useCallback(async () => {
     const context = activeScope.current, expected = context.api;
-    if (!expected || readBusy.current) return;
+    if (!expected || readBusy.current || serial.current) return;
+    const version = readVersion.current;
     readBusy.current = true; setReading(true);
     try {
       const values = await expected.listDecompositions();
-      if (!current(context)) return;
+      if (!current(context) || version !== readVersion.current) return;
       setTasks(values); confirm(values);
-    } catch (error) { if (current(context)) setNotice(message(error)); }
+    } catch (error) { if (current(context) && version === readVersion.current) setNotice(message(error)); }
     finally { if (current(context)) { readBusy.current = false; setReading(false); } }
   }, [confirm]);
   useEffect(() => { const check = () => { if (window.document.visibilityState !== "hidden") void refresh(); }; window.addEventListener("focus", check); return () => window.removeEventListener("focus", check); }, [refresh]);
@@ -76,7 +89,7 @@ export function OwnedLayerPanel({ api, workspaceId, projectId, userId, document,
 
   useEffect(() => {
     alive.current = true; serial.current = false; readBusy.current = false; setBusy(false); setReading(false); setDownloads({});
-    operation.current = null; noticeTask.current = null; setNotice(""); setPending(false); setBlocked(false); setTasks([]); setRefineSourceId(null); setComparisonId(null); setLayerMode("AUTO"); setLayerCount(4);
+    operation.current = null; noticeTask.current = null; setNewFor(null); setIntent(""); setNotice(""); setPending(false); setBlocked(false); setTasks([]); setRefineSourceId(null); setComparisonId(null); setLayerMode("AUTO"); setLayerCount(4);
     try {
       recovery.current = createOwnedLayerRecovery({ workspaceId, projectId, userId });
       operation.current = recovery.current.load(); setPending(!!operation.current);
@@ -112,12 +125,27 @@ export function OwnedLayerPanel({ api, workspaceId, projectId, userId, document,
     serial.current = true; setBusy(true);
     try {
       if (!operation.current) {
+        if (offerReuse || choices.active) return;
         const chosenSource = source;
         if (!chosenSource?.assetId || !chosenSource.assetSha256) throw new Error("请先选择一张已存入当前项目的图片。");
         const saved = await onPrepare(); if (!current(context)) return;
         const selected = saved.document.items.find(item => item.id === sourceId);
         if (!selected?.assetId || !selected.assetSha256 || selected.assetId !== chosenSource.assetId || selected.assetSha256 !== chosenSource.assetSha256) throw new Error("选中的图片已变化，本次未提交；请重新选择后分层。");
         requireOwnedLayerSource(saved.document, { sourceShapeId: selected.id, assetId: selected.assetId, assetSha256: selected.assetSha256 });
+        // Another tab or an automatic PSD may have finished since opening
+        // the panel. Reconcile known results before minting a paid mutation.
+        readVersion.current++;
+        const values = await expected.listDecompositions();
+        if (!current(context)) return;
+        setTasks(values);
+        if (latestTarget.current !== target) throw new Error("选中的图片或权限已变化，本次未提交。");
+        const fresh = ownedLayerChoices(values, projectId, selected);
+        if (fresh.active || fresh.latestId !== choices.latestId || fresh.reuse?.requestId !== choices.reuse?.requestId
+          || fresh.recovery?.requestId !== choices.recovery?.requestId) {
+          setNewFor(null);
+          setNotice("这张图的任务有更新，请先查看已有结果。本次未提交。");
+          return;
+        }
         if (!recovery.current) throw new Error("分层确认记录暂不可用，本次未提交。");
         operation.current = recovery.current.store({ projectId, mutationId: crypto.randomUUID(), sourceShapeId: selected.id,
           assetId: selected.assetId, assetSha256: selected.assetSha256, documentRevision: saved.revision,
@@ -126,6 +154,7 @@ export function OwnedLayerPanel({ api, workspaceId, projectId, userId, document,
       }
       const receipt = await expected.submitDecomposition(operation.current);
       if (!current(context)) return;
+      setNewFor(null);
       noticeTask.current = receipt.requestId;
       accept(receipt); confirm([receipt]); setNotice(ownedLayerTaskNotice(receipt));
     } catch (error) {
@@ -203,26 +232,49 @@ export function OwnedLayerPanel({ api, workspaceId, projectId, userId, document,
         // Retry only preselects the same image and settings; the paid call
         // still needs the explicit submit button below the options.
         const original = document?.items.find(item => item.id === task.sourceShapeId && item.kind === "image" && item.assetId === task.assetId && item.assetSha256 === task.assetSha256);
+        // Generated PSD requests can predate insertion on the canvas. Only
+        // offer the currently selected, byte-identical asset in this case.
+        const matching = original ?? (source?.assetId === task.assetId && source.assetSha256 === task.assetSha256 ? source : null);
+        if (canChooseManualLayers(task) && matching && !choices.active) return <button type="button" className={control} data-testid="owned-layer-manual-fallback" disabled={readOnly || busy || pending || blocked}
+          onClick={() => {
+            if (matching.id !== sourceId) setRefineSourceId(matching.id);
+            else if (offerReuse) setNewFor(choiceId);
+            setLayerMode("MANUAL"); setLayerCount(4);
+            if (options.current) { options.current.open = true; options.current.scrollIntoView({ block: "nearest" }); }
+            setNotice("已切换到手动指定层数，尚未提交。请核对层数和原图，确认后才会使用分层额度。");
+          }}>改为手动指定层数</button>;
         return <button type="button" className={control} data-testid="owned-layer-retry" disabled={!original || readOnly || busy || pending || blocked}
           title={original ? undefined : "原图片已不在画布上，请重新选择图片后分层。"}
           onClick={() => { if (!original) return; setRefineSourceId(original.id); setLayerMode(task.layerMode); if (task.layerMode === "MANUAL") setLayerCount(task.layerCount);
             setNotice("已选好原图和原设置。点“开始 AI 分层”才会重新提交，会再次使用分层额度。"); }}>用同样设置重新分层</button>;
       })()}
     </article>;
-  const taskGroups = partitionOwnedLayerTasks(tasks);
+  const grouped = partitionOwnedLayerTasks(tasks);
+  const remaining = (task: DecompositionTask) => !choices.priority.includes(task);
+  const taskGroups = { current: grouped.current.filter(remaining), history: grouped.history.filter(remaining) };
   return <section className="space-y-4" aria-label="AI 分层" data-testid="owned-layer-panel">
-    <div><h2 className="text-sm font-semibold">{refining ? "进一步分层" : "AI 分层"}</h2><p className="mt-1 text-xs leading-5 text-muted-foreground">拆成可分别移动、缩放的透明图片图层，原图保留。文字仍是图片，不能直接改字。{layerMode === "AUTO" ? "会额外使用内容分析与分层服务额度。" : "会使用分层服务额度。"}</p></div>
+    <div><h2 className="text-sm font-semibold">{refining ? "进一步分层" : "AI 分层"}</h2><p className="mt-1 text-xs leading-5 text-muted-foreground">拆成可分别移动、缩放的透明图片图层，原图保留。文字仍是图片，不能直接改字。{!offerReuse && !choices.active && (layerMode === "AUTO" ? "新任务会使用内容分析与分层服务额度。" : "新任务会使用分层服务额度。")}</p></div>
     <p className="text-xs leading-5 text-muted-foreground" data-testid="owned-layer-source">{sourceError || (refining ? `已选择${sourceLayer?.name || "已保存图层"}，只拆分这一个图层，其余图层保留。` : "已选择图片。原图和全部结果分别保存，完成后由你展开。")}</p>
     {refineSourceId && source && <div className="flex items-center gap-3 rounded-2xl border border-border p-3"><img src={source.url} alt="进一步分层的对象" className="h-14 w-14 shrink-0 rounded-lg bg-muted object-contain" /><button type="button" className={control} disabled={pending || busy} onClick={() => setRefineSourceId(null)}>返回画布选中对象</button></div>}
-    <details className="space-y-3"><summary className="cursor-pointer text-xs text-muted-foreground">精细设置 · 分层方式与说明</summary>
+    {choices.priority.length > 0 && <section className="space-y-3" data-testid="owned-layer-reuse">
+      <h3 className="text-xs font-semibold">{choices.reuse ? "这张图已有分层，展开或下载无需再次调用模型" : "这张图的任务"}</h3>
+      {choices.reuse && choices.reuse.sourceShapeId !== sourceId && !choices.reuse.sourceShapeId.startsWith("shape:generated-") && <p className="text-xs text-muted-foreground">这组图层来自同一素材的另一处放置。展开时会核对原对象，也可直接下载。</p>}
+      {choices.priority.map(renderTask)}
+    </section>}
+    {offerReuse && !choices.active && <button type="button" className={control} data-testid="owned-layer-resubmit" disabled={readOnly || busy || blocked || !!sourceError}
+      onClick={() => setNewFor(choiceId)}>重新设置分层 · 将再次使用额度</button>}
+    <div hidden={!pending && (!!choices.active || offerReuse)} className="space-y-3">
+    <details ref={options} className="space-y-3"><summary className="cursor-pointer text-xs text-muted-foreground">精细设置 · 分层方式与说明</summary>
     <OwnedLayerOptions mode={layerMode} count={layerCount} context="分层" disabled={readOnly || busy || pending || blocked} onMode={setLayerMode} onCount={setLayerCount} />
     <textarea aria-label="分层说明" className="min-h-24 w-full rounded-2xl border border-border bg-background p-3 text-sm" placeholder="可选：优先拆分主体、文字和背景…" maxLength={500} value={intent} disabled={readOnly || busy || pending || blocked} onChange={event => setIntent(event.target.value)} />
     {intent.trim() && <p className="text-xs leading-5 text-muted-foreground">说明用于内容规划，实际图层分组仍需核对。</p>}
     </details>
-    <button type="button" className="w-full rounded-full bg-primary py-3 text-sm text-primary-foreground disabled:opacity-40" data-testid="owned-layer-submit" disabled={!api || readOnly || busy || blocked || !pending && !!sourceError} onClick={() => void submit()}>{busy ? "正在确认…" : pending ? "检查上次分层" : refining ? "进一步分层" : "开始 AI 分层"}</button>
+    <button type="button" className="w-full rounded-full bg-primary py-3 text-sm text-primary-foreground disabled:opacity-40" data-testid="owned-layer-submit" disabled={!api || readOnly || busy || blocked || !pending && !!sourceError} onClick={() => void submit()}>{busy ? "正在确认…" : pending ? "检查上次分层" : newFor === choiceId ? "确认重新分层" : refining ? "进一步分层" : "开始 AI 分层"}</button>
+    </div>
     {!!notice && !tasks.some(task => task.error && notice.includes(task.error)) && <p role="status" className="rounded-xl bg-accent-soft p-3 text-xs leading-6" data-testid="owned-layer-notice">{notice}</p>}
     {(blocked || tasks.some(task => ["PENDING", "RUNNING"].includes(task.status) && Date.parse(task.expiresAt) <= Date.now())) && <button type="button" className={control} disabled={reading || busy} onClick={() => void refresh()}>检查分层状态</button>}
     {!tasks.length && <p className="py-4 text-center text-xs text-muted-foreground">当前项目还没有分层任务。</p>}
+    {choices.priority.length > 0 && taskGroups.current.length > 0 && <h3 className="text-xs font-semibold">项目中的其他任务</h3>}
     {taskGroups.current.map(renderTask)}
     {taskGroups.history.length > 0 && <details className="space-y-3" data-testid="owned-layer-history"><summary className="cursor-pointer text-xs text-muted-foreground">历史任务（{taskGroups.history.length}）</summary><p className="text-xs text-muted-foreground">以下是过去的结果和错误，不代表本次任务状态。</p>{taskGroups.history.map(renderTask)}</details>}
   </section>;

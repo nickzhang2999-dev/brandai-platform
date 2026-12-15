@@ -4,7 +4,7 @@ import { z } from "zod";
 import { prisma, Prisma } from "@brandai/db";
 import { lockTaskWorkspace } from "./workspace-task-lock";
 import { DecomposeResponse, DecomposeQueueTicket, DecomposeQueuePollResponse } from "@brandai/contracts";
-import { AiServiceFailure } from "./ai-failure";
+import { AiServiceFailure, LayerPlanRejection } from "./ai-failure";
 import { StudioDecompositionInput, StudioDecompositionQuery, StudioDecompositionView, StudioDecompositionLayer,
   STUDIO_DECOMPOSITION_TTL_MS, STUDIO_LAYER_RECOVERY_TTL_MS } from "../../../../packages/contracts/src/studio-decomposition";
 import { ApiException } from "./api";
@@ -21,7 +21,7 @@ import { assertStudioLayerBudget, inspectStudioLayer, STUDIO_LAYER_TOTAL_PIXELS 
 import { createStudioLayerPixelPreserver } from "./studio-layer-pixels";
 import { createStudioLayerQualityCheck } from "./studio-layer-quality";
 import { StudioLayerQualityReport } from "@brandai/contracts";
-import { enqueueStudioDecomposition } from "./studio-decomposition-queue";
+import { enqueueStudioDecomposition, enqueueStudioLayerPoll } from "./studio-decomposition-queue";
 import { ai } from "./ai";
 import { recordUsage } from "./usage";
 import { generatedPsdLayerCount, generatedPsdMutationId, generatedPsdSourceShapeId } from "./studio-generated-psd-state";
@@ -38,6 +38,7 @@ type Layer = z.infer<typeof StudioDecompositionLayer>;
 const PrivateOutput = z.object({ result: DecomposeResponse.nullable(), publishedLayers: z.array(StudioDecompositionLayer).nullable(),
   queue: DecomposeQueueTicket.optional(), pollAfter: z.string().datetime().optional() }).strict().refine(value => value.result || value.queue);
 const POLL_INTERVAL_MS = 15_000;
+const POLL_IN_PROGRESS_MS = 5_000;
 // A completed Fal poll performs status + result GETs, each bounded at 15s.
 const POLL_TIMEOUT_MS = 35_000;
 const POLL_LEASE_MS = POLL_TIMEOUT_MS + 5_000;
@@ -224,6 +225,11 @@ export async function submitStudioDecomposition(workspaceId: string, userId: str
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261012, 3)::text`;
     const duplicate = await tx.studioDecompositionRequest.findUnique({ where: { workspaceId_userId_projectId_mutationId: scope } });
     if (duplicate) { if (duplicate.payloadHash !== payloadHash) throw new ApiException(409, "分层请求标识已被其他内容使用。"); return duplicate; }
+    // Different tabs can race with different mutation IDs. Check within the
+    // same workspace lock as intake, after the original idempotency lookup.
+    const active = await tx.studioDecompositionRequest.findFirst({ where: { workspaceId, projectId: input.projectId,
+      assetId: input.assetId, assetSha256: input.assetSha256, status: { in: ["PENDING", "RUNNING"] } }, select: { id: true } });
+    if (active) throw new ApiException(409, "这张图片正在分层，请先查看已有任务。本次未重复提交。");
     const [local, global] = await Promise.all([
       tx.studioDecompositionRequest.count({ where: { workspaceId, status: { in: ["PENDING", "RUNNING"] } } }),
       tx.studioDecompositionRequest.count({ where: { status: { in: ["PENDING", "RUNNING"] } } }),
@@ -273,6 +279,13 @@ export async function submitGeneratedStudioDecomposition(generationRequestId: st
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261012, 3)::text`;
     const duplicate = await tx.studioDecompositionRequest.findUnique({ where: { workspaceId_userId_projectId_mutationId: scope } });
     if (duplicate) { if (duplicate.payloadHash !== hash(input)) throw new ApiException(409, "自动 PSD 请求来源已变化。"); return duplicate; }
+    // A freshly archived generation may be on the canvas before this outbox
+    // is consumed. Under the shared intake lock, respect even a finished or
+    // ambiguous manual request for this exact generated asset. Do not adopt a
+    // different user's receipt, nor submit a second automatic paid request.
+    const prior = await tx.studioDecompositionRequest.findFirst({ where: { workspaceId, projectId,
+      assetId: input.assetId, assetSha256: input.assetSha256 }, select: { id: true } });
+    if (prior) throw new ApiException(409, "这张图片已有分层记录，已停止自动分层。", "GENERATED_LAYER_EXISTS");
     const [local, global] = await Promise.all([
       tx.studioDecompositionRequest.count({ where: { workspaceId, status: { in: ["PENDING", "RUNNING"] } } }),
       tx.studioDecompositionRequest.count({ where: { status: { in: ["PENDING", "RUNNING"] } } }),
@@ -316,6 +329,13 @@ export async function retryStudioLayerArchive(workspaceId: string, userId: strin
 
 const decompositionTraceId = (requestId: string) => `sdr_${createHash("sha256").update(requestId).digest("hex").slice(0, 32)}`;
 
+// Only report local milestones. Observed wait includes our polling and queue
+// delays and must not be mistaken for provider latency or billing evidence.
+function layerProgress(row: Row, stage: "ANALYZING" | "SUBMITTING" | "TICKET_SAVED" | "RESULT_SAVED" | "ARCHIVED" | "POLL_RECOVERY") {
+  console.info("[studio-layer]", JSON.stringify({ trace: decompositionTraceId(row.id), stage,
+    elapsedMs: Math.max(0, Date.now() - row.createdAt.getTime()) }));
+}
+
 /** One bounded status/result GET per delivery. A persisted CAS lease prevents
  * duplicate deliveries polling simultaneously; a worker crash releases it by
  * time, while the ticket and the original paid claim survive independently. */
@@ -340,8 +360,12 @@ async function pollQueuedLayers(row: Row, parentSignal: AbortSignal) {
       { signal, requestId: decompositionTraceId(row.id), requireRealLayerProvider: true, maxResponseBytes: 32 * 1024 * 1024 }));
     signal.throwIfAborted();
     if (response.status !== "COMPLETED") {
-      await prisma.studioDecompositionRequest.updateMany({ where: owned,
-        data: { outputJson: { ...output, pollAfter: new Date(Date.now() + POLL_INTERVAL_MS).toISOString() } as Prisma.InputJsonValue } });
+      const due = Date.now() + (response.status === "IN_PROGRESS" ? POLL_IN_PROGRESS_MS : POLL_INTERVAL_MS);
+      const pollAfter = new Date(due).toISOString();
+      const saved = await prisma.studioDecompositionRequest.updateMany({ where: owned,
+        data: { outputJson: { ...output, pollAfter } as Prisma.InputJsonValue } });
+      if (saved.count && due < row.expiresAt.getTime() && due < row.archiveExpiresAt.getTime()
+        && !await enqueueStudioLayerPoll(row.id, pollAfter).catch(() => false)) layerProgress(row, "POLL_RECOVERY");
       return;
     }
     const result = DecomposeResponse.parse(response.result);
@@ -350,6 +374,7 @@ async function pollQueuedLayers(row: Row, parentSignal: AbortSignal) {
     assertStudioLayerBudget(row.sourceWidth, row.sourceHeight, result.layers.length);
     const saved = await prisma.studioDecompositionRequest.updateMany({ where: { ...owned, AND: [{ expiresAt: { gt: new Date() } }] },
       data: { outputJson: { ...output, result, publishedLayers: null } as Prisma.InputJsonValue } });
+    if (saved.count) layerProgress(row, "RESULT_SAVED");
     if (saved.count) await recordUsage({ workspaceId: row.workspaceId, kind: "DECOMPOSE", status: "SUCCEEDED", provider: result.usage.provider,
       ...(result.usage.model ? { model: result.usage.model } : {}), imageCount: result.layers.length,
       ...(result.usage.latencyMs !== undefined ? { latencyMs: result.usage.latencyMs } : {}) });
@@ -367,9 +392,16 @@ async function pollQueuedLayers(row: Row, parentSignal: AbortSignal) {
 
 /** Claim once in Postgres. Redis retries and lost HTTP receipts cannot re-enter
  * the paid call. Archive-only retries always use the private provider output. */
-export async function runStudioDecomposition(requestId: string) {
+export async function runStudioDecomposition(requestId: string, scheduledPollAfter?: string) {
   let row = await prisma.studioDecompositionRequest.findUnique({ where: { id: requestId } });
   if (!row || !["PENDING", "RUNNING"].includes(row.status) || row.expiresAt.getTime() <= Date.now()) return;
+  // Delayed jobs can only read their exact persisted ticket. Never fall back
+  // to intake, analysis or a provider submission on missing or stale state.
+  if (scheduledPollAfter !== undefined) {
+    if (row.status !== "RUNNING" || !row.providerStartedAt || row.archiveToken) return;
+    const ticket = outputOf(row);
+    if (!ticket?.queue || ticket.result || ticket.pollAfter !== scheduledPollAfter || Date.parse(scheduledPollAfter) > Date.now()) return;
+  }
   // Another delivery owns the ambiguous paid call; only its deadline/saved
   // output can progress it. Do not call or fail that owner's in-flight request.
   if (row.providerStartedAt && !row.outputJson) return;
@@ -404,13 +436,15 @@ export async function runStudioDecomposition(requestId: string) {
         });
         if (!claimed.count) return;
         ownedAnalysisClaim = analysisClaim;
+        layerProgress(row, "ANALYZING");
         let result;
         try {
           result = StudioLayerPlanResponse.parse(await ai.studioLayerPlan({ imageUrl: `data:${metadata.mimeType};base64,${original.toString("base64")}`,
             maxLayers, providerRetryPolicy: "never", ...(row.intent ? { intent: row.intent } : {}) },
             { signal, requireRealVlmProvider: true, maxResponseBytes: 16_000 }));
         } catch (error) {
-          if (error instanceof Error && error.message.includes("HTTP 422")) throw new ApiException(422, "图片未得到可靠的可拆分内容方案，未调用分层模型。请保留原图或选择需要编辑的其他图层。");
+          if (error instanceof LayerPlanRejection) throw new ApiException(422, error.message);
+          if (error instanceof Error && error.message.includes("HTTP 422")) throw new ApiException(422, "图片未得到可靠的可拆分内容方案，未调用分层模型。可改为手动指定层数。");
           throw error;
         }
         if (result.plan.layerCount > maxLayers) throw new ApiException(422, "内容分析建议的拆分超过当前像素处理预算，未调用分层模型。");
@@ -444,6 +478,7 @@ export async function runStudioDecomposition(requestId: string) {
       if (!claimed.count) return;
       ownedProviderClaim = claimTime;
       signal.throwIfAborted();
+      layerProgress(row, "SUBMITTING");
       const queue = DecomposeQueueTicket.parse(await ai.decomposeSubmit({ imageUrl: `data:${metadata.mimeType};base64,${original.toString("base64")}`, layerCount: row.layerCount,
         ...(semanticDecompositionSourceCaption(planning) ? { sourceCaption: semanticDecompositionSourceCaption(planning) } : {}),
         providerRetryPolicy: "never", ...(semanticDecompositionIntent(row.intent, planning) ? { intent: semanticDecompositionIntent(row.intent, planning) } : {}) },
@@ -455,6 +490,7 @@ export async function runStudioDecomposition(requestId: string) {
         data: { outputJson: { queue, result: null, publishedLayers: null } as Prisma.InputJsonValue,
           archiveExpiresAt: new Date(claimTime.getTime() + STUDIO_LAYER_RECOVERY_TTL_MS) } });
       if (!saved.count) return;
+      layerProgress(row, "TICKET_SAVED");
     }
     row = await prisma.studioDecompositionRequest.findUniqueOrThrow({ where: { id: requestId } });
     if (row.expiresAt.getTime() !== originalDeadline.getTime()) return;
@@ -537,6 +573,7 @@ async function archiveLayers(row: Row, signal: AbortSignal) {
     await tx.studioDecompositionRequest.update({ where: { id: row.id }, data: { status: "SUCCEEDED", outputJson: Prisma.DbNull, publishedLayers: layers as Prisma.InputJsonValue,
       qualityJson: qualityReport as Prisma.InputJsonValue, archiveToken: null, archivingStartedAt: null, error: null } });
   }, { timeout: 15_000 });
+  layerProgress(row, "ARCHIVED");
   } catch (error) {
     const reason = error instanceof ApiException && [409, 422].includes(error.status)
       ? error.message : "图层保存未完成，原图片保持不变。";

@@ -15,6 +15,14 @@ import { createStudioDecompositionWorker, runStudioDecompositionJob } from "../s
 beforeEach(() => { vi.clearAllMocks(); vi.useFakeTimers(); f.dispatch.mockResolvedValue(undefined); f.run.mockResolvedValue(undefined); });
 afterEach(() => { f.workers.splice(0).forEach(worker => worker.emit("closed")); vi.useRealTimers(); vi.restoreAllMocks(); });
 describe("Studio decomposition worker registration/recovery (isolated fixture; no provider/DB)", () => {
+  it("never dispatches malformed poll jobs to the paid intake path", async () => {
+    await runStudioDecompositionJob({ name: "decompose-poll", data: { requestId: "request" } });
+    await runStudioDecompositionJob({ name: "unknown", data: { requestId: "request" } });
+    expect(f.run).not.toHaveBeenCalled();
+    const pollAfter = new Date().toISOString();
+    await runStudioDecompositionJob({ name: "decompose-poll", data: { requestId: "request", pollAfter } });
+    expect(f.run).toHaveBeenCalledWith("request", pollAfter);
+  });
   it("runs the durable request and retains service failures for the receipt processor", async () => {
     await runStudioDecompositionJob({ data: { requestId: "request" } });
     expect(f.run).toHaveBeenCalledWith("request");

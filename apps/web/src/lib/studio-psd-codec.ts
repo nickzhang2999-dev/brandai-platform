@@ -90,12 +90,12 @@ try {
       imageData: { width: layer.width, height: layer.height, data: rgba } });
   }
   if (!hasTransparency) throw new Error('no-transparency');
-  // Studio order=0 is the background; ag-psd children are top-to-bottom.
+  // Studio and ag-psd both store the background first. Preserve the compositing order.
   // The pinned writer's exported primitives let us preallocate its proven
   // RLE upper bound, avoiding doubling/reallocation and final buffer slicing.
   const writer = createWriter(writerCapacityBytes);
   const outputBuffer = writer.buffer;
-  writePsd(writer, { width, height, children: children.reverse(), imageData: { width, height, data: composite } },
+  writePsd(writer, { width, height, children, imageData: { width, height, data: composite } },
     { noBackground: true, trimImageData: false, generateThumbnail: false });
   if (writer.buffer !== outputBuffer) throw new Error('writer-bound');
   const body = getWriterBufferNoCopy(writer);

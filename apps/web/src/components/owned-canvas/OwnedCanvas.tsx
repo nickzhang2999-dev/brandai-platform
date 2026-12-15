@@ -9,6 +9,7 @@ import { bounds, boxBetween, center, clamp, corners, intersects, itemCenter, res
 import { cameraTransform, screenToWorld, worldToScreen, zoomCameraAt } from "@/lib/owned-canvas-engine/camera";
 import { OwnedCanvasScene } from "@/lib/owned-canvas-engine/scene";
 import { OwnedCanvasHistory } from "@/lib/owned-canvas-engine/history";
+import { isLocalVariantEdit } from "@/lib/owned-canvas-variants";
 import { isSolImageLayer } from "./sol-layer-edit";
 import "./owned-canvas.css";
 
@@ -32,6 +33,7 @@ export type OwnedCanvasProps = {
   onSelectionChange?: (ids: string[]) => void;
   /** Explicit single-image user selection only; programmatic focus never changes the draft target. */
   onImageSelect?: (id: string) => void;
+  onMaster?: (sourceId: string) => void;
   onImageAction?: (action: "quick-edit" | "add-reference" | "layers" | "resize" | "remove-background" | "inpaint", ids: string[]) => void;
   onQuickEdit?: (itemId: string, instruction: string) => Promise<void>;
   imageTools?: { removeBackground: { available: boolean; reason: string | null }; inpaint: { available: boolean; reason: string | null } };
@@ -74,7 +76,7 @@ const CanvasNode = memo(function CanvasNode({ item, selected, locked, culled, zI
 });
 function textStyle(item: OwnedCanvasItem) { const layout = getOwnedTextLayout(item); return { color: item.fill ?? "#202027", fontFamily: layout.fontFamily, fontSize: layout.fontSize, fontWeight: layout.fontWeight, fontStyle: layout.fontStyle, textAlign: layout.textAlign, lineHeight: layout.lineHeight, letterSpacing:layout.letterSpacing }; }
 
-export function OwnedCanvas({ document: incoming, onChange, readOnly = false, onUploadFiles, onOpenMaterials, onExport, pngExportControl, originalDownloadUrl, onReplaceImage, onSelectionChange, onImageSelect, onImageAction, onQuickEdit, imageTools, clipboardScope, highlightId, focusImageId, focusRequest = 0, localFocus = false, editFocusedTitle = false, selectSolLayersIndividually = false }: OwnedCanvasProps) {
+export function OwnedCanvas({ document: incoming, onChange, readOnly = false, onUploadFiles, onOpenMaterials, onExport, pngExportControl, originalDownloadUrl, onReplaceImage, onSelectionChange, onImageSelect, onImageAction, onMaster, onQuickEdit, imageTools, clipboardScope, highlightId, focusImageId, focusRequest = 0, localFocus = false, editFocusedTitle = false, selectSolLayersIndividually = false }: OwnedCanvasProps) {
   const scene = useRef(new OwnedCanvasScene());
   const world = useRef<HTMLDivElement>(null), grid = useRef<HTMLDivElement>(null), cameraFrame = useRef<number | null>(null);
   const [view, setView] = useState(incoming), live = useRef(incoming), emitted = useRef<OwnedCanvasDocument | null>(null);
@@ -150,7 +152,7 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
     if (!samePage) { gesture.current = null; history.current.clear(); clipboard.current = null; choose([]); setEditing(null); editingRef.current = null; setCropDraft(null); setMenu(null); setHistoryVersion(v => v + 1); }
     if (samePage && !lockedRef.current) {
       const previousIds = new Set(live.current.items.map(item => item.id)), added = incoming.items.filter(item => !previousIds.has(item.id));
-      if (added.length) {
+      if (added.length || isLocalVariantEdit(live.current, incoming)) {
         // An upload/generation callback owns its persistence; record its new
         // IDs as one reversible insertion without replaying onChange on receipt.
         // A full-scene insertion may also hide its retained source (AI layers).
@@ -377,7 +379,8 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
   }
   function undo(redo = false) {
     if (lockedRef.current || gesture.current || editingRef.current || cropDraft) return;
-    const next = redo ? history.current.redo(live.current) : history.current.undo(live.current); if (!next) return;
+    const next = redo ? history.current.redo(live.current) : history.current.undo(live.current);
+    if (!next) { setHistoryVersion(v => v + 1); return; }
     emit(next); choose(selectedRef.current.filter(id => next.items.some(item => item.id === id))); setHistoryVersion(v => v + 1);
   }
   function modify(patch: Partial<OwnedCanvasItem>) { if (lockedRef.current || gesture.current || !transformSelection().length) return; const before = live.current; complete(before, { ...before, items: before.items.map(item => selectedRef.current.includes(item.id) && selectable(item) ? { ...item, ...patch } : item) }); }
@@ -451,8 +454,11 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
   const selectionCorners = single ? corners(single) : selectionBox ? [{ x: selectionBox.x, y: selectionBox.y }, { x: selectionBox.x + selectionBox.w, y: selectionBox.y }, { x: selectionBox.x + selectionBox.w, y: selectionBox.y + selectionBox.h }, { x: selectionBox.x, y: selectionBox.y + selectionBox.h }] : [];
   const displayPoint = (point: Point) => { const p = worldToScreen(point, view.camera); return { left: p.x, top: p.y }; };
   const imageSelection = chosen.filter(item => item.kind === "image");
+  const firstImage = imageSelection[0];
+  const masterSource = onMaster && firstImage?.assetId && imageSelection.length === chosen.length &&
+    (chosen.length === 1 || (firstImage.groupId && chosen.every(item => item.groupId === firstImage.groupId))) ? firstImage : undefined;
   const layersNeedBottomSpace = imageSelection.length > 0 && layersBox && viewport.width - layersBox.x - layersBox.w - 24 < 260;
-  const contextualWidth = Math.max(0, Math.min(single ? 330 : 210, viewport.width - 24));
+  const contextualWidth = Math.max(0, Math.min(masterSource ? 410 : single ? 330 : 210, viewport.width - 24));
   const contextualPosition = selectionBox ? { left: clamp(displayPoint(selectionBox).left + selectionBox.w * view.camera.zoom / 2 - contextualWidth / 2, 12, Math.max(12, viewport.width - contextualWidth - 12)),
     top: clamp(displayPoint(selectionBox).top + selectionBox.h * view.camera.zoom + 14, 64, Math.max(64, viewport.height - 144)), width: contextualWidth } : undefined;
   if (contextualPosition && layers && layersBox && contextualPosition.left < layersBox.x + layersBox.w + 8 && contextualPosition.left + contextualPosition.width > layersBox.x - 8
@@ -507,6 +513,7 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
     {view.items.filter(item => item.kind === "image" && !viewFlags.get(item.id)?.hidden && !culled.has(item.id)).map(item => <div key={"label:" + item.id} className="oc-image-name" data-in-frame={!!item.frameId || undefined} data-image-selected={selectedIds.has(item.id) || undefined} data-testid="owned-image-name" style={{ ...displayPoint(bounds([item])!), marginTop: -22 }} aria-hidden="true">{ownedImageName(item)}</div>)}
     {imageSelection.length > 0 && !locked && !editing && !cropDraft && !gesture.current && contextualWidth > 0 && <div className="oc-image-toolbar" data-testid="owned-image-toolbar" role="toolbar" aria-label="图片快捷操作" data-owned-ui onPointerDown={stop} style={contextualPosition}>
       {single?.kind === "image" && <><button aria-label="快捷裁切图片" disabled={!canMutate} onClick={() => beginCrop(single)}>裁切</button><button aria-label="快捷水平翻转" disabled={!canMutate} onClick={() => modify({ flipX: !single.flipX })}>翻转</button><button aria-label="更多图片操作" aria-expanded={!!menu} onClick={() => { setMenu(menu ? null : { x: clamp(contextualPosition?.left ?? 12, 8, Math.max(8, viewport.width - 242)), y: clamp((contextualPosition?.top ?? 64) + 50, 64, Math.max(64, viewport.height - 430)) }); setTypeMenu(false); setExtraToolsOpen(false); }}>更多<Icon name="more" /></button></>}
+      {onMaster && masterSource && <button type="button" disabled={!canMutate} onClick={() => onMaster(masterSource.id)}>编排母稿</button>}
       {onImageAction && <button aria-label="加入对话" title="加入对话作为参考" disabled={!canMutate || imageSelection.length > 8} onClick={() => callbacks.current.onImageAction?.("add-reference", imageSelection.map(item => item.id))}>加入对话{imageSelection.length > 1 ? ` (${imageSelection.length})` : ""}</button>}
     </div>}
     {quickEdit && !locked && onQuickEdit && <form className="oc-image-quick-edit" role="dialog" aria-label="快捷图片编辑" data-owned-ui onPointerDown={stop} style={{ left: clamp(contextualPosition?.left ?? 12, 12, Math.max(12, viewport.width - Math.min(320, viewport.width - 24) - 12)), top: Math.min((contextualPosition?.top ?? 80) + 58, Math.max(64, viewport.height - 210)), maxWidth: Math.max(0, viewport.width - 24) }} onSubmit={event => { event.preventDefault(); if (quickLock.current || quickComposing.current || !quickEdit.text.trim()) return; const target = quickEdit; quickLock.current = true; setQuickBusy(true); void onQuickEdit(target.id, target.text.trim()).then(() => setQuickEdit(null)).catch(error => setStatus(error instanceof Error ? error.message : "修改尚未确认，原图保留")).finally(() => { quickLock.current = false; setQuickBusy(false); }); }}>
@@ -550,6 +557,7 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
         {originalDownloadUrl?.(single) && <a role="menuitem" href={originalDownloadUrl(single)} download="图片原文件">下载原文件</a>}
         {onImageAction && <button role="menuitem" aria-label="快捷编辑图片" disabled={!canMutate} onClick={() => { setMenu(null); if (onQuickEdit) setQuickEdit({ id: single.id, text: "" }); else callbacks.current.onImageAction?.("quick-edit", [single.id]); }}>快捷编辑</button>}
         <button role="menuitem" aria-label="快捷旋转90度" disabled={!canMutate} onClick={() => { modify({ rotation: single.rotation + Math.PI / 2 }); setMenu(null); }}>旋转 90°</button>
+        {onMaster && single.assetId && <button role="menuitem" disabled={!canMutate} onClick={() => { setMenu(null); onMaster(single.id); }}>编排母稿</button>}
         {onImageAction && <><button role="menuitem" aria-label="调整图片像素尺寸" disabled={!canMutate} onClick={() => { setMenu(null); callbacks.current.onImageAction?.("resize", [single.id]); }}>调整像素尺寸</button><button role="menuitem" aria-label="选图AI分层" disabled={!canMutate} onClick={() => { setMenu(null); callbacks.current.onImageAction?.("layers", [single.id]); }}>AI 分层</button></>}
         {onImageAction && imageTools && <><button role="menuitem" aria-label="图片去背景" title={imageTools.removeBackground.reason ?? undefined} disabled={!canMutate || !imageTools.removeBackground.available} onClick={() => { setMenu(null); callbacks.current.onImageAction?.("remove-background", [single.id]); }}>去背景</button><button role="menuitem" aria-label="图片蒙版擦除" title={imageTools.inpaint.reason ?? undefined} disabled={!canMutate || !imageTools.inpaint.available || !!single.crop || single.flipX || single.flipY || Math.abs(single.rotation) > 1e-6} onClick={() => { setMenu(null); callbacks.current.onImageAction?.("inpaint", [single.id]); }}>蒙版擦除</button></>}
         <button role="menuitem" aria-label="下载选中图片PNG" disabled={busy || !onExport} onClick={() => void exportDocument("png", { itemIds: [single.id] })}>下载选中图片 PNG</button>

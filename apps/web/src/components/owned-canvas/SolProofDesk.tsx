@@ -7,7 +7,7 @@ import { exportOwnedSvg, selectOwnedExportScene, type OwnedExportScope, type Own
 import { getSceneFlags } from "../../lib/owned-canvas-operations";
 import { ownedImageName, type OwnedCanvasDocument } from "../../lib/owned-canvas-model";
 import { type compareSolProofs, collectSolProofs, proofTextPlacement, type SolProof } from "./sol-proof-scenes";
-import { inspectProofCopy, measureProofImage } from "./sol-proof-inspection";
+import { appendProofCopy, inspectProofCopy, measureProofImage } from "./sol-proof-inspection";
 
 type Props = {
   document: OwnedCanvasDocument;
@@ -19,6 +19,7 @@ type Props = {
   onExport(format: "png" | "svg" | "psd", scope: OwnedExportScope): Promise<void>;
   readOnly: boolean;
   revision?: number;
+  projectCopy?: { revision: number; text: string };
 };
 
 const action = "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -268,15 +269,17 @@ function ImageMeasure({ scene, blob }: { scene: OwnedExportScene; blob: Blob }) 
   </div>;
 }
 
-function Review({ document: doc, pieces, proof, readOnly, revision, onLocate, onActive, onExport }: Props & { pieces: SolProof[]; proof: SolProof }) {
+function Review({ document: doc, pieces, proof, readOnly, revision, projectCopy, onLocate, onActive, onExport }: Props & { pieces: SolProof[]; proof: SolProof }) {
   const { url, blob, error, retry } = usePreview(doc, proof);
   const scene = useMemo(() => selectOwnedExportScene(doc, proof.scope), [doc, proof]);
   const { w, h } = scene.bounds;
   const items = scene.document.items;
   const flags = useMemo(() => getSceneFlags(doc.items), [doc]);
-  const [checklist, setChecklist] = useState<{ scene: OwnedExportScene; text: string; noText: boolean }>();
+  const [checklist, setChecklist] = useState<{ scene: OwnedExportScene; text: string; noText: boolean; sourceRevision?: number }>();
   const reference = checklist?.scene === scene ? checklist.text : "";
   const noText = checklist?.scene === scene && checklist.noText;
+  const sourceRevision = checklist?.scene === scene ? checklist.sourceRevision : undefined;
+  const addition = !noText && projectCopy?.text.trim() ? appendProofCopy(reference, projectCopy.text) : undefined;
   const copy = useMemo(() => inspectProofCopy(scene, flags, reference, noText), [scene, flags, reference, noText]);
   const index = pieces.indexOf(proof);
   const [busy, setBusy] = useState(false);
@@ -364,13 +367,24 @@ function Review({ document: doc, pieces, proof, readOnly, revision, onLocate, on
           <p className="mt-2 text-xs leading-5 text-muted-foreground">点文字回到画布定位。图片里的字和遮挡情况，请对照整图检查。</p>
           <details className="mt-3 text-xs leading-5">
             <summary className="cursor-pointer font-medium text-primary">对照本单文案</summary>
+            {projectCopy && addition && <div className="mt-2">
+              <button type="button" className={secondary} disabled={!addition.added}
+                onClick={() => setChecklist({ scene, text: addition.text, noText: false, sourceRevision: sourceRevision ?? projectCopy.revision })}>
+                带入项目文案
+              </button>
+              <p className="mt-1 text-muted-foreground">项目资料第 {projectCopy.revision} 版 · {addition.tooLong
+                ? "合并后超过 8000 字，请先精简清单。"
+                : addition.added ? "仅追加缺少的 " + addition.added + " 行" : "清单已含全部项目文案"}</p>
+            </div>}
+            {!noText && sourceRevision !== undefined && sourceRevision !== projectCopy?.revision &&
+              <p className="mt-1 text-warning">项目资料已变化，清单曾带入第 {sourceRevision} 版内容，请手动核对。</p>}
             <label className="mt-2 flex min-h-8 cursor-pointer items-center gap-2">
               <input type="checkbox" checked={noText}
-                onChange={e => setChecklist({ scene, text: reference, noText: e.target.checked })} />
+                onChange={e => setChecklist({ scene, text: reference, noText: e.target.checked, sourceRevision })} />
               本稿应无原生文字
             </label>
             {!noText && <textarea aria-label="本单文案清单" value={reference} rows={3} maxLength={8000} spellCheck={false}
-              onChange={e => setChecklist({ scene, text: e.target.value, noText: false })}
+              onChange={e => setChecklist({ scene, text: e.target.value, noText: false, sourceRevision: e.target.value.trim() ? sourceRevision : undefined })}
               placeholder="粘贴本单文案，每个文字对象一行"
               className="mt-2 w-full resize-y rounded-lg border border-border bg-background px-2.5 py-2 text-sm" />}
             <p className="text-muted-foreground">{noText ? "只核对原生文字对象。" : "按整句核对，合并连续空白。"}仅供本次查看，不保存或批准文案。</p>
@@ -379,6 +393,15 @@ function Review({ document: doc, pieces, proof, readOnly, revision, onLocate, on
               {copy.missing.length > 0 && <p className="mt-1 break-words">未找到的清单文字 · {copy.missing.join("、")}</p>}
             </div>}
           </details>
+          {copy.warnings.length > 0 && <section aria-label="交付预检" data-testid="sol-proof-preflight" className="mt-3 rounded-lg border border-border p-3 text-xs leading-5">
+            <h4 className="font-semibold">交付预检 · {copy.warnings.length} 处需核对</h4>
+            <p className="text-muted-foreground">仅检查原生文字和文字框，提示不代表批准。</p>
+            {copy.warnings.map(issue => <button type="button" key={issue.id} data-proof-issue={issue.id}
+              onClick={() => onLocate(issue.id)} className="mt-2 block w-full border-t border-border pt-2 text-left hover:text-primary focus-visible:outline-primary">
+              <span className="flex items-center gap-1"><LocateFixed size={13} /><span className="truncate">{issue.text}</span></span>
+              <span className="block text-warning">{issue.reasons.join(" · ")}</span>
+            </button>)}
+          </section>}
           <div className="mt-3 divide-y divide-border">
             {copy.rows.map(({ item, placement, locked, unmatched }) => <button key={item.id} type="button" data-testid="sol-proof-copy" data-item-id={item.id}
               onClick={() => onLocate(item.id)} className="group block w-full py-3 text-left text-sm hover:text-primary focus-visible:outline-primary">

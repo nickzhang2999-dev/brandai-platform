@@ -2,7 +2,13 @@ import { Worker } from "bullmq";
 import { connection, queuePrefix } from "@/lib/queue";
 import { dispatchStudioDecompositions, runStudioDecomposition } from "@/lib/studio-decomposition";
 
-export async function runStudioDecompositionJob(job: { data: { requestId: string } }) {
+export async function runStudioDecompositionJob(job: { name?: string; data: { requestId: string; pollAfter?: string } }) {
+  if (job.name === "decompose-poll") {
+    if (!job.data.pollAfter) return;
+    await runStudioDecomposition(job.data.requestId, job.data.pollAfter);
+    return;
+  }
+  if (job.name !== undefined && job.name !== "decompose") return;
   await runStudioDecomposition(job.data.requestId);
 }
 

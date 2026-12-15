@@ -1,4 +1,4 @@
-import { AiFailureResponse, type AiFailureInfo } from "@brandai/contracts";
+import { StudioLayerPlanFailure, AiFailureResponse, type AiFailureInfo } from "@brandai/contracts";
 import { readBoundedAiJson } from "./ai-response";
 
 const messages: Record<AiFailureInfo["code"], string> = {
@@ -35,14 +35,35 @@ export class StudioOutputCommitUnconfirmed extends Error {
   }
 }
 
-export async function readAiFailure(response: Response, parentSignal?: AbortSignal): Promise<Error> {
+const manualOption = "未调用分层模型。可改为手动指定层数。";
+const rejectionReasons = {
+  IMAGE_INVALID: "原图无法解码或超过分析限制，未调用分层模型。请检查图片格式和尺寸。",
+  UNSPLITTABLE: "视觉分析未找到两组可独立编辑的可见内容，未调用分层模型。建议保留原图。",
+  PLAN_FORMAT: "视觉分析没有返回完整的内容方案，" + manualOption,
+  GROUP_CONFLICT: "分组名称或数量有冲突，" + manualOption,
+  EVIDENCE_INVALID: "可见内容、遮挡或投影依据不完整，" + manualOption,
+  OVER_BUDGET: "建议的层数超过当前图片可处理的上限，" + manualOption,
+};
+export class LayerPlanRejection extends Error {
+  constructor(readonly code: keyof typeof rejectionReasons) {
+    super(rejectionReasons[code]);
+    this.name = "LayerPlanRejection";
+  }
+}
+
+export async function readAiFailure(response: Response, parentSignal?: AbortSignal, layerPlan = false): Promise<Error> {
   // An unhealthy gateway may send HTML, huge bodies or a stalled stream.
   // Bound diagnostic parsing separately; never delay the job until its TTL.
   const signal = parentSignal
     ? AbortSignal.any([parentSignal, AbortSignal.timeout(1500)])
     : AbortSignal.timeout(1500);
   try {
-    const result = AiFailureResponse.safeParse(await readBoundedAiJson(response, signal, 4096));
+    const body = await readBoundedAiJson(response, signal, 4096);
+    if (layerPlan && response.status === 422) {
+      const reason = StudioLayerPlanFailure.safeParse(body);
+      if (reason.success) return new LayerPlanRejection(reason.data.detail.code);
+    }
+    const result = AiFailureResponse.safeParse(body);
     if (result.success) return new AiServiceFailure(result.data.error);
   } catch { /* Keep the older status-only fallback; never expose raw body. */ }
   return new Error(`图片服务请求失败（HTTP ${response.status}），请稍后重试或联系管理员。`);

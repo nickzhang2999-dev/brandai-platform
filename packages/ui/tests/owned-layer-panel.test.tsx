@@ -45,7 +45,13 @@ describe("owned semantic layer interaction", () => {
   });
   it("does not submit a changed source while its document save is being confirmed", async () => {
     const f = fixture(); await settle(); f.onPrepare.mockResolvedValueOnce({ document: { ...emptyOwnedDocument(), items: [{ ...source, assetSha256: "b".repeat(64) }] }, revision: 3 });
-    fireEvent.click(screen.getByTestId("owned-layer-submit")); await settle();
+    // This fixture already has a completed result. Only an explicit choice to
+    // spend again may reach the save/identity check.
+    expect(screen.queryByRole("button", { name: "开始 AI 分层" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /重新设置分层/ }));
+    expect(f.onPrepare).not.toHaveBeenCalled(); expect(f.api.submitDecomposition).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "确认重新分层" })); await settle();
+    expect(f.onPrepare).toHaveBeenCalledOnce();
     expect(f.api.submitDecomposition).not.toHaveBeenCalled(); expect(screen.getByTestId("owned-layer-notice").textContent).toContain("选中的图片已变化");
   });
   it("labels almost-empty layers instead of hiding them", async () => {

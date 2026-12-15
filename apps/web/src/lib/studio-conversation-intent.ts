@@ -8,6 +8,8 @@ import { studioConversationFeedback } from "./studio-conversation-feedback";
 export function studioConversationNonActionable(input: Pick<StudioConversationInput, "text">): boolean {
   const text = input.text.replace(/“[^”]*”|"[^"]*"|「[^」]*」|『[^』]*』|‘[^’]*’/g, "").trim();
   if (!text) return true;
+  // An explicit request for advice or a pause cannot buy an image or an intent call.
+  if (/(?:^|[，,。；;\n！!\s])(?:请|麻烦|帮我|我)?(?:这次|本次)?(?:先)?(?:只|仅)(?:需要|要|想|做|给我|给|帮我|看|进行){0,3}\s*(?:点评|评价|分析|审稿|建议|意见|比较|对比|讨论|说说|提建议)|(?:先别|别急着|先不|暂不|不要|不用|无需|禁止)\s*(?:动手|改图|出图|重绘|修改|执行操作)(?=$|[，,。；;\n！!\s])/u.test(text)) return true;
   if (/(?:先别|暂时不要|暂不|不要|别|不用|无需)\s*(?:生成|生图|制作|创作|开始|执行)|(?:先|只是|仅供)\s*(?:看看|讨论|参考)|(?:do not|don't)\s+(?:generate|create)/i.test(text)) return true;
   if (/[？?]|(?:是不是|能不能|可不可以|是否|为什么|为啥|怎么回事|怎么会|咋回事)|(?:怎么样|如何评价|好不好|是什么|为什么|觉得如何|吗)\s*[。！!]?\s*$/.test(text)) return true;
   const clauses = text.split(/[，,。；;\n！!]/).map(clause => clause.trim()).filter(Boolean);

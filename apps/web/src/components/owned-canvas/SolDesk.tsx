@@ -8,6 +8,7 @@ import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, Files, Folder, Frame, H
 import { SolMark, solThemeInk, type SolPreferences } from "./SolPersonalization";
 import { objectName, type DeskMode } from "./sol-desk-draft";
 import type { OwnedCanvasItem } from "../../lib/owned-canvas-model";
+import type { StudioConversationReference } from "@brandai/contracts";
 import { solDeskWidth } from "./sol-personal";
 import "./sol-desk.css";
 
@@ -27,8 +28,10 @@ export type SolDesk = {
   restore?(): void;
   selected?: string[];
   carry?: string;
+  carryIds?: string[];
+  resolveCarryImage?(): StudioConversationReference | undefined;
   dismissCarry?(): void;
-  switchWithDraft?(mode: DeskMode, text: string): void;
+  switchWithDraft?(mode: DeskMode, text: string, ids: string[], target?: StudioConversationReference): void;
   bind(ids: string[]): void;
   personalize(): void;
   highlight(id?: string): void;
@@ -109,6 +112,8 @@ function Welcome({ desk, append }: {desk: SolDesk; append(text:string): void}) {
 
 type ComposerProps = {
   desk: SolDesk; value: string; onChange(text:string): void; maxLength: number;
+  imageTarget?: StudioConversationReference;
+  onCarryImage?(reference: StudioConversationReference): void;
   label: string; placeholder: string; onSend(): void; disabled: boolean; locked?: boolean;
   action: string; busy?: boolean; settings?: ReactNode; notice?: ReactNode; empty?: boolean;
   extra?: ReactNode; inputRef?: RefObject<HTMLTextAreaElement | null>;
@@ -202,17 +207,30 @@ export function SolComposer(p: ComposerProps) {
   const selected = d.selected ?? [];
   const showChips = !image && d.ids.length > 0;
   const changed = d.pinned && JSON.stringify(d.ids) !== JSON.stringify(selected);
+  const carryIds = !value && !d.stale && !d.readOnly && (!image || p.onCarryImage) ? d.carryIds ?? [] : [];
+  const subject = carryIds.length === 1 ? byId.get(carryIds[0]!) : undefined;
   return <div ref={node} className="sd-bottom" data-testid="sol-composer" data-mode={d.mode}>
     {d.active && thread && p.empty && !value && !p.locked && createPortal(<Welcome desk={d} append={append}/>, thread)}
     {above && objects && <button type="button" className="sd-latest" onClick={() => thread?.scrollTo({top: thread.scrollHeight})}><ArrowDown size={13}/>回到最新</button>}
     {p.notice && <div className="sd-notice">{p.notice}</div>}
     {d.carry && d.carry!==value && <div className="sd-hint">
-      <button className="sd-link" type="button" title={d.carry} disabled={p.locked} onClick={()=>{
+      <button className="sd-link" type="button" title={d.carry} disabled={p.locked || d.readOnly} onClick={()=>{
         if (d.carry && value.length + d.carry.length + (value ? 1 : 0) <= p.maxLength) {
+          if (carryIds.length) {
+            if (image) {
+              try {
+                const reference = d.resolveCarryImage?.();
+                if (!reference || !p.onCarryImage) throw new Error("请先核对最新画布与图片。");
+                p.onCarryImage(reference);
+              } catch (error) {
+                d.notice(error instanceof Error ? error.message : "请重新选择修改对象。"); return;
+              }
+            } else d.bind(carryIds);
+          }
           append(d.carry); d.dismissCarry?.();
         } else d.notice("文字超过本轮上限，请先在原对话精简。");
       }}>带入上一段草稿</button>
-      <span>仅追加文字</span><button type="button" aria-label="忽略上段草稿" onClick={d.dismissCarry}><X size={13}/></button>
+      <span>{subject ? "含" + objectName(subject) : carryIds.length ? "含 " + carryIds.length + " 个对象" : "仅追加文字"}</span><button type="button" aria-label="忽略上段草稿" onClick={d.dismissCarry}><X size={13}/></button>
     </div>}
     {d.storageError && <div role="status">浏览器未能暂存草稿，离开前请先复制。</div>}
     {!image && d.previous && d.restore && !value && <button type="button" className="sd-link" disabled={p.locked} title={d.previous} onClick={d.restore}>恢复上份草稿</button>}
@@ -270,7 +288,7 @@ export function SolComposer(p: ComposerProps) {
       <div className="sd-pophead"><span>{title[popup]}</span><button type="button" aria-label="关闭菜单" onClick={() => { menu(popup); input.current?.focus(); }}><X size={16}/></button></div>
       {popup === "mode" && (Object.keys(modes) as DeskMode[]).map(key => {
         const [name, note, Icon] = modes[key];
-        return <button className="sd-option" type="button" key={key} aria-pressed={d.mode === key} onClick={() => { setPopup(undefined); if (d.switchWithDraft) d.switchWithDraft(key,value); else d.switchMode(key); }}>
+        return <button className="sd-option" type="button" key={key} aria-pressed={d.mode === key} onClick={() => { setPopup(undefined); if (d.switchWithDraft) d.switchWithDraft(key,value,d.stale ? [] : d.ids,p.imageTarget); else d.switchMode(key); }}>
           <Icon size={17}/><span>{name}<small>{note}</small></span>{d.mode === key && <Check size={14}/>}
         </button>;
       })}

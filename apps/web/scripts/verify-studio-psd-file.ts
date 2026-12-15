@@ -43,26 +43,26 @@ export async function verifyStudioPsdFile(outputDir?: string) {
     assert.equal(body.readUInt32BE(14), height); assert.equal(body.readUInt32BE(18), width);
     assert.equal(document.width, width); assert.equal(document.height, height);
   });
-  check("Three independently decoded pixel layers in Photoshop top-to-bottom order", () => {
+  check("Three independently decoded pixel layers in bottom-to-top compositing order", () => {
     assert.equal(document.children?.length, 3);
-    assert.deepEqual(document.children?.map(layer => layer.name), [...names].reverse());
+    assert.deepEqual(document.children?.map(layer => layer.name), names);
     document.children?.forEach((layer, index) => {
-      const box = bounds[2 - index]!;
+      const box = bounds[index]!;
       assert.ok(layer.imageData); assert.equal(layer.imageData.width, box.width); assert.equal(layer.imageData.height, box.height);
       assert.equal(layer.left, box.left); assert.equal(layer.top, box.top);
       assert.equal(layer.right, box.left + box.width); assert.equal(layer.bottom, box.top + box.height);
       const restored = Buffer.alloc(width * height * 4);
       for (let y = 0; y < box.height; y++) Buffer.from(layer.imageData.data.buffer, layer.imageData.data.byteOffset + y * box.width * 4, box.width * 4)
         .copy(restored, ((box.top + y) * width + box.left) * 4);
-      assert.deepEqual(restored, rgba[2 - index]);
+      assert.deepEqual(restored, rgba[index]);
     });
   });
   const pixel = (x: number, y: number) => Array.from(document.imageData!.data.subarray((y * width + x) * 4, (y * width + x) * 4 + 4));
   check("Transparent alpha and semitransparent pixels remain independently editable", () => {
-    assert.equal(document.children![0]!.imageData!.data[3], 128);
-    assert.equal(document.children![0]!.imageData!.data[((24 - 20) * 40 + 44 - 40) * 4 + 3], 128);
+    assert.equal(document.children![2]!.imageData!.data[3], 128);
+    assert.equal(document.children![2]!.imageData!.data[((24 - 20) * 40 + 44 - 40) * 4 + 3], 128);
     assert.equal(document.children![1]!.imageData!.data[3], 255);
-    assert.equal(document.children![2]!.imageData!.data[3], 255);
+    assert.equal(document.children![0]!.imageData!.data[3], 255);
   });
   check("Stored composite preview matches known background/overlap order", () => {
     assert.ok(document.imageData);
@@ -75,7 +75,7 @@ export async function verifyStudioPsdFile(outputDir?: string) {
   const originalPreview = Buffer.from(document.imageData!.data);
   const reopened = document.children!.filter(layer => layer.name !== names[2]);
   const hiddenForegroundRender = await sharp({ create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
-    .composite([...reopened].reverse().map(layer => ({ input: Buffer.from(layer.imageData!.data),
+    .composite(reopened.map(layer => ({ input: Buffer.from(layer.imageData!.data),
       left: layer.left!, top: layer.top!, raw: { width: layer.imageData!.width, height: layer.imageData!.height, channels: 4 as const } })))
     .raw().toBuffer();
   check("Hiding foreground in the reopened file changes the render while retaining layer bitmaps", () => {

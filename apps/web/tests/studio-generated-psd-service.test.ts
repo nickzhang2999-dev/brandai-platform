@@ -4,7 +4,7 @@ vi.mock("../../../packages/db/src/index", () => ({ Prisma: {}, prisma: { $transa
   studioGenerationRequest: { findUnique: f.generation, findFirst: f.first, findMany: f.many, update: f.update },
   studioGeneratedMaterial: { findFirst: f.material }, studioDecompositionRequest: { findUnique: f.findDecomp }, project: { findFirst: f.project },
 } }));
-vi.mock("../src/lib/api", () => ({ ApiException: class extends Error { constructor(public status: number, message: string) { super(message); } } }));
+vi.mock("../src/lib/api", () => ({ ApiException: class extends Error { constructor(public status: number, message: string, public details?: unknown) { super(message); } } }));
 vi.mock("../src/lib/workspace", () => ({ requireWorkspaceRole: f.role }));
 vi.mock("../src/lib/studio-decomposition", () => ({ submitGeneratedStudioDecomposition: f.submit, readStudioDecompositions: f.readDecomp }));
 import { ApiException } from "../src/lib/api";
@@ -87,6 +87,13 @@ describe("automatic PSD durable outbox, simulated persistence and no paid model"
     f.submit.mockRejectedValueOnce(new Error("synthetic DB disconnect")); await registerStudioGeneratedPsd("r");
     expect(row.jobData.studioGeneratedPsd.status).toBe("PENDING");
     await registerStudioGeneratedPsd("r"); expect(row.jobData.studioGeneratedPsd.status).toBe("REGISTERED");
+  });
+  it("stops an automatic continuation if an editor already submitted this exact generated image", async () => {
+    f.submit.mockRejectedValue(new ApiException(409, "private", "GENERATED_LAYER_EXISTS"));
+    await registerStudioGeneratedPsd("r"); await registerStudioGeneratedPsd("r");
+    expect(f.submit).toHaveBeenCalledOnce();
+    expect(row.jobData.studioGeneratedPsd).toMatchObject({ status: "FAILED", decompositionRequestId: null, error: expect.stringContaining("未重复提交") });
+    expect(row.status).toBe("SUCCEEDED");
   });
   it("configuration failures are reported as service availability, never disguised as EXACT source protection", async () => {
     row.jobData = { generationId: "g", ...generatedPsdIntent(undefined, "AUTO") };

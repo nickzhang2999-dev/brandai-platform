@@ -44,6 +44,29 @@ export function partitionOwnedLayerTasks(tasks: DecompositionTask[]) {
     history: sorted.filter((task, index) => index !== 0 && !["PENDING", "RUNNING"].includes(task.status)) };
 }
 
+/** Asset identity survives moves and canvas revisions. Keep a different
+ * placement of the same asset distinct when offering a saved result. */
+export function ownedLayerChoices(tasks: DecompositionTask[], projectId: string, source?: { id: string; assetId?: string; assetSha256?: string }) {
+  const same = source?.assetId && source.assetSha256 ? tasks.filter(task => task.projectId === projectId
+    && task.assetId === source.assetId && task.assetSha256 === source.assetSha256)
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)) : [];
+  const saved = same.filter(task => task.status === "SUCCEEDED" && task.layers.length >= 2);
+  const reuse = saved.find(task => task.sourceShapeId === source?.id) ?? saved[0];
+  const active = same.find(task => task.status === "PENDING" || task.status === "RUNNING");
+  const recovery = same.find(task => task.status === "FAILED" && task.canRetryArchive);
+  const failed = same[0]?.status === "FAILED" && !same[0].canRetryArchive ? same[0] : undefined;
+  const priority = [active, recovery, reuse, failed].filter((value): value is DecompositionTask => !!value);
+  return { reuse, active, recovery, priority, latestId: same[0]?.requestId };
+}
+
+/** Only a known, definitive content-plan rejection offers the shortcut.
+ * Timeouts and upstream failures can also say "未调用分层模型". */
+export function canChooseManualLayers(task: DecompositionTask) {
+  return task.status === "FAILED" && task.layerMode === "AUTO" && task.analysisStatus === "FAILED"
+    && !task.canRetryArchive && !!task.error?.includes("未调用分层模型")
+    && (task.error.endsWith("可改为手动指定层数。") || task.error.startsWith("图片未得到可靠的可拆分内容方案"));
+}
+
 export function ownedLayerTaskNotice(task: DecompositionTask) {
   if (task.status === "SUCCEEDED") return `图片图层已保存，${ownedLayerQualityLabel(task)}。可查看原图对照，再展开到画布或下载 PSD；文字仍是图片。`;
   if (task.status === "FAILED") return task.error || "分层未完成，原图片保留。任务已停止，不会自动重复调用模型。";

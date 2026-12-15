@@ -7,6 +7,7 @@ import type { Material } from "./owned-editor-api";
 import { OwnedProjectContext, type OwnedProjectContextProps } from "./OwnedProjectContext";
 
 type Props = {
+  initialTab?: "canvas" | "materials";
   document: OwnedCanvasDocument | null; selectedIds: string[]; materials: Material[]; readOnly: boolean;
   onClose(): void; onChooseImage(id: string): void; onUpload(): void; onOpenLibrary(): void;
   onReference(material: Material): Promise<void> | void; onInsert(material: Material): Promise<void> | void;
@@ -18,7 +19,7 @@ const button = "rounded-full border border-border bg-card px-3 py-2 text-xs disa
 /** A view of the saved canvas and trusted project materials, never another
  * canvas store. Source links come from the existing persisted image metadata. */
 export function OwnedProjectSidebar(props: Props) {
-  const [tab, setTab] = useState<"canvas" | "materials">("canvas");
+  const [tab, setTab] = useState<"canvas" | "materials">(props.initialTab ?? "canvas");
   const [busy, setBusy] = useState(false);
   const flags = getSceneFlags(props.document?.items ?? []);
   const images = props.document?.items.filter(item => item.kind === "image" && !flags.get(item.id)?.hidden) ?? [];

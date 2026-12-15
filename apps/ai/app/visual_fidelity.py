@@ -24,6 +24,21 @@ def image_sha256(data_url):
         return None
 
 
+def _substantive_evidence(check, constraint):
+    # Missing observations and a verbatim echo of the brief are not a comparison.
+    def compact(text):
+        return re.sub(r"[\W_]+", "", text or "").casefold()
+
+    region, observation, evidence = map(compact, (check.objectRegion, check.observation, check.evidence))
+    empty = {"", "na", "none", "null", "unknown", "不详", "待确认", "无法判断", "不可见", "无依据"}
+    ungrounded = empty | {"pass", "fail", "ok", "通过", "符合", "不符合", "满足", "是", "否", "符合要求", "与要求一致"}
+    if region in empty or observation in ungrounded or evidence in ungrounded:
+        return False
+    if evidence in {compact(constraint.expected), compact(constraint.attribute)}:
+        return False
+    return True
+
+
 def aggregate_fidelity(plan, output_sha256, raw=None, *, output_read=False, sources_complete=True):
     plan = VisualFidelityPlan.model_validate(plan)
     warnings = []
@@ -58,7 +73,7 @@ def aggregate_fidelity(plan, output_sha256, raw=None, *, output_read=False, sour
         check = candidates[0] if len(candidates) == 1 else None
         usable = performed and check is not None and sources_complete
         palette_only = check and re.search(r"whole[- ]image palette|global palette|整图色板|全图配色|整图配色", check.evidence + " " + (check.objectRegion or ""), re.I)
-        if check and check.status != "unknown" and (not check.objectRegion or palette_only):
+        if check and check.status != "unknown" and (palette_only or not _substantive_evidence(check, constraint)):
             usable = False
         if not usable:
             check = VisualFidelityCheck(id=constraint.id, status="unknown", observation="该对象的证据缺失、相互冲突、版本不匹配或不足，尚不能确认是否满足要求。", evidence="尚无有效的对象区域视觉核验依据。")
@@ -102,6 +117,14 @@ update only that attribute's original-value preservation requirement. If source 
 missing, object cannot be located, evidence conflicts, or precise pixel equality/hidden
 content cannot be established with visual inspection, use unknown. Do not infer preservation
 from the generation prompt or overall colour palette. Do not claim calibrated probabilities.
+First identify visible subjects and their positions in the output. Look for counterevidence
+before accepting each claim, including mirrored sides, extra copies, clipped edges, visible
+labels from a different template, and text outside the selected area. Distinguish a reference
+photo from the actual output. Judge product prominence by its visible silhouette, not empty
+padding. A readable contradiction is fail. An obscured or illegible detail is unknown.
+Do not promote an assumption, aesthetic preference or the user's wording to pixel evidence.
+For a general design review give the highest impact issue or strength first, cite the visible
+relationship and location, then a specific adjustment if warranted. Keep each finding concise.
 Write objectRegion, observation and evidence in Simplified Chinese. Preserve constraint IDs
 and JSON enum values exactly; do not translate those identifiers.
 """

@@ -85,6 +85,22 @@ def test_missing_caption_is_not_repaired_from_user_intent_or_group_names():
     assert len(calls) == 1
 
 
+def test_gemini_plan_derives_count_and_uses_single_post():
+    candidate = plan(4)
+    del candidate["layerCount"]
+    calls = configured(candidate, model="gemini-3-flash-preview")
+    result = post()
+    assert result.status_code == 200 and result.json()["plan"]["layerCount"] == 4
+    assert len(calls) == 1 and calls[0]["max_tokens"] == 4096
+
+
+def test_model_refusal_separate_from_missing_evidence():
+    calls = configured({"unsupported": True})
+    result = post()
+    assert result.status_code == 422 and result.json() == {"detail": {"code": "UNSPLITTABLE"}}
+    assert len(calls) == 1
+
+
 def test_saved_r1_response_remains_readable_but_cannot_masquerade_as_r2():
     legacy = plan()
     legacy.pop("assessment")

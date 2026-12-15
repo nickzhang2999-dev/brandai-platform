@@ -249,7 +249,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
       if(metadata)await visual.providerEvidence(metadata);
     }
   }
-  const error = await readAiFailure(res, signal);
+  const error = await readAiFailure(res, signal, requireStudioLayerPlan);
   if(visual){
     const {provider}=visual.current;
     const code=error instanceof AiServiceFailure ? error.info.code : undefined;

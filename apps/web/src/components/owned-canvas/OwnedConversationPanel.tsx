@@ -477,6 +477,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
       {props.imageNotice}可以先编辑草稿，服务开通后刷新页面。
     </p>}
     {desk ? <SolComposer desk={desk} value={draft.text} inputRef={input}
+      imageTarget={target} onCarryImage={!draft.references.length && !draft.quickEditTargetId ? chooseCanvasTarget : undefined}
       onChange={text=>edit({text})} maxLength={4000} label="对话设计需求"
       onCompose={active=>{
         composing.current=active;

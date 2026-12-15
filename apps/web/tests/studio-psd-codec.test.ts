@@ -29,7 +29,7 @@ describe("Studio PSD codec: actual binary encode/readback, synthetic pixels only
     const body = await encodeStudioPsd(8, 8, f.layers, async layer => f.bytes[layer.order]!, AbortSignal.timeout(3000));
     const document = readPsd(body, { useImageData: true });
     expect(document.children).toHaveLength(2);
-    const layer = document.children![0]!;
+    const layer = document.children![1]!;
     expect([layer.left, layer.top, layer.imageData!.width, layer.imageData!.height]).toEqual([3, 2, 1, 1]);
     expect([...layer.imageData!.data]).toEqual([120, 70, 220, alpha]);
   });
@@ -37,6 +37,17 @@ describe("Studio PSD codec: actual binary encode/readback, synthetic pixels only
     const report = await verifyStudioPsdFile();
     expect(report).toMatchObject({ aiGenerated: false, realProviderAcceptance: false, layerCount: 3, width: 96, height: 64 });
     expect(report.checks).toHaveLength(5); expect(report.sha256).toMatch(/^[a-f0-9]{64}$/);
+  });
+  it("keeps the visible foreground above the background when reopened without the embedded preview", async () => {
+    const f = await fixture();
+    const body = await encodeStudioPsd(8, 8, [...f.layers].reverse(), async layer => f.bytes[layer.order]!, AbortSignal.timeout(3000));
+    const doc = readPsd(body, { useImageData: true, skipCompositeImageData: true });
+    // The stack must render correctly even in editors that discard the embedded composite.
+    const actual = await sharp({ create: { width: 8, height: 8, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+      .composite(doc.children!.map(layer => ({ input: Buffer.from(layer.imageData!.data), left: layer.left!, top: layer.top!,
+        raw: { width: layer.imageData!.width, height: layer.imageData!.height, channels: 4 as const } }))).raw().toBuffer();
+    expect([...actual.subarray(0, 4)]).toEqual([50, 70, 130, 255]);
+    expect([...actual.subarray(80, 84)]).toEqual([220, 70, 130, 255]);
   });
   it("bounds decoded pixels and writer copies before loading any files", async () => {
     expect(STUDIO_PSD_MAX_MEMORY_BYTES).toBe(256 * 1024 * 1024);
@@ -84,7 +95,7 @@ describe("Studio PSD codec: actual binary encode/readback, synthetic pixels only
     const document = readPsd(body, { useImageData: true });
     expect(document.children).toHaveLength(3);
     for (let index = 0; index < 3; index++) {
-      expect({ exact: Buffer.from(document.children![index]!.imageData!.data).equals(pixels[2 - index]!) }).toEqual({ exact: true });
+      expect({ exact: Buffer.from(document.children![index]!.imageData!.data).equals(pixels[index]!) }).toEqual({ exact: true });
     }
   });
   it("preserves explicit abort and bounds a reader that ignores cancellation", async () => {
@@ -101,9 +112,9 @@ describe("Studio PSD codec: actual binary encode/readback, synthetic pixels only
     const body = await encodeStudioPsd(8, 8, f.layers, async layer => f.bytes[layer.order]!, AbortSignal.timeout(3000));
     const psd = readPsd(body, { useImageData: true });
     expect(psd.children).toHaveLength(2);
-    expect(psd.children![1]!.imageData!.data.length).toBe(8 * 8 * 4);
-    expect(psd.children![0]!.top).toBe(1); expect(psd.children![0]!.bottom).toBe(4);
-    expect(psd.children![0]!.imageData!.height).toBe(3);
+    expect(psd.children![0]!.imageData!.data.length).toBe(8 * 8 * 4);
+    expect(psd.children![1]!.top).toBe(1); expect(psd.children![1]!.bottom).toBe(4);
+    expect(psd.children![1]!.imageData!.height).toBe(3);
     expect(psd.imageData!.data[3]).toBe(255);
   });
   it("exports eight 2K sparse layers at native size and retains alpha=1 shadows outside ink bounds", async () => {
@@ -126,7 +137,7 @@ describe("Studio PSD codec: actual binary encode/readback, synthetic pixels only
     const document = readPsd(body, { useImageData: true, totalMemoryLimit: 128 * 1024 * 1024 });
     expect(document.width).toBe(width); expect(document.height).toBe(height); expect(document.children).toHaveLength(8);
     for (const [index, layer] of document.children!.entries()) {
-      const sourceIndex = 7 - index, box = boxes[sourceIndex]!;
+      const sourceIndex = index, box = boxes[sourceIndex]!;
       expect(layer.name).toBe(`Synthetic ${sourceIndex}`); expect(layer.left).toBe(box.left); expect(layer.top).toBe(box.top);
       expect(layer.imageData!.width).toBe(box.width); expect(layer.imageData!.height).toBe(box.height);
       expect(layer.imageData!.data[3]).toBe(sourceIndex ? 1 : 255);
@@ -134,7 +145,7 @@ describe("Studio PSD codec: actual binary encode/readback, synthetic pixels only
     }
     // Recompose actual reopened crops with stored positions, not fixture layers.
     const composed = await sharp({ create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
-      .composite([...document.children!].reverse().map(layer => ({ input: Buffer.from(layer.imageData!.data), left: layer.left!, top: layer.top!,
+      .composite(document.children!.map(layer => ({ input: Buffer.from(layer.imageData!.data), left: layer.left!, top: layer.top!,
         raw: { width: layer.imageData!.width, height: layer.imageData!.height, channels: 4 as const } }))).raw().toBuffer();
     const preview = Buffer.from(document.imageData!.data);
     // Never feed multi-megabyte arrays to Vitest's deep-diff renderer: one

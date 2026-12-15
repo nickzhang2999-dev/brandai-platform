@@ -59,6 +59,24 @@ async function runOwnedLayerChecks({page,surface,origin,fixture,png,material,lay
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await notice.filter({hasText:'HTTP 400'}).waitFor();
     assert.equal(state().decompositionPosts,1);
     check('failed-task-replaces-running-notice-preserves-source-and-does-not-retry');
+    // A subsequent, independent AUTO planning failure is a server receipt.
+    // The shortcut must only open the manual settings and never send a POST.
+    assert.equal(await page.getByTestId('owned-layer-manual-fallback').count(),0);
+    await page.route('**/studio/decomposition?*',async route=>{
+      if(route.request().method()!=='GET') return route.continue();
+      const response=await route.fetch(),data=await response.json();
+      const previous=data.requests[0];
+      data.requests.unshift({...previous,requestId:'failed-analysis',mutationId:'58d28e2d-922f-4495-967a-40a985814556',
+        layerMode:'AUTO',analysisStatus:'FAILED',createdAt:new Date().toISOString(),
+        error:'分组名称或数量有冲突，未调用分层模型。可改为手动指定层数。'});
+      await route.fulfill({response,json:data});
+    });
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await page.getByTestId('owned-layer-manual-fallback').click();
+    const count=page.getByRole('combobox',{name:'拆分层数',exact:true});
+    await count.waitFor();assert.equal(await count.inputValue(),'4');
+    await count.selectOption('3');assert.equal(state().decompositionPosts,1);
+    check('known-planning-rejection-opens-manual-choices-without-a-paid-submit');
     report.unverified=['Real provider failure and model quality; this is a local fixture UI test'];
     return;
   }
@@ -66,6 +84,12 @@ async function runOwnedLayerChecks({page,surface,origin,fixture,png,material,lay
   await page.getByTestId('owned-layer-notice').filter({hasText:'图层已保存'}).waitFor();
   assert.deepEqual([...new Set(state().layerTaskReads.map(value=>value.status))],['PENDING','RUNNING','SUCCEEDED']);assert.equal(shapes().length,1);assert.notEqual(sourceRecord().meta?.novartOwned?.hidden,true);
   check('strict-saved-source-request-pending-running-succeeded-without-auto-insert');
+  const reuse=page.getByTestId('owned-layer-reuse');
+  await reuse.getByRole('button',{name:'展开图片图层',exact:true}).waitFor();
+  assert.equal(await page.getByTestId('owned-layer-submit').isVisible(),false);
+  await page.getByTestId('owned-layer-resubmit').click();
+  await button('确认重新分层').waitFor();assert.equal(state().decompositionPosts,1);
+  check('saved-layer-actions-come-first-and-reconfiguration-does-not-submit');
 
   setStage('layers-failed-download-is-atomic');const unchanged=state().canvas,baselineWrites=state().writes;await button('展开图片图层').click();
   await page.getByTestId('owned-layer-notice').filter({hasText:'图层暂时无法读取，原图未改动'}).waitFor();
