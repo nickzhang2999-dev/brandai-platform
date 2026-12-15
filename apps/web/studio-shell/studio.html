@@ -39,13 +39,13 @@
       <div class="ns-nav-divider"></div>
       <div id="ns-current-project-row" class="ns-current-project-row" hidden><a href="#/home" id="ns-current-workspace" data-route="workspace" aria-label="返回当前工作台" data-testid="studio-nav-workspace" hidden><svg><use href="#ns-icon-canvas"/></svg><span id="ns-workspace-label">当前工作台</span><i></i></a><div id="ns-current-project-actions"></div></div>
     </nav>
-    <div class="ns-sidebar-bottom"><a href="#/settings" class="ns-profile-link" data-route="settings" aria-label="个人偏好" title="个人偏好" data-testid="studio-nav-settings"><span id="ns-avatar" class="ns-avatar">N</span><span class="ns-profile-text"><strong id="ns-profile-label">Nine</strong><small>个人偏好</small></span><svg><use href="#ns-icon-settings"/></svg></a></div>
+    <div class="ns-sidebar-bottom"><a href="#/settings" class="ns-profile-link" data-route="settings" aria-label="个人偏好" title="个人偏好" data-testid="studio-nav-settings"><span id="ns-avatar" class="ns-avatar">我</span><span class="ns-profile-text"><strong id="ns-profile-label">我的账号</strong><small>个人偏好</small></span><svg><use href="#ns-icon-settings"/></svg></a></div>
   </aside>
   <main id="ns-main" tabindex="-1">
     <div class="ns-shell-top"><div class="ns-history"><button id="ns-back" disabled aria-label="返回上一页" title="返回上一页"><svg><use href="#ns-icon-back"/></svg></button><button id="ns-forward" disabled aria-label="前往下一页" title="前往下一页"><svg><use href="#ns-icon-next"/></svg></button></div><span id="ns-page-label">首页</span><div class="ns-top-actions"><a href="#/brand" class="ns-brand-shortcut" data-testid="studio-nav-brand"><svg><use href="#ns-icon-spark"/></svg>品牌规范</a><span class="ns-preview-label" title="项目与画布随品牌保存，进入项目即可编辑或提交图片生成">创作工作台</span></div></div>
     <div id="ns-meta-alert" class="ns-meta-alert" role="status" hidden><span id="ns-meta-message"></span><button id="ns-meta-retry">重新读取，保留草稿</button><button id="ns-favorites-retry" hidden>保存收藏</button></div>
     <section class="ns-page ns-home" data-page="home" aria-labelledby="ns-home-title">
-      <div class="ns-home-hero"><p class="ns-eyebrow" id="ns-greeting">你好，Nine</p><h1 id="ns-home-title">把想法，<br class="ns-mobile-break">变成作品。</h1><p class="ns-hero-caption">一张画布，展开你的下一个想法。</p>
+      <div class="ns-home-hero"><p class="ns-eyebrow" id="ns-greeting">你好</p><h1 id="ns-home-title">把想法，<br class="ns-mobile-break">变成作品。</h1><p class="ns-hero-caption">一张画布，展开你的下一个想法。</p>
         <div class="ns-creation-switch" role="group" aria-label="创作类型"><button type="button" id="ns-mode-image" aria-pressed="true"><svg aria-hidden="true"><use href="#ns-icon-image"/></svg><span>图片创作</span></button><button type="button" id="ns-mode-copywriting" aria-pressed="false"><span aria-hidden="true" class="ns-copy-icon">Aa</span><span>文案创作</span></button></div>
         <div id="ns-home-mode-status" class="ns-home-mode-status" role="status" aria-live="polite" hidden></div>
         <form id="ns-composer" class="ns-composer"><label class="ns-sr-only" for="ns-home-brief">写下创作需求</label><textarea id="ns-home-brief" aria-describedby="ns-home-brief-help" placeholder="描述你的设计想法，也可以带上图片…" rows="3"></textarea><div id="hs-attachments" class="hs-attachments" aria-label="需求图片" hidden></div><div class="ns-composer-footer"><span><button type="button" id="hs-pick" class="hs-pick" title="最多 4 张，单张 10 MB 以内的 PNG、JPG、WebP"><svg><use href="#ns-icon-plus"/></svg>添加图片</button><input id="hs-file-input" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden><span class="ns-composer-mode" hidden><svg><use href="#ns-icon-canvas"/></svg>创作画布</span><span class="ns-keyboard-hint">Enter 开始 · Shift + Enter 换行</span></span><button id="ns-create" class="ns-primary" type="submit"><span>开始创作</span><svg><use href="#ns-icon-arrow"/></svg></button></div></form>
@@ -102,8 +102,8 @@
       <div class="ns-page-heading"><div><h1 id="ns-settings-title">个人偏好</h1><p>把工作台调成你习惯的样子。</p></div></div>
       <form id="ns-settings-form" class="ns-form-card ns-settings-card">
         <div class="ns-settings-section ns-profile-section">
-          <div class="ns-settings-section-title"><span id="ns-settings-avatar" aria-hidden="true">N</span><div><h2>个人资料</h2><p>用于当前品牌的工作台显示</p></div></div>
-          <div class="ns-field-group"><label for="ns-settings-nickname">怎么称呼你 <span id="ns-settings-nickname-count" class="ns-field-count"></span></label><input id="ns-settings-nickname" maxlength="80" placeholder="Nine" aria-describedby="ns-settings-nickname-count"></div>
+          <div class="ns-settings-section-title"><span id="ns-settings-avatar" aria-hidden="true">我</span><div><h2>个人资料</h2><p>用于当前品牌的工作台显示</p></div></div>
+          <div class="ns-field-group"><label for="ns-settings-nickname">怎么称呼你 <span id="ns-settings-nickname-count" class="ns-field-count"></span></label><input id="ns-settings-nickname" maxlength="80" placeholder="填写昵称" aria-describedby="ns-settings-nickname-count"></div>
         </div>
         <div class="ns-settings-section ns-display-section"><h2>显示习惯</h2>
           <div class="ns-setting-row"><div><label for="ns-settings-density">列表间距</label><p>调整项目与素材卡片之间的留白</p></div><select id="ns-settings-density"><option value="comfortable">舒适</option><option value="compact">紧凑</option></select></div>

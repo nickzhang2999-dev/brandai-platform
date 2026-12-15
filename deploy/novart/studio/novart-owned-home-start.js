@@ -15,6 +15,8 @@ window.createHomeStart = function createHomeStart(host) {
   let checkingRecovery = false, modeSwitching = false, creationMode = 'image', modeError = '', requestedMode = null;
   let saveQueue = Promise.resolve(), recoveryWrites = 0, recoveryRevision = 0, recoverySavedRevision = 0;
   const runs = new Map(), states = new Map(), waiters = new Map();
+  let freshTextSubmission = null;
+  class UnsentHomeDraftConflict extends Error {}
   const dbPromise = new Promise((resolve, reject) => {
     const request = indexedDB.open('novart-owned-home-start', 1);
     const timer = setTimeout(() => reject(new Error('恢复空间打开超时')),8000);
@@ -275,7 +277,11 @@ window.createHomeStart = function createHomeStart(host) {
     try {
       // Only a new explicit click opts into first creation. Historical saved
       // handoffs without this flag keep their original upload-only meaning.
-      if (!submitted) submitted = {requestId:crypto.randomUUID(),brief,creationMode,projectName:Array.from(brief.trim().split('\n')[0] || '图片创作').slice(0,32).join(''),projectId:null,startCreation:Boolean(brief.trim()),creationStarted:false,creationAccepted:false};
+      freshTextSubmission = null;
+      if (!submitted) {
+        submitted = {requestId:crypto.randomUUID(),brief,creationMode,projectName:Array.from(brief.trim().split('\n')[0] || '图片创作').slice(0,32).join(''),projectId:null,startCreation:Boolean(brief.trim()),creationStarted:false,creationAccepted:false};
+        if (creationMode === 'image' && !items.length) freshTextSubmission = submitted;
+      }
       // Persist both creation identity and every upload identity before writes.
       await persist(); $('ns-create-status').textContent = '正在创建项目并保存需求…';
       if (!submitted.projectId) {
@@ -307,7 +313,8 @@ window.createHomeStart = function createHomeStart(host) {
         else if (state.failedId) void retryFailed(entry,state.failedId);
         else void resume(entry,true);
       });
-      retry.disabled = busy || checkingRecovery; actions.append(retry);
+      retry.disabled = busy || checkingRecovery;
+      if (!state.unsentConflict || !canEndHandoff()) actions.append(retry);
       if (state.failedId) {
         const item = items.find(value => value.id === state.failedId);
         if (item && failedItem(item)) { const remove = button('移除失败图片','ns-text-button',async () => {
@@ -315,7 +322,7 @@ window.createHomeStart = function createHomeStart(host) {
           if (removed && submitted?.projectId === entry.id) paint(entry,{kind:'error',title:'失败图片已移除',detail:'项目和已保存素材仍保留。可结束本次交接后继续编辑，不会自动提交创作。'});
         }); remove.disabled = busy || checkingRecovery; actions.append(remove); }
       }
-      if (canEndHandoff()) { const end = button('结束交接并进入项目','ns-text-button',endHandoff); end.disabled = busy || checkingRecovery; actions.append(end); }
+      if (canEndHandoff()) { const end = button('结束交接并进入项目',state.unsentConflict ? 'ns-primary' : 'ns-text-button',endHandoff); end.disabled = busy || checkingRecovery; actions.append(end); }
       actions.append(button('返回项目库','ns-text-button',() => host.goProjects())); box.append(actions);
     }
     $('ns-frames').classList.add('hs-transferring'); entry.frame.inert = true;
@@ -383,9 +390,10 @@ window.createHomeStart = function createHomeStart(host) {
     if (success === 'saved' && data.status === success && (!Number.isInteger(data.revision) || data.revision < 1)) return;
     clearTimeout(waiter.timer); waiters.delete(data.requestId);
     if (data.status === success) waiter.resolve();
+    else if (data.action === 'start-creation-result' && data.code === 'HOME_DRAFT_CONFLICT_UNSENT') waiter.reject(new UnsentHomeDraftConflict('项目中已有另一份草稿，请先核对原请求。'));
     else waiter.reject(new Error(typeof data.error === 'string' ? data.error.slice(0,240) : '画布保存尚未确认，请继续确认。'));
   }
-  async function run(entry) {
+  async function run(entry, firstTextAttempt = false) {
     const deadline = Date.now() + budgetMs;
     try {
       await saveQueue;
@@ -427,8 +435,21 @@ window.createHomeStart = function createHomeStart(host) {
         if (!submitted.brief.trim() || submitted.brief.length > 4000) throw new Error('创作需求长度不符合要求，请保留原始需求并在项目中继续编辑。');
         if (!current(entry) || !entry.ready) throw new Error('画布暂时不可用，需求和已保存素材仍保留。');
         paint(entry,{kind:'loading',title:submitted.creationMode === 'copywriting' ? '正在打开文案创作' : '正在开始创作',detail:submitted.creationMode === 'copywriting' ? '需求已保存，正在带入文案工作台。' : '需求和参考图已保存，正在提交这次创作。'});
+        // A rejection proves only this attempt did not send. Never use it to
+        // clear a timeout, an earlier attempt, or a restored request.
+        const matchesText = (record, started) => pendingMatches(record) && !items.length && record.submitted.creationMode === 'image'
+          && record.submitted.startCreation === true && record.submitted.creationStarted === started
+          && record.submitted.creationAccepted === false && record.submitted.brief === submitted.brief;
+        const first = firstTextAttempt && submitted.creationStarted === false && matchesText(stored,false);
         submitted.creationStarted = true; await persist();
-        await waitForCreation(entry,submitted,deadline);
+        try { await waitForCreation(entry,submitted,deadline); }
+        catch (error) {
+          if (!first || !(error instanceof UnsentHomeDraftConflict)) throw error;
+          if (!matchesText(await dbTask('readonly'),true)) throw error;
+          await replaceRecovery([], {...submitted, creationStarted:false});
+          paint(entry,{kind:'error',unsentConflict:true,title:'项目已有另一份草稿',detail:'本次需求尚未发送。结束交接后，项目原草稿和首页需求都会保留。'});
+          return;
+        }
         submitted.creationAccepted = true; await persist();
       }
       const completed = items, previous = submitted;
@@ -447,9 +468,11 @@ window.createHomeStart = function createHomeStart(host) {
     if (busy || checkingRecovery || !loaded || recoveryBlocked || !entry?.ready || !current(entry) || submitted?.projectId !== entry.id) return;
     if (states.get(entry.id)?.kind === 'error' && !retry) { paint(entry,states.get(entry.id)); return; }
     if (runs.has(entry.id)) return;
+    const firstTextAttempt = freshTextSubmission === submitted;
+    freshTextSubmission = null;
     const task = (async () => {
       if (navigator.locks) await navigator.locks.request('novart-owned-home-' + entry.id,{ifAvailable:true},async lock => {
-        if (lock) await run(entry);
+        if (lock) await run(entry, firstTextAttempt);
         else paint(entry,{kind:'error',sibling:true,title:'另一页面正在处理图片',detail:'请等另一页面处理结束后继续确认，原图仍保留。'});
       });
       else await run(entry);

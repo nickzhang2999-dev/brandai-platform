@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { prisma, Prisma } from "@brandai/db";
-import { WorkbenchProfile, WorkbenchShellSaveInput, WorkbenchShellState, WorkbenchProjectCreateInput,
+import { WorkbenchProfile, WorkbenchShellSaveInput, WorkbenchShellState, WorkbenchProjectCreateInput, WorkbenchProjectGeneration,
   WorkbenchContextSaveInput, WorkbenchArchiveInput, WorkbenchDraftSaveInput, WorkbenchDraftView, NativeProjectQueryInput } from "@brandai/contracts";
 import { ApiException } from "./api";
 import { requireWorkspaceRole } from "./workspace";
+import { projectStudioGenerationResults, studioArtifactViewSelect } from "./studio-generation-result-view";
 import { readEditorDocument } from "./editor-documents";
 
 type Db = Prisma.TransactionClient;
@@ -64,13 +65,49 @@ export async function saveStudioState(workspaceId: string, userId: string, raw: 
 }
 export async function studioProjects(workspaceId: string, userId: string) {
   await requireWorkspaceRole(workspaceId, userId, "VIEWER");
+  // Fetch the newest receipt and message per project in batches. A conversation
+  // can fail before a generation exists. Never read prompts or private output URLs.
+  const scope = { workspaceId, userId };
   const rows = await prisma.project.findMany({ where: { workspaceId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1000,
     select: { id: true, name: true, createdAt: true, archivedAt: true,
-      workbenchState: { select: { archiveRevision: true, updatedAt: true } }, editorDocument: { select: { revision: true, updatedAt: true } } } });
-  return { projects: rows.map(p => ({ projectId: p.id, projectName: p.name, version: version(p.editorDocument?.revision),
-    createdAt: now(p.createdAt), updatedAt: Math.max(p.createdAt.getTime(), now(p.editorDocument?.updatedAt) ?? 0, now(p.workbenchState?.updatedAt) ?? 0),
-    archivedAt: now(p.archivedAt), archiveRevision: p.workbenchState?.archiveRevision ?? 0, hasCanvas: !!p.editorDocument,
-  })) };
+      workbenchState: { select: { archiveRevision: true, updatedAt: true } }, editorDocument: { select: { revision: true, updatedAt: true } },
+      studioConversations: { where: scope, select: { messages: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1,
+        select: { status: true, createdAt: true, updatedAt: true, expiresAt: true, generationRequestId: true } } } },
+      generations: { where: { workspaceId, studioRequest: { is: scope } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1,
+        select: { studioRequest: { select: {
+          workspaceId: true, userId: true, projectId: true, generationId: true, status: true, createdAt: true, updatedAt: true, expiresAt: true,
+          outputs: { where: { workspaceId }, select: { id: true, expiresAt: true } },
+          artifacts: { where: scope, select: studioArtifactViewSelect },
+        } } } },
+    } });
+  const clock = Date.now();
+  return { projects: rows.map(p => {
+    const message = p.studioConversations[0]?.messages[0];
+    const request = p.generations[0]?.studioRequest;
+    let generation = null;
+    let updatedAt = Math.max(p.createdAt.getTime(), now(p.editorDocument?.updatedAt) ?? 0, now(p.workbenchState?.updatedAt) ?? 0);
+    if (!p.archivedAt && message && !message.generationRequestId && (!request || message.createdAt > request.createdAt)) {
+      updatedAt = Math.max(updatedAt, message.updatedAt.getTime());
+      const state = message.status === "CLARIFICATION" || message.status === "FAILED" ? message.status
+        : message.expiresAt.getTime() <= clock ? "CHECK" : message.status === "PENDING" ? "PENDING" : "RUNNING";
+      generation = WorkbenchProjectGeneration.parse({ state });
+    } else if (!p.archivedAt && request && request.workspaceId === workspaceId && request.userId === userId && request.projectId === p.id) {
+      updatedAt = Math.max(updatedAt, request.updatedAt.getTime(), ...request.artifacts.map(a => a.updatedAt.getTime()));
+      if (request.status === "SUCCEEDED") {
+        // Provider success on its own says nothing about archive availability.
+        const view = projectStudioGenerationResults(request, { outputs: request.outputs, artifacts: request.artifacts, project: p }, clock);
+        generation = WorkbenchProjectGeneration.parse(view.resultState === "READY"
+          ? { state: "READY", previewSha256: view.results[0]!.assetSha256 }
+          : { state: view.resultState === "FAILED" ? "ARCHIVE_FAILED" : "SAVING" });
+      } else {
+        const expired = request.status !== "FAILED" && request.expiresAt.getTime() <= clock;
+        generation = WorkbenchProjectGeneration.parse({ state: expired ? "CHECK" : request.status });
+      }
+    }
+    return { projectId: p.id, projectName: p.name, version: version(p.editorDocument?.revision),
+      createdAt: now(p.createdAt), updatedAt, archivedAt: now(p.archivedAt), archiveRevision: p.workbenchState?.archiveRevision ?? 0,
+      hasCanvas: !!p.editorDocument, generation };
+  }) };
 }
 export async function createStudioProject(workspaceId: string, userId: string, raw: unknown) {
   await requireWorkspaceRole(workspaceId, userId, "EDITOR");

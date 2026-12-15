@@ -18,8 +18,13 @@ import { SolMark } from "./SolPersonalization";
 
 type Draft = Omit<StudioConversationDraftInput, "revision">;
 type Input = z.infer<typeof StudioConversationInput>;
+export class UnsentHomeDraftConflict extends Error {
+  override name = "UnsentHomeDraftConflict";
+}
 export type OwnedConversationHandle = { ready(): boolean; flush(): Promise<void>; confirmed(): boolean; chooseCanvasTarget(reference: StudioConversationReference | null, implicit?: boolean): void; addReferences(refs: StudioConversationReference[], quickEditTargetId?: string): void; configureReferences(refs: StudioConversationReference[], managedHashes: string[], targetId?: string): void; restoreText(text: string): void; stageWritingPrompt(text: string): void; sizeSelection(): Draft["sizeSelection"]; quickEdit(ref: StudioConversationReference, text: string): Promise<void>; startHome(text: string, mutationId: string, refs: StudioConversationReference[]): Promise<void> };
 type Props = { desk?: SolDesk; start?: ReactNode; workspaceId: string; projectId: string; userId: string; readOnly: boolean;
+  onHistoryReady?(hasConversation: boolean): void;
+  resultReference?(task: GenerationTask, image: PersistentImage): StudioConversationReference;
   api: ReturnType<typeof createOwnedEditorApi> | null;
   prepare(target?: StudioConversationReference): Promise<{ documentRevision: number; workflowRevision: number; outputFrameId?: string }>;
   projectContext?: { enabled: boolean; available: boolean; blocked: boolean; onChange(value: boolean): void; onOpen(): void; prepare(): Promise<number | undefined> };
@@ -72,6 +77,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
     if (order < (acceptedOrder.current.get(message.messageId) ?? 0)) return;
     acceptedOrder.current.set(message.messageId, order);
     const current = [...messagesRef.current.filter(value => value.messageId !== message.messageId), message].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-200);
+    if (!messagesRef.current.length) latest.current.onHistoryReady?.(true);
     messagesRef.current = current; setMessages(current);
     if (message.generation) latest.current.onGeneration(message.generation);
   }, []);
@@ -91,6 +97,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
         revision.current = page.draft?.revision ?? 0;
         const restored = page.draft ? draftValue(page.draft) : empty();
         confirmedDraft.current = restored; updateDraft(restored); readyRef.current = true; setReady(true);
+        if (!page.messages.length) latest.current.onHistoryReady?.(!!pending.current);
       }
       if (latest.current.desk && pending.current && !sendBusy.current) {
         const operation = pending.current;
@@ -206,8 +213,25 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
         return;
       }
       if (pending.current && pending.current.mutationId !== mutationId) throw new Error("请先确认上一份对话提交。");
-      if (!pending.current && draftRef.current.text.trim() && draftRef.current.text !== text) throw new Error("对话里已有另一份未发送需求，请先保留或清空，再继续首页创作。");
-      if (!pending.current) { ownedTargetId.current = null; updateDraft({ ...empty(), text, references: refs }); }
+      if (!pending.current) {
+        const current = draftRef.current;
+        // homeBriefDraft trims only the initial, reference-free brief. Never
+        // apply that exception to an edited draft or an unconfirmed request.
+        const restored = !unknown && !messagesRef.current.length && same(current, confirmedDraft.current);
+        const initialBrief = restored && revision.current === 0 && same(current, { ...empty(), text: text.trim() });
+        const homeDraft = { ...empty(), text, references: refs };
+        if (!initialBrief && !same(current, empty()) && !same(current, homeDraft)) {
+          const reason = "对话里已有另一份未发送需求，请先保留或清空，再继续首页创作。";
+          // Only this pre-send guard can certify that the editor sent nothing.
+          if (restored && !saveBusy.current && !saveSnapshot.current && !refs.length && same(current, { ...empty(), text: current.text })
+            && current.text.trim() && current.text.trim() !== text.trim() && !localStorage.getItem(keyRef.current)) {
+            throw new UnsentHomeDraftConflict(reason);
+          }
+          throw new Error(reason);
+        }
+        ownedTargetId.current = null;
+        updateDraft(homeDraft);
+      }
       const acceptedMessage = await send({ mutationId });
       if (!acceptedMessage || acceptedMessage.mutationId !== mutationId) throw new Error("首次创作还没确认提交结果，原需求仍保留。");
     },
@@ -282,7 +306,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
     })(); }, delay);
     return () => clearTimeout(interval);
   }, [messages, ready, paused, accept]);
-  useEffect(() => { if (follow.current) history.current?.scrollTo({ top: history.current.scrollHeight, behavior: "auto" }); }, [messages]);
+  useEffect(() => { if (follow.current) history.current?.scrollTo({ top: history.current.scrollHeight, behavior: "auto" }); }, [messages, props.desk?.active]);
   useEffect(() => {
     const saveOnLeave = () => {
       // Do not race an in-flight/uncertain write, commit an IME fragment, or
@@ -305,13 +329,37 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
     if (draftRef.current.text.trim()) { props.onNotice("输入框还有未发送内容，请先保留或清空，再选择这条需求的处理方式。"); input.current?.focus(); return; }
     ownedTargetId.current = null; updateDraft({ ...draftRef.current, text: targetId ? message.text : `生成一张新图：${message.text}`, references: message.references, quickEditTargetId: targetId ?? null }); input.current?.focus();
   }
+  function continueEdit(task: GenerationTask, image: PersistentImage) {
+    if (composing.current || !props.resultReference) return;
+    const reference = props.resultReference(task, image);
+    chooseCanvasTarget(reference);
+    setComposerCollapsed(false);
+    requestAnimationFrame(() => input.current?.focus());
+    props.onNotice("已选中" + reference.name + "，写下修改要求后再发送。");
+  }
   function reedit(message: Message) {
     // Recover a draft only. Never reuse an accepted mutation or call send().
     if (props.readOnly || !readyRef.current || sendBusy.current || pending.current || composing.current) return;
     setComposerCollapsed(false);
-    if (draftRef.current.text.trim() || draftRef.current.references.length > 0 && JSON.stringify(draftRef.current.references) !== JSON.stringify(message.references)) { props.onNotice("输入框中还有未发送的需求或不同引用，请先保留或清空，再重新编辑这条需求。"); input.current?.focus(); return; }
-    const target = message.intent?.action === "modify" ? message.references.find(value => value.shapeId && value.referenceId === message.intent?.targetReferenceId) : undefined;
-    ownedTargetId.current = null; updateDraft({ text: message.text, references: message.references, quickEditTargetId: target?.referenceId ?? null, sizeSelection: message.intent?.sizeSelection ?? draftRef.current.sizeSelection, ...(message.generation?.psdLayerMode ? { psdLayerMode: message.generation.psdLayerMode, ...(message.generation.psdLayerMode === "MANUAL" && message.generation.psdLayerCount ? { psdLayerCount: message.generation.psdLayerCount } : {}) } : {}) });
+    // Intake may fail before there is an intent or a generation. Reuse only
+    // the matching receipt's editable fields, never its mutation or decision.
+    const original = message.originalInput?.mutationId === message.mutationId
+      && same(message.originalInput.references, message.references) ? message.originalInput : undefined;
+    const targetId = message.intent ? (message.intent.action === "modify" ? message.intent.targetReferenceId : null)
+      : original?.quickEditTargetId;
+    const target = message.references.find(value => value.shapeId && value.referenceId === targetId);
+    const current = draftRef.current;
+    if (current.text.trim() || current.references.length && !same(current.references, message.references)
+      || current.quickEditTargetId && current.quickEditTargetId !== target?.referenceId) {
+      props.onNotice("输入框中还有未发送的需求或不同引用，请先保留或清空，再重新编辑这条需求。");
+      input.current?.focus(); return;
+    }
+    const psd = message.generation ?? original;
+    ownedTargetId.current = null;
+    updateDraft({ text: message.text, references: message.references, quickEditTargetId: target?.referenceId ?? null,
+      sizeSelection: message.intent?.sizeSelection ?? original?.sizeSelection ?? current.sizeSelection,
+      ...(psd?.psdLayerMode ? { psdLayerMode: psd.psdLayerMode,
+        ...(psd.psdLayerMode === "MANUAL" && psd.psdLayerCount ? { psdLayerCount: psd.psdLayerCount } : {}) } : {}) });
     props.onNotice("需求已放回输入框，请确认图片和内容后点击发送。"); input.current?.focus();
   }
   const rules = <>
@@ -398,8 +446,10 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
             {!!message.intent?.options?.length && !message.originalInput && message.intent.modelStatus !== "UNKNOWN" && <p className="text-xs text-muted-foreground">这条历史需求缺少原始设置，请重新选择图片并确认尺寸后提交。</p>}
             {message.intent?.imagePrompt && <details className="rounded-xl border border-border p-3 text-xs" data-testid="conversation-image-prompt"><summary className="cursor-pointer">实际生成描述</summary><p className="mt-2 text-muted-foreground">生成使用此需求描述，并应用当前品牌和尺寸规则。</p><p className="mt-2 whitespace-pre-wrap break-words leading-6">{message.intent.imagePrompt}</p></details>}
             {message.error && !message.generation && <p role="alert" className="p-2 text-xs leading-6">{message.error}</p>}
+            {message.status === "FAILED" && !message.generation && <button type="button" className={button}
+              disabled={locked} onClick={() => reedit(message)}>重新编辑</button>}
             {active(message) && !message.generation && <p className="p-2 text-xs text-muted-foreground">{Date.now() >= deadline(message) ? "等待较久，请读取任务确认；不会重复调用模型。" : "需求已提交，正在核对图片和尺寸…"}</p>}
-            {message.generation && <OwnedGenerationCard onRework={props.onRework} compact editInstruction={message.text} isImagePlaced={props.isImagePlaced} activityNotice={active(message) && Date.now() >= deadline(message) ? "等待较久，请读取任务确认；不会重复调用模型。" : undefined} task={message.generation} api={props.api} canEdit={!props.readOnly} recoveryDisabled={locked} onReedit={() => reedit(message)} onTask={task => acceptGeneration(message.messageId, task)} onNotice={props.onNotice} onInsert={image => props.onInsert(image, message.intent?.action === "modify" ? message.references.find(ref => ref.referenceId === message.intent?.targetReferenceId)?.shapeId : undefined)} onInsertLayers={props.onInsertLayers} />}
+            {message.generation && <OwnedGenerationCard onContinueEdit={props.resultReference ? continueEdit : undefined} onRework={props.onRework} compact editInstruction={message.text} isImagePlaced={props.isImagePlaced} activityNotice={active(message) && Date.now() >= deadline(message) ? "等待较久，请读取任务确认；不会重复调用模型。" : undefined} task={message.generation} api={props.api} canEdit={!props.readOnly} recoveryDisabled={locked} onReedit={() => reedit(message)} onTask={task => acceptGeneration(message.messageId, task)} onNotice={props.onNotice} onInsert={image => props.onInsert(image, message.intent?.action === "modify" ? message.references.find(ref => ref.referenceId === message.intent?.targetReferenceId)?.shapeId : undefined)} onInsertLayers={props.onInsertLayers} />}
             {ownedConversationChoices(message, "correction").length > 0 && <details className="rounded-xl border border-border p-3 text-xs" data-testid="conversation-correction-options"><summary className="cursor-pointer">判断错了</summary><p className="my-2 leading-6 text-muted-foreground">选择下面的处理方式会重新生成并消耗额度，原图和当前输入都会保留。</p><div className="flex flex-wrap gap-2">{ownedConversationChoices(message, "correction").map(option => <button key={option.id} type="button" className={button} disabled={locked} onClick={() => void send(undefined, { messageId: message.messageId, optionId: option.id, kind: "correction" }).catch(() => undefined)}>{option.label}</button>)}</div></details>}
           </div>
         </div>

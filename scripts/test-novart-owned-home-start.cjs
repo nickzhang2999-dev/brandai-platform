@@ -208,6 +208,54 @@ function harness(options = {}) {
     f.ack(first,{status:'failed',error:'Synthetic editor save rejected'});await run;assert(f.module.hasDraft());
     const recovered=harness({stored:f.data});await recovered.ready();await recovered.create();await recovered.resume();assert.equal(recovered.creates.length,0);assert.equal(recovered.posts[0].value.requestId,first.requestId);assert.equal(recovered.posts[0].value.text,first.text);count++;
   }
+  const conflict = {status:'failed',code:'HOME_DRAFT_CONFLICT_UNSENT',error:'对话里已有另一份未发送需求'};
+  async function textHandoff(options={}) {
+    const f=harness({autoAck:false,...options});await f.ready();await flush(()=>!f.module.snapshot().checkingRecovery);
+    if (!options.stored) f.get('ns-home-brief').value='保留我的首页需求';
+    await f.create();const run=f.resume();await flush(()=>f.posts.length===1);
+    return {f,run,first:f.posts[0].value};
+  }
+  {
+    const {f,run,first}=await textHandoff();
+    f.ack(first,{...conflict,projectId:'another-project'});await flush();assert.equal(f.module.snapshot().canEndHandoff,false);
+    f.ack(first,conflict);await run;await f.module.resume(f.entry);
+    assert.equal(f.data.submitted.requestId,first.requestId);assert.equal(f.module.snapshot().canEndHandoff,true);
+    assert.equal(findControl(f,'继续确认'),undefined);
+    assert.equal(f.entry.frame.inert,true);assert.equal(f.posts.length,1);
+    await findControl(f,'结束交接并进入项目').click();
+    assert.equal(f.data.submitted,null);assert.equal(f.entry.frame.inert,false);
+    assert.equal(f.get('ns-home-brief').value,first.text);assert.equal(f.get('ns-home-brief').readOnly,false);
+    assert.equal(f.creates.length,1);assert.equal(f.posts.length,1);assert.equal(f.requests.length,0);count++;
+  }
+  {
+    const {f,run,first}=await textHandoff();
+    f.ack(first,conflict);await run;
+    f.replaceInSibling({...f.data,submitted:{...f.data.submitted,creationStarted:true}});
+    await findControl(f,'结束交接并进入项目').click();
+    assert.equal(f.module.snapshot().canEndHandoff,false);assert.equal(f.data.submitted.requestId,first.requestId);
+    assert.equal(f.entry.frame.inert,true);assert.equal(f.posts.length,1);count++;
+  }
+  for (const cause of ['timeout','untyped']) {
+    const {f,run,first}=await textHandoff();
+    if (cause==='timeout') f.fire(30000); else f.ack(first,{status:'failed',error:conflict.error});
+    await run;assert.equal(f.module.snapshot().canEndHandoff,false);
+    const retry=f.resume();await flush(()=>f.posts.length===2);assert.deepEqual(f.posts[1].value,first);
+    f.ack(first,conflict);await retry;assert.equal(f.module.snapshot().canEndHandoff,false);
+    assert.equal(f.data.submitted.requestId,first.requestId);assert.equal(f.data.submitted.creationStarted,true);count++;
+  }
+  {
+    const restored={version:1,items:[],creationMode:'image',submitted:{requestId:randomUUID(),projectId:'project-fixture',brief:'恢复请求',projectName:'原项目',creationMode:'image',startCreation:true,creationStarted:false,creationAccepted:false}};
+    for (const options of [{noLocks:true},{stored:restored}]) {
+      const {f,run,first}=await textHandoff(options);f.ack(first,conflict);await run;
+      assert.equal(f.module.snapshot().canEndHandoff,false);assert.equal(f.data.submitted.requestId,first.requestId);count++;
+    }
+  }
+  {
+    const f=harness({autoAck:false});await f.ready();await f.add();f.get('ns-home-brief').value='附图需求';await f.create();
+    const run=f.resume();await flush(()=>f.posts.length===1);f.ack(f.posts[0].value);await flush(()=>f.posts.length===2);
+    f.ack(f.posts[1].value,conflict);await run;assert.equal(f.module.snapshot().canEndHandoff,false);
+    assert.equal(f.data.items.length,1);assert.equal(f.data.submitted.creationStarted,true);count++;
+  }
   {
     const requestId=randomUUID(),f=harness({stored:{version:1,items:[],submitted:{requestId,projectId:'project-fixture',brief:'旧版仅保存需求',projectName:'旧项目'}}});await f.ready();await f.create();await f.resume();assert.equal(f.creates.length,0);assert.equal(f.posts.length,0,'Historical records are upload-only, never retrospective paid creation');assert.equal(f.module.hasDraft(),false);count++;
   }

@@ -337,6 +337,17 @@ function Review({ document: doc, pieces, proof, readOnly, revision, onLocate, on
         </div>
       </div>
       <aside aria-label="核对作品" className="flex w-full shrink-0 flex-col border-t border-border bg-card md:w-72 md:overflow-auto md:border-l md:border-t-0 lg:w-80">
+        {/* Keep exports above the preview toolbar and reachable while reviewing long copy. */}
+        <div className="sticky top-0 z-10 shrink-0 border-b border-border bg-card px-5 py-4">
+          {exportError && <p role="alert" className="mb-3 text-xs text-destructive">{exportError}</p>}
+          <div className="flex gap-2">
+            <button type="button" disabled={!url || busy} data-testid="sol-proof-export-png" onClick={() => void download("png")}
+              className={action + " h-10 flex-1 bg-primary px-3 text-primary-foreground hover:bg-accent-deep"}>
+              <Download size={15} />导出 PNG
+            </button>
+            <button type="button" disabled={!url || busy} onClick={() => void download("svg")} className={secondary + " min-h-10"}>导出 SVG</button>
+          </div>
+        </div>
         <div className="border-b border-border p-5">
           <p className="mb-2 text-xs text-muted-foreground">{proof.label}{revision !== undefined && "  ·  画布版本 " + revision}{readOnly && "  ·  只读"}</p>
           <h2 className="break-words text-lg font-semibold leading-snug">{proof.title}</h2>
@@ -380,16 +391,6 @@ function Review({ document: doc, pieces, proof, readOnly, revision, onLocate, on
               </span>
               <span className="mt-1 block whitespace-pre-wrap break-words leading-6">{item.text}</span>
             </button>)}
-          </div>
-        </div>
-        <div className="sticky bottom-0 border-t border-border bg-card p-5">
-          {exportError && <p role="alert" className="mb-3 text-xs text-destructive">{exportError}</p>}
-          <div className="flex gap-2">
-            <button type="button" disabled={!url || busy} data-testid="sol-proof-export-png" onClick={() => void download("png")}
-              className={action + " h-10 flex-1 bg-primary px-3 text-primary-foreground hover:bg-accent-deep"}>
-              <Download size={15} />导出 PNG
-            </button>
-            <button type="button" disabled={!url || busy} onClick={() => void download("svg")} className={secondary + " min-h-10"}>导出 SVG</button>
           </div>
         </div>
       </aside>

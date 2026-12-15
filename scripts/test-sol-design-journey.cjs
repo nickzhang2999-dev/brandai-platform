@@ -195,6 +195,28 @@ async function verifyProofDesk({page,output,expected,start,approved,state,read,s
       'Control or fitted artwork clipped horizontally: '+JSON.stringify(rect));
   };
 
+  // The deployment badge is injected outside React on previews. Keep it
+  // present and hit-testable while exercising both native export controls.
+  async function checkExportTargets() {
+    const badge=await page.evaluateHandle(()=>{
+      const overlay=document.createElement('div');
+      overlay.style.cssText='position:fixed;z-index:99999;right:min(108px,8vw);bottom:12px;width:min(384px,92vw);height:29px;pointer-events:auto';
+      document.body.append(overlay);
+      return overlay;
+    });
+    try {
+      for(const control of [review.getByTestId('sol-proof-export-png'),button(review,'导出 SVG')]) {
+        await control.scrollIntoViewIfNeeded();
+        await fits(control);
+        const hit=await control.evaluate(el=>{
+          const box=el.getBoundingClientRect();
+          return [0.25,0.5,0.75].every(f=>el.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height*f)));
+        });
+        assert.ok(hit,'Review exports must clear the preview toolbar at '+page.viewportSize().width+'px');
+      }
+    } finally {await badge.evaluate(el=>el.remove());await badge.dispose();}
+  }
+
   setStage('sol-gallery-saved-frames');
   await saved();
   const {revision,writes,canvas:encoded}=state(),mutations=[];
@@ -224,6 +246,7 @@ async function verifyProofDesk({page,output,expected,start,approved,state,read,s
     await artwork(wide);
     await fits(art);
     await screenshot('11-review-mobile');
+    await checkExportTargets();
     check('gallery-renders-four-native-frames-and-opens-the-correct-landscape-on-a-narrow-screen');
 
     setStage('sol-review-export-and-locate');
@@ -242,6 +265,7 @@ async function verifyProofDesk({page,output,expected,start,approved,state,read,s
     const copy=review.locator('[data-testid="sol-proof-copy"][data-item-id="'+headingId(wide)+'"]');
     assert.ok((await copy.innerText()).includes(replacement));
     await screenshot('11-review');
+    await checkExportTargets();
     const [download]=await Promise.all([page.waitForEvent('download'),review.getByTestId('sol-proof-export-png').click()]);
     const file=path.join(output,'11-proof-wide.png');
     await download.saveAs(file);
@@ -438,7 +462,14 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
       await works.getByText('尚未读取，待核对').nth(1).waitFor();
       for(const [i,f] of frames.entries()) {
         await works.getByRole('button',{name:new RegExp('第 '+(i+1)+' 稿.*'+f.ratio)}).click();
-        const image=page.locator('[data-task-id="'+brief.deliveries[i]+'"] [data-version-id="version-'+f.id+'"] img');
+        const selector='[data-task-id="'+brief.deliveries[i]+'"] [data-version-id="version-'+f.id+'"] img';
+        const image=page.locator(selector);
+        // The result card can mount before Chromium starts its lazy image load.
+        await image.scrollIntoViewIfNeeded();
+        await page.waitForFunction(selector=>{
+          const img=document.querySelector(selector);
+          return img?.complete && img.naturalWidth>0;
+        },selector,{timeout:10000});
         const actual=await image.evaluate(async img=>{
           await img.decode();
           const response=await fetch(img.currentSrc,{cache:'no-store'});

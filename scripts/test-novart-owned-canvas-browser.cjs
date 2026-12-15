@@ -21,7 +21,7 @@ const copywritingOnly = process.env.NOVART_OWNED_COPYWRITING_ONLY === '1';
 const journeyOnly = process.env.NOVART_OWNED_DESIGN_JOURNEY === '1';
 const preview = journeyOnly && require.main?.filename === path.join(__dirname,'run-sol-design-preview.cjs') ? require.main.exports : null;
 const sessionKey = preview && crypto.randomUUID();
-const targetOnly = ['1', 'detail', 'rework'].includes(process.env.NOVART_OWNED_TARGET_ONLY);
+const targetOnly = ['1', 'detail', 'rework', 'resume'].includes(process.env.NOVART_OWNED_TARGET_ONLY);
 const solLayerOnly = process.env.NOVART_OWNED_SOL_LAYER_ONLY === '1';
 const layerRepairOnly = process.env.NOVART_OWNED_LAYER_REPAIR_ONLY === '1';
 const projectContextOnly = process.env.NOVART_OWNED_PROJECT_CONTEXT_ONLY === '1';
@@ -267,6 +267,17 @@ async function fixtureSettled(condition) {const deadline=Date.now()+10000;while(
   await context.route('**/*',route=>{const u=new URL(route.request().url());if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){report.externalRequests.push(u.hostname);return route.abort();}return route.continue();});
   const page=await context.newPage(); page.on('pageerror',e=>report.errors.push(e.name));
   const canvasTool=async name=>{const control=page.getByRole('button',{name,exact:true});if(!await control.isVisible())await page.getByRole('button',{name:'更多画布工具',exact:true}).click();await control.click();};
+  if (['1', 'resume'].includes(process.env.NOVART_OWNED_TARGET_ONLY)) {
+    stage = 'sol-conversation-resume';
+    report.resumeChecks = [];
+    await require('./check-sol-conversation-resume.cjs').run({
+      context, origin, fixture, material, contracts, check: name => report.resumeChecks.push(name),
+    });
+    assert.equal(conversationPosts.length + generationPosts, 0);
+    assert.deepEqual(report.externalRequests, []); assert.deepEqual(report.errors, []);
+    if (process.env.NOVART_OWNED_TARGET_ONLY === 'resume') { report.passed = true; return; }
+    canvas = ''; revision = 0; writes = 0; conversationDraft = null;
+  }
   stage='open-owned-editor';await page.goto(origin+'/studio-editor');
   await page.getByTestId('owned-canvas').waitFor();
   const surface=page.getByTestId('owned-canvas');

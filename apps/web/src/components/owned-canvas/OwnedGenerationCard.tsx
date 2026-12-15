@@ -12,6 +12,7 @@ import { OwnedEditReview, type ReworkAction } from "./OwnedEditReview";
 import { SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
 
 type Props = { task: GenerationTask; api: ReturnType<typeof createOwnedEditorApi> | null; canEdit: boolean; editInstruction?: string; onRework?: ReworkAction;
+  onContinueEdit?(task: GenerationTask, image: PersistentImage): void;
   isImagePlaced?(image: PersistentImage): boolean; compact?: boolean; activityNotice?: string; recoveryDisabled?: boolean; onReedit?(): void;
   onTask(task: GenerationTask): void; onNotice(message: string): void; onInsert(image: PersistentImage): Promise<void>;
   onInsertLayers?(task: DecompositionTask, source: PersistentImage): Promise<void> };
@@ -19,9 +20,21 @@ const button = "rounded-full border border-border px-3 py-2 text-xs disabled:opa
 const explain = (error: unknown) => error instanceof Error ? error.message : "任务尚未确认，请刷新后继续。";
 const imageKey = (image: GenerationTask["results"][number]) => image.versionId + ":" + image.assetSha256;
 
+// Older receipts have no reason code. Preserve the service's public wording
+// without interpreting arbitrary provider text, HTTP statuses or billing state.
+function failureSummary({ error, mode }: GenerationTask) {
+  const kept = mode === "modify" ? "原图已保留。" : "需求已保留。";
+  if (error && /^(生成服务|图片模型|图片服务|等待图片模型|连接图片模型|参考图片读取失败)/.test(error)) {
+    const [reason, next] = error.split("。");
+    const action = next?.startsWith("请联系管理员") ? next + "。" : next?.includes("请稍后再试") ? "请稍后再试。" : "";
+    return kept + reason + "。" + action;
+  }
+  return (mode === "modify" ? "本次修改未完成。" : "本次生成未完成。") + kept;
+}
+
 /** Reads only existing receipts. Archive/check retries are separate explicit
  * actions and never submit another image-generation request. */
-export function OwnedGenerationCard({ task, api, canEdit, onTask, onNotice, onInsert, onInsertLayers, compact = false, activityNotice, recoveryDisabled = false, onReedit, isImagePlaced, editInstruction, onRework }: Props) {
+export function OwnedGenerationCard({ task, api, canEdit, onContinueEdit, onTask, onNotice, onInsert, onInsertLayers, compact = false, activityNotice, recoveryDisabled = false, onReedit, isImagePlaced, editInstruction, onRework }: Props) {
   const selection = ownedPsdSelection(task);
   const alive = useRef(false), running = useRef(false), latest = useRef({ task, api, canEdit });
   latest.current = { task, api, canEdit };
@@ -113,7 +126,7 @@ export function OwnedGenerationCard({ task, api, canEdit, onTask, onNotice, onIn
     {task.layerEdit ? <p className="text-xs text-muted-foreground">定向图层改稿 · 请在 Sol 记录中查看或替换对应图层。</p> :
       !compact && task.mode === "modify" && <p className="text-xs text-muted-foreground">整图修改 · 原图保留</p>}
     {task.status === "FAILED" && task.error === SOL_QUEUED_IMAGE_CANCELLED ? <p role="status">{SOL_QUEUED_IMAGE_CANCELLED}</p> : compact && task.status === "FAILED" ? <div className="space-y-2">
-      <p role="alert" className="text-xs leading-6">{task.error?.startsWith("生成服务") ? task.error.split("。")[0] + "。" : "本次" + (task.mode === "modify" ? "修改" : "生成") + "未完成。"}{task.mode === "modify" ? "原图已保留。" : "需求已保留。"}</p>
+      <p role="alert" className="text-xs leading-6">{failureSummary(task)}</p>
       <div className="flex flex-wrap items-start gap-3 text-xs"><details className="min-w-0 flex-1"><summary className="cursor-pointer text-muted-foreground">查看详情</summary><p className="mt-2 break-words leading-6 text-muted-foreground">{task.error || "具体原因尚未确认，请查看任务状态。"}</p></details>{onReedit && <button type="button" className="rounded-full text-primary disabled:opacity-40" disabled={!canEdit || recoveryDisabled} onClick={onReedit}>重新编辑</button>}</div>
     </div> : <p role={task.resultState === "FAILED" ? "alert" : undefined} className="text-xs leading-5 text-muted-foreground">{task.status === "FAILED" ? task.error : task.resultState === "READY" ? "图片已生成并保存" : task.resultState === "FAILED" ? task.archiveError || "生成结果保存失败" : activityNotice ? activityNotice : task.status === "SUCCEEDED" ? "生成完成，正在保存图片" : compact && task.status === "RUNNING" ? (task.progress === null ? "正在创作…" : `正在创作 · ${task.progress}%`) : task.status === "RUNNING" ? "正在生成…" : "已提交，排队中"}</p>}
     <GenerationBrandRuleReceipt task={task} />
@@ -137,7 +150,10 @@ export function OwnedGenerationCard({ task, api, canEdit, onTask, onNotice, onIn
       return <div className="space-y-2" key={image.versionId} data-version-id={image.versionId}>
         <img src={image.url} alt="生成结果" className="max-h-52 w-full rounded-xl object-contain" loading="lazy" />
         {!task.layerEdit && task.mode === "modify" && <OwnedEditReview onRework={onRework} api={api} canEdit={canEdit} requestId={task.requestId} image={image} instruction={editInstruction || task.displayText} />}
-        {!task.layerEdit && !isImagePlaced?.(image) && <button type="button" className={button} disabled={!canEdit || busy} onClick={() => void action(() => onInsert(image))}>{compact ? "恢复到画布" : "加入画布"}</button>}
+        {!task.layerEdit && (isImagePlaced?.(image)
+          ? onContinueEdit && <button type="button" className={button} disabled={!canEdit || busy || recoveryDisabled}
+              onClick={() => void action(async () => onContinueEdit(task, image))}>继续改这张</button>
+          : <button type="button" className={button} disabled={!canEdit || busy} onClick={() => void action(() => onInsert(image))}>{compact ? "恢复到画布" : "加入画布"}</button>)}
         <GenerationVisualFidelity report={check?.visualFidelityReport} outputSha256={image.assetSha256} compact={compact} />
         {!task.layerEdit && <details open={compact ? undefined : true}>
         <summary hidden={!compact} className="cursor-pointer text-xs text-muted-foreground">品牌检查</summary>

@@ -163,6 +163,8 @@
     for (const item of items) {
       const row = node('li','','np-inbox-row'); row.dataset.notificationId = item.id; row.dataset.status = item.status; row.dataset.kind = item.kind; row.dataset.taskId = item.taskId; row.dataset.projectId = item.projectId;
       row.append(node('strong',item.title));
+      const projectName = item.projectId && currentIdentity() && window.NovartStudio?.projectName?.(item.projectId);
+      if (projectName) row.append(node('p', projectName, 'np-inbox-project'));
       const inspirationExpired=item.kind==='INSPIRATION_CHAT'&&['PENDING','RUNNING'].includes(item.status)&&Date.parse(item.expiresAt)<=Date.now();
       const state = node('span',(inspirationExpired?'已超时，请返回对话核对':statusLabels[item.status])+(elapsedText(item)?' · '+elapsedText(item):''),'np-inbox-task-state'); state.dataset.taskStatus = item.status; row.append(state);
       if (item.detail) row.append(node('p',item.detail));
@@ -212,7 +214,13 @@
       const results = await Promise.allSettled([readSource(endpoint,parse,epoch),readSource(activityEndpoint,parseActivity,epoch),readSource(inspirationEndpoint,parseInspiration,epoch)]);
       if (epoch !== sequence || stopped || denied) return;
       if (!currentIdentity()) { deny(); return; }
-      if (results[0].status === 'fulfilled') terminalItems = results[0].value;
+      if (results[0].status === 'fulfilled') {
+        const prior = new Map(terminalItems.map(item => [item.key, item.stamp]));
+        terminalItems = results[0].value;
+        const changed = terminalItems.filter(item => item.kind === 'STUDIO_GENERATION' && prior.get(item.key) !== item.stamp)
+          .map(item => ({projectId:item.projectId, at:Date.parse(item.createdAt)}));
+        if (changed.length) window.dispatchEvent(new CustomEvent('novart:generation-results', {detail:changed}));
+      }
       if (results[1].status === 'fulfilled') activityItems = results[1].value;
       if (results[2].status === 'fulfilled') inspirationItems = results[2].value;
       items = mergeItems([...activityItems,...inspirationItems],terminalItems); render();
