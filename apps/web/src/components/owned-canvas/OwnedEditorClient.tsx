@@ -11,6 +11,7 @@ import { getSceneFlags } from "../../lib/owned-canvas-operations";
 import type { OwnedExportOptions } from "../../lib/owned-canvas-export";
 import { OwnedCanvas } from "./OwnedCanvas";
 import { useSolPreferences } from "./SolPersonalization";
+import { SolDeskResize } from "./SolDeskResize";
 import { SolDeskHeader, deskStyle, type SolDesk } from "./SolDesk";
 import { useSolDraft, type DeskMode } from "./sol-desk-draft";
 import { SolStudioHeader, type StudioMode } from "./SolStudioHeader";
@@ -1356,6 +1357,7 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
       </main>
       <aside aria-label="创作面板" data-reduce={solBriefEnabled && personal.prefs.reduce || undefined}
         style={solBriefEnabled ? deskStyle(personal.prefs) : undefined} hidden={!panel || surface === "writing"} className={(panel && surface !== "writing" ? "flex " : "hidden ") + (solBriefEnabled?"sol-desk ":"") + "absolute inset-y-0 right-0 z-20 w-[min(380px,92vw)] flex-col border-l border-border bg-card shadow-lg md:relative md:w-[360px] md:shrink-0 md:shadow-none"}>
+        {studio && panel && !viewingProof && <SolDeskResize key={userId} prefs={personal.prefs} onCommit={personal.resize} />}
         {solBriefEnabled ? <SolDeskHeader desk={desk} history={panel==="tasks"}
           running={generations.some(activeGeneration) || uploads.some(task=>["PENDING","RUNNING"].includes(task.status))}
           newChat={startFresh} toggleHistory={()=>panel==="tasks"?resumeDesk():setPanel("tasks")}

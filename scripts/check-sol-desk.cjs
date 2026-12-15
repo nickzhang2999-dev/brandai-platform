@@ -23,6 +23,20 @@ exports.run = async ({page, check, screenshot, title, id, product, state, reques
   await page.locator('[data-owned-id="'+product+'"]').click();
   const pin=dock.locator('[data-object-id="'+id+'"]');
   await pin.waitFor();
+  const handle = dock.getByRole('separator',{name:'调整对话栏宽度'});
+  const edge = await handle.boundingBox();
+  const main = page.locator('.sd-layout > main');
+  const initialWidth = (await main.boundingBox()).width;
+  await page.mouse.move(edge.x+2,edge.y+edge.height/2);
+  await page.mouse.down();
+  await page.mouse.move(edge.x-118,edge.y+edge.height/2,{steps:6});
+  await page.mouse.up();
+  await page.waitForFunction(()=>document.querySelector('.sol-desk').offsetWidth===530);
+  assert.equal((await main.boundingBox()).width,initialWidth-120);
+  assert.equal(await input.inputValue(),text);
+  await pin.waitFor();
+  await screenshot('desk-resized');
+  check('desk-resize-preserves-draft-reference-and-canvas');
   assert.equal(await dock.locator('[data-object-id="'+product+'"]:visible').count(),0);
   const grant=page.getByRole('checkbox',{name:/允许一次.*视觉审稿/});
   await click('本轮设置');await grant.check();
@@ -47,6 +61,7 @@ exports.run = async ({page, check, screenshot, title, id, product, state, reques
   await page.getByRole('tab',{name:'操作习惯'}).click();
   await click('Ctrl / ⌘ + Enter');await click('保存设置');
   await page.reload();await pin.waitFor();
+  await page.waitForFunction(()=>document.querySelector('.sol-desk').offsetWidth===530);
   assert.equal(await input.inputValue(),text);
   await input.press('End');await input.press('Enter');
   assert.match(await input.inputValue(),/\n$/);
@@ -62,6 +77,7 @@ exports.run = async ({page, check, screenshot, title, id, product, state, reques
     return !toast || toast.getBoundingClientRect().bottom < input.getBoundingClientRect().top;
   });
   await page.waitForFunction(()=>Array.from(document.querySelectorAll('[data-owned-id]')).every(el=>el.getBoundingClientRect().right<=innerWidth+1));
+  assert.equal(await handle.isVisible(),false);
   await screenshot('desk-mobile');
   await page.setViewportSize({width:1800,height:960});
   await click('个性化设置 · 小满');await click('恢复默认');await click('保存设置');

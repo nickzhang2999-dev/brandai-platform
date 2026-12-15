@@ -2,19 +2,26 @@ import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { solPreferenceKey } from "../src/components/owned-canvas/sol-personal";
 
-it.skipIf(!process.env.TEST_CHROME)("Sol personalization previews, rolls back, scopes to account and resizes local avatars", async () => {
+it.skipIf(!process.env.TEST_CHROME)("Sol personalization previews, rolls back, scopes preferences by account and resizes avatars and the conversation panel", async () => {
   const fromWeb = createRequire(import.meta.url);
   const fromVite = createRequire(createRequire(fromWeb.resolve("vitest/package.json")).resolve("vite/package.json"));
   const bundle = await fromVite("esbuild").build({
     stdin: { resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "tsx", contents: [
       'import { StrictMode, useState } from "react"; import { createRoot } from "react-dom/client";',
       'import { SolMark, useSolPreferences } from "./src/components/owned-canvas/SolPersonalization";',
+      'import { SolDeskResize } from "./src/components/owned-canvas/SolDeskResize";',
+      'import { deskStyle } from "./src/components/owned-canvas/SolDesk";',
       'function App(){ const [account,set] = useState("a"); window.switchAccount = set;',
-      '  const { prefs, show, dialog } = useSolPreferences(account);',
-      '  return <><button id="open" onClick={show}><SolMark prefs={prefs}/>{prefs.name}</button>{dialog}</> }',
+      '  const { prefs, show, dialog, resize } = useSolPreferences(account);',
+      '  return <><button id="open" onClick={show}><SolMark prefs={prefs}/>{prefs.name}</button>{dialog}',
+      '    <div data-sol-mode="canvas"><div className="sd-layout" style={{display:"flex",height:360}}>',
+      '      <main style={{flex:1}}/><aside aria-label="创作面板" className="sol-desk" style={{...deskStyle(prefs),flexShrink:0}}>',
+      '        <SolDeskResize key={account} prefs={prefs} onCommit={resize}/><textarea aria-label="草稿"/>',
+      '      </aside></div></div></> }',
       'createRoot(document.getElementById("root")).render(<StrictMode><App/></StrictMode>);',
     ].join("\n") },
     write: false, outfile: "bundle.js", jsx: "automatic", bundle: true, platform: "browser", logLevel: "silent",
@@ -39,6 +46,7 @@ it.skipIf(!process.env.TEST_CHROME)("Sol personalization previews, rolls back, s
       await page.goto(base);
       await page.addStyleTag({ content: theme.replace(/@font-face\s*\{[^}]+\}/g, "") });
       await page.addStyleTag({ content: bundle.outputFiles.find((f: {path: string}) => f.path.endsWith(".css")).text });
+      await page.addStyleTag({ content: "body{margin:0}" });
       await page.addScriptTag({ content: bundle.outputFiles.find((f: {path: string}) => f.path.endsWith(".js")).text });
     }
     const menu = page.getByRole("dialog", { name: "个性化" });
@@ -139,6 +147,75 @@ it.skipIf(!process.env.TEST_CHROME)("Sol personalization previews, rolls back, s
     expect(JSON.parse((await getSaved())!)).toEqual(saved);
     await button("取消").click();
     await open.locator("img").waitFor();
+    await page.setViewportSize({ width: 1440, height: 880 });
+    await mount();
+    await open.locator("img").waitFor();
+    await checkDeskResize(page, mount, account);
     expect(issues).toEqual([]);
   } finally { await browser.close(); }
 }, 30_000);
+
+async function checkDeskResize(page: Page, mount: () => Promise<void>, account: (id: string) => Promise<void>) {
+  const handle = page.getByRole("separator", { name: "调整对话栏宽度" });
+  const panel = page.locator("aside.sol-desk");
+  const width = async (px: number) => {
+    await page.waitForFunction(n => document.querySelector("aside.sol-desk")?.getBoundingClientRect().width === n, px);
+    if (await handle.isVisible()) expect(await handle.getAttribute("aria-valuenow")).toBe(String(px));
+  };
+  const drag = async (delta: number) => {
+    const box = (await handle.boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + 80;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - delta, y + 50, { steps: 4 });
+  };
+  const savedWidth = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).widthPx, solPreferenceKey("a"));
+  await width(410);
+  const draft = panel.getByLabel("草稿");
+  await draft.fill("保留我的草稿");
+  await drag(110);
+  await width(520);
+  expect(await savedWidth()).toBeUndefined();
+  await page.mouse.up();
+  expect(await savedWidth()).toBe(520);
+  expect(await draft.inputValue()).toBe("保留我的草稿");
+  await drag(-260);
+  await width(326);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await width(520);
+  await mount();
+  await width(520);
+  await account("b");
+  await width(410);
+  await account("a");
+  await width(520);
+  await page.setViewportSize({ width: 900, height: 740 });
+  await width(450);
+  await page.setViewportSize({ width: 390, height: 740 });
+  await width(390);
+  expect(await handle.isVisible()).toBe(false);
+  await page.setViewportSize({ width: 1440, height: 880 });
+  await width(520);
+  await handle.press("ArrowLeft");
+  await width(528);
+  await handle.press("End");
+  await width(640);
+  await handle.dblclick();
+  await width(410);
+  expect(await savedWidth()).toBeUndefined();
+  await handle.press("ArrowRight");
+  await width(402);
+  await page.locator("#open").click();
+  await page.getByRole("tab", { name: "对话外观" }).click();
+  const group = page.getByRole("group", { name: "对话栏宽度" });
+  expect(await group.locator('[aria-pressed="true"]').count()).toBe(0);
+  await group.getByRole("button", { name: "宽", exact: true }).click();
+  await page.getByRole("button", { name: "保存设置" }).click();
+  await width(472);
+  expect(await savedWidth()).toBeUndefined();
+  await handle.press("Home");
+  await width(326);
+  await handle.press("Enter");
+  await width(472);
+}

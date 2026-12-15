@@ -26,7 +26,7 @@ it("restores only display and keyboard choices from the user's own settings", ()
 
 it("rejects broken site data, untrusted URLs, active content and out-of-range settings", () => {
   for (const raw of [null, "bad", "[]", "null", "1", JSON.stringify({
-    name: 4, icon: "__proto__", color: "url(https://localhost)", width: [1], size: "0", bubble: -1, expanded: "false",
+    name: 4, icon: "__proto__", color: "url(https://localhost)", width: [1], widthPx: 10000, size: "0", bubble: -1, expanded: "false",
   }), ...["https://localhost/photo.jpg", "data:image/svg+xml;base64,ZXZpbA==", "data:image/png;base64,ZmFrZQ=="]
     .map(photo => JSON.stringify({ icon: "photo", photo }))]) {
     expect(parseSolPreferences(raw)).toEqual(defaults);

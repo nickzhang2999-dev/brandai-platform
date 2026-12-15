@@ -11,6 +11,7 @@ export type SolPreferences = {
   color: string;
   size: 0 | 1 | 2;
   width: 0 | 1 | 2;
+  widthPx?: number;
   density: 0 | 1 | 2;
   bubble: 0 | 1 | 2;
   send: "enter" | "ctrl";
@@ -18,6 +19,12 @@ export type SolPreferences = {
   expanded: boolean;
   reduce: boolean;
 };
+
+export const SOL_DESK_MIN = 326;
+export const SOL_DESK_MAX = 640;
+export function solDeskWidth(p: SolPreferences) {
+  return p.widthPx ?? ([370, 410, 472] as const)[p.width];
+}
 
 export const DEFAULT_SOL_PREFERENCES: SolPreferences = Object.freeze({
   name: "Sol", icon: "star", photo: "", color: "#7255ef",
@@ -82,6 +89,8 @@ export function parseSolPreferences(raw: string | null): SolPreferences {
   for (const k of ["suggestions", "expanded", "reduce"] as const) {
     if (typeof value[k] === "boolean") p[k] = value[k];
   }
+  const px = value.widthPx;
+  if (typeof px === "number" && Number.isInteger(px) && px >= SOL_DESK_MIN && px <= SOL_DESK_MAX) p.widthPx = px;
   if (value.send === "ctrl") p.send = "ctrl";
   return p;
 }

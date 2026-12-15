@@ -5,7 +5,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import { createPortal } from "react-dom";
 import {
   DEFAULT_SOL_PREFERENCES, SOL_ICONS, cropSolAvatar, nameLength, parseSolPreferences,
-  solPreferenceKey, solThemeInk, validName, type SolPreferences,
+  solDeskWidth, solPreferenceKey, solThemeInk, validName, type SolPreferences,
 } from "./sol-personal";
 import s from "./sol-personal.module.css";
 
@@ -92,7 +92,14 @@ export function useSolPreferences(userId: string) {
   } else if (notice && notice === userId) {
     dialog = createPortal(<div role="status" className={s.notice}>已保存至本浏览器</div>, document.body);
   }
-  return { prefs, open: Boolean(edit), show, dialog };
+  function resize(widthPx?: number) {
+    if (!userId || edit || current.widthPx === widthPx) return;
+    const value = { ...current, widthPx };
+    setSaved({ userId, value });
+    try { localStorage.setItem(solPreferenceKey(userId), JSON.stringify(value)); }
+    catch { /* Keep the width for this session when browser storage is blocked. */ }
+  }
+  return { prefs, open: Boolean(edit), show, dialog, resize };
 }
 
 function Personalization({ value: p, update, close, save }: {
@@ -119,7 +126,7 @@ function Personalization({ value: p, update, close, save }: {
   function choose(change: Partial<SolPreferences>) {
     if (change.icon) { attempt.current.number++; setBusy(false); }
     setError("");
-    update(change);
+    update(change.width === undefined ? change : { ...change, widthPx: undefined });
   }
   async function uploadPhoto(file: File) {
     const token = ++attempt.current.number;
@@ -138,7 +145,7 @@ function Personalization({ value: p, update, close, save }: {
   const variables = {
     "--tint": p.color,
     "--ink": solThemeInk(p.color),
-    "--side": ["clamp(332px,26vw,370px)", "clamp(378px,29.5vw,430px)", "clamp(430px,35vw,510px)"][p.width],
+    "--side": "min(" + solDeskWidth(p) + "px, 50vw)",
   } as CSSProperties;
   return <dialog className={s.modal} ref={modal} aria-labelledby={id} style={variables} data-reduce={p.reduce}
     onCancel={e => { e.preventDefault(); close(); }}
@@ -233,9 +240,9 @@ function Personalization({ value: p, update, close, save }: {
             <div><SolMark prefs={p} size={18}/>好，保留包型和颜色，只调整留白。</div>
           </div>
           {styles.map(([key, title, ...choices]) => <div key={key} className={s.row}>
-            {title}
+            <span>{title}{key === "width" && p.widthPx && <small className="block">{p.widthPx} px</small>}</span>
             <div role="group" aria-label={title} className={s.segments}>
-              {choices.map((text, i) => <button key={text} type="button" aria-pressed={p[key] === i}
+              {choices.map((text, i) => <button key={text} type="button" aria-pressed={p[key] === i && !(key === "width" && p.widthPx)}
                 onClick={() => choose({ [key]: i })}>{text}</button>)}
             </div>
           </div>)}
