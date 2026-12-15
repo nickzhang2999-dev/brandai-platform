@@ -75,7 +75,7 @@ body[data-page=workspace][data-canvas-page=true] #ns-frames{left:0}
 .ns-project-canvas:hover,.ns-project-canvas:focus-visible{background:var(--ns-purple-soft);border-color:var(--ns-purple)}
 .ns-project-canvas:focus-visible{outline:2px solid var(--ns-purple);outline-offset:2px}
 @media(max-width:650px){.ns-project-canvas{top:10px;right:10px;padding:0 9px;min-height:32px;font-size:11px}}
-body[data-page=workspace] .ns-sidebar{padding-left:10px;padding-right:10px}
+body[data-page=workspace] .ns-sidebar{padding-left:10px;padding-right:9px}
 body[data-page=workspace] .ns-sidebar .ns-nav a{width:44px;min-height:44px;padding:0}
 body[data-page=workspace] .ns-sidebar .np-brand-trigger{width:44px;min-height:44px}
 #ns-brand-preview{background:var(--brand-2);color:var(--brand-text,var(--brand-1))}
@@ -91,7 +91,7 @@ body[data-page=workspace] .ns-sidebar .np-brand-trigger{width:44px;min-height:44
 .ns-page-heading>div{min-width:0}
 @media(max-width:960px){
   :root{--ns-sidebar:64px}
-  .ns-sidebar{padding-left:10px;padding-right:10px}
+  .ns-sidebar{padding-left:10px;padding-right:9px}
   .ns-sidebar .ns-nav a{width:44px;height:44px;min-height:44px;padding:0;flex-direction:row;gap:0}
   .ns-sidebar .ns-nav a>span{display:none}
   .ns-sidebar .np-brand-trigger{width:44px;min-height:44px}
@@ -120,12 +120,16 @@ body[data-page=workspace] .ns-sidebar .np-brand-trigger{width:44px;min-height:44
 /* CDS injects its deployment toolbar outside the Studio shell. */
 #cds-widget { display: none !important; }
 
-/* Keep project actions separate from the navigation link, including touch. */
-.ns-current-project-row{position:relative;display:flex;align-items:center;min-width:0;gap:2px}
+/* At 64px the rail has room for one 44px target after padding and border.
+   Wrap the menu below it for workspace and phone navigation alike. */
+.ns-current-project-row{position:relative;display:flex;flex-wrap:wrap;flex:none;align-items:center;justify-content:center;min-width:0;gap:2px}
 .ns-current-project-row[hidden]{display:none}
-.ns-current-project-row>a{flex:1;min-width:0}
+.ns-current-project-row>a{flex:1 1 44px;min-width:0}
 .ns-current-project-row .pl-more{position:relative;inset:auto;flex:none}
-.ns-current-project-row .pl-more summary{display:flex;align-items:center;justify-content:center;width:32px;height:36px;cursor:pointer;border-radius:10px;color:var(--ns-muted,#686674)}
+.ns-current-project-row .pl-more summary{anchor-name:--project-actions;display:flex;align-items:center;justify-content:center;width:32px;height:36px;cursor:pointer;border-radius:10px;color:var(--ns-muted,#686674)}
 .ns-current-project-row .pl-more summary:focus-visible{outline:2px solid var(--primary,#7C5CFF);outline-offset:2px}
-.ns-current-project-row .pl-more-menu{right:0;left:auto;min-width:132px;z-index:50}
-@media(max-width:960px){.ns-current-project-row{flex-direction:column}.ns-current-project-row>a{width:100%}.ns-current-project-row .pl-more-menu{left:0;right:auto}}
+/* Keep the popover outside the rail's scrolling/clipping area. */
+.ns-current-project-row .pl-more-menu{
+  position:fixed;right:auto;left:calc(var(--ns-sidebar) + 8px);min-width:132px;z-index:50;
+  position-anchor:--project-actions;top:min(50dvh,27rem);top:anchor(center);translate:0 -50%;
+}

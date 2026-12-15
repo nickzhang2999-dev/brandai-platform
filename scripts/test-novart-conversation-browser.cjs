@@ -213,7 +213,7 @@ createRoot(document.getElementById('root')!).render(<Fixture/>);`);
     intent:null,generation,error:null,clarification:null,createdAt:new Date().toISOString(),expiresAt:expiry(),...overrides});
   const result = {versionId:'fixture-version',assetId:'fixture-result',assetSha256:crypto.createHash('sha256').update(png).digest('hex'),
     width:1,height:1,mimeType:'image/png',url:`/api/workspaces/${fixture.workspaceId}/assets/fixture-result/raw`};
-  const show = async rows => {messages=rows;draft=null;messageReads.clear();await page.goto(origin);await ready();};
+  const show = async (rows, initialDraft = null) => {messages=rows;draft=initialDraft;messageReads.clear();await page.goto(origin);await ready();};
   const activity = () => page.getByText(/^(正在创作…|生成完成，正在保存图片)$/);
   const pollCount = id => messageReads.get(id)??0;
   async function until(condition) {const end=Date.now()+7000;while(!condition()){assert.ok(Date.now()<end,'Expected conversation poll did not arrive');await new Promise(resolve=>setTimeout(resolve,50));}}
@@ -224,6 +224,19 @@ createRoot(document.getElementById('root')!).render(<Fixture/>);`);
   assert.equal(await activity().count(),0);assert.equal(await input().isDisabled(),false);assert.equal(await page.getByRole('alert').filter({hasText:'本次生成未完成'}).count(),2);
   await quiet('FAILED / NOT_REQUESTED wins over failed and stale RUNNING messages',['terminal-message','stale-running-message']);
   check('generation-failure-with-not-requested-archive-stops-progress-and-all-repeat-polls');
+
+  stage = 'failure-summary';
+  for (const [error, expected] of [
+    ['图片模型授权失败，请联系管理员检查模型配置。',/请联系管理员/],
+    ['图片模型暂时限制请求，本次未取得结果。系统不会自动重新生成；请稍后再试。',/请稍后再试/],
+    ['图片服务请求失败，具体原因尚未确认。系统不会自动重新生成。',/具体原因尚未确认/],
+  ]) {
+    await show([row(task({status:'FAILED',error}),{status:'FAILED'})]);
+    const summary = await page.locator('[data-task-id] [role=alert]').innerText();
+    assert.match(summary,/需求已保留/); assert.match(summary,expected);
+    assert.doesNotMatch(summary,/额度|余额|扣费/);
+  }
+  check('compact-failure-shows-known-reason-without-inferring-billing');
 
   stage = 'running-polls';await show([row(task())]);await activity().waitFor();await until(()=>pollCount('terminal-message')>=1);
   check('normal-running-generation-renders-progress-and-continues-read-only-poll');
@@ -293,10 +306,57 @@ createRoot(document.getElementById('root')!).render(<Fixture/>);`);
   check('quick-edit-during-inflight-send-cannot-replace-frozen-user-prompt-or-target');
 
   stage='home-accepted-receipt-restores-without-repost';await show([]);loseResponse=true;const homePosts=postInputs.length;
+  const handoff = (text, id, refs) => page.evaluate(({text,id,refs}) =>
+    window.conversationHandle.current.startHome(text,id,refs), {text,id,refs});
   await button('首页开始创作').click();await button('检查上次提交').waitFor();assert.equal(postInputs.length,homePosts+1);assert.equal(postInputs.at(-1).homeStart,true);assert.equal(messages.length,1);
+  await assert.rejects(handoff('首页生成一张海报\n',crypto.randomUUID(),[references[0]]),/请先确认上一份对话提交/);
   await page.reload();await ready();assert.equal(await page.locator('[data-message-id]').count(),1);await button('首页开始创作').click();await button('检查上次提交').waitFor({state:'hidden'});assert.equal(postInputs.length,homePosts+1);
   assert.equal(await page.evaluate(key=>localStorage.getItem(key),'deepflare:conversation-pending:'+JSON.stringify([fixture.userId,fixture.workspaceId,fixture.projectId])),null);
   check('home-start-lost-receipt-confirms-reordered-reference-keys-from-history-without-second-post');
+
+  stage='home-brief-prefill';
+  // Before a conversation exists the server prefills a revision-zero draft
+  // without outer whitespace. The home page hands over the exact pasted text.
+  const prefill = {text:'设计一张\n桌灯  海报', references:[], quickEditTargetId:null, sizeSelection:{ratioKey:'1:1',resolutionTier:'1K'}, revision:0};
+  await saved();
+  for (const [raw, refs] of [[' '+prefill.text,[]], [prefill.text+'\n',references], [prefill.text+'\u3000',[]]]) {
+    await show([],prefill);
+    const id=crypto.randomUUID(), before=postInputs.length;
+    await handoff(raw,id,refs); await saved();
+    assert.equal(postInputs.length,before+1); assert.equal(postInputs.at(-1).mutationId,id);
+    assert.equal(postInputs.at(-1).text,prefill.text); assert.deepEqual(postInputs.at(-1).references,refs);
+    assert.equal(await input().inputValue(),'');
+    await page.reload(); await ready(); await handoff(raw,id,refs);
+    assert.equal(postInputs.length,before+1);
+    await assert.rejects(handoff(raw,id,[references[1]]),/首页恢复内容与原提交不一致/);
+    assert.equal(postInputs.length,before+1);
+  }
+  check('home-prefill-accepts-pasted-outer-whitespace-once-preserves-body-and-checks-receipt-references');
+
+  stage='home-brief-conflicts';
+  const savedOther = {...prefill,text:'已有另一份已保存的对话草稿',revision:1};
+  for (const [other,refs,name] of [
+    [{...prefill,text:prefill.text.replace('\n',' ')},[],'UnsentHomeDraftConflict'],
+    [{...prefill,text:prefill.text.replace('  ',' ')},[],'UnsentHomeDraftConflict'],
+    [savedOther,[],'UnsentHomeDraftConflict'],
+    [{...prefill,revision:1},[],'Error'], [{...prefill,references:[references[1]]},[],'Error'],
+    [savedOther,references,'Error'], [{...savedOther,references:[references[1]]},[],'Error'],
+    [{...savedOther,psdLayerMode:'MANUAL',psdLayerCount:3},[],'Error'],
+    [{...prefill,text:prefill.text+'\n',references:[references[1]]},[],'Error'],
+    [{...prefill,text:'',references:[references[1]]},[],'Error'],
+    [{...prefill,text:prefill.text+'\n',psdLayerMode:'MANUAL',psdLayerCount:3},[],'Error'],
+  ]) {
+    await show([],other);
+    const before=[postInputs.length,putInputs.length];
+    const failure = await page.evaluate(async ({text,refs}) => {
+      try { await window.conversationHandle.current.startHome(text,crypto.randomUUID(),refs); }
+      catch (error) { return {name:error.name,message:error.message}; }
+    }, {text:prefill.text+'\n',refs});
+    assert.equal(failure?.name,name); assert.match(failure.message,/另一份未发送需求/);
+    assert.equal(await input().inputValue(),other.text); assert.deepEqual(draft,other);
+    assert.deepEqual([postInputs.length,putInputs.length],before);
+  }
+  check('home-prefill-never-relaxes-conflicts-for-body-edits-references-or-saved-drafts');
 
   stage = 'composer-target-choice';await show([]);await button('选择图片2和1').click();await button('加入当前选择').click();await saved();
   const targetChoice=(number=1)=>page.getByRole('button',{name:`设为修改对象 图片${number}`,exact:true});
@@ -393,8 +453,19 @@ createRoot(document.getElementById('root')!).render(<Fixture/>);`);
   await page.getByText('品牌检查',{exact:true}).click();assert.equal(await button('读取品牌检查').isVisible(),true);
   check('compact-result-hides-secondary-controls-without-removing-them');
 
-  stage='structured-r2-clarification';
   const frozenInput=contracts.StudioConversationInput.parse({mutationId:crypto.randomUUID(),text:'用这两张图做一个春日方案',references,quickEditTargetId:null,sizeSelection:{ratioKey:'3:4',resolutionTier:'2K'},requestedSize:{width:1200,height:1600},documentRevision:4,workflowRevision:3,psdLayerMode:'MANUAL',psdLayerCount:4});
+  stage = 'failure-before-intent';
+  const originalInput={...frozenInput,quickEditTargetId:references[1].referenceId};
+  await show([row(null,{status:'FAILED',text:originalInput.text,mutationId:originalInput.mutationId,
+    references,originalInput,error:'读取图片未完成'})]);
+  const beforeReedit = postInputs.length;
+  await button('重新编辑').click(); await saved();
+  assert.equal(postInputs.length,beforeReedit);
+  for(const field of ['text','references','quickEditTargetId','sizeSelection','psdLayerMode','psdLayerCount'])
+    assert.deepEqual(draft[field],originalInput[field]);
+  assert.equal(draft.mutationId,undefined);
+  check('intake-failure-recovers-original-target-size-and-psd-without-posting');
+  stage='structured-r2-clarification';
   const modelOptions=[{id:'generate-spring',label:'用两张图创作海报',action:'generate',targetReferenceId:null,referenceIds:references.map(ref=>ref.referenceId),imagePrompt:'以两张参考图为视觉参考，设计春日海报'},
     {id:'modify-first',label:'只修改第一张图片',action:'modify',targetReferenceId:references[0].referenceId,referenceIds:[references[1].referenceId],imagePrompt:'保持第一张构图，以第二张配色调整春日氛围'}];
   const modelIntent={action:'clarify',targetReferenceId:null,referenceIds:[],prompt:frozenInput.text,clarification:'你希望怎样使用这两张图片？',requestedSize:frozenInput.requestedSize,sizeSource:'control',sizeSelection:frozenInput.sizeSelection,parser:'structured-model-v2',modelStatus:'SUCCEEDED',options:modelOptions};

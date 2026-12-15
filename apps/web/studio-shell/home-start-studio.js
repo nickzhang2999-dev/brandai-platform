@@ -227,8 +227,9 @@
   function applyProfile() {
     document.body.dataset.density = profileDraft.density;
     document.body.dataset.motion = profileDraft.motion;
-    const name = profileDraft.nickname.trim() || 'Nine';
-    $('ns-settings-avatar').textContent = Array.from(name)[0].toUpperCase(); $('ns-profile-label').textContent = name; $('ns-avatar').textContent = Array.from(name)[0].toUpperCase(); $('ns-greeting').textContent = '你好，' + name;
+    const name = profileDraft.nickname.trim(), initial = Array.from(name)[0]?.toUpperCase() || '我';
+    $('ns-settings-avatar').textContent = initial; $('ns-profile-label').textContent = name || '我的账号';
+    $('ns-avatar').textContent = initial; $('ns-greeting').textContent = name ? '你好，' + name : '你好';
     frames.forEach(prefsToFrame);
   }
   function cacheFull(id, panel) {
@@ -761,11 +762,31 @@
     });
   }
   function toggleFavorite(id) { if (!metaLoaded || metaBusy || stateLoading || metaConflict || metaUncertain) return; if (favoriteDraft.includes(id)) favoriteDraft = favoriteDraft.filter(value => value !== id); else { if (favoriteDraft.length >= 100) { notify('最多收藏 100 个项目。'); return; } favoriteDraft.push(id); } favoritesDirty = true; writeDraft(); renderProjects(); saveGroup('favorites'); }
+  // The inbox only invalidates the snapshot. Read the current project list
+  // instead of letting an older notification replace a newer task or edit.
+  window.addEventListener('novart:generation-results', async event => {
+    if (projectsRequest) await projectsRequest;
+    if (!['home', 'projects'].includes(route.page) || !projectsLoaded || projectsBusy || !Array.isArray(event.detail)) return;
+    if (event.detail.some(({ projectId, at }) => {
+      const p = project(projectId);
+      return p && !p.archivedAt && at > updated(p);
+    })) void loadProjects();
+  });
+  const generationLabels = {
+    PENDING: '排队中', RUNNING: '处理中', SAVING: '图片保存中', FAILED: '生成未完成',
+    ARCHIVE_FAILED: '图片保存未完成', CHECK: '请核对任务', CLARIFICATION: '待补充需求'
+  };
   function projectCard(p) {
     const card = node('article', 'ns-project-card'); card.dataset.projectId = p.projectId;
     const open = button('', 'ns-project-open', () => openProject(p.projectId)); open.dataset.action = 'open-project'; open.setAttribute('aria-label', '打开项目：' + (p.projectName || '未命名项目'));
-    const preview = node('div', 'ns-project-preview'), placeholder = node('span', 'ns-preview-placeholder'); placeholder.append(icon('canvas'), node('span', '', p.hasCanvas ? '已保存画布' : '一张空白画布')); preview.append(placeholder);
-    const info = node('div', 'ns-project-info'); info.title = p.projectName || '未命名项目'; info.append(node('strong', '', p.projectName || '未命名项目'), node('small', '', (p.hasCanvas ? '已保存画布' : '空白项目') + ' · ' + dateText(p.updatedAt))); open.append(preview, info);
+    const state = !p.archivedAt && p.generation?.state;
+    const ready = state === 'READY' && !p.hasCanvas;
+    const status = ready ? '已生成，待入画布' : Object.hasOwn(generationLabels, state) ? generationLabels[state] : '';
+    const summary = status || (p.hasCanvas ? '已保存画布' : '空白项目');
+    const preview = node('div', 'ns-project-preview'), placeholder = node('span', 'ns-preview-placeholder');
+    placeholder.append(icon('canvas'), node('span', '', p.hasCanvas ? '已保存画布' : status || '一张空白画布')); preview.append(placeholder);
+    const info = node('div', 'ns-project-info'); info.title = p.projectName || '未命名项目';
+    info.append(node('strong', '', info.title), node('small', '', summary + ' · ' + dateText(p.updatedAt))); open.append(preview, info);
     const favorite = button('', 'ns-favorite', () => toggleFavorite(p.projectId)); favorite.dataset.action = 'favorite'; favorite.setAttribute('aria-label', (favoriteDraft.includes(p.projectId) ? '取消收藏：' : '收藏项目：') + (p.projectName || '未命名项目')); favorite.setAttribute('aria-pressed', String(favoriteDraft.includes(p.projectId))); favorite.setAttribute('aria-disabled', String(!metaLoaded || metaBusy || stateLoading || metaConflict || metaUncertain)); favorite.append(icon('star')); card.append(open, favorite);
     if (!p.archivedAt) {
       const canvas = node('a', 'ns-project-canvas', '进入画布');
@@ -781,7 +802,9 @@
     }
     addProjectActions(card, p);
     if (p.archivedAt) { card.dataset.archived = 'true'; info.querySelector('small').textContent = '已归档 · ' + dateText(p.archivedAt); }
-    if (p.hasCanvas) previewProject(p.projectId, preview, placeholder); return card;
+    if (p.hasCanvas) previewProject(p.projectId, preview, placeholder);
+    else if (ready && /^[a-f0-9]{64}$/.test(p.generation.previewSha256)) previewProject(p.projectId, preview, placeholder, p.generation.previewSha256);
+    return card;
   }
   function renderProjects() {
     const focusedCard = cardFocus();
@@ -810,15 +833,20 @@
   }
   const assetPending = new Map();
   async function getAssets(id, force = false) { if (!force && assetCache.has(id)) return assetCache.get(id); if (assetPending.has(id)) return assetPending.get(id); const task = api('/workflow/assets?projectId=' + encodeURIComponent(id)).then(value => { if (!Array.isArray(value.assets)) throw new Error('素材列表格式无法读取。'); assetCache.set(id, value); return value; }).finally(() => assetPending.delete(id)); assetPending.set(id, task); return task; }
-  function assetURL(id, digest) { return '/workflow/image/' + encodeURIComponent(digest) + '?projectId=' + encodeURIComponent(id); }
-  function previewProject(id, preview, placeholder) {
-    getAssets(id).then(value => {
-      if (!preview.isConnected) return;
-      const asset = value.assets.find(item => item.valid !== false && /^[a-f0-9]{64}$/.test(item.assetSha256));
-      if (!asset) return;
+  function assetURL(id, digest) {
+    const query = new URLSearchParams({ projectId: id, workspaceId: window.__NOVART_PRODUCT__.workspaceId });
+    return '/workflow/image/' + encodeURIComponent(digest) + '?' + query;
+  }
+  function previewProject(id, preview, placeholder, generatedSha) {
+    // Before the first editor save there is no canvas asset list. The existing
+    // image route checks workspace + project membership and asset availability.
+    const source = generatedSha ? Promise.resolve(generatedSha) : getAssets(id).then(value =>
+      value.assets.find(item => item.valid !== false && /^[a-f0-9]{64}$/.test(item.assetSha256))?.assetSha256);
+    source.then(digest => {
+      if (!preview.isConnected || !digest) return;
       const img = node('img');
-      img.alt = '项目中的完整画布图片'; img.loading = 'lazy'; img.decoding = 'async';
-      const originalURL = assetURL(id, asset.assetSha256);
+      img.alt = generatedSha ? '已生成的图片预览' : '项目中的完整画布图片'; img.loading = 'lazy'; img.decoding = 'async';
+      const originalURL = assetURL(id, digest);
       let originalFallback = false;
       preview.dataset.previewState = 'loading';
       placeholder.querySelector('span').textContent = '正在加载完整预览';
@@ -832,7 +860,7 @@
         // button. Retrying a thumbnail must never navigate or start AI work.
         retry = button('重试预览', 'ns-preview-retry', () => {
           settled = true; clearTimeout(slow); img.remove(); retry.remove();
-          placeholder.hidden = false; previewProject(id, preview, placeholder);
+          placeholder.hidden = false; previewProject(id, preview, placeholder, generatedSha);
         });
         preview.closest('.ns-project-card')?.append(retry);
       }
@@ -1250,7 +1278,7 @@
     },
     showRequirements:entry => { entry.pendingPanel = 'requirements'; panelCommand(entry); }
   });
-  const debug = Object.freeze({async confirmBrandLeave() {
+  const debug = Object.freeze({projectName: id => project(id)?.projectName, async confirmBrandLeave() {
     if (homeComposing) throw new Error('请先完成首页的中文输入，再切换品牌。');
     const brief = $('ns-home-brief').value;
     if ((brief || storage.get(briefKey)) && (!storage.set(briefKey, brief) || storage.get(briefKey) !== brief)) throw new Error('首页需求暂存未确认，请保留当前页面，恢复存储空间后再切换品牌。');

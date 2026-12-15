@@ -17,6 +17,11 @@ export const WorkbenchShellState = z.object({
   favorites: z.array(NativeProjectQueryInput.shape.projectId).max(100),
 }).strict();
 export const WorkbenchShellSaveInput = WorkbenchShellState.extend({ group: z.enum(["profile", "brand", "favorites"]) }).strict();
+/** Private, per-viewer status for the shared workspace project list. No prompts, provider URLs or task identifiers. */
+export const WorkbenchProjectGeneration = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("READY"), previewSha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
+  z.object({ state: z.enum(["PENDING", "RUNNING", "SAVING", "FAILED", "ARCHIVE_FAILED", "CHECK", "CLARIFICATION"]) }).strict(),
+]);
 export const WorkbenchProjectCreateInput = z.object({ projectName: NativeProjectName, brief: z.string().max(6000), requestId: z.string().uuid() }).strict();
 export const WorkbenchContextSaveInput = WorkbenchProjectReference.extend({ revision, brief: z.string().max(6000), notes: z.string().max(4000) }).strict();
 export const WorkbenchArchiveInput = WorkbenchProjectReference.extend({ archived: z.boolean(), revision, projectVersion: NativeProjectVersion }).strict();

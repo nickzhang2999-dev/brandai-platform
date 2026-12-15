@@ -24,6 +24,8 @@ type Props={
   onOpenBrief?:(briefId:string)=>void;
   generations?:z.infer<typeof StudioGenerationView>[];
   onOpenTask?:(requestId:string)=>void;
+  onCanvasEmpty?:(empty:boolean)=>void;
+  hasImageHistory?:boolean;
   prepare:()=>Promise<{revision:number;selectedIds:string[];frameId?:string}>;
   refresh:(revision:number)=>Promise<void>;
 };
@@ -77,7 +79,7 @@ async function canvasRequest(endpoint:string,userId:string,body?:object,signal?:
   return SolCanvasTaskView.nullable().parse(result);
 }
 
-export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,savedDocument,selectedIds,frameId,prepare,refresh,source,activePanel=true,onOpenBrief,generations,onOpenTask,desk}:Props){
+export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,savedDocument,selectedIds,frameId,prepare,refresh,source,activePanel=true,onOpenBrief,generations,onOpenTask,onCanvasEmpty,hasImageHistory,desk}:Props){
   const base="/api/workspaces/"+encodeURIComponent(workspaceId)+"/projects/"+encodeURIComponent(projectId)+"/sol-poster-brief";
   const [row,setRow]=useState<SolCanvasTaskView|null>(null);
   const [localMessage,setLocalMessage]=useState("");
@@ -241,6 +243,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         if(!action.current){
           if(mutationId!==(unresolved.current??pending.current?.mutationId))return;
           setLoaded(true);
+          if (!id && !linked) onCanvasEmpty?.(!result && !mutationId);
           if(!result && mutationId){setError("尚未找到这次提交，请保留原编号核对。");return;}
           if(result && linked && result.sourceBriefId!==linked.briefId)throw new Error("任务归属已变化，请刷新。");
           if(id && result?.id!==id)throw new Error("这项任务已不可用，请刷新。");
@@ -261,7 +264,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     };
     void poll(pending.current || unresolved.current?undefined:pinned.current);
     return ()=>{controller.abort();clearTimeout(timer);};
-  },[base,userId,reload,linked,activePanel,desk?.reset,acceptTurn]);
+  },[base,userId,reload,linked,activePanel,desk?.reset,acceptTurn,onCanvasEmpty]);
 
   const blocked=submissionPaused || !!desk?.stale || !edit || !loaded || !activePanel || outdated || (!!parentTaskId && sourceStale) ||
     readOnly || busy || retryBlocked || !!unresolved.current || active(row) || (!pending.current && !message.trim());
@@ -560,7 +563,9 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         </div>}
       </div>}
       notice={unresolved.current && !busy ? <span>提交结果待核对。请读取原任务，暂不重复发送。</span>
-        :submissionPaused?<span>暂未开放画布任务。草稿会保留，可在本轮设置中重新读取。</span>
+        :submissionPaused?<span>暂未开放画布任务。草稿会保留。{hasImageHistory && desk
+          ? <button type="button" className="sd-link underline" onClick={()=>desk.switchMode("image")}>查看原图对话</button>
+          : "可在本轮设置中重新读取。"}</span>
         :visual?<span>已允许一次{frameId?"所选画框":"整张画布"}视觉审稿</span>
         :working && message.trim()?<span>保留补充内容，完成后由你发送。</span>:undefined}
       empty={empty && !readOnly}/> :

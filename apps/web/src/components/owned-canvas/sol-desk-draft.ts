@@ -2,8 +2,24 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { SolObjectSelection } from "@brandai/contracts";
 import type { OwnedCanvasItem } from "../../lib/owned-canvas-model";
 import { ownedImageName } from "../../lib/owned-canvas-model";
+import { canvasReceiptJournal } from "./sol-object-chat";
 
 export type DeskMode = "objects" | "plan" | "discuss" | "image";
+// The tab remembers a display preference only. Never restore an action, a
+// target, approval or permission from it. A pending canvas receipt takes priority.
+export function readDeskChoice(scope: string, identity: {workspaceId:string; projectId:string; userId:string}): DeskMode | undefined {
+  try {
+    if (canvasReceiptJournal(sessionStorage, identity).read()) return "objects";
+    const choice = sessionStorage.getItem("deepflare:sol-mode:v1:" + scope);
+    if (choice === "objects" || choice === "plan" || choice === "discuss" || choice === "image") return choice;
+  } catch { /* Let the server-backed panels recover if browser storage is unavailable. */ }
+}
+
+export function rememberDeskChoice(scope: string, choice: DeskMode) {
+  try { sessionStorage.setItem("deepflare:sol-mode:v1:" + scope, choice); }
+  catch { /* Selecting a mode must still work when storage is disabled. */ }
+}
+
 type Pin = { ids: string[]; revision: number };
 type Draft = { text: string; pin?: Pin };
 type Slot = { current: Draft; previous?: Draft };

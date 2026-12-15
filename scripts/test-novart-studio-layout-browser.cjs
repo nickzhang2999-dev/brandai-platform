@@ -25,6 +25,7 @@ process.env.TEMP = directory; process.env.TMP = directory;
 function json(res,value,status=200) {res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value));}
 function shell() {
   const html = fs.readFileSync(path.join(exported,'studio.html'),'utf8');
+  assert.match(html, /id="ns-greeting">你好<\/p>/, 'The shell must show a neutral greeting until the profile loads');
   const deferred = html.replace(/<script\b([^>]*)>/g,(_all,attrs)=>`<script type="application/x-novart"${attrs.replace(/\s+type=["'][^"']*["']/g,'')}>`);
   return deferred.replace('</head>',`<script id="novart-product-context" type="application/json">${JSON.stringify(context)}</script><script defer src="/novart-product-bootstrap.js"></script></head>`);
 }
@@ -167,6 +168,7 @@ async function verifyViewport(browser,spec,origin) {
   try {
     await page.goto(origin+'/studio?workspaceId='+context.workspaceId+'#/home');
     await page.waitForFunction(()=>window.NovartStudio?.snapshot().stateLoaded && window.NovartStudio?.snapshot().projectCount===1 && !document.querySelector('.np-startup'));
+    assert.equal(await page.locator('#ns-greeting').textContent(), '你好，交互检查');
     const imageModeAppearance=await verifyModeAppearance(page,'ns-mode-image');
     await page.locator('#ns-mode-copywriting').click();
     await page.waitForFunction(()=>document.querySelector('#ns-mode-copywriting').getAttribute('aria-pressed')==='true');
@@ -193,7 +195,7 @@ async function verifyViewport(browser,spec,origin) {
     await page.getByTestId('studio-nav-projects').click();
     await page.locator('#ns-project-library [data-project-id="layout-project"] .ns-project-open').click();
     await page.waitForFunction(()=>document.body.dataset.page==='workspace' && document.querySelector('iframe[data-ready="true"]'));
-    const values = await measure(page,['.ns-sidebar','.ns-wordmark','.np-brand-trigger','.np-brand-label','.np-brand-initial','.np-brand-chevron','.np-inbox-trigger','.np-inbox-label','.np-inbox-count','#ns-frames']);
+    const values = await measure(page,['.ns-sidebar','.ns-wordmark','.np-brand-trigger','.np-brand-label','.np-brand-initial','.np-brand-chevron','.np-inbox-trigger','.np-inbox-label','.np-inbox-count','#ns-frames','.ns-nav','#ns-current-workspace','#ns-current-workspace svg','#ns-current-project-actions summary']);
     const sidebar = values['.ns-sidebar'];assert.ok(sidebar.width >= 54 && sidebar.width <= 66,'Canvas rail must stay compact in CSS pixels');
     assert.ok(Math.abs(sidebar.height-spec.height)<=1,'Rail follows current viewport height');
     assert.equal(values['.np-inbox-label'].display,'none','Workspace task text must not wrap even on wide desktop');
@@ -202,6 +204,20 @@ async function verifyViewport(browser,spec,origin) {
     for (const selector of ['.ns-wordmark','.np-brand-trigger','.np-brand-initial','.np-brand-chevron','.np-inbox-trigger','.np-inbox-count']) {
       const value=values[selector];assert.ok(value&&value.x>=sidebar.x-1&&value.right<=sidebar.right+1,selector+' must fit the rail');
     }
+    const nav=values['.ns-nav'], link=values['#ns-current-workspace'], icon=values['#ns-current-workspace svg'], more=values['#ns-current-project-actions summary'];
+    assert.ok(link.width>=44 && link.height>=44 && icon.x>=link.x && icon.right<=link.right,'Return link and its icon must fit the compact rail');
+    assert.ok(more.width>=32 && more.height>=32 && more.y>=link.bottom,'Project actions must not squeeze or cover the return link');
+    assert.equal(nav.scrollWidth,nav.clientWidth,'The compact rail must not scroll horizontally');
+    const actions=page.locator('#ns-current-project-actions summary');
+    await actions.click();
+    const rename=page.getByRole('button',{name:'修改名称',exact:true});
+    await rename.waitFor({state:'visible'});
+    const menuHit=await rename.evaluate(el=>{
+      const box=el.getBoundingClientRect();
+      return box.right<=innerWidth && box.top>=0 && el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+    });
+    assert.ok(menuHit,'Project actions must be clickable outside the scrolling navigation');
+    await page.keyboard.press('Escape');
     assert.ok(values['.np-brand-trigger'].width>=32,'Brand trigger remains clickable');
     assert.ok(values['.np-brand-trigger'].scrollWidth<=values['.np-brand-trigger'].clientWidth+1,'Brand button contents cannot escape its hit target');
     assert.ok(values['.np-inbox-trigger'].height>=40,'Task trigger remains clickable');
