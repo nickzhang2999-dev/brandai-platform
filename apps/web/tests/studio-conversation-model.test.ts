@@ -15,6 +15,28 @@ const input = (extra = {}) => StudioConversationInput.parse({ mutationId: "831a0
 const response = (decision = {}) => ({ revision: "structured-conversation-intent-r2", decision: { action: "modify", targetReferenceId: two.referenceId, referenceIds: [ref.referenceId], confidence: .95, clarification: null, imagePrompt: "保留图片2的主体构图，参考图片1调整画面光影。", options: [], ...decision } });
 beforeEach(() => { vi.resetAllMocks(); delete process.env.STUDIO_CONVERSATION_INTENT_ENABLED; f.model.mockResolvedValue(response()); f.settings.mockResolvedValue({ vlm: { provider: "openai", apiKey: "fixture-unit-only" } }); });
 describe("formal structured model adapter without any real provider calls", () => {
+  it("scopes preview planning to the continuous actor and refuses revoked access before dispatch", async () => {
+    const actor = { workspaceId: "w", userId: "u" };
+    try {
+      for (const [k,v] of Object.entries({
+        VITE_GIT_BRANCH: "df-2-sol", NOVART_DATA_SCOPE: "novart_preview_df_2_sol", SOL_PILOT_USER_ID: "u",
+        DEEPFLARE_V2_ENABLED: "1", DEEPFLARE_V2_NATIVE_DISPATCH: "1", DEEPFLARE_V2_WORKSPACE_IDS: "w",
+        SOL_PILOT_TRIAL_MODE: "continuous", SOL_DSH_ENABLED: "1", SOL_PILOT_BINDING_ID: "sol-continuous-preview",
+        SOL_PILOT_TEXT_REUSE_GRANT: "", STUDIO_CONVERSATION_INTENT_ENABLED: "1",
+      })) vi.stubEnv(k, v);
+      expect(await studioConversationModelAvailable()).toBe(false);
+      expect(await studioConversationModelAvailable({ ...actor, userId: "other" })).toBe(false);
+      expect(await studioConversationModelAvailable({ ...actor, workspaceId: "other" })).toBe(false);
+      expect(f.settings).not.toHaveBeenCalled();
+      expect(await studioConversationModelAvailable(actor)).toBe(true);
+      vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH", "paused");
+      await expect(resolveStudioConversationModel(input(), undefined, AbortSignal.timeout(1000), undefined, actor)).rejects.toThrow("access changed");
+      vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH", "1");
+      vi.stubEnv("VITE_GIT_BRANCH", "main");
+      expect(await studioConversationModelAvailable(actor)).toBe(false);
+      expect(f.model).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
   it("never lets an inherited master override the explicit quick-edit target", async () => {
     const master = { referenceId: "project-context:master", assetId: "master", assetSha256: "b".repeat(64), name: "主稿", width: 1024, height: 1024, purpose: "REFERENCE" };
     const current = input({ text: "背景改成蓝色", references: [ref, master], quickEditTargetId: ref.referenceId, projectContextRevision: 1 });

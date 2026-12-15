@@ -1,5 +1,6 @@
 import {expect, it} from "vitest";
 import type { Page } from "playwright";
+import { SolCanvasTaskRequest } from "@brandai/contracts";
 import { parseSlot } from "../src/components/owned-canvas/sol-desk-draft";
 
 const workspaceId="studio", projectId="journey", userId="owner";
@@ -13,7 +14,12 @@ it("restores only typed text, scope and revision, never consent or an executable
   const pin={ids:[target.shapeId],revision:3};
   const current={text:"再来一版",pin};
   expect(parseSlot(JSON.stringify({current:{...current,inspect:true,access:"prepare-edit"},preview:{}})).current).toEqual(current);
-  for(const malformed of [{text:"x"}, {...current,pin:{...pin,ids:[...pin.ids,...pin.ids]}}, {...current,text:"x".repeat(601)}]){
+  const text="图".repeat(4000);
+  expect(parseSlot(JSON.stringify({current:{text,pin}})).current.text).toBe(text);
+  const request={action:"plan-objects",revision:3,mutationId:"5754f00b-2958-4a43-b517-fac623486023",selectedIds:pin.ids,message:text};
+  expect(SolCanvasTaskRequest.safeParse(request).success).toBe(true);
+  expect(SolCanvasTaskRequest.safeParse({...request,message:text+"图"}).success).toBe(false);
+  for(const malformed of [{text:"x"}, {...current,pin:{...pin,ids:[...pin.ids,...pin.ids]}}, {...current,text:"x".repeat(4001)}]){
     expect(parseSlot(JSON.stringify({current:malformed})).current).toEqual({text:""});
   }
 });

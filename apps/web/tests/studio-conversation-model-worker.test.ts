@@ -85,7 +85,7 @@ describe("durable structured intent claim, no real model or image calls", () => 
     f.row.input = StudioConversationInput.parse({ ...input, text: "光影自然一点，阳光洒下", references: [ref], quickEditTargetId: ref.referenceId });
     f.resolve.mockResolvedValue({ ...parseStudioConversationIntent(f.row.input), parser: "structured-model-v2", modelStatus: "SUCCEEDED", imagePrompt: "保留构图，光影自然，阳光洒下" });
     await runStudioConversationJob({ data: { messageId: "m" } } as any);
-    expect(f.validate).toHaveBeenCalledOnce(); expect(f.gate).toHaveBeenCalledOnce();
+    expect(f.validate).toHaveBeenCalledTimes(2); expect(f.gate).toHaveBeenCalledTimes(2);
     expect(f.available).toHaveBeenCalledOnce(); expect(f.resolve).toHaveBeenCalledOnce();
     expect(f.submit).toHaveBeenCalledOnce(); expect(f.row.intent.targetReferenceId).toBe(ref.referenceId);
     expect(f.row.intent.action).toBe("modify"); expect(f.row.intentModelStartedAt).toBeInstanceOf(Date);
@@ -147,6 +147,19 @@ describe("durable structured intent claim, no real model or image calls", () => 
   it("turns timeout into clarification without falling back into an image charge", async () => {
     f.resolve.mockRejectedValue(new Error("provider result unknown")); await runStudioConversationJob({ data: { messageId: "m" } } as any);
     expect(f.resolve).toHaveBeenCalledOnce(); expect(f.submit).not.toHaveBeenCalled(); expect(f.row.status).toBe("CLARIFICATION");
+  });
+  it.each(["user", "project", "reference"])("rechecks %s access after image preparation before a paid attempt", async revoked => {
+    f.context.mockImplementationOnce(async () => {
+      if (revoked === "user") f.db.user.findUnique = async () => ({ isActive: false });
+      else (revoked === "project" ? f.gate : f.validate).mockRejectedValueOnce(new ApiException(403, "revoked"));
+      return { references: [], history: [], selectedReferenceIds: [] };
+    });
+    await runStudioConversationJob({ data: { messageId: "m" } } as any);
+    expect(f.available).toHaveBeenCalledWith({ workspaceId: "w", userId: "u" });
+    expect(f.row.status).toBe("FAILED");
+    expect(f.row.intentModelStartedAt).toBeNull();
+    expect(f.resolve).not.toHaveBeenCalled();
+    expect(f.submit).not.toHaveBeenCalled();
   });
   it("fails thumbnail preparation before the durable paid-model claim", async () => {
     f.context.mockRejectedValueOnce(new Error("source unavailable"));

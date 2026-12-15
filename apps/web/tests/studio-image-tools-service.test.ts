@@ -13,6 +13,7 @@ vi.mock("../src/lib/studio-generation", () => ({submitStudioGeneration:f.submit,
 vi.mock("../src/lib/studio-generation-policy", () => ({hashStudioPayload:(input:unknown)=>createHash("sha256").update(JSON.stringify(input)).digest("hex")}));
 import { studioImageToolCapabilities, submitStudioImageTool, assertStudioToolMaskHeader } from "../src/lib/studio-image-tools";
 import { hashStudioPayload } from "../src/lib/studio-generation-policy";
+import { bindTestContinuous } from "./sol-pilot-fixture";
 const input = {projectId:"p",mutationId:"831a0280-2cf1-41ba-ac94-621053c4a4c6",documentRevision:2,workflowRevision:1,target:{shapeId:"shape:source",assetSha256:"a".repeat(64)},operation:"remove-background" as const};
 const tx = {editorDocument:{findUnique:f.doc},workbenchProjectState:{findUnique:f.state},studioDecompositionRequest:{findFirst:f.parent}};
 function repairInput() {
@@ -29,6 +30,19 @@ beforeEach(()=>{
   f.parent.mockResolvedValue({id:"parent",workspaceId:"w",projectId:"p",status:"SUCCEEDED",sourceShapeId:input.target.shapeId,assetId:"asset",assetSha256:input.target.assetSha256,sourceWidth:96,sourceHeight:64});
 });
 describe("image tool intake (synthetic DB dependency tests, zero provider calls)",()=>{
+  it("restricts team-preview tools to the designated user and workspace, even for direct submission",async()=>{
+    const {scope}=bindTestContinuous();
+    expect((await studioImageToolCapabilities(scope)).inpaint.available).toBe(true);
+    expect((await studioImageToolCapabilities()).inpaint.available).toBe(false);
+    for(const actor of [{...scope,userId:"other"},{...scope,workspaceId:"other"}]){
+      const caps=await studioImageToolCapabilities(actor);
+      expect(caps.inpaint.available || caps.removeBackground.available).toBe(false);
+      await expect(submitStudioImageTool(actor.workspaceId,actor.userId,input)).rejects.toMatchObject({status:503});
+    }
+    expect(f.submit).not.toHaveBeenCalled();
+    vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH","paused");
+    expect((await studioImageToolCapabilities(scope)).inpaint.available).toBe(false);
+  });
   it("accepts a completed decomposition's verified original and keeps lineage server-side",async()=>{
     await submitStudioImageTool("w","u",repairInput());
     const accepted=f.submit.mock.calls[0][3];

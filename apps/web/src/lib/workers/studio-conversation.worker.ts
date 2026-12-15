@@ -32,13 +32,15 @@ export async function runStudioConversationJob(job: Job<{ messageId: string }>) 
   try {
     const originalInput = StudioConversationInput.parse(row.input), projectContext = readConversationProjectContext(row.projectContextJson);
     const input = withStudioProjectContext(originalInput, projectContext);
-    const active = await prisma.user.findUnique({ where: { id: userId }, select: { isActive: true } });
-    if (!active?.isActive) throw new ApiException(403, "账号已停用，消息未调用生成服务。");
-    await prisma.$transaction(async tx => {
+    const actor = { workspaceId, userId };
+    const authorize = async (tx: Prisma.TransactionClient) => {
+      const active = await tx.user.findUnique({ where: { id: userId }, select: { isActive: true } });
+      if (!active?.isActive) throw new ApiException(403, "账号已停用，消息未调用生成服务。");
       await requireArtifactWrite(tx, workspaceId, projectId, userId);
       if (projectContext) await assertStudioProjectContextSources(tx, workspaceId, projectId, projectContext);
       await validateConversationReferences(tx, workspaceId, projectId, input.references, row.acceptedCanvas);
-    });
+    };
+    await prisma.$transaction(authorize);
     let previous: StudioConversationReference | undefined;
     // A result is a unique continuation target only when it is also explicitly
     // in this message's references; previous history never invents a target ID.
@@ -59,25 +61,25 @@ export async function runStudioConversationJob(job: Job<{ messageId: string }>) 
     }
     else if (row.intent) intent = StudioConversationIntent.parse(row.intent);
     else if (row.intentModelStartedAt) intent = unknownStudioConversationIntent(input);
-    else if (await studioConversationModelAvailable()) {
+    else if (await studioConversationModelAvailable(actor)) {
       const signal = AbortSignal.timeout(Math.max(1, Math.min(30_000, row.expiresAt.getTime() - Date.now())));
       // Preparation can fail without a paid call. Claim only after authorized
       // image reads and resizing succeed; never label that failure as UNKNOWN.
       const context = await loadStudioConversationContext(workspaceId, projectId, row.conversationId, row.createdAt, input, signal);
-      if (projectContext) {
-        await prisma.$transaction(async tx => {
-          await requireArtifactWrite(tx, workspaceId, projectId, userId);
-          await assertStudioProjectContextSources(tx, workspaceId, projectId, projectContext);
-        });
-        context.projectContext = studioProjectContextForPlanner(projectContext, input.references);
-      }
+      if (projectContext) context.projectContext = studioProjectContextForPlanner(projectContext, input.references);
       signal.throwIfAborted();
-      const claimed = await prisma.studioConversationMessage.updateMany({ where: { id: row.id, attemptToken: token, status: "RUNNING", intentModelStartedAt: null, intent: { equals: Prisma.DbNull }, expiresAt: { gt: new Date() } },
-        data: { intentModelStartedAt: new Date() } });
+      // Preparing thumbnails can take seconds. Recheck the actor, project and
+      // frozen sources under the workspace lock before marking a paid attempt.
+      const claimed = await prisma.$transaction(async tx => {
+        await authorize(tx);
+        signal.throwIfAborted();
+        return tx.studioConversationMessage.updateMany({ where: { id: row.id, attemptToken: token, status: "RUNNING", intentModelStartedAt: null, intent: { equals: Prisma.DbNull }, expiresAt: { gt: new Date() } },
+          data: { intentModelStartedAt: new Date() } });
+      });
       if (!claimed.count) intent = unknownStudioConversationIntent(input);
       else {
         const started = Date.now();
-        try { intent = await resolveStudioConversationModel(input, previous, signal, context); }
+        try { intent = await resolveStudioConversationModel(input, previous, signal, context, actor); }
         catch { intent = unknownStudioConversationIntent(input); }
         console.info("[studio-intent]", JSON.stringify({ revision: "r2", status: intent.modelStatus, elapsedMs: Date.now() - started,
           ...(intent.modelUsage ? { usage: intent.modelUsage } : {}) }));

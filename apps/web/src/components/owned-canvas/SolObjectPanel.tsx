@@ -2,7 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Check, CircleCheck, Eye, Focus, LoaderCircle, LocateFixed, RefreshCw, Scan, Sparkles } from "lucide-react";
-import { resolveCanvasEdit, type SolCanvasConstraints, SolCanvasTaskRequest, SolCanvasTaskView, type StudioGenerationView } from "@brandai/contracts";
+import { SOL_REQUEST_MAX_LENGTH, resolveCanvasEdit, type SolCanvasConstraints, SolCanvasTaskRequest, SolCanvasTaskView, type StudioGenerationView } from "@brandai/contracts";
 import type { z } from "zod";
 import { useCanvasBrief } from "./useCanvasBrief";
 import type { OwnedCanvasDocument } from "../../lib/owned-canvas-model";
@@ -549,11 +549,13 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
       <p>已检索到的确认经验 · {row.memoryCount??0} 条</p>
       <p className="text-muted-foreground">技能库版本 {row.trace.libraryRevision.slice(0,12)} · 是否采用以实际保存结果为准</p>
     </details>}
-    {row?.visual && <details open={desk?.prefs.expanded} className="space-y-1 text-xs"><summary>视觉审稿 · 版本 {row.visual.revision}</summary>
+    {row?.visual && row.visualReceipt?.state==="valid" && row.status==="FAILED" &&
+      <p className="text-xs leading-5">视觉审稿已完成，后续答复未完成。下方保留了原审稿结果，无需重复看图。</p>}
+    {row?.visual && <details open={row.status==="FAILED" || desk?.prefs.expanded} className="space-y-1 text-xs"><summary>视觉审稿 · 版本 {row.visual.revision}</summary>
       <ul className="space-y-1">{row.visual.evidence.map((value,index)=><li key={index}>{value}</li>)}</ul></details>}
     {row?.visualReceipt && <SolVisualReceiptDetails receipt={row.visualReceipt}/>}
     </div>
-    {desk?<SolComposer desk={desk} value={message} onChange={setMessage} maxLength={600}
+    {desk?<SolComposer desk={desk} value={message} onChange={setMessage} maxLength={SOL_REQUEST_MAX_LENGTH}
       label="画布设计要求" placeholder={working?"先写下一条，完成后再发送":row?"继续说说你的想法…":"描述想调整的画面或文字…"}
       onSend={()=>void submit()} disabled={blocked} locked={readOnly} action="准备画布操作" busy={working}
       settings={<div className="space-y-3">
@@ -576,11 +578,11 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
             {selectedIds.length ? <Focus aria-hidden size={14}/> : <Scan aria-hidden size={14}/>}
             {selectedIds.length ? "已选 "+selectedIds.length+" 个对象" : "从当前画布中查找对象"}
           </span>
-          <span aria-hidden className="tabular-nums text-muted-foreground">{message.length}/600</span>
+          <span aria-hidden className="tabular-nums text-muted-foreground">{message.length}/{SOL_REQUEST_MAX_LENGTH}</span>
         </div>
         <label className="block">
           <span className="sr-only">画布设计要求</span>
-          <textarea ref={composer} className="block min-h-20 w-full resize-y bg-transparent text-[13px] leading-6 outline-none placeholder:text-muted-foreground" rows={3} maxLength={600}
+          <textarea ref={composer} className="block min-h-20 w-full resize-y bg-transparent text-[13px] leading-6 outline-none placeholder:text-muted-foreground" rows={3} maxLength={SOL_REQUEST_MAX_LENGTH}
             placeholder="例如，把标题加粗，并把两张商品图移到同一水平线"
             disabled={busy || readOnly || !!pending.current} value={message} onChange={event=>setMessage(event.target.value)}/>
         </label>

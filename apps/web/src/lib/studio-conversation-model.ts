@@ -6,9 +6,10 @@ import type { ConversationVisualContext } from "./studio-conversation-context";
 import { getEffectiveAiSettings } from "./settings";
 import { ai } from "./ai";
 import { resolveAiService } from "./ai-service";
+import { allowedOnPreview, type StudioActor as ConversationActor } from "./studio-preview-access";
 
-export async function studioConversationModelAvailable() {
-  if (process.env.STUDIO_CONVERSATION_INTENT_ENABLED !== "1") return false;
+export async function studioConversationModelAvailable(actor?: ConversationActor) {
+  if (process.env.STUDIO_CONVERSATION_INTENT_ENABLED !== "1" || !allowedOnPreview("STUDIO_CONVERSATION_INTENT_ENABLED", actor)) return false;
   const settings = await getEffectiveAiSettings();
   if (!settings.vlm.provider.trim() || settings.vlm.provider.trim().toLowerCase() === "mock" || !settings.vlm.apiKey.trim()) return false;
   try { await resolveAiService({ requireStudioConversationIntent: true }); return true; }
@@ -19,8 +20,9 @@ export function unknownStudioConversationIntent(input: StudioConversationInput) 
   return StudioConversationIntent.parse({ ...base, action: "clarify", targetReferenceId: null, referenceIds: input.references.map(ref => ref.referenceId),
     clarification: "上一份模型意图请求的结果尚未确认，系统不会自动重试或开始生图。请先检查原消息状态。", parser: "structured-model-v2", modelStatus: "UNKNOWN", options: [], correctionOptions: [] });
 }
-export async function resolveStudioConversationModel(input: StudioConversationInput, previous: StudioConversationReference | undefined, signal: AbortSignal, context?: ConversationVisualContext) {
+export async function resolveStudioConversationModel(input: StudioConversationInput, previous: StudioConversationReference | undefined, signal: AbortSignal, context?: ConversationVisualContext, actor?: ConversationActor) {
   if (studioConversationNonActionable(input) || studioConversationFeedback(input)) return parseStudioConversationIntent(input, previous);
+  if (!allowedOnPreview("STUDIO_CONVERSATION_INTENT_ENABLED", actor)) throw new Error("Conversation planner access changed");
   const request = StudioConversationModelRequest.parse({ schemaVersion: 2, text: input.text,
     references: context?.references ?? input.references.map(ref => ({ referenceId: ref.referenceId, name: ref.name, editable: !!ref.shapeId })),
     history: context?.history ?? [], selectedReferenceIds: context?.selectedReferenceIds ?? input.selectedReferenceIds ?? [],

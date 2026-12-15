@@ -12,6 +12,8 @@ import { requireArtifactWrite } from "./studio-generation-artifacts";
 import { requireStudioLayerRepairParent } from "./studio-layer-repair";
 import { pilotModel, PilotBindingUnavailable, type PilotScope } from "./sol-pilot-binding";
 
+import { allowedOnPreview, type StudioActor } from "./studio-preview-access";
+
 const supportsInpaint = (model: string) => /^gpt-image-2(?:[.-]|$)/.test(model.trim().toLowerCase());
 
 export function solMaskedEditAvailable(scope: PilotScope) {
@@ -21,12 +23,12 @@ export function solMaskedEditAvailable(scope: PilotScope) {
 }
 
 /** No key or provider URL is returned. Unverified adapters remain unavailable. */
-export async function studioImageToolCapabilities() {
+export async function studioImageToolCapabilities(actor?: StudioActor) {
   const [settings, storage] = await Promise.all([getEffectiveAiSettings(), getEffectiveStorage()]);
   const provider = settings.image.provider.trim().toLowerCase();
   const supported = provider !== "mock" && !!settings.image.apiKey.trim() && supportsInpaint(settings.image.model);
   const baseReason = !supported ? "真实图片编辑模型尚未配置，图片工具不会调用演示服务。" : !storage.configured ? "对象存储未配置，暂时无法保存工具结果。" : null;
-  const enabled = process.env.STUDIO_IMAGE_TOOLS_ENABLED === "1";
+  const enabled = process.env.STUDIO_IMAGE_TOOLS_ENABLED === "1" && allowedOnPreview("STUDIO_IMAGE_TOOLS_ENABLED", actor);
   const feature = (name: string) => {
     const available = !baseReason && enabled && process.env[name] === "1";
     return { available, reason: available ? null : baseReason ?? "该图片工具的提供者能力尚未验收启用；原图和编辑器仍可继续使用。" };
@@ -58,7 +60,7 @@ export async function submitStudioImageTool(workspaceId: string, userId: string,
     if (job.studioImageToolInputHash !== inputHash) throw new ApiException(409, "本次工具请求标识已用于其他内容，未重复调用模型。");
     return readStudioGeneration(workspaceId, userId, { projectId: input.projectId, requestId: existing.id });
   }
-  const capabilities = await studioImageToolCapabilities();
+  const capabilities = await studioImageToolCapabilities({workspaceId, userId});
   const capability = input.operation === "remove-background" ? capabilities.removeBackground : capabilities.inpaint;
   if (!capability.available) throw new ApiException(503, capability.reason!);
   const imageTool = StudioImageToolSpec.parse({ operation: input.operation, ...(input.mask && { mask: input.mask }),

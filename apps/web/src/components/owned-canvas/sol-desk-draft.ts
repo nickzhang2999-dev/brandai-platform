@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { SolObjectSelection } from "@brandai/contracts";
+import { SOL_REQUEST_MAX_LENGTH, SolObjectSelection } from "@brandai/contracts";
 import type { OwnedCanvasItem } from "../../lib/owned-canvas-model";
 import { ownedImageName } from "../../lib/owned-canvas-model";
 import { canvasReceiptJournal } from "./sol-object-chat";
@@ -28,7 +28,7 @@ const blank = (): Slot => ({ current: { text: "" } });
 export function parseSlot(raw: string | null): Slot {
   if (!raw) return blank();
   const parse = (draft: Draft): Draft => {
-    if (typeof draft.text !== "string" || draft.text.length > 600) throw Error();
+    if (typeof draft.text !== "string" || draft.text.length > SOL_REQUEST_MAX_LENGTH) throw Error();
     if (!draft.pin) {
       if (draft.text) throw Error();
       return { text: "" };

@@ -159,8 +159,9 @@ export const SolReview = z.object({
   maskEdge:z.literal("soft").optional(), layerChange:SolLayerChange.optional(), evidence: z.array(z.string().max(320)).max(8), versionId:z.string().nullable(), checkedHash:z.string().nullable(),
   comparison: SolEditComparison.optional(),
 }).strict();
+export const SOL_REQUEST_MAX_LENGTH = 4000;
 const SolSessionTurn = z.object({
-  message: z.string().trim().min(1).max(600),
+  message: z.string().trim().min(1).max(SOL_REQUEST_MAX_LENGTH),
   inspectImage:z.literal(true).optional(),
   nativeCanvasOnly:z.literal(true).optional(),
   detailSelection:SolDetailSelection.optional(),

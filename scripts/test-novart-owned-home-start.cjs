@@ -55,13 +55,19 @@ function harness(options = {}) {
   function ack(value,extra={}) { dispatch({type:'nv-studio',action:value.action==='start-creation'?'start-creation-result':'insert-material-result',projectId:entry.id,requestId:value.requestId,status:value.action==='start-creation'?'accepted':'saved',revision:1,...extra}); }
   const task = (mutationId,status='SUCCEEDED') => ({taskId:'task-'+mutationId,projectId:entry.id,mutationId,status,progress:status==='SUCCEEDED'?100:30,expiresAt:new Date(now+360000).toISOString(),...(status==='SUCCEEDED'?{material}:status==='FAILED'?{error:'Synthetic upload failure'}:{})});
   const host={
-    async api(url,payload){creates.push({url,payload});apiCalls++;assert.equal(stored?.submitted?.requestId,payload.requestId,'Creation identity must be durable before network');if(options.loseCreateOnce&&apiCalls===1)throw new Error('synthetic lost response');return {projectId:entry.id};},
+    async api(url,payload){
+      if(options.notAccepted && url.startsWith('/studio/home-receipt?')){
+        const {requestId,brief,projectName}=stored.submitted;
+        assert.equal(url,'/studio/home-receipt?requestId='+requestId);
+        return {requestId,projectId:entry.id,status:'NOT_ACCEPTED',checksum:require('node:crypto').createHash('sha256').update(JSON.stringify([projectName.trim(),brief])).digest('hex')};
+      }
+      creates.push({url,payload});apiCalls++;assert.equal(stored?.submitted?.requestId,payload.requestId,'Creation identity must be durable before network');if(options.loseCreateOnce&&apiCalls===1)throw new Error('synthetic lost response');return {projectId:entry.id};},
     node:(tag,_class,text)=>new Element(tag,text),button:(text,_class,action)=>{const value=new Element('button',text);value.onclick=action;return value;},notify:value=>notices.push(value),
     legacyBlocked:()=>false,composing:()=>false,reloadProjects:async()=>{options.onReload?.(fixture);},project:id=>id===entry.id?{projectId:id}:null,
     openProject(){active=true;context.location.hash='#/workspace/'+entry.id;},current:value=>active&&value===entry,goProjects(){active=false;context.location.hash='#/projects';},invalidateAssets(){},showRequirements(){},refreshImportedFrame(){refreshed++;},
   };
   const context={window:null,document:{getElementById:get,querySelectorAll:selector=>selector==='[data-prompt]'?[]:[entry.frame]},indexedDB,Blob,File:TestFile,FormData,AbortController,Error,TypeError,Number,Promise,Map,Set,Date:class extends Date{static now(){return now;}},
-    location:{origin:'https://novart.test',hash:'#/home'},URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL(){}},localStorage:{removeItem(){}},crypto:{randomUUID},
+    location:{origin:'https://novart.test',hash:'#/home'},URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL(){}},localStorage:{removeItem(){}},crypto:options.notAccepted?require("node:crypto").webcrypto:{randomUUID},TextEncoder,
     navigator: options.noLocks?{}:{locks:{request:async(_name,_options,callback)=>callback(options.lockUnavailable?null:{})}},
     setTimeout:timer,clearTimeout:clear,__NOVART_PRODUCT__:{workspaceId:'workspace-fixture'},
     addEventListener:(name,callback)=>events.set(name,callback),removeEventListener:name=>events.delete(name),
@@ -241,11 +247,13 @@ function harness(options = {}) {
     assert.equal(f.entry.frame.inert,true);assert.equal(f.posts.length,1);count++;
   }
   for (const cause of ['timeout','untyped']) {
-    const {f,run,first}=await textHandoff();
+    const {f,run,first}=await textHandoff({notAccepted:true});
     if (cause==='timeout') f.fire(30000); else f.ack(first,{status:'failed',error:conflict.error});
     await run;assert.equal(f.module.snapshot().canEndHandoff,false);
-    const retry=f.resume();await flush(()=>f.posts.length===2);assert.deepEqual(f.posts[1].value,first);
-    f.ack(first,conflict);await retry;assert.equal(f.module.snapshot().canEndHandoff,false);
+    await f.resume();assert.equal(f.posts.length,1,'A status check alone cannot retry');
+    findControl(f,'继续创作').click();
+    await flush(()=>f.posts.length===2);assert.deepEqual(f.posts[1].value,first);
+    f.ack(first,conflict);await flush(()=>!f.module.snapshot().checkingRecovery && !f.module.snapshot().busy);assert.equal(f.module.snapshot().canEndHandoff,false);
     assert.equal(f.data.submitted.requestId,first.requestId);assert.equal(f.data.submitted.creationStarted,true);count++;
   }
   {

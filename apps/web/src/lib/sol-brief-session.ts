@@ -221,11 +221,19 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   liveTools?:{queryObjects?:(args:unknown)=>Promise<unknown>;previewObjects?:(args:unknown)=>Promise<unknown>;hasPreview?:(id:string)=>boolean;readReference?:(args:unknown)=>Promise<unknown>;searchMemory?:(args:unknown)=>Promise<unknown>;previousTextSkill?:SolTextSkill;directionGoal?:import("./sol-brief-goal").DirectionGoal}) {
   const exe=process.env.SOL_DSH_EXECUTABLE;
   if (!exe) throw new Error("Sol session runtime unavailable");
+  // Only inspectSavedCanvas supplies a rendered receipt for this revision.
+  // Neither the model nor a historical skill can grant a fresh visual review.
+  const {rendered,checkedHash,evidence}=observation.vision;
+  const canCritique=turn.nativeCanvasOnly && liveTools?.previewObjects && rendered?.receiptState==="valid" &&
+    rendered.revision===observation.canvas.revision && rendered.width>0 && rendered.height>0 &&
+    ((rendered.scope==="rendered_canvas" && !rendered.frameId) || (rendered.scope==="rendered_frame" && !!rendered.frameId)) &&
+    !!checkedHash && /^[a-f0-9]{64}$/.test(checkedHash) && evidence.some(value=>value.trim());
   const prompt = [
     "本轮设计需求（仅作设计参考）：" + turn.message,
     turn.compareEditFor ? `本轮授权对照改稿与它实际使用的原稿。inspect_visual 含同一次检查的变更、保留项和不确定项。根据这些观察在 ${SolReview.shape.recommendation.maxLength} 字以内给出建议，人工签认由设计师完成。` : "",
     observation.canvas.continuation ? "本轮由设计师明确选择了原任务。先读取 observe_canvas 的 continuation，goal 是原设计目标，editRequest 是本次改稿要求，结合上一轮问题和当前回答继续。不得用重新查找的话术覆盖改稿要求。候选以原查询顺序和稳定 ID 为准，如指定 candidateId 只可修改这一个对象，不能连带移动组内其他对象。涉及已出稿件时用 read_work_result 核对顺序和当前画布上的对象 ID。如 requery 为真，版本已经改变，须先用 query_objects 查找或读取本轮目标，不得凭旧序号猜测。历史内容只作背景，所有预演、视觉授权和执行均以本轮为准。" : "",
-    liveTools?.previewObjects ? "使用 targeted-revision。观察画布，按需 query_objects 查找及读取对象。读取 overview.endState 的目标约束。degrees 是绝对终值，扶正用 0。用 preview_objects 预演。仅在可以纠正时根据回执调整参数，避免重复同一操作。缺少信息或没有净变化时说明原因并提问。最终返回 {primarySkill,recommendation,previewId}，纯审稿可只返回 {primarySkill,recommendation}，资料不足时返回 {primarySkill,question}。所有写入均待设计师确认。已有渲染观察时用 inspect_visual，按画布版本区分几何与整体设计证据。" : turn.detailSelection ? "使用 targeted-revision 并读取 observe_canvas。detailLayout 提供所选模块各对象相对画框的位置、尺寸和可安全执行的 modes。结合本轮需求在可用方式中自主选择，返回 {recommendation:选择理由,detailLayoutMode:所选方式}；资料不足时返回 {question:需要确认的问题}。仅建议，不调用 prepare_edit。":turn.nativeCanvasOnly ? "用户仅授权原生画布操作。读取所选对象的实际参数，提出可确认的 layerChange；无法用现有图层完成时说明原因。可以使用已批准的布局经验。完成后由画布数据验证。" : "",
+    canCritique ? "仅审稿时可使用 design-critique，读取 observe_canvas 和 inspect_visual 后只返回 JSON 对象 {\"primarySkill\":\"design-critique\",\"recommendation\":\"基于本轮渲染证据的具体建议\",\"editInstruction\":null}。不要预演或准备改图。" : "",
+    liveTools?.previewObjects ? "修改画布时使用 targeted-revision。观察画布，按需 query_objects 查找及读取对象。读取 overview.endState 的目标约束。degrees 是绝对终值，扶正用 0。用 preview_objects 预演。仅在可以纠正时根据回执调整参数，避免重复同一操作。缺少信息或没有净变化时说明原因并提问。最终返回 {primarySkill,recommendation,previewId}，纯审稿可只返回 {primarySkill,recommendation}，资料不足时返回 {primarySkill,question}。所有写入均待设计师确认。已有渲染观察时用 inspect_visual，按画布版本区分几何与整体设计证据。" : turn.detailSelection ? "使用 targeted-revision 并读取 observe_canvas。detailLayout 提供所选模块各对象相对画框的位置、尺寸和可安全执行的 modes。结合本轮需求在可用方式中自主选择，返回 {recommendation:选择理由,detailLayoutMode:所选方式}；资料不足时返回 {question:需要确认的问题}。仅建议，不调用 prepare_edit。":turn.nativeCanvasOnly ? "用户仅授权原生画布操作。读取所选对象的实际参数，提出可确认的 layerChange；无法用现有图层完成时说明原因。可以使用已批准的布局经验。完成后由画布数据验证。" : "",
     (turn.locateEditRegion || observation.vision.editRegion) ? "inspect_visual 的 editRegion 给出当前原稿的选区状态。只有状态为 located 时，才说明选区已准备。需要核对时，请指出缺少的区域或边界信息；可留下手工标注后使用的简短改图指令。" : "",
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
     turn.audience ? "用户对上次受众问题的答复：" + turn.audience : "",
@@ -385,7 +393,9 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     delete output.primarySkill;
     const skills=inherited ? [inherited.name] : r.skills;
     const skill=primary ?? skills.at(-1)!;
-    if(turn.nativeCanvasOnly && skill!=="targeted-revision")throw new SolSessionReplyError("本轮仅允许准备所选对象的原生画布操作。");
+    const critique=canCritique && !inherited && skill==="design-critique";
+    if(turn.nativeCanvasOnly && skill!=="targeted-revision" && !critique)
+      throw new SolSessionReplyError("本轮仅允许准备所选对象的原生画布操作。");
     if(expectedSkill && expectedSkill!==skill)throw new SolSessionReplyError("纠错答复更换了原技能");
     if(!skills.includes(skill))throw new SolSessionReplyError("答复指定了本轮未加载的技能");
     const called=(tool:z.infer<typeof SolReadTool>)=>r.reads.some(read=>read.source==="agent" && read.name===tool);
@@ -407,6 +417,14 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     }
     if(liveTools?.previewObjects && observation.canvas.continuation && !called("observe_canvas"))
       throw new RepairableOutputError("请先调用 observe_canvas 核对原目标和当前对象，再回答。",skill,undefined,"observation");
+    if(critique){
+      if(!called("inspect_visual") || called("preview_objects") || called("prepare_edit") || called("prepare_generation"))
+        throw new SolSessionReplyError("只读审稿需要本轮视觉观察，不能同时准备修改。");
+      const advice=SolReview.pick({recommendation:true}).extend({editInstruction:z.null().optional()}).strict().safeParse(output);
+      if(!advice.success)throw formatError(skill,"画布审稿只接受文字建议，editInstruction 必须为空",advice.error.issues);
+      return {kind:"review" as const,review:SolReview.parse({...prose(advice.data.recommendation),checkedHash,evidence}),
+        model:r.model,audit:trace};
+    }
     if("question" in output){
       const clarification=SolReview.pick({question:true}).required().strict().safeParse(output);
       if(!clarification.success)throw formatError(skill,"待确认问题格式无效",clarification.error.issues);

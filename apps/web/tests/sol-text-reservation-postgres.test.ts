@@ -183,6 +183,39 @@ isolated.each([false,true])("settles only paired text on a failed output, preser
   }finally{await f.close();}
 });
 
+isolated("closes a rejected review after three calls and one verified repair, once",async()=>{
+  const f=await fixture();
+  try{
+    const id=await f.create(true),t=await f.reserve(id),j=f.journal(t);
+    const visualReceipt={state:"valid",scope:"rendered_canvas"};
+    await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{visualReceipt}',${JSON.stringify(visualReceipt)}::jsonb) WHERE id=${id}`;
+    for(let call=1;call<=3;call++){
+      const clientRequestId=randomUUID();
+      await j.record({kind:"model_dispatch",call,clientRequestId},false);
+      await j.record({kind:"model_response",status:200,call,clientRequestId},false);
+    }
+    await j.record({kind:"answer_received",bytes:141,seq:11},false);
+    await j.record({kind:"invalid_output",detail:"json"},false);
+    expect(await j.claimRepair()).toBe(true);
+    await j.record({kind:"repair_decision",issue:"json",reason:"claimed",used:3,budget:8,remainingMs:9180},false);
+    const request={call:1,purpose:"final_output" as const,clientRequestId:randomUUID()};
+    await j.record({kind:"model_dispatch",...request},true);
+    await j.record({kind:"model_response",...request,status:200},true);
+    await j.record({kind:"answer_received",bytes:218,seq:13},true);
+    const fail=()=>prisma.$transaction(tx=>settleSolText(tx,f.scope,t,{invalidOutput:"skill mismatch",signal:new AbortController().signal}));
+    await expect(fail()).rejects.toMatchObject({status:409});
+    expect(await f.usage()).toEqual([8,8,8]);
+    await j.record({kind:"repair_outcome",result:"rejected",dispatchRecorded:true},true);
+    const results=await Promise.allSettled([fail(),fail()]);
+    expect(results.filter(r=>r.status==="fulfilled")).toHaveLength(1);
+    const task=await prisma.asyncTask.findUniqueOrThrow({where:{id}});
+    expect(task).toMatchObject({status:"FAILED",error:"skill mismatch",inputJson:{modelSteps:4,visualReceipt}});
+    expect(solTextReservations(task.inputJson,task.status)).toMatchObject([{state:"settled",reserved:8,paired:4,held:4,released:4,unresolved:0}]);
+    expect(await f.usage()).toEqual([4,4,4]);
+    await expect(j.record({kind:"model_dispatch",call:2,clientRequestId:randomUUID()},true)).rejects.toMatchObject({status:409});
+  }finally{await f.close();}
+});
+
 isolated.each(["abort","timeout","stopped","withdrawn","source withdrawn","interrupted","missing","historical","rollback"])(
   "does not settle an invalid output after %s",async mode=>{
     const f=await fixture();

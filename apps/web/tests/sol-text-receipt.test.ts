@@ -96,3 +96,34 @@ it("requires a host-confirmed invalid output in addition to the complete text re
   expect(valid(repair,randomUUID())).toBe(false);
   for(let i=0;i<repair.length;i++)expect(valid(repair.filter((_,n)=>n!==i),pass)).toBe(false);
 });
+
+it("uses a terminal host rejection only after one complete, tool-free repair",()=>{
+  const id=randomUUID();
+  const events=[
+    dispatch,response,answer,
+    {at,pass,repair:false,event:{kind:"invalid_output",detail:"json"}},
+    {at,pass,repair:false,event:{kind:"repair_decision",issue:"json",reason:"claimed",used:1,budget:8,remainingMs:12000}},
+    {...dispatch,repair:true,event:{...dispatch.event,clientRequestId:id,purpose:"final_output"}},
+    {...response,repair:true,event:{...response.event,clientRequestId:id,purpose:"final_output"}},
+    {...answer,repair:true,event:{...answer.event,seq:3}},
+    {at,pass,repair:true,event:{kind:"repair_outcome",result:"rejected",dispatchRecorded:true}},
+  ];
+  function verified(executionEvidence:unknown[],outputRepairPass=pass){
+    const ledger=textLedger.parse({...raw,executionEvidence,outputRepairPass});
+    return verifiedInvalidOutput(ledger,ticket,pairSolText(ledger,ticket));
+  }
+  expect(verified(events)).toBe(true);
+  expect(verified(events,randomUUID())).toBe(false);
+  for(let index=0;index<events.length;index++)expect(verified(events.filter((_,n)=>n!==index))).toBe(false);
+  const change=(indexes:number[],fields:object)=>events.map((item,n)=>
+    indexes.includes(n)?{...item,event:{...item.event,...fields}}:item);
+  for(const result of ["receipt_mismatch","interrupted","invalid","accepted","local"])
+    expect(verified(change([8],{result}))).toBe(false);
+  for(const invalid of [
+    change([4],{used:2}),change([4],{remainingMs:0}),change([5,6],{purpose:"compaction"}),
+    change([5,6],{purpose:undefined}),change([6],{status:429}),change([7],{seq:1}),change([7],{bytes:0}),
+    change([8],{dispatchRecorded:false}),
+    [...events.slice(0,-1),{at,pass,repair:true,event:{kind:"tool_start",tool:"query_objects",seq:2}},events.at(-1)],
+    [...events,{at,pass,repair:true,event:{kind:"runtime_exit",reason:"timeout",exitCode:null,signal:null}}],
+  ])expect(verified(invalid)).toBe(false);
+});

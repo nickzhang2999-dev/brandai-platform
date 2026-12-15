@@ -71,7 +71,7 @@ export function verifiedInvalidOutput(ledger:Ledger,t:Ticket,pairs:ReturnType<ty
   const answer=rows[end],issue=rows[end+1],decision=rows[end+2],finish=rows.at(-1);
   if(!answer || answer.event.kind!=="answer_received" || !answer.event.bytes || answer.repair ||
     issue?.event.kind!=="invalid_output" || issue.repair || decision?.event.kind!=="repair_decision" || decision.repair ||
-    finish?.event.kind!=="repair_outcome" || finish.event.result!=="invalid")return false;
+    finish?.event.kind!=="repair_outcome" || (finish.event.result!=="invalid" && finish.event.result!=="rejected"))return false;
   if(rows.slice(0,end).some(e=>e.repair || e.event.kind==="invalid_output" ||
     e.event.kind==="repair_decision" || e.event.kind==="repair_outcome" ||
     (e.event.kind==="context_compaction" && e.event.phase==="failed")))return false;
@@ -85,14 +85,19 @@ export function verifiedInvalidOutput(ledger:Ledger,t:Ticket,pairs:ReturnType<ty
     // No correction was sent. A previous pass may already own the only repair.
     const prior=ledger.textReservations.some(p=>p.pass===ledger.outputRepairPass && p.state==="settled");
     if(ledger.outputRepairPass!==undefined && !prior)return false;
-    return !correction.length && ((reason==="local_only" && decision.event.issue==="fields") ||
+    return finish.event.result==="invalid" && !correction.length && ((reason==="local_only" && decision.event.issue==="fields") ||
       (reason==="budget" && used===budget) || (reason==="ticket_unavailable" && prior && used<budget));
   }
   // Repair is tool-free and bounded to one request. Its ordinal restarts at 1.
   const [sent,response,second,invalid]=correction;
-  return correction.length===4 && correction.every(e=>e.repair) && sent?.event.kind==="model_dispatch" &&
-    response?.event.kind==="model_response" && second?.event.kind==="answer_received" &&
-    second.event.bytes>0 && second.event.seq>answer.event.seq && invalid?.event.kind==="invalid_output";
+  if(!correction.every(e=>e.repair) || sent?.event.kind!=="model_dispatch" ||
+    response?.event.kind!=="model_response" || second?.event.kind!=="answer_received" ||
+    !second.event.bytes || second.event.seq<=answer.event.seq)return false;
+  // The host reports "rejected" after validating the correction receipt and
+  // rejecting its content (e.g. the wrong skill). Unlike a second schema error,
+  // this path emits no second invalid_output. Require the final-only call.
+  if(finish.event.result==="rejected")return correction.length===3 && sent.event.purpose==="final_output";
+  return correction.length===4 && invalid?.event.kind==="invalid_output";
 }
 
 // Project only request ordinals and HTTP status. Missing historical tickets

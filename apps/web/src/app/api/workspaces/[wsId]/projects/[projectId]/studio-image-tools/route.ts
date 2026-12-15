@@ -24,7 +24,7 @@ export async function GET(request: Request, context: Context) {
   try {
     const user = await userFor(request); const { wsId, projectId } = await context.params;
     await requireStudioMaterialProject(wsId, user.id, projectId);
-    return NextResponse.json(await studioImageToolCapabilities(), { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json(await studioImageToolCapabilities({workspaceId: wsId, userId: user.id}), { headers: { "Cache-Control": "no-store" } });
   } catch (error) { return errorResponse(error); }
 }
 export async function POST(request: Request, context: Context) {

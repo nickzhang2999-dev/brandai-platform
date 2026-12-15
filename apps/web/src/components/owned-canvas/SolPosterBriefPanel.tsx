@@ -21,7 +21,7 @@ import { SolLayerChange, SolPosterStop, type SolDetailLayout } from "@brandai/co
 import type { ReworkReceipt } from "./OwnedEditReview";
 import { designDeliveryEdit, posterFollowUp, posterRoles, posterRoleLabels, posterTaskLabel } from "./sol-poster-work";
 import { matchesSolImageLayer, solLayerArchive } from "./sol-layer-edit";
-import { SolConfirmEdit, SolImageSet, SolPosterConfirm, SolPosterInput, SolPosterReceipt, StudioGenerationView } from "@brandai/contracts";
+import { SOL_REQUEST_MAX_LENGTH, SolConfirmEdit, SolImageSet, SolPosterConfirm, SolPosterInput, SolPosterReceipt, StudioGenerationView } from "@brandai/contracts";
 
 const solAction="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-[13px] font-medium text-primary-foreground transition-colors hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-50";
 const solField="mt-1.5 block w-full min-w-0 rounded-xl border border-border bg-card p-2.5 text-[13px] font-normal leading-5 outline-none transition-colors focus:border-primary/60 focus:ring-2 focus:ring-primary/10";
@@ -882,7 +882,7 @@ export function SolPosterBriefPanel(input: Props) {
           proposal={lastForProduct && !lastForProduct.withdrawnAt && !stale(lastForProduct) ? lastForProduct.review?.recommendation ?? lastForProduct.result?.choices.appearance : undefined}
           onUse={note=>{
             const next=[message.trim(),note].filter(Boolean).join("\n");
-            if(next.length>600)throw Error("加入后会超过 600 字，请先精简本次需求。");
+            if(next.length>SOL_REQUEST_MAX_LENGTH)throw Error("加入后会超过 "+SOL_REQUEST_MAX_LENGTH+" 字，请先精简本次需求。");
             setMessage(next);
           }}/>
         </div>
@@ -1152,7 +1152,7 @@ export function SolPosterBriefPanel(input: Props) {
           <p className="text-sm">对话尚未启用，可以根据所选素材和已保存的资料规划三张海报。本次不会发送输入框中的文字。</p>}
         {!discuss && explicitAction && (!pending || readyToRetry) && confirm}
       </div>
-      <SolComposer desk={comparisonReady && compareTarget ? {...desk, stale:false, ids:[compareTarget.shapeId]} : desk} label="设计需求" placeholder={placeholder} maxLength={600}
+      <SolComposer desk={comparisonReady && compareTarget ? {...desk, stale:false, ids:[compareTarget.shapeId]} : desk} label="设计需求" placeholder={placeholder} maxLength={SOL_REQUEST_MAX_LENGTH}
         value={message} onChange={setMessage} onSend={()=>void submit()} action={discuss?"只讨论作品":action}
         disabled={blocked || explicitAction || (!message.trim() && !sourceChoice && !audience.trim())}
         busy={busy || rows.some(active)} locked={input.readOnly}
@@ -1184,13 +1184,13 @@ export function SolPosterBriefPanel(input: Props) {
       <div id="sol-brief-composer" hidden={!composerOpen} className="space-y-3">
       {handoff || (props.layerSelection==="layer" ? <label className="block">设计需求
         {ready && !canPrepareLayer && <p>图层改图当前不可用，已有改稿仍可查看。</p>}
-        <textarea aria-label="设计需求" className={solField} rows={3} maxLength={600} value={message}
+        <textarea aria-label="设计需求" className={solField} rows={3} maxLength={SOL_REQUEST_MAX_LENGTH} value={message}
           onChange={e=>setMessage(e.target.value)} placeholder="描述只改这一层的内容，例如把这层配色改暖。"/>
       </label> : !props.layerSelection && (sessionMode ? <>
         {followQuestion}
         <label className="block">
-          <span className="flex items-center justify-between gap-2 font-semibold">设计需求<span aria-hidden className="font-normal tabular-nums text-muted-foreground">{message.length}/600</span></span>
-          <textarea aria-label="设计需求" rows={3} className={solField+" min-h-20 resize-y"} maxLength={600}
+          <span className="flex items-center justify-between gap-2 font-semibold">设计需求<span aria-hidden className="font-normal tabular-nums text-muted-foreground">{message.length}/{SOL_REQUEST_MAX_LENGTH}</span></span>
+          <textarea aria-label="设计需求" rows={3} className={solField+" min-h-20 resize-y"} maxLength={SOL_REQUEST_MAX_LENGTH}
           aria-describedby={question && !asksAudience && !startFresh?"sol-brief-question":undefined}
           value={message} onChange={e=>setMessage(e.target.value)} placeholder={question && !asksAudience && !startFresh?"在这里回答 Sol，也可补充新的设计要求":"例如，为新品设计一张夏季海报，保留标志和商品颜色"} /></label>
         {options}

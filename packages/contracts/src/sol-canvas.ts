@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SolVisualExecutionReceipt } from "./ai";
-import { SolSkillName, SolReadTool, SolWorkActivity, SolPosterConfirm } from "./sol-poster-brief";
+import { SOL_REQUEST_MAX_LENGTH, SolSkillName, SolReadTool, SolWorkActivity, SolPosterConfirm } from "./sol-poster-brief";
 import { StudioWorkflowTarget } from "./studio-workflow";
 
 const objectId = StudioWorkflowTarget.shape.shapeId;
@@ -63,7 +63,7 @@ export function canvasEndState(input:{selectedIds:readonly string[];candidateId?
 }
 
 const canvasTask=z.object({action:z.literal("plan-objects"),mutationId:z.string().uuid(),revision:z.number().int().nonnegative(),
-  selectedIds:SolObjectSelection,constraints:SolCanvasConstraints.optional(),message:z.string().trim().min(1).max(600),
+  selectedIds:SolObjectSelection,constraints:SolCanvasConstraints.optional(),message:z.string().trim().min(1).max(SOL_REQUEST_MAX_LENGTH),
   parentTaskId:parentTaskId.optional(),candidateId:objectId.optional(),requery:z.literal(true).optional(),
 }).strict();
 export const SolCanvasTaskRequest=canvasTask.extend({inspect:SolCanvasInspection.optional()})
