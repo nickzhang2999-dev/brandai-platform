@@ -13,7 +13,7 @@ import { getConfirmedRules } from "./rules";
 import { planSessionBrief, SolSessionReplyError } from "./sol-brief-session";
 import { taskExecutionJournal } from "./sol-execution-journal";
 import { previewSolObjects, querySolObjects, solObjectReadback } from "./sol-object-harness";
-import { pilotAccount, pilotModel, pilotScope, PilotBindingUnavailable } from "./sol-pilot-binding";
+import { pilotAccount, pilotModel, pilotVisionModel, pilotScope, PilotBindingUnavailable } from "./sol-pilot-binding";
 import { SOL_FRESH_TURN_MINIMUM } from "./sol-pilot-budget";
 import { reserveSolText, settleSolText } from "./sol-text-reservation";
 import { requireSessionKnowledge, sessionKnowledge, sessionKnowledgeTools } from "./sol-session-knowledge";
@@ -126,14 +126,13 @@ function allowedText(operations:NonNullable<SolCanvasTaskView["preview"]>["opera
 export class CanvasSubmissionClosed extends ApiException {
   constructor(readonly mutationId:string, reason:string){super(503,reason);}
 }
-function objectPilot(workspaceId:string,userId:string,inspect:boolean){
+function objectPilot(workspaceId:string,userId:string){
   const pilot=pilotScope(workspaceId,userId);
   pilotModel(pilot,"text");
-  if(inspect)pilotModel(pilot,"vision");
   return pilot;
 }
 export function canvasSubmissionReady(workspaceId:string,userId:string){
-  try { permit(workspaceId,userId); objectPilot(workspaceId,userId,false); return true; }
+  try { permit(workspaceId,userId); objectPilot(workspaceId,userId); return true; }
   catch(error){
     if(error instanceof ApiException && (error.status===403 || error.status===503))return false;
     throw error;
@@ -148,7 +147,8 @@ export async function submitSolObjects(workspaceId:string,projectId:string,userI
   try {
     permit(workspaceId,userId);
     await requireStudioMaterialProject(workspaceId,userId,projectId,true);
-    pilot=objectPilot(workspaceId,userId,!!request.inspect);
+    pilot=objectPilot(workspaceId,userId);
+    if(request.inspect)await pilotVisionModel(pilot);
   } catch(error){
     if(error instanceof PilotBindingUnavailable)
       throw new CanvasSubmissionClosed(request.mutationId,error.message);

@@ -14,6 +14,8 @@ Sol 可以按需要调用已加载技能中的只读工具。已查询的案例�
 
 1. 在 CDS 的 `df-2-sol` 独立预览服务中关联原试点用户和唯一工作区。Web、普通 Worker 和生图 Worker 须使用相同的持续试用模式、身份和计费标识。设置 `SOL_PILOT_TRIAL_MODE=continuous`，为这次持续试用选一个以 `sol-continuous-` 开头的稳定 `SOL_PILOT_BINDING_ID`。跨日和服务重启沿用该标识。
 2. 通过服务端密钥管理提供获准的操作绑定。每份绑定含 `bindingId`、`workspaceId`、`userId`、`baseUrl`、`model`、`apiKey`。前三项与试点一致。启用创意和首图分别使用 `SOL_PILOT_TEXT_BINDING`（`deepseek-v4.1-flash`）和 `SOL_PILOT_GENERATE_BINDING`（`gpt-image-2.6-sunburst`）。按需单独配置 `SOL_PILOT_EDIT_BINDING` 和 `SOL_PILOT_VISION_BINDING`。旧短窗复用授权须先退出。凭据只在服务端配置界面提供。
+   - 常驻预览可以让 Web 和普通 Worker 的视觉绑定只保存四项引用 `{"source":"studio-vlm","bindingId":"…","workspaceId":"…","userId":"…"}`。生图 Worker 不配置此引用。模型、地址及密钥统一读取工作台保存的视觉设置。当前核准 VVEAI 的 `gemini-3-flash-preview`，使用 OpenAI 兼容接口。配置不完整、地址或模型不符、密钥停用时停止发送，不回退到环境变量或旧模型。
+   - 轮换密钥只需更新工作台。已预留但还未发送的画布检查会复核配置和画布版本。单次看图授权、用量记录与原短窗签名保持独立。移除引用并重载可单独关闭 Agent 视觉。
 3. 滚动更新相关服务后，用原试点账号进完整画布查看 Sol 的用量。文字可用并已配置存储时，已开通的初稿能力才能派发；改稿和视觉检查分别显示各自的状态。从另一账号核对隔离，再以新简报提交已确认的稿件。历史限额批次继续按其原记录对账。
 4. 暂停新派发时使用现有的调度暂停设置，并同步更新相关服务。恢复试用沿用同一计费标识。撤销某项模型的绑定后，核对该操作已停用，已经归档的作品可从原任务找回。
 

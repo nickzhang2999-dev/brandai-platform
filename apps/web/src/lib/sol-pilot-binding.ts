@@ -168,6 +168,7 @@ function resolvePilotBinding(scope: PilotScope, operation: PilotOperation): { pr
       const pool = process.env.DF_WORKER_ROLE || "all";
       if (bindingId !== scope.bindingId || workspaceId !== scope.workspaceId || userId !== scope.userId ||
           (pool !== "all" && (pool !== "generate" || operation === "vision"))) throw new PilotBindingUnavailable();
+      if (operation === "vision" && "source" in JSON.parse(binding)) throw new PilotBindingUnavailable();
       requireDedicatedModel(provider, continuousModels[operation]);
       return { provider, limit: null };
     }
@@ -203,7 +204,49 @@ export function pilotModel(scope: PilotScope, operation: PilotOperation): PilotM
   } } };
 }
 
+// A scoped reference grants access to the Studio VLM, never its image or text
+// credentials. Dedicated bindings and signed windows keep their original rules.
+function usesStudioVision(scope: PilotScope) {
+  if (!isContinuousBinding(scope.bindingId)) return false;
+  const raw = process.env.SOL_PILOT_VISION_BINDING;
+  if (!raw) return false;
+  let ref;
+  try { ref = JSON.parse(raw); } catch { throw new PilotBindingUnavailable(); }
+  if (!ref || typeof ref !== "object" || !("source" in ref)) return false;
+  if (ref.source !== "studio-vlm" || Object.keys(ref).length !== 4 ||
+      ref.bindingId !== scope.bindingId || ref.workspaceId !== scope.workspaceId || ref.userId !== scope.userId ||
+      activePilotScope(scope.workspaceId, scope.userId).bindingId !== scope.bindingId ||
+      (process.env.DF_WORKER_ROLE || "all") !== "all") throw new PilotBindingUnavailable();
+  return true;
+}
+
+async function studioVisionModel(scope: PilotScope): Promise<PilotModel> {
+  try {
+    if (!usesStudioVision(scope)) throw new PilotBindingUnavailable();
+    const { savedStudioVision } = await import("./settings");
+    const { provider, apiKey, model, baseUrl } = await savedStudioVision();
+    if (provider !== "openai" || baseUrl !== "https://api.vveai.com/v1" ||
+        !/^[!-~]+$/.test(apiKey)) throw new PilotBindingUnavailable();
+    requireDedicatedModel({apiKey, model, baseUrl}, "gemini-3-flash-preview");
+    return { apiKey, model, baseUrl };
+  } catch { throw new PilotBindingUnavailable("工作台视觉配置不可用，请核对已授权的模型和凭据。"); }
+}
+
+export async function pilotVisionModel(scope: PilotScope) {
+  if (!usesStudioVision(scope)) return pilotModel(scope, "vision");
+  const provider = await studioVisionModel(scope);
+  function verifyBeforeDispatch() {
+    try {
+      if (usesStudioVision(scope) && process.env.DEEPFLARE_V2_NATIVE_DISPATCH !== "paused") return;
+    } catch { /* Revoked or changed grant */ }
+    throw new PilotMediaPostNotSent();
+  }
+  verifyBeforeDispatch();
+  return { ...provider, dispatchWindow: { verifyBeforeDispatch } };
+}
+
 export function pilotCallLimit(scope: PilotScope, operation: PilotOperation): number | null {
+  if (operation === "vision" && usesStudioVision(scope)) return null;
   return isContinuousBinding(scope.bindingId) || process.env.SOL_PILOT_TRIAL_MODE === "continuous" || requiresMediaWindow(scope.bindingId) || (operation === "text" && process.env.SOL_PILOT_TEXT_REUSE_GRANT)
     ? resolvePilotBinding(scope, operation).limit : pilotLimits[operation];
 }
@@ -222,9 +265,7 @@ export function pilotOperation(path: string, hasImage: boolean): PilotOperation 
   return operation;
 }
 
-export function preparePilotPost(scope: PilotScope, path: string, hasImage: boolean) {
-  const operation = pilotOperation(path,hasImage);
-  const binding = pilotModel(scope, operation);
+function boundPost(operation: PilotOperation, binding: PilotModel) {
   const group = operation === "generate" || operation === "edit" ? "Image" : "Vlm";
   const expiresAt = binding.dispatchWindow?.expiresAt;
   const headers = { "X-DF-Sol-Binding": expiresAt !== undefined ? group+".window" : group,
@@ -235,6 +276,21 @@ export function preparePilotPost(scope: PilotScope, path: string, hasImage: bool
   return { operation, headers, verifyBeforeDispatch: binding.dispatchWindow?.verifyBeforeDispatch };
 }
 
+export async function preparePilotPost(scope: PilotScope, path: string, hasImage: boolean) {
+  const operation = pilotOperation(path, hasImage);
+  const shared = operation === "vision" && usesStudioVision(scope);
+  const binding = shared ? await pilotVisionModel(scope) : pilotModel(scope, operation);
+  const verifySettings = shared ? async () => {
+    try {
+      const current = await studioVisionModel(scope);
+      if (current.apiKey === binding.apiKey && current.model === binding.model && current.baseUrl === binding.baseUrl) return;
+    } catch { /* No delivery when the saved configuration can no longer be verified. */ }
+    throw new PilotMediaPostNotSent();
+  } : undefined;
+  return { ...boundPost(operation, binding), verifySettings };
+}
+
 export function pilotHeaders(scope: PilotScope, path: string, hasImage: boolean) {
-  return preparePilotPost(scope,path,hasImage).headers;
+  const operation = pilotOperation(path,hasImage);
+  return boundPost(operation, pilotModel(scope, operation)).headers;
 }

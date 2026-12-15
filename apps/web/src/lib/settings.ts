@@ -60,6 +60,16 @@ function resolveProvider(explicit: string, hasKey: boolean): string {
   return hasKey ? "openai" : "mock";
 }
 
+/** A delegated Sol request may only use the saved Studio VLM. In particular,
+ * clearing a credential must never silently select a deployment fallback. */
+export async function savedStudioVision(): Promise<ProviderConfig> {
+  const row = await prisma.appSetting.findUnique({ where: { id: SINGLETON },
+    select: { vlmProvider: true, vlmApiKey: true, vlmBaseUrl: true, vlmModel: true } });
+  const apiKey = safeDecrypt(row?.vlmApiKey);
+  return { provider: resolveProvider(row?.vlmProvider || "", !!apiKey), apiKey,
+    baseUrl: row?.vlmBaseUrl || "", model: row?.vlmModel || "" };
+}
+
 /** Decrypted, env-merged config used to call the AI service. Server-only. */
 export async function getEffectiveAiSettings(): Promise<EffectiveAiSettings> {
   const row = await prisma.appSetting.findUnique({ where: { id: SINGLETON } });

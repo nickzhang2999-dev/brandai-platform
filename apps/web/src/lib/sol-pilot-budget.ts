@@ -4,7 +4,7 @@ import type { SolObservation } from "./sol-brief-session";
 import { z } from "zod";
 import { prisma, type Prisma } from "@brandai/db";
 import { ApiException } from "./api-exception";
-import { pilotModel, pilotScope, pilotCallLimit, PilotBindingUnavailable, type PilotScope, type PilotOperation } from "./sol-pilot-binding";
+import { pilotModel, pilotVisionModel, pilotScope, pilotCallLimit, PilotBindingUnavailable, type PilotScope, type PilotOperation } from "./sol-pilot-binding";
 import { nativeDispatchEnabled, posterPlanner } from "./deepflare-v2/feature";
 import { getEffectiveStorage } from "./settings";
 
@@ -66,11 +66,12 @@ export async function readPilotBudget(scope:PilotScope) {
     select:{bindingId:true,operation:true,used:true}});
   const native=nativeDispatchEnabled(scope.workspaceId);
   const dsh=posterPlanner(scope.workspaceId)==="dsh";
-  function quota(operation:PilotOperation, enabled:boolean) {
+  async function quota(operation:PilotOperation, enabled:boolean) {
     const used=rows.find(row=>row.bindingId===ledger && row.operation===operation)?.used??0;
     let limit: number | null;
     try {
-      pilotModel(scope,operation);
+      if(operation==="vision")await pilotVisionModel(scope);
+      else pilotModel(scope,operation);
       limit=allocatedLimit(allocation,operation,pilotCallLimit(scope,operation));
     } catch(error) {
       if(!(error instanceof PilotBindingUnavailable))throw error;
@@ -81,7 +82,9 @@ export async function readPilotBudget(scope:PilotScope) {
     return {limit,used,remaining:Math.max(0,limit-used),state:used>=limit?"exhausted" as const:"available" as const};
   }
   const active=process.env.DEEPFLARE_V2_NATIVE_DISPATCH!=="paused";
-  const text=quota("text",active), generate=quota("generate",native), edit=quota("edit",dsh && native), vision=quota("vision",active && dsh);
+  const [text,generate,edit,vision]=await Promise.all([
+    quota("text",active),quota("generate",native),quota("edit",dsh && native),quota("vision",active && dsh),
+  ]);
   const reviewLimit=allocation?.entry.reviewText;
   const generalUsed=rows.find(row=>row.bindingId===ledger+":general" && row.operation==="text")?.used??0;
   const generalRemaining=reviewLimit && text.remaining!==null
@@ -90,7 +93,7 @@ export async function readPilotBudget(scope:PilotScope) {
   // Vision is requested within a text turn.
   const needsStorage=text.state==="available" && (generate.state==="available" || edit.state==="available");
   const storageReady=!needsStorage || (await getEffectiveStorage()).configured;
-  function availableMedia(media:ReturnType<typeof quota>,requiresStorage:boolean) {
+  function availableMedia(media:Awaited<ReturnType<typeof quota>>,requiresStorage:boolean) {
     if(media.state!=="available")return media;
     const availableText=requiresStorage && generalRemaining!==undefined ? generalRemaining : text.remaining;
     if(text.state!=="available" || availableText===0)return {...media,remaining:0,state:"requires_text" as const};

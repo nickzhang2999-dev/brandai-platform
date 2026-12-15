@@ -11,7 +11,7 @@ import { loadTermLib } from "./compliance";
 import { requireTrustedStudioBrandProjectMaterial } from "./studio-brand-materials";
 import { artifactDeadline, inspectArtifactImage, readArtifactImageBytes, STUDIO_ARTIFACT_MAX_PIXELS } from "./studio-generation-artifacts-image";
 import { isSolDecompositionItem,readSolDecompositionRender } from "./sol-decomposition-target";
-import { pilotModel, type PilotScope } from "./sol-pilot-binding";
+import { pilotVisionModel, type PilotScope } from "./sol-pilot-binding";
 import { runSolVisualInspection } from "./sol-visual-inspection";
 import { reviewFidelity } from "./studio-visual-fidelity-review";
 import type { SolVisualExecution } from "./sol-visual-receipt";
@@ -22,7 +22,7 @@ export async function inspectSavedCanvas(workspaceId:string, projectId:string, u
   validateTask?:()=>Promise<void>) {
   if(pilot.workspaceId!==workspaceId || pilot.userId!==userId || (pilot.projectId && pilot.projectId!==projectId))
     throw new ApiException(403,"画布不在本次视觉检查授权内。");
-  pilotModel(pilot,"vision");
+  await pilotVisionModel(pilot);
   const inspection=SolCanvasInspection.parse(input.inspect);
   const scope=inspection.scope;
   const frameId=inspection.scope==="rendered_frame" ? inspection.frameId : null;

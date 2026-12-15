@@ -50,7 +50,7 @@ import { assertStudioToolMaskHeader, solMaskedEditAvailable } from "./studio-ima
 import { rasterizeSolEditMask, SolEditLocation, SolLocatedEdit } from "./sol-edit-mask";
 
 import { SOL_FRESH_TURN_MINIMUM, requirePilotDelivery, protectedReviewText, reviewBudgetEvidence } from "./sol-pilot-budget";
-import { pilotAccount, pilotCallLimit, pilotModel, pilotScope } from "./sol-pilot-binding";
+import { pilotAccount, pilotCallLimit, pilotModel, pilotVisionModel, pilotScope } from "./sol-pilot-binding";
 
 const kind = SOL_TASK_KIND;
 const waitMs = 6 * 60_000;
@@ -538,7 +538,7 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
   const pilot = pilotScope(workspaceId,userId);
   const input = SolPosterInput.parse(raw);
   pilotModel(pilot,"text");
-  if(input.conversation?.inspectImage) pilotModel(pilot,"vision");
+  if(input.conversation?.inspectImage) await pilotVisionModel(pilot);
   const id = "spb_" + createHash("sha256").update(JSON.stringify([workspaceId, projectId, userId, input.mutationId])).digest("hex");
   const row = await prisma.$transaction(async tx => {
     // Serialize the per-workspace budget even when two projects submit simultaneously.
@@ -899,7 +899,7 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
   if(grant){
     if(Stored.parse(initial.inputJson).planner!=="dsh" || posterPlanner(workspaceId)!=="dsh")
       throw new ApiException(409,"当前方案无法执行定向复核。");
-    pilotModel(pilot,"vision");
+    await pilotVisionModel(pilot);
     pilotModel(pilot,"edit");
     if(!solMaskedEditAvailable(pilot))throw new ApiException(503,"本次自动修订需要可用的选区改图模型。");
     const visionLimit=pilotCallLimit(pilot,"vision");

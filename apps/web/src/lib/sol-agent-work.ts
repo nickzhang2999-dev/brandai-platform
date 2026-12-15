@@ -5,7 +5,7 @@ import { projectStudioGenerationResults, studioArtifactViewSelect } from "./stud
 import { z } from "zod";
 import { ApiException } from "./api";
 import { loadStudioComplianceSource, studioComplianceReport, studioComplianceTaskId, studioFidelityReport } from "./studio-generation-compliance";
-import { pilotModel, type PilotScope } from "./sol-pilot-binding";
+import { pilotVisionModel, type PilotScope } from "./sol-pilot-binding";
 import { requireTrustedStudioBrandProjectMaterial } from "./studio-brand-materials";
 import { getConfirmedRules } from "./rules";
 import { loadTermLib } from "./compliance";
@@ -108,7 +108,7 @@ export async function observeSolWork(workspaceId:string,projectId:string,userId:
 /** Invoked once by the claimed turn, after the user authorized image inspection. */
 export async function inspectSelectedImage(workspaceId:string,projectId:string,assetId:string,sha:string,signal:AbortSignal,beforeSend:(()=>Promise<void>)|undefined, solPilot:PilotScope, grant?:IterationGrant, compareEditFor?:string,layer?:SolDecompositionTarget,reviewScope?:SolEditScope | {question:string}, execution?:SolVisualExecution){
   await execution?.record({scope:compareEditFor?"source_comparison":"source_asset",inputSha256:sha});
-  pilotModel(solPilot,"vision");
+  await pilotVisionModel(solPilot);
   if(workspaceId!==solPilot.workspaceId || (grant && compareEditFor))throw new ApiException(409,"审阅的项目或阶段与本次授权不一致。");
   if(layer && (layer.assetId!==assetId || layer.assetSha256!==sha))throw new ApiException(409,"当前所选图层与已确认的版本不符。");
   const material=layer ? null : await requireTrustedStudioBrandProjectMaterial(prisma,workspaceId,projectId,assetId,sha);

@@ -138,7 +138,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
   const visual = path === "/v1/compliance/check" && requireVisualCheck ? options?.visualExecution : undefined;
   const requestId = visual?.current.requestId ?? options?.requestId;
   const studioImage = requestId && /^sgr_[a-f0-9]{32}$/.test(requestId) && (path === "/v1/generate" || requireStudioEdit);
-  const pilotPost = options?.solPilot ? preparePilotPost(options.solPilot, path, !!(body as {imageUrl?: string}).imageUrl) : undefined;
+  const pilotPost = options?.solPilot ? await withinAiDeadline(preparePilotPost(options.solPilot, path, !!(body as {imageUrl?: string}).imageUrl), signal) : undefined;
   const setup = Promise.all([resolveAiService(requireVisualCheck || requireSingleAttempt ? {
     ...(studioImage || visual ? { preferImageReceipts: true } : {}),
     ...(visual ? {requireSolVisualReceipt:true} : {}),
@@ -208,6 +208,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
     // Persist uncertainty before I/O. No asynchronous work may separate the
     // final scope check and the POST.
     await visual?.record({state:"unknown",serviceDispatch:"attempted"});
+    if (pilotPost?.verifySettings) await withinAiDeadline(pilotPost.verifySettings(), signal);
     if (verifyCanvas) await withinAiDeadline(verifyCanvas(), signal);
     signal.throwIfAborted();
     pilotPost?.verifyBeforeDispatch?.();
