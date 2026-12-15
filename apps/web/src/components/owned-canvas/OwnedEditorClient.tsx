@@ -69,6 +69,7 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
   const [saveState, setSaveState] = useState<SaveState>("loading");
   const [saveError, setSaveError] = useState("");
   const [notice, setNotice] = useState("");
+  const exportingPsd = useRef(false);
   const [pngResolution, setPngResolution] = useState<"source" | 1 | 2>("source");
   const [visibleName, setVisibleName] = useState(projectName);
   useEffect(() => setVisibleName(projectName), [projectName, projectId]);
@@ -1195,15 +1196,20 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
     setOutputFrameId(id); setNotice("已按当前输出比例创建新画框，原画框和图片保持不变。保存后可提交严格保留创作。");
   }
 
-  async function exportDocument(format: "png" | "svg" | "json", scope: Pick<OwnedExportOptions, "itemIds" | "frameId"> = {}, fileSuffix?: string) {
+  async function exportDocument(format: "png" | "svg" | "psd" | "json", scope: Pick<OwnedExportOptions, "itemIds" | "frameId"> = {}, fileSuffix?: string) {
     const current = docRef.current;
     if (!current || current.warnings.length) { const error = new Error("旧内容尚未完整兼容，已停止导出以免遗漏。"); setNotice(error.message); throw error; }
+    const psd = format === "psd";
+    if (psd && exportingPsd.current) throw new Error("正在准备 PSD，请稍候。");
+    if (psd) { exportingPsd.current = true; setNotice("正在按画布对象准备 PSD…"); }
     try {
-      const blob = format === "png" ? await exportOwnedPng(current, { ...scope, pngResolution }) : format === "svg" ? new Blob([await exportOwnedSvg(current, scope)], { type: "image/svg+xml" }) : new Blob([JSON.stringify(serializeOwnedDocument(current), null, 2)], { type: "application/json" });
+      const blob = psd ? await (await import("../../lib/owned-canvas-psd")).exportOwnedPsd(current, scope)
+        : format === "png" ? await exportOwnedPng(current, { ...scope, pngResolution }) : format === "svg" ? new Blob([await exportOwnedSvg(current, scope)], { type: "image/svg+xml" }) : new Blob([JSON.stringify(serializeOwnedDocument(current), null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob), link = window.document.createElement("a");
       link.href = url; link.download = "DeepFlare-" + projectId + (fileSuffix ?? (scope.frameId ? "-frame" : scope.itemIds ? "-selection" : "")) + "." + format; link.click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
-      setNotice(scope.frameId ? "已导出选中画框。" : scope.itemIds ? "已导出选中内容。" : "已导出当前画布。");
+      setNotice(psd ? "已开始下载 PSD。画布文字可编辑，图片内文字保留为像素。缺少字体时可能发生替换。" : scope.frameId ? "已导出选中画框。" : scope.itemIds ? "已导出选中内容。" : "已导出当前画布。");
     } catch (error) { setNotice(messageOf(error)); throw error; }
+    finally { if (psd) exportingPsd.current = false; }
   }
 
   async function back() {
@@ -1332,7 +1338,7 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
   };
   const pngExportControl = <select aria-label="PNG 导出像素" className={button} value={pngResolution} onChange={event => setPngResolution(event.target.value === "source" ? "source" : Number(event.target.value) as 1 | 2)}><option value="source">原图像素（至少 1×）</option><option value="1">1× 画布像素</option><option value="2">2× 画布像素</option></select>;
   const saveLabel = saveState === "loading" ? "正在打开…" : saveState === "saving" ? "正在保存…" : saveState === "dirty" ? "有未保存修改" : saveState === "conflict" ? "保存冲突" : saveState === "error" ? "保存未确认" : view?.updatedAt ? "已保存 " + new Date(view.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "已打开";
-  const exportControls = <>{pngExportControl}{selectedIds.length === 1 && document?.items.find(item => item.id === selectedIds[0] && item.kind === "image" && item.assetId) && <a className={button} href={`/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(document.items.find(item => item.id === selectedIds[0])!.assetId!)}/raw`} download="图片原文件">下载原文件</a>}{(["png", "svg", "json"] as const).map(format => <button key={format} className={button} disabled={!document || !!document.warnings.length} onClick={() => void exportDocument(format).catch(() => undefined)}>{format.toUpperCase()}</button>)}</>;
+  const exportControls = <>{pngExportControl}{selectedIds.length === 1 && document?.items.find(item => item.id === selectedIds[0] && item.kind === "image" && item.assetId) && <a className={button} href={`/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(document.items.find(item => item.id === selectedIds[0])!.assetId!)}/raw`} download="图片原文件">下载原文件</a>}{(["png", "svg", "psd", "json"] as const).map(format => <button key={format} className={button} disabled={!document || !!document.warnings.length} onClick={() => void exportDocument(format).catch(() => undefined)} title={format === "psd" ? "按可见对象导出 1× 图层，保留画布文字，不拆分图片、不调用模型" : undefined}>{format === "psd" ? "画布 PSD" : format.toUpperCase()}</button>)}</>;
   return <div className={`flex h-dvh min-h-0 overflow-hidden bg-background text-foreground${studioMode==="review" && studio?" dark":""}`}
     onPointerDownCapture={keepCurrentMode} onKeyDownCapture={keepCurrentMode} onInputCapture={keepCurrentMode}
     data-sol-mode={studio?studioMode:undefined} data-testid="owned-editor" data-save-state={saveState} data-document-revision={view?.revision} data-surface={surface}>

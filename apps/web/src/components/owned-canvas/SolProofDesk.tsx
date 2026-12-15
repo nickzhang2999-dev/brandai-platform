@@ -16,7 +16,7 @@ type Props = {
   onActive(id: string): void;
   onReview(id: string): void;
   onLocate(id: string): void;
-  onExport(format: "png" | "svg", scope: OwnedExportScope): Promise<void>;
+  onExport(format: "png" | "svg" | "psd", scope: OwnedExportScope): Promise<void>;
   readOnly: boolean;
   revision?: number;
 };
@@ -300,7 +300,7 @@ function Review({ document: doc, pieces, proof, readOnly, revision, onLocate, on
       node.scrollLeft = (node.scrollWidth - node.clientWidth) / 2;
     }
   }, [fit, zoom, url]);
-  async function download(format: "png" | "svg") {
+  async function download(format: "png" | "svg" | "psd") {
     if (!url || busy) return;
     setBusy(true);
     setExportError("");
@@ -340,12 +340,13 @@ function Review({ document: doc, pieces, proof, readOnly, revision, onLocate, on
         {/* Keep exports above the preview toolbar and reachable while reviewing long copy. */}
         <div className="sticky top-0 z-10 shrink-0 border-b border-border bg-card px-5 py-4">
           {exportError && <p role="alert" className="mb-3 text-xs text-destructive">{exportError}</p>}
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <button type="button" disabled={!url || busy} data-testid="sol-proof-export-png" onClick={() => void download("png")}
               className={action + " h-10 flex-1 bg-primary px-3 text-primary-foreground hover:bg-accent-deep"}>
               <Download size={15} />导出 PNG
             </button>
             <button type="button" disabled={!url || busy} onClick={() => void download("svg")} className={secondary + " min-h-10"}>导出 SVG</button>
+            <button type="button" disabled={!url || busy} onClick={() => void download("psd")} className={secondary + " min-h-10"}>导出 PSD</button>
           </div>
         </div>
         <div className="border-b border-border p-5">

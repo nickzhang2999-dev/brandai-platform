@@ -1,4 +1,4 @@
-/* Loopback-only PNG pixel regression using production exporter and browser decoder. */
+/* Loopback-only PNG pixels and native layered PSD regression using production exporter and browser decoder. */
 'use strict';
 const assert=require('node:assert/strict'), fs=require('node:fs'), path=require('node:path'), http=require('node:http');
 const {chromium}=require('playwright-core');
@@ -9,7 +9,7 @@ const directory=fs.mkdtempSync(path.join(repo,'.novart-build/temporary/export-pi
 let browser,server;
 (async()=>{
   const entry=path.join(directory,'entry.ts');
-  fs.writeFileSync(entry,`import {exportOwnedPng,exportOwnedSvg} from '${path.join(repo,'apps/web/src/lib/owned-canvas-export').replaceAll('\\','/')}'; import {emptyOwnedDocument} from '${path.join(repo,'apps/web/src/lib/owned-canvas-model').replaceAll('\\','/')}'; Object.assign(window,{exportOwnedPng,exportOwnedSvg,emptyOwnedDocument});`);
+  fs.writeFileSync(entry,`import {exportOwnedPng,exportOwnedSvg} from '${path.join(repo,'apps/web/src/lib/owned-canvas-export').replaceAll('\\','/')}'; import {emptyOwnedDocument} from '${path.join(repo,'apps/web/src/lib/owned-canvas-model').replaceAll('\\','/')}'; import {exportOwnedPsd} from '${path.join(repo,'apps/web/src/lib/owned-canvas-psd').replaceAll('\\','/')}'; import {readPsd} from '${path.join(repo,'apps/web/node_modules/ag-psd').replaceAll('\\','/')}'; Object.assign(window,{readPsd,exportOwnedPsd,exportOwnedPng,exportOwnedSvg,emptyOwnedDocument});`);
   await esbuild.build({entryPoints:[entry],outfile:path.join(directory,'app.js'),bundle:true,platform:'browser',format:'iife',logLevel:'silent'});
   server=http.createServer((req,res)=>{res.setHeader('Content-Type',req.url==='/app.js'?'application/javascript':'text/html');res.end(req.url==='/app.js'?fs.readFileSync(path.join(directory,'app.js')):'<script src="/app.js"></script>');});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -36,5 +36,53 @@ let browser,server;
   });
   assert.deepEqual(result.sizes,{source:[1024,1024],one:[900,900],two:[1800,1800],crop:[512,512],frame:[600,400]});
   assert.equal(result.unchanged,true);assert.equal(result.svgUnscaled,true);assert.match(result.failure,/8192/);assert.match(result.sourceFailure,/1600/);
+  const layers = await page.evaluate(async () => {
+    const frame = { id: 'shape:paper', kind: 'frame', x: 120, y: 20, w: 240, h: 160, opacity: 1, rotation: Math.PI / 2, fill: '#ffffee' };
+    const base = { x: 110, y: 30, rotation: frame.rotation, frameId: frame.id, opacity: 1, w: 100, h: 70 };
+    const image = { ...base, kind: 'image', id: 'shape:photo', url: '/asset.png', flipX: true };
+    const text = { ...base, id: 'shape:title', kind: 'text', text: '海盐\nSeaside', fontSize: 18, textAlign: 'center', fill: '#163030', fontWeight: 'bold' };
+    const doc = { ...window.emptyOwnedDocument(), items: [
+      frame, image, { ...image, id: 'shape:second', y: 155, opacity: .5 }, text,
+      { ...text, id: 'shape:hidden', text: 'secret', hidden: true },
+      { ...text, id: 'shape:invisible', text: 'invisible', opacity: 0 },
+      { ...text, id: 'shape:elsewhere', frameId: undefined, y: 900 },
+    ] };
+    const original = JSON.stringify(doc);
+    const source = document.createElement('canvas'); source.width = source.height = 32;
+    const ctx = source.getContext('2d'); ctx.fillStyle = '#ff0000'; ctx.fillRect(0, 0, 16, 32);
+    const bytes = await new Promise(resolve => source.toBlob(resolve, 'image/png'));
+    let reads = 0;
+    const fetcher = async () => { reads++; return new Response(bytes, { headers: { 'content-type': 'image/png' } }); };
+    const options = { frameId: frame.id, fetcher };
+    const blob = await window.exportOwnedPsd(doc, options);
+    const psd = window.readPsd(await blob.arrayBuffer(), { useImageData: true });
+    const png = await createImageBitmap(await window.exportOwnedPng(doc, options));
+    source.width = png.width; source.height = png.height; ctx.drawImage(png, 0, 0); png.close();
+    const rgba = ctx.getImageData(0, 0, psd.width, psd.height).data;
+    let diff = 0;
+    for (let i = 0; i < rgba.length; i++) if (Math.abs(rgba[i] - psd.imageData.data[i]) > 2) diff++;
+    const selected = await window.exportOwnedPsd(doc, { itemIds: [text.id], fetcher });
+    const title = window.readPsd(await selected.arrayBuffer(), { useImageData: true }).children;
+    const errors = [];
+    for (const items of [[], [{ ...image, frameId: undefined, url: 'https://invalid.example/file' }],
+      [{ ...text, frameId: undefined, w: 9000 }], [{ ...text, frameId: undefined, hidden: true }]]) {
+      try { await window.exportOwnedPsd({ ...doc, items }, { fetcher }); } catch (e) { errors.push(e.message); }
+    }
+    const [paper, photo, copy, heading] = psd.children;
+    return { reads, unchanged: original === JSON.stringify(doc), count: psd.children.length, type: blob.type,
+      size: [psd.width, psd.height], diff, errors, first: paper.name, photo: [photo.left, photo.top, photo.right, photo.bottom],
+      opacity: copy.opacity, text: heading.text.text, transform: heading.text.transform.map(x => Math.round(x) || 0),
+      selection: title.map(x => x.text?.text) };
+  });
+  assert.equal(layers.type, 'image/vnd.adobe.photoshop');
+  assert.deepEqual(layers.size, [240, 160]); assert.equal(layers.count, 4);
+  assert.match(layers.first, /^画框/); assert.ok(Math.abs(layers.photo[0] - 60) <= 2); // Resampling feathers the flipped alpha edge.
+  assert.deepEqual(layers.photo.slice(1), [10, 110, 80]);
+  assert.ok(Math.abs(layers.opacity - .5) < .005); assert.equal(layers.diff, 0);
+  assert.equal(layers.text, '海盐\nSeaside'); assert.deepEqual(layers.selection, [layers.text]);
+  assert.deepEqual(layers.transform, [1, 0, 0, 1, 60, 28]);
+  assert.equal(layers.reads, 2); assert.equal(layers.unchanged, true); assert.equal(layers.errors.length, 4);
+  assert.match(layers.errors[1], /本站/); assert.match(layers.errors[2], /过多/);
+  console.log(JSON.stringify(layers));
   console.log(JSON.stringify({loopback:true,providerCalls:0,...result},null,2));
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{await browser?.close();await new Promise(resolve=>server?server.close(resolve):resolve());assert.equal(path.dirname(directory),path.join(repo,'.novart-build/temporary'));fs.rmSync(directory,{recursive:true,force:true});});

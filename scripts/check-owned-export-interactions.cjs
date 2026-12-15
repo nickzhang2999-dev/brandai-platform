@@ -9,10 +9,16 @@ exports.runOwnedExportChecks=async({page,check,canvasTool,sourceUrl,unchanged})=
  await header.getByRole('combobox').selectOption('1');assert.deepEqual(await dimensions(await download(header.getByRole('button',{name:'PNG',exact:true}))),[900,900]);
  await header.getByRole('combobox').selectOption('2');assert.deepEqual(await dimensions(await download(header.getByRole('button',{name:'PNG',exact:true}))),[1800,1800]);
  const svg=await download(header.getByRole('button',{name:'SVG',exact:true}));assert.match(svg.toString(),/width="900" height="900" viewBox="0 0 900 900"/);
+ const psd=await download(header.getByRole('button',{name:'画布 PSD',exact:true}));
+ const {readPsd}=require('../apps/web/node_modules/ag-psd');
+ const parsed=readPsd(psd,{skipLayerImageData:true,skipCompositeImageData:true});
+ assert.deepEqual([parsed.width,parsed.height,parsed.children.length],[900,900,1]);
+ assert.equal(parsed.children[0].name,'图片 1');
  const json=JSON.parse((await download(header.getByRole('button',{name:'JSON',exact:true}))).toString());assert.ok(json);
  await header.getByRole('combobox').selectOption('source');await header.locator('summary').click();check('export-header-native-1024-layout-900-1x-2x-svg-json');
  await canvasTool('导出');assert.deepEqual(await dimensions(await download(button('导出PNG'))),[1024,1024]);
  await page.locator('[data-owned-id="shape:export-image"]').click();await canvasTool('导出');assert.deepEqual(await dimensions(await download(button('导出选中元素PNG'))),[1024,1024]);
+ await canvasTool('导出');assert.deepEqual(await download(button('导出选中元素PSD')),psd);
  await button('更多图片操作').click();assert.equal(await page.getByTestId('owned-object-menu').getByRole('combobox').inputValue(),'source');
  const original=await download(page.getByRole('menuitem',{name:'下载原文件',exact:true}));const response=await page.request.get(sourceUrl);assert.deepEqual(original,await response.body());
  assert.deepEqual(await dimensions(await download(page.getByRole('menuitem',{name:'下载选中图片PNG',exact:true}))),[1024,1024]);

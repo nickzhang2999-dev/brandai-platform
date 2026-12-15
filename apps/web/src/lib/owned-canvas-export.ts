@@ -255,6 +255,15 @@ export async function exportOwnedPng(doc: OwnedCanvasDocument, options: OwnedExp
   const bounds = { resolution, w: scene.bounds.w, h: scene.bounds.h };
   if (resolution !== "source") safeDimensions({ w: Math.ceil(bounds.w * resolution), h: Math.ceil(bounds.h * resolution) });
   const svg = await renderOwnedSvg(scene, (item,budget)=>embeddedImage(item.url!, options, budget), bounds);
+  const image = await loadOwnedSvgImage(svg);
+  const canvas = document.createElement("canvas"); canvas.width = bounds.w; canvas.height = bounds.h;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("浏览器无法创建导出画布。");
+  context.drawImage(image, 0, 0, bounds.w, bounds.h);
+  return await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("PNG 导出失败。")), "image/png"));
+}
+
+async function loadOwnedSvgImage(svg: string) {
   const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
   try {
     const image = new Image();
@@ -264,10 +273,28 @@ export async function exportOwnedPng(doc: OwnedCanvasDocument, options: OwnedExp
       image.onerror = () => { clearTimeout(timer); reject(new Error("导出图片绘制失败，原画布仍保留。")); };
       image.src = url;
     });
-    const canvas = document.createElement("canvas"); canvas.width = bounds.w; canvas.height = bounds.h;
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("浏览器无法创建导出画布。");
-    context.drawImage(image, 0, 0, bounds.w, bounds.h);
-    return await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("PNG 导出失败。")), "image/png"));
+    return image;
   } finally { URL.revokeObjectURL(url); }
+}
+
+/** One validated snapshot, one origin and one shared byte budget for every PSD layer. */
+export function ownedLayerRenderer(scene: OwnedExportScene, options: OwnedExportOptions) {
+  let remaining = MAX_EXPORT_BYTES;
+  const loaded = new Map<string, LoadedExportImage>();
+  return async (item?: OwnedCanvasItem) => {
+    // Preserve the same world-space bounds and frame clip for the individual layers
+    // and the PNG-compatible merged preview. Apply opacity only once per layer.
+    const document = item ? { ...scene.document, items: [{ ...item, opacity: 1 }] } : scene.document;
+    const svg = await renderOwnedSvg({ ...scene, document }, async image => {
+      const url = image.url!;
+      let asset = loaded.get(url);
+      if (!asset) {
+        asset = await embeddedImage(url, options, remaining);
+        remaining -= asset.bytes;
+        loaded.set(url, asset);
+      }
+      return asset;
+    });
+    return loadOwnedSvgImage(svg);
+  };
 }
