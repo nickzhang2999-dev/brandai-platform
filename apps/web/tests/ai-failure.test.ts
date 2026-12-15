@@ -10,6 +10,14 @@ describe("bounded safe AI failure transport", () => {
     expect(result.message).toContain("限制请求");
     expect((result as AiServiceFailure).info.upstreamStatus).toBe(429);
   });
+  it("separates supplier quota from the user's image count without suggesting another POST", async () => {
+    const error = { ...envelope.error, code: "PROVIDER_QUOTA_EXHAUSTED" };
+    const result = await readAiFailure(Response.json({ schemaVersion: 1, error }, { status: 502 }));
+    expect(result).toBeInstanceOf(AiServiceFailure);
+    expect(result.message).toContain("模型供应商");
+    expect(result.message).toContain("上游余额");
+    expect(result.message).not.toMatch(/稍后再试|重新提交/);
+  });
   it.each([
     { ...envelope, private: "secret" },
     { ...envelope, error: { ...envelope.error, detail: "private-token" } },

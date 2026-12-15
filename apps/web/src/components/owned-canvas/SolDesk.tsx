@@ -8,6 +8,7 @@ import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, Files, Folder, Frame, H
 import { SolMark, solThemeInk, type SolPreferences } from "./SolPersonalization";
 import { objectName, type DeskMode } from "./sol-desk-draft";
 import type { OwnedCanvasItem } from "../../lib/owned-canvas-model";
+import { solDeskWidth } from "./sol-personal";
 import "./sol-desk.css";
 
 export type SolDesk = {
@@ -47,7 +48,7 @@ const modes = {
 
 export function deskStyle(p: SolPreferences): CSSProperties {
   return {
-    "--desk-width": [370, 410, 472][p.width] + "px",
+    "--desk-width": solDeskWidth(p) + "px",
     "--desk-font": [13, 14, 16][p.size] + "px",
     "--desk-gap": [12, 20, 28][p.density] + "px",
     "--desk-color": p.color, "--desk-ink": solThemeInk(p.color),
@@ -141,7 +142,7 @@ export function SolComposer(p: ComposerProps) {
       el.style.height = "auto";
       el.style.height = Math.min(120, el.scrollHeight) + "px";
     }
-  }, [value, d.prefs.size, d.prefs.width, d.active, input]);
+  }, [value, d.prefs.size, d.prefs.width, d.prefs.widthPx, d.active, input]);
   useLayoutEffect(() => {
     if (!d.active) return;
     const el = node.current?.closest(".sol-channel")?.querySelector<HTMLElement>(".sol-thread");

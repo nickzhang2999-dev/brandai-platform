@@ -1,9 +1,21 @@
 /* All geometry and user choices stay within the conversation. Canvas pixels and exports never inherit them. */
 [data-sol-mode] aside.sol-desk[aria-label="创作面板"] {
-  width:min(var(--desk-width),44vw); min-width:min(326px,46vw); position:relative;
+  width:var(--desk-adjusted-width,min(var(--desk-width),50vw)); min-width:min(326px,46vw); position:relative;
   background:rgb(var(--card)); container-type:inline-size; isolation:isolate;
   --desk-muted:rgb(var(--muted-fg)); --desk-soft:rgb(var(--fg)/.048);
 }
+.sd-resize {
+  position:absolute; inset:0 auto 0 -7px; z-index:30; width:13px; cursor:col-resize;
+  touch-action:none; user-select:none; outline:none;
+}
+.sd-resize::before,.sd-resize::after {
+  content:""; position:absolute; inset:0; margin:auto; border-radius:4px;
+}
+.sd-resize::before {width:2px; background:var(--desk-color); opacity:0; transition:opacity .13s}
+.sd-resize::after {width:4px; height:34px; background:rgb(var(--muted-fg)/.38); transition:background .13s, height .13s}
+.sd-resize:is(:hover,:focus-visible,[data-dragging])::before {opacity:.48}
+.sd-resize:is(:hover,:focus-visible,[data-dragging])::after {height:48px; background:var(--desk-color)}
+.sol-desk[data-reduce] .sd-resize::before {transition:none}
 .sol-desk[data-reduce] *, .sol-desk[data-reduce] *::after {transition:none!important;animation:none!important;scroll-behavior:auto!important}
 .sol-desk :is(button,summary) {cursor:pointer}
 .sol-desk button:disabled {cursor:default;opacity:.48}
@@ -76,6 +88,7 @@
 .sd-history nav {display:flex;gap:5px;flex-wrap:wrap;margin:2px 0 16px}
 .sd-history nav button {font-size:12px;background:var(--desk-soft);padding:6px 12px;border-radius:15px}
 @media(max-width:767px){
+  .sd-resize {display:none}
   [data-sol-mode=canvas]:has(.sol-desk:not([hidden])) [data-testid=owned-notice] {
     bottom:auto;top:106px;left:9px;right:9px;width:fit-content;max-width:calc(100vw - 18px);max-height:110px;overflow:auto;
   }

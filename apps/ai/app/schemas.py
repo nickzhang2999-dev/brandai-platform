@@ -108,6 +108,20 @@ class WorkbenchProjectCreateInput(BaseModel):
     requestId: str = Field(pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
+class WorkbenchHomeQuery(BaseModel):
+    model_config = {"extra": "forbid", "strict": True}
+    requestId: str = Field(pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+class WorkbenchHomeRelease(WorkbenchHomeQuery):
+    projectId: NativeProjectId
+    checksum: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class WorkbenchHomeReceipt(WorkbenchHomeRelease):
+    status: Literal["NOT_ACCEPTED", "RELEASED", "RUNNING", "CLARIFICATION", "SUCCEEDED", "FAILED", "UNKNOWN"]
+
+
 class WorkbenchContextSaveInput(NativeProjectReference):
     revision: WorkbenchRevision
     brief: str = Field(strict=True, max_length=6000)

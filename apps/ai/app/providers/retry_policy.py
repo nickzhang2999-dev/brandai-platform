@@ -5,6 +5,8 @@ from typing import Any, Literal, TypeVar
 
 from fastapi import HTTPException
 
+from ..ai_failure import provider_quota_exhausted
+
 
 ProviderRetryPolicy = Literal["never"]
 _single_attempt: ContextVar[bool] = ContextVar("provider_single_attempt", default=False)
@@ -22,7 +24,12 @@ class PilotProviderPostNotSent(HTTPException):
 def should_retry_provider(error: BaseException) -> bool:
     # Preserve Tenacity's legacy Exception-only default. In a product request,
     # even a timeout or bad response after a paid POST must not issue it again.
-    return isinstance(error, Exception) and not isinstance(error, PilotProviderPostNotSent) and not _single_attempt.get()
+    return (
+        isinstance(error, Exception)
+        and not isinstance(error, PilotProviderPostNotSent)
+        and not _single_attempt.get()
+        and not provider_quota_exhausted(error)
+    )
 
 
 async def call_with_retry_policy(

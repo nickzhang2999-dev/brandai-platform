@@ -8,7 +8,7 @@ vi.mock("../src/lib/rules", () => ({ getConfirmedRules: vi.fn() }));
 vi.mock("../src/lib/studio-generation-artifacts", () => ({ requireArtifactWrite: vi.fn() }));
 vi.mock("../src/lib/studio-project-materials", () => ({ listStudioProjectMaterials: vi.fn() }));
 vi.mock("../src/lib/studio-generation-edit", () => ({ resolveStudioEditSource: vi.fn(), inspectStudioEditSource: vi.fn(), assertStudioEditNotModelReference: vi.fn() }));
-import { hashStudioPayload, assertStudioGenerationCapacity, validateStudioOutputSource, requireStudioGenerationServices } from "../src/lib/studio-generation-policy";
+import { hashStudioPayload, assertStudioGenerationCapacity, validateStudioOutputSource, requireStudioGenerationServices, studioImageNotice } from "../src/lib/studio-generation-policy";
 const body = { projectId: "p", mutationId: "831a0280-2cf1-41ba-ac94-621053c4a4c6", prompt: " Draw a tree ", sizeSelection: { ratioKey: "1:1", resolutionTier: "1K" }, workflowRevision: 0, documentRevision: 0 };
 beforeEach(() => { vi.resetAllMocks(); f.config.mockResolvedValue({ image: { provider: "openai", apiKey: "fixture" } }); f.storage.mockResolvedValue({ configured: true }); });
 describe("product generation strict intent and boundaries", () => {
@@ -53,12 +53,17 @@ describe("product generation strict intent and boundaries", () => {
     for (const source of ["data:image/svg+xml;base64,YWJjZA==", "data:image/png;base64,a", "javascript:alert(1)", "https://user:secret@host/x"]) expect(() => validateStudioOutputSource(source)).toThrow();
   });
   it("rejects mock, missing credentials and absent durable storage before reserving quota", async () => {
+    expect(await studioImageNotice()).toBeNull();
     await expect(requireStudioGenerationServices()).resolves.toBeUndefined();
     f.config.mockResolvedValue({ image: { provider: "mock", apiKey: "fixture" } }); await expect(requireStudioGenerationServices()).rejects.toMatchObject({ status: 503 });
     for (const provider of [" MOCK ", "mOcK", "", "   "]) {
       f.config.mockResolvedValue({ image: { provider, apiKey: "fixture" } }); await expect(requireStudioGenerationServices()).rejects.toMatchObject({ status: 503 });
     }
     f.config.mockResolvedValue({ image: { provider: "openai", apiKey: "" } }); await expect(requireStudioGenerationServices()).rejects.toMatchObject({ status: 503 });
+    expect(await studioImageNotice()).toBe("生图服务尚未配置。");
     f.config.mockResolvedValue({ image: { provider: "openai", apiKey: "fixture" } }); f.storage.mockResolvedValue({ configured: false }); await expect(requireStudioGenerationServices()).rejects.toMatchObject({ status: 503 });
+    expect(await studioImageNotice()).toContain("图片存储");
+    f.config.mockRejectedValueOnce(new Error("internal error must stay private"));
+    expect(await studioImageNotice()).toBe("暂时无法确认生图服务状态。");
   });
 });

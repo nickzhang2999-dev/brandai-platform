@@ -5,6 +5,7 @@ import { WorkbenchProfile, WorkbenchShellSaveInput, WorkbenchShellState, Workben
 import { ApiException } from "./api";
 import { requireWorkspaceRole } from "./workspace";
 import { projectStudioGenerationResults, studioArtifactViewSelect } from "./studio-generation-result-view";
+import { homeCreationKey } from "./studio-home";
 import { readEditorDocument } from "./editor-documents";
 
 type Db = Prisma.TransactionClient;
@@ -112,7 +113,7 @@ export async function studioProjects(workspaceId: string, userId: string) {
 export async function createStudioProject(workspaceId: string, userId: string, raw: unknown) {
   await requireWorkspaceRole(workspaceId, userId, "EDITOR");
   const input = WorkbenchProjectCreateInput.parse(raw);
-  const creationKey = digest([workspaceId, userId, input.requestId]);
+  const creationKey = homeCreationKey(workspaceId, userId, input.requestId);
   const creationChecksum = digest([input.projectName, input.brief]);
   return prisma.$transaction(async tx => {
     await lockWorkspace(tx, workspaceId);

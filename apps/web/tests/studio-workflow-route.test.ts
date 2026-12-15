@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ZodError } from "zod";
-const f = vi.hoisted(() => ({ session: vi.fn(), read: vi.fn(), assets: vi.fn(), save: vi.fn(), image: vi.fn(), upload: vi.fn(), task: vi.fn(), materials: vi.fn(), generate: vi.fn(), generation: vi.fn(), retryArchive: vi.fn(), compliance: vi.fn(), retryCompliance: vi.fn() }));
+const f = vi.hoisted(() => ({ homeRead: vi.fn(), homeRelease: vi.fn(), session: vi.fn(), read: vi.fn(), assets: vi.fn(), save: vi.fn(), image: vi.fn(), upload: vi.fn(), task: vi.fn(), materials: vi.fn(), generate: vi.fn(), generation: vi.fn(), retryArchive: vi.fn(), compliance: vi.fn(), retryCompliance: vi.fn() }));
 vi.mock("../src/lib/api", () => ({ ApiException: class extends Error { constructor(public status: number, message: string) { super(message); } } }));
 vi.mock("../src/lib/studio-session", () => ({ studioSession: f.session }));
 vi.mock("../src/lib/studio-assets", async importOriginal => ({ ...await importOriginal<typeof import("../src/lib/studio-assets")>(), studioAsset: vi.fn(), studioManifest: vi.fn() }));
 vi.mock("../src/lib/editor-documents", () => ({ readEditorDocument: vi.fn() }));
+vi.mock("../src/lib/studio-home", () => ({ readHomeReceipt: f.homeRead, releaseHomeDraft: f.homeRelease }));
+vi.mock("../src/lib/studio-generation-policy", () => ({ studioImageNotice: async () => "生图服务尚未配置。" }));
 vi.mock("../src/lib/studio-state", () => ({}));
 vi.mock("../src/lib/studio-workflow", () => ({ readStudioWorkflow: f.read, readStudioWorkflowAssets: f.assets, saveStudioWorkflow: f.save, studioWorkflowImage: f.image }));
 vi.mock("../src/lib/studio-materials", () => ({ submitStudioMaterial: f.upload, readStudioMaterialUpload: f.task, listStudioMaterials: f.materials }));
@@ -37,6 +39,23 @@ const request = (path: string, body?: unknown) => new Request(base + path, body 
 });
 
 describe("authenticated workflow and material routes", () => {
+  it("checks the authenticated home request without posting and only releases on explicit same-origin writes", async () => {
+    const requestId = "dbfa3c8c-4d7b-49d5-84bd-c4bc9f7adcd6", input = { requestId, projectId: "p", checksum: "a".repeat(64) };
+    f.homeRead.mockResolvedValue({ ...input, status: "NOT_ACCEPTED" });
+    f.homeRelease.mockResolvedValue({ ...input, status: "RELEASED" });
+    const check = await studioRoute(request("/studio/home-receipt?requestId=" + requestId + "&userId=other"));
+    expect(check.headers.get("cache-control")).toBe("no-store");
+    expect((await check.json()).status).toBe("NOT_ACCEPTED");
+    expect(f.homeRead).toHaveBeenCalledWith("server-workspace", "server-user", { requestId });
+    const foreign = request("/studio/home-release", input);
+    foreign.headers.set("origin", "https://other.invalid");
+    expect((await studioRoute(foreign)).status).toBe(403);
+    expect(f.homeRelease).not.toHaveBeenCalled();
+    const stop = await studioRoute(request("/studio/home-release", input));
+    expect((await stop.json()).status).toBe("RELEASED");
+    expect(f.homeRelease).toHaveBeenCalledWith("server-workspace", "server-user", input);
+    expect(f.generate).not.toHaveBeenCalled();
+  });
   it("serves the reviewed shell without a canvas SDK license", async () => {
     vi.stubEnv("NOVART_TLDRAW_LICENSE_KEY", "synthetic-not-a-real-license");
     vi.stubEnv("CDS_COMMIT_SHA", "c".repeat(40));
@@ -48,7 +67,7 @@ describe("authenticated workflow and material routes", () => {
     expect(html).toContain(`defer src="/novart-product-bootstrap.js?v=${sha}"`);
     expect(html).not.toContain('src="/novart-product-bootstrap.js"');
     const serialized = html.match(/<script id="novart-product-context" type="application\/json">([^<]*)<\/script>/)?.[1];
-    expect(JSON.parse(serialized!)).toMatchObject({ workspaceId: "server-workspace", readOnly: false });
+    expect(JSON.parse(serialized!)).toMatchObject({ workspaceId: "server-workspace", readOnly: false, imageNotice: "生图服务尚未配置。" });
     expect(JSON.parse(serialized!).canvasLicense).toBeUndefined();
     expect(html).not.toContain("synthetic-not-a-real-license");
     expect(html).not.toContain("untrusted-query");

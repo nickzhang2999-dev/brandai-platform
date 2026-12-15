@@ -93,6 +93,7 @@ describe("durable conversation intake and isolated drafts (DB adapter interactio
   });
   it("replays a home submission after autosave without changing its frozen canvas or enqueueing another generation", async () => {
     const input = { ...base, homeStart: true, references: [reference] };
+    f.db.$queryRaw.mockResolvedValueOnce([{ homeReleasedAt: null }]);
     const accepted = await submitStudioConversation("w", "u", "p", input);
     const original = messages[0].acceptedCanvas;
     canvas = "newer canvas";

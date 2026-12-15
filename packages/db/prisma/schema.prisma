@@ -639,6 +639,7 @@ model WorkbenchProjectState {
   contextUpdatedAt DateTime?
   creationKey String? @unique
   creationChecksum String?
+  homeReleasedAt DateTime?
   updatedAt DateTime @updatedAt
   @@index([workspaceId])
 }

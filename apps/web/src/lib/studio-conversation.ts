@@ -5,6 +5,7 @@ import { StudioConversationInput, StudioConversationDraftInput, StudioConversati
 import { StudioGenerationInput, StudioConversationIntent } from "@brandai/contracts";
 import { ApiException } from "./api";
 import { requireStudioMaterialProject } from "./studio-materials";
+import { requireOpenHome } from "./studio-home";
 import { requireArtifactWrite } from "./studio-generation-artifacts";
 import { hashStudioPayload } from "./studio-generation-policy";
 import { listStudioProjectMaterials } from "./studio-project-materials";
@@ -107,6 +108,7 @@ export async function submitStudioConversation(workspaceId: string, userId: stri
           if (old.payloadHash !== payloadHash && !(input.homeStart && StudioConversationInput.parse(old.input).homeStart && stableHome(old.input) === stableHome(input))) throw new ApiException(409, "同一次发送不能换成其他内容，请重新发送。");
           return old;
         }
+        if (input.homeStart) await requireOpenHome(tx, workspaceId, userId, projectId, input.mutationId);
         let chosenIntent: StudioConversationIntent | undefined;
         let chosenContext: StudioProjectContextSnapshot | undefined;
         if (input.decision) {
@@ -161,7 +163,14 @@ export async function submitStudioConversation(workspaceId: string, userId: stri
           acceptedCanvas: freezeStudioConversationCanvas(document?.canvas ?? "", effective.references, input.outputFrameId), expiresAt: new Date(Date.now() + STUDIO_CONVERSATION_TTL_MS) }, include: { conversation: true } });
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 10_000 });
       break;
-    } catch (error) { if (attempt < 2 && error instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(error.code)) continue; throw error; }
+    } catch (error) {
+      // The locked home-state read can surface a PostgreSQL serialization
+      // failure as Prisma's raw-query code. Retry only the rolled-back DB work.
+      if (attempt < 2 && error instanceof Prisma.PrismaClientKnownRequestError &&
+          (["P2002", "P2034"].includes(error.code) ||
+            (input.homeStart && error.code === "P2010" && error.meta?.code === "40001"))) continue;
+      throw error;
+    }
   }
   if (!row) throw new ApiException(503, "消息受理暂时不可用，请保留输入并重试。");
   // The outbox is durable even when Redis is down. The handler never awaits AI.

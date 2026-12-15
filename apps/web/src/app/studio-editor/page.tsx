@@ -3,6 +3,7 @@ import { prisma } from "@brandai/db";
 import { ApiException } from "@/lib/api";
 import { EditorDocumentError } from "@/lib/editor-document-codec";
 import { readEditorDocument } from "@/lib/editor-documents";
+import { studioImageNotice } from "@/lib/studio-generation-policy";
 import { studioSession } from "@/lib/studio-session";
 import { studioTaskIntent } from "@/lib/studio-task-intent";
 import { OwnedEditorClient } from "@/components/owned-canvas/OwnedEditorClient";
@@ -34,7 +35,7 @@ export default async function OwnedEditorPage({ searchParams }: {
       ? await prisma.studioWritingDocument.findUnique({ where: { workspaceId_projectId_userId: { workspaceId, projectId, userId: user.id } }, select: { id: true } }) : null;
     const initialSurface = !initialTask && (query.get("surface") === "writing" || previousWriting) ? "writing" : "canvas";
     return <OwnedEditorClient key={JSON.stringify([workspaceId,projectId,user.id])} solBriefEnabled={isDeepFlareV2Enabled(workspaceId)} workspaceId={workspaceId} projectId={projectId} userId={user.id}
-      readOnly={document.readOnly} projectName={project?.name ?? "项目画布"} initialTask={initialTask} initialSurface={initialSurface} writingTaskId={query.get("writingTaskId") ?? undefined} />;
+      imageNotice={await studioImageNotice()} readOnly={document.readOnly} projectName={project?.name ?? "项目画布"} initialTask={initialTask} initialSurface={initialSurface} writingTaskId={query.get("writingTaskId") ?? undefined} />;
   } catch (error) {
     if (error instanceof ApiException || error instanceof EditorDocumentError) {
       if (error.status === 401) redirect("/login?callbackUrl=" + encodeURIComponent(callback));
