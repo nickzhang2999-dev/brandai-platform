@@ -421,7 +421,11 @@ jobs:
           set -uo pipefail
           logs=$(mktemp -d "$RUNNER_TEMP/novart-checks.XXXXXX")
           trap 'jobs -pr | xargs -r kill 2>/dev/null || true' EXIT
-          pnpm -F web exec tsx scripts/verify-workbench-backend.ts > "$logs/backend.log" 2>&1 &
+          # API acceptance requires 503 and zero jobs without an image provider.
+          # Browser acceptance needs a sendable composer to verify clarification.
+          test "$WORKBENCH_API_URL" != "${WORKBENCH_TEST_URL:-http://127.0.0.1:3000}" || exit 1
+          curl -fsS --retry 30 --retry-connrefused --retry-delay 1 "$WORKBENCH_API_URL/api/auth/csrf" >/dev/null || exit 1
+          WORKBENCH_TEST_URL="$WORKBENCH_API_URL" pnpm -F web exec tsx scripts/verify-workbench-backend.ts > "$logs/backend.log" 2>&1 &
           backend_pid=$!
           pnpm -F web exec tsx scripts/verify-studio-ui.ts > "$logs/ui.log" 2>&1 &
           ui_pid=$!
@@ -478,8 +482,14 @@ jobs:
           # disposable Web process gets a non-routable local target. The real
           # worker has no provider, and clarification must create zero generations.
           test "${WORKBENCH_TEST_GENERATION:-0}" = 0
-          IMAGE_PROVIDER=openai IMAGE_PROVIDER_API_KEY=disposable-ci-only IMAGE_PROVIDER_BASE_URL=http://127.0.0.1:1/v1 \
-          setsid pnpm -F web start > /tmp/novart-integration-server.log 2>&1 &
+          export WORKBENCH_API_URL=http://127.0.0.1:3002
+          # Keep both Web processes under the same cleanup trap. Only the UI
+          # process receives the loopback image configuration.
+          setsid bash -ec '
+            AUTH_URL="$WORKBENCH_API_URL" pnpm -F web exec next start -H 127.0.0.1 -p 3002 &
+            export IMAGE_PROVIDER=openai IMAGE_PROVIDER_API_KEY=disposable-ci-only IMAGE_PROVIDER_BASE_URL=http://127.0.0.1:1/v1
+            exec pnpm -F web start
+          ' > /tmp/novart-integration-server.log 2>&1 &
           SERVER_PID=$!
           setsid pnpm -F web worker > /tmp/novart-integration-worker.log 2>&1 &
           WORKER_PID=$!
@@ -612,11 +622,17 @@ jobs:
           }
           trap finish_containers EXIT
           docker run -d --name novart-ci-ai --network host "$AI_IMAGE"
+          test "${WORKBENCH_TEST_GENERATION:-0}" = 0
           docker run -d --name novart-ci-web --network host \
             -e DATABASE_URL -e REDIS_URL -e AUTH_SECRET -e QUOTA_V1 -e AUTH_ALLOW_DEMO \
             -e AUTH_URL=http://127.0.0.1:3100 -e AI_SERVICE_URL=http://127.0.0.1:8000 \
             -e WORKER_HEALTH_URL=http://127.0.0.1:3001 "$WEB_IMAGE" \
-            sh -c 'pnpm -F @brandai/db exec prisma migrate deploy && exec pnpm -F web exec next start -p 3100'
+            sh -ec '
+              pnpm -F @brandai/db exec prisma migrate deploy
+              AUTH_URL=http://127.0.0.1:3102 pnpm -F web exec next start -H 127.0.0.1 -p 3102 &
+              export IMAGE_PROVIDER=openai IMAGE_PROVIDER_API_KEY=disposable-ci-only IMAGE_PROVIDER_BASE_URL=http://127.0.0.1:1/v1
+              exec pnpm -F web exec next start -p 3100
+            '
           docker run -d --name novart-ci-worker --network host \
             -e DATABASE_URL -e REDIS_URL -e AUTH_SECRET -e AI_SERVICE_URL=http://127.0.0.1:8000 \
             "$WEB_IMAGE" pnpm -F web worker
@@ -626,7 +642,7 @@ jobs:
             sleep 1
           done
           test "$ready" = 1
-          WORKBENCH_TEST_URL=http://127.0.0.1:3100 bash "$RUNNER_TEMP/novart-parallel-tests.sh"
+          WORKBENCH_API_URL=http://127.0.0.1:3102 WORKBENCH_TEST_URL=http://127.0.0.1:3100 bash "$RUNNER_TEMP/novart-parallel-tests.sh"
           # Prove the packaged ag-psd module and Worker writer are available in
           # the actual built image, independently of real model acceptance.
           docker exec novart-ci-web pnpm -F web exec tsx scripts/verify-studio-psd-file.ts

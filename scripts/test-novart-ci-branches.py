@@ -12,6 +12,20 @@ APPROVED = {
 
 
 class ProductWorkflowTests(unittest.TestCase):
+    def test_clarification_fixture_is_separate_from_unconfigured_generation_api(self):
+        source = (ROOT / '.github/workflows/novart-integration.yml').read_text(encoding='utf-8')
+        self.assertIn('WORKBENCH_TEST_URL="$WORKBENCH_API_URL" pnpm -F web exec tsx scripts/verify-workbench-backend.ts', source)
+        self.assertIn('test "$WORKBENCH_API_URL" != "', source)
+        for name, port in (('Real login, owned canvas, database and durable upload acceptance', 3002),
+                           ('Check the built containers against the disposable database', 3102)):
+            step = source.split('      - name: ' + name + '\n', 1)[1].split('      - name:', 1)[0]
+            api = f'next start -H 127.0.0.1 -p {port} &'
+            self.assertIn(f'WORKBENCH_API_URL=http://127.0.0.1:{port}', step)
+            self.assertEqual(step.count('IMAGE_PROVIDER_API_KEY='), 1)
+            self.assertLess(step.index(api), step.index('export IMAGE_PROVIDER='))
+            self.assertIn('IMAGE_PROVIDER_BASE_URL=http://127.0.0.1:1/v1', step)
+            self.assertIn('test "${WORKBENCH_TEST_GENERATION:-0}" = 0', step)
+
     def test_packaged_ai_gate_matches_web_required_capabilities(self):
         """A client capability upgrade must not leave the image gate on r1."""
         source = (ROOT / '.github/workflows/novart-integration.yml').read_text(encoding='utf-8')
