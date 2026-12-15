@@ -474,6 +474,11 @@ jobs:
             wait "$SERVER_PID" "$WORKER_PID" 2>/dev/null || true
             exit "$result"
           }
+          # The editor disables Send without an image configuration. Only the
+          # disposable Web process gets a non-routable local target. The real
+          # worker has no provider, and clarification must create zero generations.
+          test "${WORKBENCH_TEST_GENERATION:-0}" = 0
+          IMAGE_PROVIDER=openai IMAGE_PROVIDER_API_KEY=disposable-ci-only IMAGE_PROVIDER_BASE_URL=http://127.0.0.1:1/v1 \
           setsid pnpm -F web start > /tmp/novart-integration-server.log 2>&1 &
           SERVER_PID=$!
           setsid pnpm -F web worker > /tmp/novart-integration-worker.log 2>&1 &
