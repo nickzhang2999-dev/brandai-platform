@@ -1,14 +1,70 @@
 """Bounded real-vision semantic planning, never a fixed-count/mock fallback."""
 import json
+import logging
 import re
 import unicodedata
-from typing import Literal
+from typing import Literal, NoReturn
 from pydantic import Field, ValidationError, field_validator, model_validator
 from .studio_workflow_schemas import StrictModel
 from .studio_decomposition_schemas import _JS_WHITESPACE, _utf16_length
 from .studio_layer_assessment_schemas import LayerAssessment
 
 STUDIO_LAYER_PLAN_REVISION = "semantic-layer-plan-r3"
+
+
+def _invalid_completion(category: str) -> NoReturn:
+    # Fixed categories only. Never include prompts, request headers or responses.
+    logging.getLogger("brandai.ai.layer_plan").warning("layer.plan.unusable category=%s", category)
+    raise ValueError("Invalid layer plan completion")
+
+
+def _unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Ambiguous object")
+        result[key] = value
+    return result
+
+
+def gemini_plan_content(data) -> dict | None:
+    """Return a single completed text block. Legacy text uses the existing parser.
+
+    Only decode the transport envelope here. Both paths still have to pass
+    compile_layer_plan before the worker can submit a decomposition.
+    """
+    choices = data.get("choices") if isinstance(data, dict) else None
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict) or data.get("error"):
+        _invalid_completion("envelope")
+    choice = choices[0]
+    finish = choice.get("finish_reason")
+    if finish in ("length", "content_filter"):
+        _invalid_completion(finish)
+    message = choice.get("message")
+    if (not isinstance(message, dict) or message.get("role", "assistant") != "assistant"
+            or message.get("refusal") or message.get("tool_calls") or message.get("function_call")):
+        _invalid_completion("non_text")
+    content = message.get("content")
+    if isinstance(content, str):
+        if finish not in (None, "stop"):
+            _invalid_completion("incomplete")
+        if not content.strip():
+            _invalid_completion("empty")
+        return None
+    if finish != "stop":
+        _invalid_completion("incomplete")
+    if (not isinstance(content, list) or len(content) != 1 or not isinstance(content[0], dict)
+            or set(content[0]) != {"type", "text"} or content[0]["type"] != "text"
+            or not isinstance(content[0]["text"], str)):
+        _invalid_completion("blocks")
+    try:
+        result = json.loads(content[0]["text"], object_pairs_hook=_unique_keys)
+    except (ValueError, RecursionError):
+        _invalid_completion("block_json")
+    if not isinstance(result, dict):
+        _invalid_completion("block_json")
+    return result
+
 
 class LayerPlanGroup(StrictModel):
     name: str = Field(min_length=1, max_length=80)

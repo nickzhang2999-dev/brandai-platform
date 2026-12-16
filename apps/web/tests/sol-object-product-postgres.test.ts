@@ -152,12 +152,14 @@ it.skipIf(!database)("scopes a multi-object canvas task to one product and fence
     });
     const request = await submitSolObjects(ws, projectId, owner, {
       action:"plan-objects",mutationId:randomUUID(),revision:initial.revision,selectedIds:["shape:a"],
-      message:"台灯做方图和横幅，标题柔和暖光",
+      message:"台灯做方图和横幅，主标题「夜读时分」，眉题「HOME LIGHT」，副标题「在灯光里翻一页书」。",
     });
     await runSolObjects(request.id);
     const latest = await readSolObjects(ws,projectId,owner);
     expect(reads).toEqual([false,false,false,true]);
-    expect(latest).toMatchObject({status:"SUCCEEDED",delivery});
+    expect(latest).toMatchObject({status:"SUCCEEDED",delivery:{
+      ...delivery,title:"夜读时分",kicker:"HOME LIGHT",subtitle:"在灯光里翻一页书",
+    }});
     expect(latest?.preview).toBeUndefined();
     expect((await readEditorDocument(ws,projectId,owner)).revision).toBe(initial.revision);
     const stale = await task(["shape:a"], false);

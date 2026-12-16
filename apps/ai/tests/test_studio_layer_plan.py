@@ -33,7 +33,7 @@ def reset_overrides():
     app.dependency_overrides.clear()
     app.dependency_overrides.update(old)
 
-def configured(result=None, status=200, model="fixture-vision"):
+def configured(result=None, status=200, model="fixture-vision", *, envelope=None):
     calls = []
     def handler(request):
         body = json.loads(request.content)
@@ -41,6 +41,8 @@ def configured(result=None, status=200, model="fixture-vision"):
         assert request.url.path == "/v1/chat/completions"
         if status != 200:
             return httpx.Response(status, json={"error": "fixture provider rejected"})
+        if envelope is not None:
+            return httpx.Response(200, json=envelope)
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result if result is not None else plan())}}]})
     provider = HttpVLMProvider("https://fixture.invalid/v1", "fixture-not-a-real-key", model=model, transport=httpx.MockTransport(handler))
     app.dependency_overrides[resolve_vlm_provider] = lambda: provider
@@ -92,6 +94,64 @@ def test_gemini_plan_derives_count_and_uses_single_post():
     result = post()
     assert result.status_code == 200 and result.json()["plan"]["layerCount"] == 4
     assert len(calls) == 1 and calls[0]["max_tokens"] == 4096
+
+
+def completion(text, *, finish="stop", **message):
+    return {"choices": [{"finish_reason": finish, "message": {
+        "role": "assistant", "content": [{"type": "text", "text": text}], **message}}]}
+
+
+def test_gemini_layer_plan_accepts_one_completed_text_part_only_for_this_route():
+    body = completion(json.dumps(plan()))
+    calls = configured(model="gateway/gemini-3-flash-preview", envelope=body)
+    result = post()
+    assert len(calls) == 1 and calls[0]["max_tokens"] == 4096
+    assert result.status_code == 200 and result.json()["plan"] == plan()
+    assert "gemini_layer_plan" not in calls[0]
+    for model in ("other-model", "gemini-30"):
+        calls = configured(model=model, envelope=body)
+        assert post().status_code == 502
+        assert len(calls) == 1
+
+
+@pytest.mark.parametrize(("body", "reason"), [
+    (completion(json.dumps(plan()), finish="length"), "length"),
+    (completion(json.dumps(plan()), finish="content_filter"), "content_filter"),
+    (completion(json.dumps(plan()), refusal="private-source"), "non_text"),
+    (completion(json.dumps(plan()), tool_calls=[{"id": "private-source"}]), "non_text"),
+    (completion(json.dumps(plan()), function_call={"name": "private-source"}), "non_text"),
+    (completion(json.dumps(plan()), finish=None), "incomplete"),
+    (completion("", content=""), "empty"),
+    (completion(json.dumps(plan())) | {"error": {"message": "private-source"}}, "envelope"),
+    (completion("", content=[]), "blocks"),
+    (completion("", content=[{"type": "text", "text": json.dumps(plan())}, {"type": "text", "text": "x"}]), "blocks"),
+    (completion("", content=[{"type": "reasoning", "text": json.dumps(plan())}]), "blocks"),
+    (completion("", content=[{"type": "text", "text": json.dumps(plan()), "extra": "private-source"}]), "blocks"),
+    (completion("private-source"), "block_json"),
+    (completion("[" + json.dumps(plan()) + "]"), "block_json"),
+    (completion('{"unsupported":true,"unsupported":false,' + json.dumps(plan())[1:]), "block_json"),
+    (completion('{"layerCount":4,' + json.dumps(plan())[1:]), "block_json"),
+    ({"choices": []}, "envelope"),
+    ({"choices": completion(json.dumps(plan()))["choices"] * 2}, "envelope"),
+])
+def test_gemini_layer_plan_rejects_ambiguous_or_unfinished_completion_once(body, reason, caplog):
+    calls = configured(model="gemini-3-flash-preview", envelope=body)
+    response = post(intent="private-source")
+    assert response.status_code == 502 and response.json()["error"] == {
+        "code": "PROVIDER_INVALID_RESPONSE", "stage": "response", "upstreamStatus": None}
+    assert len(calls) == 1 and f"category={reason}" in caplog.text
+    assert "private-source" not in response.text + caplog.text
+
+
+@pytest.mark.parametrize(("patch", "code"), [
+    ({"layerCount": 2}, "GROUP_CONFLICT"), ({"sourceCaption": None}, "EVIDENCE_INVALID"),
+    ({"assessment": {}}, "EVIDENCE_INVALID"), ({"unsupported": True}, "UNSPLITTABLE"),
+])
+def test_gemini_single_text_part_still_requires_all_plan_evidence(patch, code):
+    calls = configured(model="gemini-3-flash-preview", envelope=completion(json.dumps(plan() | patch)))
+    response = post()
+    assert response.status_code == 422 and response.json()["detail"] == {"code": code}
+    assert len(calls) == 1
 
 
 def test_model_refusal_separate_from_missing_evidence():

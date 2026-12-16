@@ -1,4 +1,4 @@
-import { deliverySource, validateDelivery } from "../src/lib/sol-delivery";
+import { compileDelivery, deliverySource, validateDelivery } from "../src/lib/sol-delivery";
 import type { Prisma } from "@brandai/db";
 import type { StudioProjectContextSnapshot } from "@brandai/contracts";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -138,4 +138,17 @@ it("requires an exact read and checks every channel copy field against withdrawn
   expect(check(other.id, [image.id])).toBe(false);
   for (const field of ["title", "kicker", "subtitle"])
     expect(check(image.id, [image.id], { [field]: "永久有效" })).toBe(false);
+});
+
+it("preserves current label-bound copy across model revisions and fails closed on conflicting claims", () => {
+  const plan = { sourceId:image.id, layout:"editorial" as const, title:"系列主视觉", subtitle:"原副标题" };
+  const build = (message:string) => compileDelivery({ ...plan, sizes:["square"] }, message, image.id, new Set([image.id]), ["永久"]);
+  expect(build("做一套春季上新。主标题原样使用「绿意入室」，眉题「SPRING  /  01」，副标题「藤枝扩香  ·  绿意入室」。"))
+    .toMatchObject({ title:"绿意入室", kicker:"SPRING  /  01", subtitle:"藤枝扩香  ·  绿意入室" });
+  expect(build('标题：“抬头，见山”，副标题用"自在"。')).toMatchObject({ title:"抬头，见山", subtitle:"自在" });
+  expect(build("不要用标题「旧版」，请把副标题「旧文案」移开。")).toMatchObject(plan);
+  expect(build("主标题「秋」，标题「冬」。")).toBeUndefined();
+  expect(build("眉题「永久有效」")).toBeUndefined();
+  expect(build("主标题「」")).toBeUndefined();
+  expect(build("主标题「" + "字".repeat(81) + "」")).toBeUndefined();
 });

@@ -10,7 +10,16 @@ const source = fs.readFileSync(path.join(__dirname,'../deploy/novart/studio/nova
 class TestFile extends Blob { constructor(parts,name,options) { super(parts,options); this.name=name; } }
 const file = name => new TestFile(['synthetic-test-bytes'],name || 'fixture.png',{type:'image/png'});
 const material = {id:'material-fixture',assetId:'asset-fixture',assetSha256:'a'.repeat(64),kind:'image',mimeType:'image/png',fileName:'fixture.png',sizeBytes:20,width:80,height:60,url:'/api/workspaces/workspace-fixture/assets/asset-fixture/raw'};
-async function flush(condition = () => true) { for(let i=0;i<150;i++) { await new Promise(resolve => setImmediate(resolve)); if(condition()) return; } throw new Error('Synthetic boundary did not settle'); }
+async function flush(condition = () => true) {
+  // The handoff hashes its request via real WebCrypto, outside the fake DOM
+  // clock. A count of setImmediate turns can expire before the thread pool runs.
+  const until = performance.now() + 2000;
+  await new Promise(resolve => setImmediate(resolve));
+  while (!condition()) {
+    if (performance.now() >= until) throw new Error('Synthetic boundary did not settle');
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+}
 function findControl(fixture,label) {
   const visit = item => item.textContent===label || item['aria-label']===label ? item : (item.children||[]).map(visit).find(Boolean);
   return [...fixture.elements.values()].map(visit).find(Boolean);

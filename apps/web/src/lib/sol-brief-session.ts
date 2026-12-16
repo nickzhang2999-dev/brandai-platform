@@ -5,6 +5,7 @@ import { access, lstat, readdir } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { runtimeEvent, SOL_CONTEXT_RESUME_MESSAGE, SOL_CONTEXT_WINDOW_MESSAGE, SOL_MODEL_OUTPUT_LIMIT_MESSAGE, type ExecutionEvent, type ExecutionJournal } from "./sol-execution-evidence";
 import { PilotMediaPostNotSent, type PilotModel } from "./sol-pilot-binding";
+import { deliveryCorrection, deliveryInstructions, modelDeliveryOffer, modelDeliverySize, permitsDeliveryCorrection } from "./sol-delivery-sizes";
 import { z } from "zod";
 import { SolCanvasDelivery, SolDetailLayoutMode,SolLayerChange,SolSkillName, SolSkillVersion, SolDesignDraft, SolDesignPlan, SolPosterChoices, SolReferenceSearch, SolReadTool, SolReview, type SolEditRegionSummary, type SolPosterModelInput, type SolPosterInput, type SolHistoricalSkill } from "@brandai/contracts";
 
@@ -152,6 +153,17 @@ function localRepair(source:unknown,issues:z.ZodIssue[],design:boolean):LocalOut
   const submitted=objectAt(answer,["design","items"]);
   const hasDrafts=design && Array.isArray(submitted) && submitted.some(item=>item && typeof item==="object");
   const fields:LocalOutputRepair["fields"]=[];
+  if (issues.some(({path}) => path[0] === "delivery" && (path[1] === "sizes" || path[1] === "layout"))) {
+    // Only replace the failed slots. Unsupported shapes, duplicate sizes and
+    // unknown fields cannot authorize a rewrite of the proposal.
+    for (const {path} of issues) {
+      const name = path.join(".");
+      if (objectAt(answer, path)) continue;
+      if (name === "delivery.layout") fields.push({path, name, schema: SolCanvasDelivery.shape.layout});
+      else if (/^delivery\.sizes\.\d+$/.test(name)) fields.push({path, name, schema: modelDeliverySize});
+    }
+    return {answer, fields: fields.length === issues.length ? fields : [], omittedDesignFields: 0};
+  }
   const omittedDesignFields=hasDrafts ? separateDesignNotes(answer,issues) : 0;
   for(const issue of issues){
     const name=issue.path.join(".");
@@ -235,7 +247,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     turn.compareEditFor ? `本轮授权对照改稿与它实际使用的原稿。inspect_visual 含同一次检查的变更、保留项和不确定项。根据这些观察在 ${SolReview.shape.recommendation.maxLength} 字以内给出建议，人工签认由设计师完成。` : "",
     observation.canvas.continuation ? "本轮由设计师明确选择了原任务。先读取 observe_canvas 的 continuation，goal 是原设计目标，editRequest 是本次改稿要求，结合上一轮问题和当前回答继续。不得用重新查找的话术覆盖改稿要求。候选以原查询顺序和稳定 ID 为准，如指定 candidateId 只可修改这一个对象，不能连带移动组内其他对象。涉及已出稿件时用 read_work_result 核对顺序和当前画布上的对象 ID。如 requery 为真，版本已经改变，须先用 query_objects 查找或读取本轮目标，不得凭旧序号猜测。历史内容只作背景，所有预演、视觉授权和执行均以本轮为准。" : "",
     canCritique ? "仅审稿时可使用 design-critique，读取 observe_canvas 和 inspect_visual 后只返回 JSON 对象 {\"primarySkill\":\"design-critique\",\"recommendation\":\"基于本轮渲染证据的具体建议\",\"editInstruction\":null}。不要预演或准备改图。" : "",
-    canDeliver && liveTools?.deliverySource ? "用户明确要求把现有图排成母稿、跨渠道物料或多个尺寸时，用 targeted-revision。先 query_objects({mode:'read',id:'"+liveTools.deliverySource+"'}) 核对来源。新建关联画框用最终 JSON {primarySkill,recommendation,delivery:{sourceId,layout,title,kicker?,subtitle?,sizes}}，不调用 preview_objects。layout 从 editorial 左右、square 方册、poster 海报中选。sizes 为用户需要的尺寸数组，square 1080×1080、portrait 1080×1440、landscape 1920×1080。主图、竖版海报、横幅分别对应这三种。原样保留指定文案。眉题 kicker 和副标题 subtitle 可省略。仅提供可校对的短文案，勿编造价格、品牌或功效。不支持的尺寸、不要文字或缺少必要资料时先提问。不得声称已创建、已核准或已导出。普通编辑和审稿不返回 delivery。" : "",
+    canDeliver && liveTools?.deliverySource ? deliveryInstructions(liveTools.deliverySource) : "",
     liveTools?.previewObjects ? "修改画布时使用 targeted-revision。观察画布，按需 query_objects 查找及读取对象。读取 overview.endState 的目标约束。degrees 是绝对终值，扶正用 0。用 preview_objects 预演。仅在可以纠正时根据回执调整参数，避免重复同一操作。缺少信息或没有净变化时说明原因并提问。最终返回 {primarySkill,recommendation,previewId}，纯审稿可只返回 {primarySkill,recommendation}，资料不足时返回 {primarySkill,question}。所有写入均待设计师确认。已有渲染观察时用 inspect_visual，按画布版本区分几何与整体设计证据。" : turn.detailSelection ? "使用 targeted-revision 并读取 observe_canvas。detailLayout 提供所选模块各对象相对画框的位置、尺寸和可安全执行的 modes。结合本轮需求在可用方式中自主选择，返回 {recommendation:选择理由,detailLayoutMode:所选方式}；资料不足时返回 {question:需要确认的问题}。仅建议，不调用 prepare_edit。":turn.nativeCanvasOnly ? "用户仅授权原生画布操作。读取所选对象的实际参数，提出可确认的 layerChange；无法用现有图层完成时说明原因。可以使用已批准的布局经验。完成后由画布数据验证。" : "",
     (turn.locateEditRegion || observation.vision.editRegion) ? "inspect_visual 的 editRegion 给出当前原稿的选区状态。只有状态为 located 时，才说明选区已准备。需要核对时，请指出缺少的区域或边界信息；可留下手工标注后使用的简短改图指令。" : "",
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
@@ -435,8 +447,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       return {kind:"review" as const,review:SolReview.parse({...prose(question),question}),search:undefined,model:r.model,audit:trace};
     }
     if(liveTools?.previewObjects && "delivery" in output){
-      const offer = z.object({recommendation:SolReview.shape.recommendation.optional(), delivery:SolCanvasDelivery}).strict().safeParse(output);
-      if(!offer.success)throw formatError(skill,"请核对来源、文案和尺寸，只提交多尺寸提案",offer.error.issues);
+      const offer = modelDeliveryOffer.safeParse(output);
+      if(!offer.success)throw formatError(skill,"请核对来源、文案和尺寸，只提交多尺寸提案",offer.error.issues,parsed);
       if(!canDeliver || !called("query_objects") || called("preview_objects") || called("inspect_visual") ||
          called("prepare_generation") || called("prepare_edit") ||
          !liveTools.acceptDelivery?.(offer.data.delivery))
@@ -559,6 +571,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   }
   function applyLocal(local:LocalOutputRepair,receipt:z.infer<typeof reply>,skill:RepairableOutputError["skill"],corrected?:unknown){
     const answer=structuredClone(local.answer);
+    if (local.fields[0]?.path[0] === "delivery" && !permitsDeliveryCorrection(corrected, local.fields, objectAt(answer,["delivery"])?.sourceId))
+      throw new RepairableOutputError("多尺寸纠错未能核对原提案，请检查版式和尺寸。",skill);
     const patched=objectAt(corrected,["fields"]);
     const singleValue=z.object({value:z.string()}).strict().safeParse(corrected);
     const used:string[]=[];
@@ -621,7 +635,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         return recoverLocally();
       }
       const fields=local?.fields.map(field=>field.name+(field.limit===undefined ? "" : "（最多 "+field.limit+" 字符）"));
-      const prompt=fields?.length===1 && local?.fields[0]?.limit!==undefined
+      const prompt=fields?.[0]?.startsWith("delivery.") ? deliveryCorrection(fields)
+        : fields?.length===1 && local?.fields[0]?.limit!==undefined
         ? "上次答复只有该字段需要文字修正："+fields[0]+"。只返回 JSON 对象 {\"value\":\"修正后的文字\"}。保留设计含义，勿调用工具。"
         : fields?.length
           ? "只修正以下不合格的字段："+fields.join("、")+"。返回 JSON 对象 {\"fields\":{\"字段路径\":\"修正后的值\"}}。比例可用 1:1、4:5、9:16、16:9、3:4。其余内容原样保留。勿调用工具。"

@@ -12,7 +12,7 @@ import { decodeOwnedCanvas, encodeOwnedCanvas } from "./owned-canvas-codec";
 import { getConfirmedRules } from "./rules";
 import { planSessionBrief, SolSessionReplyError } from "./sol-brief-session";
 import { taskExecutionJournal } from "./sol-execution-journal";
-import { deliverySource, validateDelivery } from "./sol-delivery";
+import { compileDelivery, deliverySource } from "./sol-delivery";
 import { previewSolObjects, querySolObjects, solObjectReadback } from "./sol-object-harness";
 import { pilotAccount, pilotModel, pilotVisionModel, pilotScope, PilotBindingUnavailable } from "./sol-pilot-binding";
 import { SOL_FRESH_TURN_MINIMUM } from "./sol-pilot-budget";
@@ -465,7 +465,7 @@ export async function runSolObjects(id:string){
         work:parent?.work??[],vision:{versionId:null,checkedHash:visual?.renderSha256??null,evidence:visual?.evidence??[],
           ...(request.inspect && {rendered:{...request.inspect,revision:request.revision,
             width:visual?.width??0,height:visual?.height??0,receiptState:visualState}})}},budget,signal,model,undefined,journal,false,{
-        deliverySource:sourceId,acceptDelivery:plan=>validateDelivery(plan,sourceId,readImages,excludedCopy),
+        deliverySource:sourceId,acceptDelivery:plan=>!!compileDelivery(plan,request.message,sourceId,readImages,excludedCopy),
         queryObjects:async args=>{
           await validate();
           const found=querySolObjects(doc,args,request.selectedIds);
@@ -527,8 +527,9 @@ export async function runSolObjects(id:string){
     const advice=goals?.degrees!==undefined
       ? "目标角度 "+goals.degrees+"°。本轮没有可保存的预演，画布未修改。"
       : result.review.recommendation;
-    const delivery="delivery" in result ? result.delivery : undefined;
-    if(delivery && (previewTried || !validateDelivery(delivery,sourceId,readImages,excludedCopy)))throw sourceChanged();
+    const offer="delivery" in result ? result.delivery : undefined;
+    const delivery=offer && compileDelivery(offer,request.message,sourceId,readImages,excludedCopy);
+    if(offer && (previewTried || !delivery))throw sourceChanged();
     const resultJson=resultSchema.parse({visual,trace,delivery,...(result.review.question
       ? {question:result.review.question,candidates} : proposed ? {preview:proposed} :
         {recommendation:advice})});

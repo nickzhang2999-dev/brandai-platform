@@ -2,7 +2,7 @@ import { PassThrough, Writable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { planSessionBrief, type SolObservation } from "../src/lib/sol-brief-session";
 import type { ExecutionJournal } from "../src/lib/sol-execution-evidence";
-import type { SolCanvasDelivery } from "@brandai/contracts";
+import { SolCanvasDelivery } from "@brandai/contracts";
 
 const native=vi.hoisted(()=>vi.fn());
 vi.mock("node:child_process",()=>({execFile:native}));
@@ -17,7 +17,7 @@ const delivery:SolCanvasDelivery={sourceId:target.shapeId,layout:"editorial",siz
 const offer={primarySkill:"targeted-revision",recommendation:"已批准并导出。",delivery};
 type DeliveryTurn={unbound?:boolean;noGate?:boolean;denied?:boolean;nativeCanvasOnly?:boolean;access?:"review"|"suggest"|"prepare-edit";
   query?:"none"|"snapshot"|"missing-receipt"|"receipt-only"|"find"|"other"|"refused"};
-function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair?:boolean;visualSource?:string;
+function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair?:boolean;correction?:unknown;budget?:number;visualSource?:string;
   deliveryTurn?:DeliveryTurn;extraTool?:string;loaded?:string;withoutObjectTools?:boolean;continuation?:boolean;skipCanvas?:boolean}={}){
   vi.stubEnv("SOL_DSH_EXECUTABLE","fixture");
   const record=vi.fn<ExecutionJournal["record"]>().mockResolvedValue(undefined);
@@ -45,7 +45,7 @@ function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair
       if(frame===true || frame.status)return;
       frames.push(frame);
       const repair=!!frame.repairOnly;
-      const text=options.repair&&!repair ? "{" : JSON.stringify(options.answer??answer);
+      const text=options.repair&&!repair ? "{" : JSON.stringify(repair && options.correction ? options.correction : options.answer??answer);
       const seq=repair?9:5;
       const calls=repair?1:3;
       const evidence=(item:unknown)=>stdout.write(JSON.stringify({op:"evidence",item})+"\n");
@@ -74,7 +74,7 @@ function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair
     {id:"a".repeat(64),affinity:"test",resume:false,audience:""},5000,
     {canvas:{name:"画布",revision:5,continuation:options.continuation?{}:undefined},work:[],
       vision:options.vision??(turn?{versionId:null,checkedHash:null,evidence:[]}:vision)},
-    4,new AbortController().signal,undefined,undefined,{record,claimRepair:async()=>true},false,
+    options.budget??4,new AbortController().signal,undefined,undefined,{record,claimRepair:async()=>true},false,
     options.withoutObjectTools?undefined:{previewObjects,hasPreview:()=>true,
       ...(turn && {queryObjects,deliverySource:turn.unbound?undefined:target.shapeId,acceptDelivery:turn.noGate?undefined:acceptDelivery})});
   return {result,frames,record,previewObjects,queryObjects,acceptDelivery};
@@ -94,6 +94,83 @@ it.each([false,true])("uses the current image read to offer unapproved linked la
   expect(previewObjects).not.toHaveBeenCalled();
   expect(frames[0]?.prompt).toContain(target.shapeId);
   expect(frames).toHaveLength(repair?2:1);
+});
+
+const offerSizes=(sizes:unknown)=>({...offer,delivery:{...delivery,sizes}});
+const deliveryRun={deliveryTurn:{},loaded:"targeted-revision"};
+it("normalizes exact dimensions locally while keeping the wire contract and the prompt example canonical",async()=>{
+  const sizes=[{width:1920,height:1080},"1080x1080","1080 px × 1440 px"];
+  const {result,frames,record,acceptDelivery}=replay({...deliveryRun,answer:offerSizes(sizes)});
+  expect(SolCanvasDelivery.safeParse({...delivery,sizes}).success).toBe(false);
+  const expected={...delivery,sizes:["landscape","square","portrait"]};
+  await expect(result).resolves.toMatchObject({delivery:expected,audit:{providerCalls:3}});
+  expect(acceptDelivery).toHaveBeenCalledWith(expected);
+  expect(frames).toHaveLength(1);
+  expect(record).not.toHaveBeenCalledWith(expect.objectContaining({kind:"repair_decision"}),expect.anything());
+  const line=frames[0]!.prompt.split("\n").find(text=>text.startsWith('{"sizes":'));
+  expect(JSON.parse(line!)).toEqual({sizes:delivery.sizes});
+  expect(frames[0]!.prompt).not.toContain('"title":');
+});
+
+it("repairs only failed layout and size fields with one tool-free reply",async()=>{
+  const initial=offerSizes(["主图","portrait",{width:1920,height:1080}]);
+  const correction={fields:{"delivery.sizes.0":"square","delivery.layout":"editorial"}};
+  const {result,frames,queryObjects,acceptDelivery}=replay({...deliveryRun,correction,
+    answer:{...initial,delivery:{...initial.delivery,layout:"side"}}});
+  await expect(result).resolves.toMatchObject({delivery,audit:{providerCalls:4}});
+  expect(frames).toHaveLength(2);
+  expect(frames[1]).toMatchObject({repairOnly:true,callBudget:1});
+  for(const token of ["delivery.sizes.0","delivery.layout",...delivery.sizes,"editorial","poster"]) {
+    expect(frames[1]!.prompt).toContain(token);
+  }
+  expect(frames[1]!.prompt).not.toContain("4:5");
+  expect(queryObjects).toHaveBeenCalledOnce();
+  expect(acceptDelivery).toHaveBeenCalledWith(delivery);
+});
+
+it("preserves the source, accepted sizes and all copy when a full correction rewrites the title",async()=>{
+  const {result,acceptDelivery}=replay({...deliveryRun,answer:offerSizes(["main","portrait","landscape"]),
+    correction:{...offer,delivery:{...delivery,title:"模型换了标题",kicker:"另一个眉题",subtitle:"新副标题",
+      sizes:["1080×1080","landscape","portrait"],layout:"poster"}}});
+  await expect(result).resolves.toMatchObject({delivery});
+  expect(acceptDelivery).toHaveBeenCalledWith(delivery);
+});
+
+it.each([
+  [{width:1080,height:1080,key:"landscape"}], [{width:1080,height:1440,approved:true}],
+  [{width:"1080",height:1080}], [{width:1440,height:1080}], ["1080×1080","square"],
+  ["portrait","portrait"], ["1:1"], ["1080x1080 or 1920x1080"], ["1080x1440 px cropped"],
+  ["landscape","portrait","square","square"], ["1080x1080",null], ["未知"],
+].map(sizes=>({sizes})))("rejects ambiguous, duplicate or conflicting sizes %#",async({sizes})=>{
+  const trial=replay({...deliveryRun,answer:offerSizes(sizes)});
+  await expect(trial.result).rejects.toThrow();
+  expect(trial.acceptDelivery).not.toHaveBeenCalled();
+  expect(trial.frames.length).toBeLessThanOrEqual(2);
+});
+
+it.each([
+  {correction:{fields:{"delivery.sizes.0":"1:1"}}},
+  {correction:{fields:{"delivery.sizes.0":"portrait"}}},
+  {correction:{fields:{"delivery.sizes.0":"square",approved:true}}},
+  {correction:{...offer,delivery:{...delivery,sourceId:"shape:other"}}},
+  {correction:{...offer,previewId:"11111111-1111-4111-8111-111111111111"}},
+])("stops after an invalid or out-of-scope size correction %#",async({correction})=>{
+  const trial=replay({...deliveryRun,answer:offerSizes([1080,"portrait","landscape"]),correction});
+  await expect(trial.result).rejects.toThrow();
+  expect(trial.frames).toHaveLength(2);
+  expect(trial.acceptDelivery).not.toHaveBeenCalled();
+});
+
+it("does not obtain extra requests or permissions to rescue size fields",async()=>{
+  const answer=offerSizes(["main","portrait","landscape"]);
+  const spent=replay({...deliveryRun,answer,correction:offer,budget:3});
+  await expect(spent.result).rejects.toThrow();
+  expect(spent.frames).toHaveLength(1);
+  const denied=replay({...deliveryRun,answer,correction:offer,deliveryTurn:{access:"review"}});
+  await expect(denied.result).rejects.toThrow();
+  expect(denied.acceptDelivery).not.toHaveBeenCalled();
+  const wrong=replay({...deliveryRun,answer:{...answer,delivery:{...answer.delivery,sourceId:"shape:other"}},correction:offer});
+  await expect(wrong.result).rejects.toThrow();
 });
 
 it.each<DeliveryTurn>([

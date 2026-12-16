@@ -976,6 +976,7 @@ class HttpVLMProvider(VLMProvider):
         self, content: list[dict[str, Any]], *, system: str, max_tokens: int = 2048,
         diagnostics: dict[str, Any] | None = None, strict_text: bool = False,
         output_schema: dict[str, Any] | None = None,
+        gemini_layer_plan: bool = False,
     ) -> dict[str, Any]:
         body = {
             "model": self.model,
@@ -1033,6 +1034,13 @@ class HttpVLMProvider(VLMProvider):
                     value = details.get("reasoning_tokens") if isinstance(details, dict) else None
                     if type(value) is int and 0 <= value <= 2147483647:
                         diagnostics["reasoningTokens"] = value
+            if gemini_layer_plan:
+                # Opt in only at /v1/studio/layer-plan. Never join blocks,
+                # strip refusals or retry an incomplete paid response.
+                from ..studio_layer_plan import gemini_plan_content
+                block = gemini_plan_content(data)
+                if block is not None:
+                    return block
             choice = (data.get("choices") or [{}])[0]
             if strict_text:
                 message = choice.get("message") or {}
