@@ -76,7 +76,8 @@ async function fingerprint(text: string) {
 
 /** Only on a freshly composed draft. No heuristic reflow of a designer's existing frames. */
 export async function composeMasterChannels(draft: ReturnType<typeof composeMaster>, sourceId: string,
-    copy: MasterCopy, workspace: string, measure: MasterMeasure) {
+    copy: MasterCopy, workspace: string, measure: MasterMeasure, sizes: readonly VariantSize[] = variantKeys) {
+  if (!sizes.length || sizes.length !== new Set(sizes).size || sizes.some(size => !variantKeys.includes(size))) throw invalid();
   const { frameId: master } = draft;
   let { doc } = draft;
   checkMaster(doc, master);
@@ -84,7 +85,7 @@ export async function composeMasterChannels(draft: ReturnType<typeof composeMast
   const textsIn = (frame: string) => doc.items.filter(i => i.frameId === frame && i.kind === "text");
   const originals = textsIn(master);
   const baseline = await Promise.all(originals.map(i => fingerprint(i.text!)));
-  for (const size of variantKeys) {
+  for (const size of sizes) {
     const { frameId: frame, doc: next } = composeMaster(doc, sourceId,
       size === "square" ? "square" : size === "portrait" ? "poster" : "editorial",
       copy, workspace, measure, size === "landscape");

@@ -1,5 +1,5 @@
 import type { OwnedCanvasDocument } from "./owned-canvas-model";
-import { exportOwnedPng, ownedLayerRenderer, selectOwnedExportScene, type OwnedExportScene } from "./owned-canvas-export";
+import { createOwnedExportImages, exportOwnedPng, ownedLayerRenderer, selectOwnedExportScene, type OwnedExportScene } from "./owned-canvas-export";
 import { readOwnedVariants, validVariantFrame, variantSizes } from "./owned-canvas-variants";
 
 // No server-side archiver. ZIP method 0 retains existing PNG/PSD blobs without
@@ -8,7 +8,7 @@ const MAX_ZIP_BYTES = 64 * 1024 * 1024;
 
 // The frame can have an opaque fill even with no usable artwork. Reuse the PSD
 // renderer's exact frame clip, then read alpha in strips, not a full image copy.
-async function inspectContent(scene: OwnedExportScene, check: () => void) {
+async function inspectContent(scene: OwnedExportScene, check: () => void, images: ReturnType<typeof createOwnedExportImages>) {
   const items = scene.document.items.filter(item => item.kind !== "frame" && item.opacity > 0);
   const { w, h } = scene.bounds;
   if (items.length * w * h > 96_000_000) throw new Error("图层像素过多，请减少画框中的对象再打包。");
@@ -16,7 +16,7 @@ async function inspectContent(scene: OwnedExportScene, check: () => void) {
   canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw new Error("浏览器无法核对画框图层。");
-  const render = ownedLayerRenderer(scene, {});
+  const render = ownedLayerRenderer(scene, {}, images);
   let painted = false, canvasTextLayers = 0, canvasImageLayers = 0;
   try {
     for (const item of items) {
@@ -97,17 +97,20 @@ export async function exportVariantZip(doc: OwnedCanvasDocument, master: string,
     directorySize += index.byteLength + name.length;
     count++;
   }
+  const images = createOwnedExportImages({}, check);
   for (const e of entries) {
     check();
     const frame = doc.items.find(i => i.id === e.frame);
     if (!validVariantFrame(frame, e.size) || !doc.items.some(i => i.frameId === e.frame && !i.hidden && i.opacity > 0))
       throw new Error("存在尺寸已变化、隐藏或空白的画框，请取消勾选后重新打包。");
     const scope = { frameId: e.frame };
-    const visible = await inspectContent(selectOwnedExportScene(doc, scope), check);
+    const scene = selectOwnedExportScene(doc, scope);
+    images.retain(scene);
+    const visible = await inspectContent(scene, check, images);
     check();
     const { w, h, label } = variantSizes[e.size];
     const base = e.size + "-" + w + "x" + h;
-    const png = await exportOwnedPng(doc, { ...scope, pngResolution: 1 });
+    const png = await exportOwnedPng(doc, { ...scope, pngResolution: 1 }, images);
     const view = new DataView(await png.slice(0, 24).arrayBuffer());
     if (view.byteLength < 24 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a || view.getUint32(16) !== w || view.getUint32(20) !== h)
       throw new Error("图片格式或尺寸核验失败，已停止打包。");
@@ -115,7 +118,7 @@ export async function exportVariantZip(doc: OwnedCanvasDocument, master: string,
     if (options.includePsd) {
       check();
       const { exportOwnedPsd } = await import("./owned-canvas-psd");
-      const psd = await exportOwnedPsd(doc, scope);
+      const psd = await exportOwnedPsd(doc, scope, images);
       const data = new DataView(await psd.slice(0, 26).arrayBuffer());
       if (data.byteLength !== 26 || data.getUint32(0) !== 0x38425053 || data.getUint16(4) !== 1 ||
           data.getUint32(14) !== h || data.getUint32(18) !== w)

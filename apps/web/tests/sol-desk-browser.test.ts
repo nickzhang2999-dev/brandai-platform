@@ -24,6 +24,48 @@ it("restores only typed text, scope and revision, never consent or an executable
   }
 });
 
+test("the preview release bar leaves the desk mode and send buttons clickable",async()=>{
+  await require("./sol-panel-browser.cjs")({...config,objectPanel:true,objectDesk:true,scope:{selectedIds:[],revision:7},
+    handler:async()=>Response.json(null,{headers:{"X-Sol-Canvas-Submit":"ready"}}),
+    exercise:async(page:Page,requests:unknown[])=>{
+      // Size just the host that normally surrounds this panel. The composer
+      // and all of its styles come from the production React bundle.
+      await page.evaluate(()=>{
+        const root=document.getElementById("root")!;
+        const editor=document.createElement("main");
+        editor.dataset.solMode="canvas";
+        root.before(editor); editor.append(root);
+        root.className="sol-desk";
+        root.style.cssText="position:fixed;right:0;bottom:0;top:64px;width:410px;display:flex;flex-direction:column";
+        const bar=document.createElement("div");
+        bar.id="preview-bar";
+        bar.style.cssText="position:fixed;bottom:12px;right:145px;width:350px;height:30px;z-index:99999";
+        document.body.append(bar);
+      });
+      const mode=page.getByRole("button",{name:"工作方式 · 画布设计"});
+      const bar=page.locator("#preview-bar");
+      const covered=()=>mode.evaluate(node=>{
+        const {x,y,width,height}=node.getBoundingClientRect();
+        return document.elementFromPoint(x+width/2,y+height/2)?.id==="preview-bar";
+      });
+      for(const viewport of [{width:1800,height:1000},{width:1440,height:900}]){
+        await page.setViewportSize(viewport);
+        // Same obstructing geometry, first without the preview marker.
+        await bar.evaluate(node=>node.removeAttribute("data-cds-widget-root"));
+        expect(await covered()).toBe(true);
+        await bar.evaluate(node=>node.setAttribute("data-cds-widget-root",""));
+        expect(await covered()).toBe(false);
+        await mode.click();
+        await page.getByRole("group",{name:"工作方式"}).waitFor();
+        await page.getByRole("button",{name:"关闭菜单"}).click();
+        await page.getByLabel("画布设计要求").fill("查看选区");
+        await page.getByRole("button",{name:"准备画布操作"}).click({trial:true});
+        await page.getByLabel("画布设计要求").fill("");
+      }
+      expect(requests).toHaveLength(0);
+    }});
+},20000);
+
 test("discussion has review access only and a mode change invalidates in-flight preparation",async()=>{
   await require("./sol-panel-browser.cjs")({...config,briefDesk:true,scope:{target,documentRevision:7,contextRevision:1},
     handler:async(req:Request)=>req.method==="GET"?Response.json([],{headers}):Response.json({error:"测试已接收"}, {status:422}),

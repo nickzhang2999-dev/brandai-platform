@@ -6,6 +6,7 @@ vi.mock("../src/lib/s3", () => ({ getObjectStream: vi.fn() }));
 vi.mock("../src/lib/ssrf", () => ({ safeFetch: vi.fn() }));
 vi.mock("../src/lib/watermark", () => ({ applyWatermarksToImage: vi.fn() }));
 import { createStudioLayerQualityCheck } from "../src/lib/studio-layer-quality";
+import { StudioLayerSeparation } from "../src/lib/studio-layer-separation";
 import { inspectStudioLayer } from "../src/lib/studio-decomposition-images";
 import { StudioLayerQualityReport } from "@brandai/contracts";
 
@@ -35,6 +36,24 @@ async function split(width = 32, height = 32) {
 }
 
 describe("persisted layer pixel triage", () => {
+  it("keeps exact recomposition while identifying the contour duplicated under a foreground", async () => {
+    const inside = (x: number, y: number) => x >= 24 && x < 72 && y >= 16 && y < 48;
+    const source = await png(pixels(96, 64, (x, y) => inside(x, y) ? [45, 50, 55, 255] : [222, 230, 222, 255]), 96, 64);
+    const top = await png(pixels(96, 64, (x, y) => inside(x, y) ? [45, 50, 55, 255] : [0, 0, 0, 0]), 96, 64);
+    const quality = await check(source, 96, 64);
+    await add(quality, source, 96, 64, 0); await add(quality, top, 96, 64, 1);
+    const result = quality.finish();
+    expect(result).toMatchObject({ status: "COMPOSITE_MATCH", metrics: { changedPixelRatio: 0 }, humanReviewRequired: true,
+      separation: { status: "SUSPECTED_RESIDUE", layerCount: 2,
+        regions: [{ upperOrder: 1, lowerOrder: 0, left: 22, top: 14, width: 52, height: 36, matchedPixels: 304 }] } });
+    const { separation, ...legacy } = result;
+    expect(StudioLayerQualityReport.parse(legacy)).not.toHaveProperty("separation");
+    const [region] = separation!.regions;
+    for (const altered of [{ status: "CLEAN" }, { status: "INCONCLUSIVE" }, { status: "UNAVAILABLE" }, { regions: [] },
+      ...[{ left: 92 }, { lowerOrder: 1 }, { upperOrder: 2 }, { width: 0 }, { matchedPixels: 0 }, { matchedPixels: 2000 }]
+        .map(patch => ({ regions: [{ ...region, ...patch }] }))])
+      expect(StudioLayerQualityReport.safeParse({ ...result, separation: { ...separation, ...altered } }).success).toBe(false);
+  });
   it("matches exact reconstruction from real normalized bytes without treating it as semantic/text approval", async () => {
     const { source, bottom, top } = await split(); const quality = await check(source, 32, 32);
     await add(quality, bottom, 32, 32, 0); await add(quality, top, 32, 32, 1);
@@ -108,7 +127,8 @@ describe("persisted layer pixel triage", () => {
     const overrides = kind === "hash" ? { assetSha256: "a".repeat(64) } : kind === "size" ? { sourceSizeBytes: 1 }
       : kind === "dimensions" ? { sourceHeight: 31 } : { sourceMimeType: "image/jpeg" };
     const report = (await check(source, 32, 32, 2, overrides)).finish();
-    expect(report).toMatchObject({ status: "UNAVAILABLE", unavailableReason: "SOURCE_MISMATCH", metrics: null, sampleWidth: null, regions: [] });
+    expect(report).toMatchObject({ status: "UNAVAILABLE", unavailableReason: "SOURCE_MISMATCH", metrics: null, sampleWidth: null, regions: [],
+      separation: { status: "UNAVAILABLE", regions: [] } });
   });
   it("records corrupt source and inaccessible storage as separate controlled reasons", async () => {
     const bad = Buffer.from("invalid raster"); expect((await check(bad, 8, 8)).finish().unavailableReason).toBe("SOURCE_INVALID");
@@ -135,5 +155,48 @@ describe("persisted layer pixel triage", () => {
     const matched = { ...report, status: "COMPOSITE_MATCH", unavailableReason: null, warnings: [], sampleWidth: 32, sampleHeight: 32,
       metrics: { meanAbsoluteError: 255, changedPixelRatio: 1, alphaMeanAbsoluteError: 255 } };
     expect(StudioLayerQualityReport.safeParse(matched).success).toBe(false);
+  });
+});
+
+describe("separation triage shared by archive worker and browser", () => {
+  const width = 128, height = 80;
+  const layer = (fn: (x: number, y: number) => number[]) => ({
+    width, height, data: new Uint8ClampedArray(pixels(width, height, fn)),
+  });
+  const dark = [45, 45, 45, 255], paper = [225, 225, 225, 255], invisible = [45, 45, 45, 0];
+  const square = (x: number, y: number) => x >= 16 && x < 48 && y >= 20 && y < 60;
+  const subject = layer((x, y) => square(x, y) ? dark : invisible);
+  const residual = layer((x, y) => square(x, y) ? [56, 44, 49, 254] : paper);
+  function diagnose(layers: Array<typeof subject>, topDown = false) {
+    const checker = new StudioLayerSeparation(width, height, layers.length, topDown);
+    const inputs = Array.from(layers.entries());
+    for (const [order, frame] of topDown ? inputs.reverse() : inputs) checker.addDecoded(frame, order);
+    return checker.finish();
+  }
+  it("locates a residual across a transparent intermediate layer regardless of traversal order", () => {
+    const frames = [residual, layer(() => [0, 0, 0, 1]), subject];
+    const report = diagnose(frames, true);
+    expect(report).toEqual(diagnose(frames));
+    expect(report).toMatchObject({ status: "SUSPECTED_RESIDUE", regions: [{ upperOrder: 2, lowerOrder: 0 }] });
+  });
+  it("requires more than similar tones, a straight seam, transparency or an obscured contour", () => {
+    const matches = { status: "INCONCLUSIVE", regions: [] };
+    for (const background of [layer(() => dark), layer(() => paper),
+      layer((x, y) => square(x, y) ? invisible : paper), layer((x, y) => square(x, y) ? [45, 45, 45, 120] : paper)])
+      expect(diagnose([background, subject])).toMatchObject(matches);
+    expect(diagnose([layer((_, y) => y < 40 ? paper : dark), layer((_, y) => y < 40 ? invisible : dark)])).toMatchObject(matches);
+    for (const occluder of [layer(() => paper), layer(() => [45, 45, 45, 128])]) {
+      expect(diagnose([residual, occluder, subject])).toMatchObject(matches);
+      expect(diagnose([residual, subject, occluder], true)).toMatchObject(matches);
+    }
+  });
+  it("never treats incomplete or malformed stacks as measured", () => {
+    const checker = new StudioLayerSeparation(width, height, 2);
+    checker.addDecoded(residual, 0);
+    expect(checker.finish()).toMatchObject({ status: "UNAVAILABLE", regions: [] });
+    const bad = new StudioLayerSeparation(width, height, 2);
+    bad.addDecoded({ ...residual, data: residual.data.subarray(0, 4) }, 0);
+    bad.addDecoded(subject, 1);
+    expect(bad.finish().status).toBe("UNAVAILABLE");
   });
 });

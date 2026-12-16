@@ -196,6 +196,39 @@ function shapeMarkup(item: OwnedCanvasItem, index: number, image?: string): stri
 
 /** The selected scene has already passed full-source validation before filtering. */
 type LoadedExportImage = { data: string; bytes: number; w: number; h: number };
+
+/** One sequential download only. Never share these private bytes between exports.
+ * Keep validated sources, not decoded canvases or per-frame transforms. */
+export function createOwnedExportImages(options: OwnedExportOptions = {}, check?: () => void) {
+  let remaining = MAX_EXPORT_BYTES;
+  const loaded = new Map<string, LoadedExportImage>();
+  return {
+    retain(scene: OwnedExportScene) {
+      // The following frame can contain a different set of images. Release the
+      // old ones before loading anything so each frame keeps its full allowance.
+      const urls = new Set(scene.document.items.filter(i => i.kind === "image").map(i => i.url));
+      for (const [url, image] of loaded) if (!urls.has(url)) {
+        loaded.delete(url);
+        remaining += image.bytes;
+      }
+    },
+    async read(item: OwnedCanvasItem, budget: number) {
+      check?.();
+      const url = item.url!;
+      const cached = loaded.get(url);
+      if (cached) {
+        if (cached.bytes > budget) throw exportTooLarge();
+        return cached;
+      }
+      const image = await embeddedImage(url, options, Math.min(budget, remaining));
+      check?.();
+      remaining -= image.bytes;
+      loaded.set(url, image);
+      return image;
+    },
+  };
+}
+
 type RasterOutput = { resolution: OwnedPngResolution; w: number; h: number };
 async function renderOwnedSvg(scene: OwnedExportScene,
   loadImage:(item:OwnedCanvasItem, budget:number)=>Promise<LoadedExportImage>, raster?: RasterOutput, maxSide?:number): Promise<string> {
@@ -248,13 +281,14 @@ export async function exportOwnedSvg(doc: OwnedCanvasDocument, options: OwnedExp
   return renderOwnedSvg(selectOwnedExportScene(doc, options), (item,budget)=>embeddedImage(item.url!, options, budget));
 }
 
-export async function exportOwnedPng(doc: OwnedCanvasDocument, options: OwnedExportOptions = {}): Promise<Blob> {
+export async function exportOwnedPng(doc: OwnedCanvasDocument, options: OwnedExportOptions = {},
+    images = createOwnedExportImages(options)): Promise<Blob> {
   const resolution = options.pngResolution ?? 1;
   if (resolution !== "source" && resolution !== 1 && resolution !== 2) throw new Error("请选择原图像素、1× 或 2× PNG 导出。");
   const scene = selectOwnedExportScene(doc, options);
   const bounds = { resolution, w: scene.bounds.w, h: scene.bounds.h };
   if (resolution !== "source") safeDimensions({ w: Math.ceil(bounds.w * resolution), h: Math.ceil(bounds.h * resolution) });
-  const svg = await renderOwnedSvg(scene, (item,budget)=>embeddedImage(item.url!, options, budget), bounds);
+  const svg = await renderOwnedSvg(scene, images.read, bounds);
   const image = await loadOwnedSvgImage(svg);
   const canvas = document.createElement("canvas"); canvas.width = bounds.w; canvas.height = bounds.h;
   const context = canvas.getContext("2d");
@@ -278,23 +312,13 @@ async function loadOwnedSvgImage(svg: string) {
 }
 
 /** One validated snapshot, one origin and one shared byte budget for every PSD layer. */
-export function ownedLayerRenderer(scene: OwnedExportScene, options: OwnedExportOptions) {
-  let remaining = MAX_EXPORT_BYTES;
-  const loaded = new Map<string, LoadedExportImage>();
+export function ownedLayerRenderer(scene: OwnedExportScene, options: OwnedExportOptions,
+    images = createOwnedExportImages(options)) {
   return async (item?: OwnedCanvasItem) => {
     // Preserve the same world-space bounds and frame clip for the individual layers
     // and the PNG-compatible merged preview. Apply opacity only once per layer.
     const document = item ? { ...scene.document, items: [{ ...item, opacity: 1 }] } : scene.document;
-    const svg = await renderOwnedSvg({ ...scene, document }, async image => {
-      const url = image.url!;
-      let asset = loaded.get(url);
-      if (!asset) {
-        asset = await embeddedImage(url, options, remaining);
-        remaining -= asset.bytes;
-        loaded.set(url, asset);
-      }
-      return asset;
-    });
+    const svg = await renderOwnedSvg({ ...scene, document }, images.read);
     return loadOwnedSvgImage(svg);
   };
 }

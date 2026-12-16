@@ -32,7 +32,7 @@ export function OwnedVariants(props: Props) {
   </>;
 }
 
-function VariantsDialog({ document: doc, selectedIds, readOnly, currentDocument, onChange, onNotice, close }: Props & { close: () => void }) {
+export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDocument, onChange, onNotice, close, prepared }: Props & { close: () => void; prepared?: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const allowed = useRef(!readOnly);
   allowed.current = !readOnly;
@@ -41,9 +41,9 @@ function VariantsDialog({ document: doc, selectedIds, readOnly, currentDocument,
   const [review, setReview] = useState<(VariantPlan & { snapshot: Doc }) | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const [sizes, setSizes] = useState<VariantSize[]>([]);
-  const [targets, setTargets] = useState<string[]>([]);
+
   const [align, setAlign] = useState<VariantAlignment>("center");
-  const [includePsd, setIncludePsd] = useState(false);
+  const [includePsd, setIncludePsd] = useState(!!prepared);
   let links: OwnedVariant[] = [], problem = "";
   try { links = readOwnedVariants(doc); }
   catch { problem = "多尺寸关联读取失败。请保留原稿并重新打开。"; }
@@ -51,11 +51,13 @@ function VariantsDialog({ document: doc, selectedIds, readOnly, currentDocument,
   const linked = new Set(links.map(e => e.frame));
   const masters = doc.items.filter(i => i.kind === "frame" && !i.hidden && i.opacity && !i.frameId && !linked.has(i.id));
   const [master, setMaster] = useState(() => {
+    if (prepared) return prepared;
     const selected = byId.get(selectedIds[0] ?? ""), frame = selected?.frameId ?? selected?.id;
     const id = links.find(e => e.frame === frame)?.master ?? frame;
     return masters.find(m => m.id === id)?.id ?? masters[0]?.id ?? "";
   });
   const variants = links.filter(e => e.master === master);
+  const [targets, setTargets] = useState<string[]>(() => prepared ? variants.map(e=>e.frame) : []);
   const selected = variants.filter(e => targets.includes(e.frame)).map(e => e.frame);
   const changes = review?.changes.filter(c => picked.includes(c.target)) ?? [];
   const original = masters.find(m => m.id === master);

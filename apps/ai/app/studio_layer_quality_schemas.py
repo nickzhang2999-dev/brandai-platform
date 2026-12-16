@@ -1,6 +1,6 @@
 """Mirror of studio-layer-quality.ts; pixel triage only, no provider calls."""
 from typing import Annotated, Literal
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from .studio_workflow_schemas import StrictModel, Sha256
 
 Dimension = Annotated[int, Field(gt=0, le=16384)]
@@ -35,6 +35,31 @@ class StudioLayerQualityThresholds(StrictModel):
     regionChangedPixelRatio: Literal[0.1]
 
 
+class StudioLayerSeparationRegion(StrictModel):
+    upperOrder: int = Field(gt=0)
+    lowerOrder: int = Field(ge=0)
+    left: int = Field(ge=0)
+    top: int = Field(ge=0)
+    width: Dimension
+    height: Dimension
+    matchedPixels: int = Field(gt=0, le=1024 * 1024)
+
+
+class StudioLayerSeparationReport(StrictModel):
+    revision: Literal["layer-separation-r1"]
+    status: Literal["SUSPECTED_RESIDUE", "INCONCLUSIVE", "UNAVAILABLE"]
+    layerCount: int = Field(ge=2, le=10)
+    regions: list[StudioLayerSeparationRegion] = Field(max_length=8)
+
+    @model_validator(mode="after")
+    def coherent_edges(self):
+        if ((self.status == "SUSPECTED_RESIDUE") != bool(self.regions)
+                or any(r.upperOrder >= self.layerCount or r.lowerOrder >= r.upperOrder
+                       or r.matchedPixels > r.width * r.height for r in self.regions)):
+            raise ValueError("Separation findings require measured edges on an ordered pair of layers")
+        return self
+
+
 class StudioLayerQualityReport(StrictModel):
     revision: Literal["layer-quality-r1"]
     status: Literal["COMPOSITE_MATCH", "REVIEW_REQUIRED", "UNAVAILABLE"]
@@ -48,13 +73,26 @@ class StudioLayerQualityReport(StrictModel):
     thresholds: StudioLayerQualityThresholds
     warnings: list[StudioLayerQualityWarning] = Field(max_length=5)
     unavailableReason: StudioLayerQualityUnavailableReason | None
+    separation: StudioLayerSeparationReport | None = None
     semanticsChecked: Literal[False]
     textChecked: Literal[False]
     humanReviewRequired: Literal[True]
     checkedAt: UtcDateTime
 
+    @field_validator("separation", mode="before")
+    @classmethod
+    def no_null_separation(cls, value):
+        if value is None:
+            raise ValueError("separation must be omitted, not null")
+        return value
+
     @model_validator(mode="after")
     def coherent_measurements(self):
+        if self.separation and ((self.status == "UNAVAILABLE" and self.separation.status != "UNAVAILABLE")
+                or any(r.left + r.width > self.sourceWidth or r.top + r.height > self.sourceHeight
+                       for r in self.separation.regions)
+                or sum(r.matchedPixels for r in self.separation.regions) > (self.sampleWidth or 0) * (self.sampleHeight or 0)):
+            raise ValueError("Separation findings must fit the measured source frame")
         if self.status == "UNAVAILABLE":
             if not self.unavailableReason or self.metrics is not None or self.sampleWidth is not None or self.sampleHeight is not None or self.regions:
                 raise ValueError("Unavailable quality requires an explicit reason and no measurements")

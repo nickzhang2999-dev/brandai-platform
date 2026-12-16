@@ -10,6 +10,7 @@ import { ApiException } from "@/lib/api";
 import { assetCategoryForScene } from "@/lib/asset-mirror";
 import { artifactDeadline, artifactOwnObjectKey, inspectArtifactImage, postprocessArtifactImage, readArtifactImageBytes } from "@/lib/studio-generation-artifacts-image";
 import { enqueueStudioArtifact } from "@/lib/studio-generation-artifacts-queue";
+import { generatedPsdLayerMode } from "@/lib/studio-generated-psd-state";
 import { ensureStudioGenerationArtifacts, requireArtifactWrite, STUDIO_ARTIFACT_ERROR, STUDIO_ARTIFACT_EXPIRED, STUDIO_ARTIFACT_RUN_MS } from "@/lib/studio-generation-artifacts";
 import { registerStudioGenerationCompliance } from "@/lib/studio-generation-compliance";
 import { enqueueStudioCompliance } from "@/lib/studio-generation-compliance-queue";
@@ -217,7 +218,8 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
     // The immutable selection is in the already accepted request. Only after
     // real source bytes are published may its independent PSD continuation
     // enqueue. Import lazily: ordinary generation never enters this pipeline.
-    if (object(row.request.jobData).studioPsdLayerCount !== undefined) {
+    // AUTO intentionally has no count until the archived image is analyzed.
+    if (generatedPsdLayerMode(jobData) !== null) {
       await import("@/lib/studio-generated-psd")
         .then(module => module.registerStudioGeneratedPsd(row.request.id)).catch(() => undefined);
     }

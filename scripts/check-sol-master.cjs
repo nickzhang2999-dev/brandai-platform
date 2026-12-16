@@ -1,8 +1,37 @@
 /* Exercise the editor menu, draft, reopening and channel handoff with local fixtures. */
 'use strict';
 const assert = require('node:assert/strict');
+const path = require('node:path');
+const {readVariantZip} = require('./read-variant-zip.cjs');
 
-exports.run = async ({ page, product, check, requests, saved, read, screenshot }) => {
+const sizes=[['square','方图',1080,1080],['portrait','竖版',1080,1440],['landscape','横幅',1920,1080]];
+const approvedText=['SANO','风起山野','一路轻行'];
+
+async function checkDelivery(download) {
+  const modules=path.resolve(__dirname,'../apps/web/node_modules');
+  const sharp=require(path.join(modules,'sharp'));
+  const {initializeCanvas,readPsd}=require(path.join(modules,'ag-psd'));
+  initializeCanvas(()=>{throw Error('Expected image data');},
+    (width,height)=>({width,height,data:new Uint8ClampedArray(width*height*4),colorSpace:'srgb'}));
+  assert.equal(await download.failure(),null);
+  const files=await readVariantZip(await download.path());
+  assert.equal(files.size,7);
+  const manifest=JSON.parse(files.get('manifest.json').toString('utf8'));
+  assert.equal(manifest.frames.length,3);
+  for(const [size,label,w,h] of sizes) {
+    const info=manifest.frames.find(f=>f.label===label), base=size+'-'+w+'x'+h;
+    assert.deepEqual([info.png,info.psd,info.width,info.height,info.canvasTextLayers,info.canvasImageLayers],
+      [base+'.png',base+'.psd',w,h,3,1]);
+    const psd=readPsd(files.get(info.psd),{useImageData:true,skipThumbnail:true,totalMemoryLimit:64*1024*1024});
+    assert.deepEqual([psd.width,psd.height],[w,h]);
+    assert.deepEqual(psd.children.filter(l=>l.text).map(l=>l.text.text),approvedText);
+    const png=await sharp(files.get(info.png)).ensureAlpha().raw().toBuffer({resolveWithObject:true});
+    assert.deepEqual([png.info.width,png.info.height],[w,h]);
+    assert.ok(png.data.equals(Buffer.from(psd.imageData.data)), 'Merged PSD preview must match PNG');
+  }
+}
+
+exports.run = async ({ page, product, check, requests, saved, read, screenshot, state, currentTask }) => {
   const initial = await read();
   const selected = initial.items.find(item => item.id === product);
   const open = async () => {
@@ -64,6 +93,85 @@ exports.run = async ({ page, product, check, requests, saved, read, screenshot }
   assert.deepEqual((await read()).items,full.items);
   assert.equal(requests.length,0);
   check('master-plus-three-native-layouts-and-text-links');
+
+  // One fixed Sol response, then the real editor, renderer, save and downloader.
+  await saved();
+  await page.locator('[data-owned-id="'+product+'"]').click();
+  const input=page.getByRole('textbox',{name:'画布设计要求',exact:true});
+  await input.fill('用选中的随行杯做一套主图、竖版海报和横幅。');
+  await page.getByRole('button',{name:'准备画布操作',exact:true}).click();
+  const card=page.getByRole('region',{name:'多尺寸排版建议'});
+  const openProposal=card.getByRole('button',{name:'预览排版并校对文案'});
+  await openProposal.waitFor();
+  assert.equal(requests.length,1);
+  assert.deepEqual(requests[0].selectedIds,[product]);
+  const before=state();
+  const confirm=modal.getByRole('button',{name:'确认文案与排版，创建画框'});
+  const latest=url=>url.pathname.endsWith('/sol-poster-brief') && url.searchParams.get('canvasTask')==='';
+  // Return a valid task with changed delivery content for the final read only.
+  // Neither the original suggestion nor the changed one is an approval.
+  const row=JSON.parse(JSON.stringify(currentTask())); // Same wire shape as the task response.
+  await openProposal.click();
+  await modal.waitFor();
+  assert.equal(await modal.getByLabel('从已确认文案选标题').count(),0);
+  await modal.getByAltText('母稿预览').waitFor();
+  await page.route(latest,route=>route.fulfill({json:{...row,delivery:{...row.delivery,title:'新的要求'}}}),{times:1});
+  await confirm.click();
+  await modal.getByRole('alert').filter({hasText:/任务、画布或资料已变化/}).waitFor();
+  assert.deepEqual(state(),before);
+  await modal.getByRole('button',{name:'关闭编排'}).click();
+  check('sol-delivery-changed-receipt-before-confirm-blocks-all-writes');
+  await openProposal.click();
+  const dimensions=async (label,w,h)=>{
+    await modal.getByRole('button',{name:label,exact:true}).click();
+    assert.deepEqual(await modal.getByAltText(label+'预览').evaluate(async img=>{
+      await img.decode(); return [img.naturalWidth,img.naturalHeight];
+    }),[w,h]);
+  };
+  assert.equal(await modal.getByPlaceholder('输入设计标题').inputValue(),'风起山间');
+  await dimensions('母稿',1584,1024);
+  await modal.getByRole('button',{name:'关闭编排'}).click();
+  assert.deepEqual(state(),before);
+  await openProposal.click();
+  await modal.getByPlaceholder('输入设计标题').fill(approvedText[1]);
+  for(const [,label,w,h] of sizes)await dimensions(label,w,h);
+  await screenshot('sol-delivery-preview');
+  assert.deepEqual(state(),before);
+  check('sol-proposal-preview-cancel-and-channel-switch-preserve-original');
+  const [verified]=await Promise.all([page.waitForResponse(r=>r.request().method()==='GET' && latest(new URL(r.url()))),confirm.click()]);
+  assert.deepEqual(await verified.json(),row);
+  const dialog=page.getByRole('dialog',{name:'多尺寸交付'});
+  await dialog.waitFor();
+  await saved();
+  const createdDoc=await read(), fresh=createdDoc.items.slice(full.items.length);
+  assert.equal(state().writes,before.writes+1);
+  assert.deepEqual(createdDoc.items.slice(0,full.items.length),full.items);
+  const master=fresh[0];
+  assert.deepEqual([master.kind,master.w,master.h],['frame',1584,1024]);
+  const links=createdDoc.source.novartCanvasVariants.frames.filter(v=>v.master===master.id);
+  assert.deepEqual(links.map(v=>v.size),sizes.map(s=>s[0]));
+  assert.equal(fresh.filter(i=>i.kind==='frame').length,4);
+  for(const id of [master.id,...links.map(v=>v.frame)]) {
+    const items=fresh.filter(i=>i.frameId===id);
+    assert.deepEqual(items.filter(i=>i.kind==='image').map(i=>i.assetSha256),[selected.assetSha256]);
+    assert.deepEqual(items.filter(i=>i.kind==='text').map(i=>i.text),approvedText);
+  }
+  assert.equal(await dialog.locator('select').inputValue(),master.id);
+  for(const name of [...sizes.map(s=>s[1]),'同时打包可编辑 PSD'])
+    assert.equal(await dialog.getByLabel(name,{exact:true}).isChecked(),true);
+  await screenshot('sol-delivery-download');
+  const [download]=await Promise.all([page.waitForEvent('download',{timeout:30000}),
+    dialog.getByTestId('owned-variants-download').click()]);
+  await checkDelivery(download);
+  check('sol-delivery-saved-once-preselected-three-channels-zip-png-and-approved-psd-text');
+  await page.reload();
+  await page.locator('[data-owned-id="'+master.id+'"]').waitFor({state:'attached'});
+  await card.getByText(/旧建议无法重复创建/).waitFor();
+  assert.equal(await openProposal.count(),0);
+  assert.equal(requests.length,1);
+  assert.equal(state().writes,before.writes+1);
+  assert.deepEqual((await read()).items,createdDoc.items);
+  check('sol-delivery-reopened-with-stale-proposal-disabled-and-no-resubmission');
 };
 if (require.main===module) {
   process.env.NOVART_OWNED_MASTER='1';

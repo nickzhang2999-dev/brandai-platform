@@ -12,29 +12,14 @@ const dir = fs.mkdtempSync(path.join(temp, 'variants-'));
 const build = fs.readdirSync(path.join(root,'node_modules/.pnpm')).find(n => n.startsWith('esbuild@0.28.'));
 const esbuild = require(path.join(root,'node_modules/.pnpm',build,'node_modules/esbuild'));
 const sharp = require(path.join(web, 'node_modules/sharp'));
-const { yauzl } = require(path.join(root,'node_modules/playwright-core/lib/utilsBundle.js'));
+const { readVariantZip } = require('./read-variant-zip.cjs');
 const { initializeCanvas, readPsd } = require(path.join(web, 'node_modules/ag-psd'));
 initializeCanvas(()=>{throw Error('A canvas is not needed for raw PSD decoding');},
   (width,height)=>({width,height,data:new Uint8ClampedArray(width*height*4),colorSpace:'srgb'}));
 let browser, server;
 
 async function inspectZip(file, includePsd) {
-  // Use Playwright's independent ZIP reader. No archive path is written to disk.
-  const entries = await new Promise((resolve,reject) => {
-    yauzl.open(file,{lazyEntries:true},(error,zip) => {
-      if(error)return reject(error);
-      const content = new Map();
-      zip.on('error',reject).on('end',()=>resolve(content));
-      zip.on('entry', entry => zip.openReadStream(entry, (err,stream) => {
-        if(err)return reject(err);
-        const parts=[];
-        stream.on('error',reject).on('data',part=>parts.push(part)).on('end',()=>{
-          content.set(entry.fileName,Buffer.concat(parts));zip.readEntry();
-        });
-      }));
-      zip.readEntry();
-    });
-  });
+  const entries = await readVariantZip(file);
   assert.equal(entries.size,includePsd ? 5 : 4);
   const manifest = JSON.parse(entries.get('manifest.json').toString('utf8'));
   assert.equal(manifest.frames.length,includePsd ? 2 : 3);
@@ -127,6 +112,10 @@ async function inspectZip(file, includePsd) {
   browser=await chromium.launch({headless:true,...(process.env.NOVART_CHROMIUM_EXECUTABLE?{executablePath:process.env.NOVART_CHROMIUM_EXECUTABLE}:{})});
   const page=await browser.newPage({viewport:{width:1500,height:940},acceptDownloads:true});
   const errors=[];
+  let exportReads=0;
+  page.on('request',req=>{
+    if(req.url()===origin+'/product.png'&&req.resourceType()==='fetch')exportReads++;
+  });
   page.on('pageerror',e=>errors.push(e.message));
   page.setDefaultTimeout(6000);
   await page.route('**/*',route=>{
@@ -190,7 +179,9 @@ async function inspectZip(file, includePsd) {
       await page.getByLabel('竖版',{exact:true}).uncheck();
       await checkbox.check();
     }
+    const before=exportReads;
     const [download]=await Promise.all([page.waitForEvent('download',{timeout:30000}),action('download').click()]);
+    assert.equal(exportReads-before,1,'Each ZIP must fetch its own source exactly once across sizes, inspection, PNG and PSD');
     const file=path.join(dir,includePsd?'layers.zip':'proof.zip');
     await download.saveAs(file);await inspectZip(file,includePsd);
   }

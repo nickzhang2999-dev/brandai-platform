@@ -12,6 +12,7 @@ import { decodeOwnedCanvas, encodeOwnedCanvas } from "./owned-canvas-codec";
 import { getConfirmedRules } from "./rules";
 import { planSessionBrief, SolSessionReplyError } from "./sol-brief-session";
 import { taskExecutionJournal } from "./sol-execution-journal";
+import { deliverySource, validateDelivery } from "./sol-delivery";
 import { previewSolObjects, querySolObjects, solObjectReadback } from "./sol-object-harness";
 import { pilotAccount, pilotModel, pilotVisionModel, pilotScope, PilotBindingUnavailable } from "./sol-pilot-binding";
 import { SOL_FRESH_TURN_MINIMUM } from "./sol-pilot-budget";
@@ -27,7 +28,7 @@ import { freezeStudioProjectContext, readStudioProjectContext } from "./studio-p
 const kind="SOL_CANVAS_OBJECTS_V1";
 const active=["PENDING","RUNNING"] as const;
 const expired="画布设计任务等待超时。视觉回执可能待核对，请查看原任务。";
-const resultSchema=SolCanvasTaskView.pick({recommendation:true,question:true,candidates:true,preview:true,execution:true,visual:true,trace:true,recoveredFrom:true});
+const resultSchema=SolCanvasTaskView.pick({delivery:true,recommendation:true,question:true,candidates:true,preview:true,execution:true,visual:true,trace:true,recoveredFrom:true});
 const hash=(data:unknown)=>createHash("sha256").update(JSON.stringify(data)).digest("hex");
 
 function permit(workspaceId:string,userId:string){
@@ -208,7 +209,31 @@ export async function readSolObjects(workspaceId:string,projectId:string,userId:
   const row=await prisma.asyncTask.findFirst({where:{...owner(workspaceId,projectId,userId),...(taskId && {id:SolCanvasTaskId.parse(taskId)}),
     ...(rawBrief && {AND:[{inputJson:{path:["sourceBriefId"],equals:SolCanvasBriefId.parse(rawBrief)}}]})},
     orderBy:[{createdAt:"desc"},{id:"desc"}]});
-  return row ? taskView(row) : null;
+  if (!row) return null;
+  const view = taskView(row);
+  if (view.delivery) {
+    // A planning result is a draft, never an authorization. Revalidate on reopen and
+    // on the final GET before handing its editable copy to the ordinary editor.
+    const stored = row.inputJson as {request:unknown;contextRevision:number;rulesHash:string;bindingId:string};
+    try {
+      permit(workspaceId,userId);
+      const request=SolCanvasTaskRequest.parse(stored.request);
+      if(view.status!=="SUCCEEDED" || request.parentTaskId || request.inspect ||
+        pilotScope(workspaceId,userId).bindingId!==stored.bindingId) throw sourceChanged();
+      const doc=await savedCanvas(prisma,workspaceId,projectId,request.revision);
+      const product=sessionKnowledge.parse(stored).memoryProduct;
+      if(deliverySource(doc,workspaceId,request.selectedIds,product)!==view.delivery.sourceId)throw sourceChanged();
+      await requireSolObjectProduct(prisma,workspaceId,projectId,doc,request.selectedIds,product);
+      await requireSessionKnowledge(prisma,workspaceId,projectId,userId,stored);
+      await freezeStudioProjectContext(prisma,workspaceId,projectId,stored.contextRevision);
+      if(ruleFingerprint(await getConfirmedRules(workspaceId,{respectKitAvailability:true}))!==stored.rulesHash)throw sourceChanged();
+    } catch (error) {
+      if(!(error instanceof ApiException) && !(error instanceof PilotBindingUnavailable))throw error;
+      delete view.delivery;
+      view.recommendation="画布、资料或授权已变化，旧建议不能再创建。已有画框可在「导出 → 多尺寸」中查看。";
+    }
+  }
+  return view;
 }
 
 function ruleFingerprint(rules:Awaited<ReturnType<typeof getConfirmedRules>>){
@@ -392,6 +417,9 @@ export async function runSolObjects(id:string){
     let visualState:string|undefined;
     const model=pilotModel(pilot,"text");
     const goals=(parent?.edit??resolveCanvasEdit(request))?.goals;
+    const sourceId=!request.inspect && !request.parentTaskId && !goals
+      ? deliverySource(doc,workspaceId,request.selectedIds,memoryProduct) : undefined;
+    const readImages=new Set<string>();
     let previewTried=false;
     const overview={...querySolObjects(doc,{mode:"overview"},request.selectedIds),endState:goals};
     const reservation=await prisma.$transaction(tx=>reserveSolText(tx,pilot,id,8,SOL_FRESH_TURN_MINIMUM));
@@ -437,6 +465,7 @@ export async function runSolObjects(id:string){
         work:parent?.work??[],vision:{versionId:null,checkedHash:visual?.renderSha256??null,evidence:visual?.evidence??[],
           ...(request.inspect && {rendered:{...request.inspect,revision:request.revision,
             width:visual?.width??0,height:visual?.height??0,receiptState:visualState}})}},budget,signal,model,undefined,journal,false,{
+        deliverySource:sourceId,acceptDelivery:plan=>validateDelivery(plan,sourceId,readImages,excludedCopy),
         queryObjects:async args=>{
           await validate();
           const found=querySolObjects(doc,args,request.selectedIds);
@@ -447,6 +476,7 @@ export async function runSolObjects(id:string){
             });
             for(const item of found.items)observedIds.add(item.id);
           }else if(found.status==="ok" && "id" in found && found.id)observedIds.add(found.id);
+          if(found.status==="ok" && "kind" in found && found.kind==="image" && found.id) readImages.add(found.id);
           return {revision:request.revision,...found};
         },
         previewObjects:async args=>{
@@ -497,7 +527,9 @@ export async function runSolObjects(id:string){
     const advice=goals?.degrees!==undefined
       ? "目标角度 "+goals.degrees+"°。本轮没有可保存的预演，画布未修改。"
       : result.review.recommendation;
-    const resultJson=resultSchema.parse({visual,trace,...(result.review.question
+    const delivery="delivery" in result ? result.delivery : undefined;
+    if(delivery && (previewTried || !validateDelivery(delivery,sourceId,readImages,excludedCopy)))throw sourceChanged();
+    const resultJson=resultSchema.parse({visual,trace,delivery,...(result.review.question
       ? {question:result.review.question,candidates} : proposed ? {preview:proposed} :
         {recommendation:advice})});
     await prisma.asyncTask.updateMany({where:{id,status:"RUNNING",expiresAt:{gt:new Date()}},data:{

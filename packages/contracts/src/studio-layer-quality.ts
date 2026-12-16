@@ -14,6 +14,24 @@ export const StudioLayerQualityWarning = z.enum([
 export const StudioLayerQualityUnavailableReason = z.enum([
   "SOURCE_UNAVAILABLE", "SOURCE_MISMATCH", "SOURCE_INVALID", "CHECK_ABORTED", "CHECK_FAILED",
 ]);
+// Layer order is zero-based and bottom-up. These are matching edge samples
+// in source coordinates, never a semantic approval of an isolated object.
+export const StudioLayerSeparationReport = z.object({
+  revision: z.literal("layer-separation-r1"),
+  status: z.enum(["SUSPECTED_RESIDUE", "INCONCLUSIVE", "UNAVAILABLE"]),
+  layerCount: z.number().int().min(2).max(10),
+  regions: z.array(z.object({
+    upperOrder: z.number().int().positive(), lowerOrder: z.number().int().nonnegative(),
+    left: z.number().int().nonnegative(), top: z.number().int().nonnegative(), width: dimension, height: dimension,
+    matchedPixels: z.number().int().positive().max(1024 * 1024),
+  }).strict()).max(8),
+}).strict().superRefine((result, context) => {
+  if ((result.status === "SUSPECTED_RESIDUE") !== (result.regions.length > 0)
+    || result.regions.some(r => r.upperOrder >= result.layerCount || r.lowerOrder >= r.upperOrder
+      || r.matchedPixels > r.width * r.height))
+    context.addIssue({ code: "custom", message: "Separation findings require measured edges on an ordered pair of layers" });
+});
+export type StudioLayerSeparationReport = z.infer<typeof StudioLayerSeparationReport>;
 export const StudioLayerQualityReport = z.object({
   revision: z.literal(STUDIO_LAYER_QUALITY_REVISION),
   status: z.enum(["COMPOSITE_MATCH", "REVIEW_REQUIRED", "UNAVAILABLE"]),
@@ -30,9 +48,14 @@ export const StudioLayerQualityReport = z.object({
   thresholds: z.object({ changedChannelDelta: z.literal(24), meanAbsoluteError: z.literal(8), changedPixelRatio: z.literal(0.05),
     alphaMeanAbsoluteError: z.literal(8), regionChangedPixelRatio: z.literal(0.1) }).strict(),
   warnings: z.array(StudioLayerQualityWarning).max(5), unavailableReason: StudioLayerQualityUnavailableReason.nullable(),
+  separation: StudioLayerSeparationReport.optional(),
   semanticsChecked: z.literal(false), textChecked: z.literal(false), humanReviewRequired: z.literal(true),
   checkedAt: z.string().datetime(),
 }).strict().superRefine((report, context) => {
+  if (report.separation && ((report.status === "UNAVAILABLE" && report.separation.status !== "UNAVAILABLE")
+    || report.separation.regions.some(r => r.left + r.width > report.sourceWidth || r.top + r.height > report.sourceHeight)
+    || report.separation.regions.reduce((total, r) => total + r.matchedPixels, 0) > (report.sampleWidth ?? 0) * (report.sampleHeight ?? 0)))
+    context.addIssue({ code: "custom", message: "Separation findings must fit the measured source frame" });
   if (report.status === "UNAVAILABLE" ? !report.unavailableReason || report.metrics !== null || report.sampleWidth !== null || report.sampleHeight !== null || report.regions.length > 0
     : report.unavailableReason !== null || report.metrics === null || report.sampleWidth === null || report.sampleHeight === null)
     context.addIssue({ code: "custom", message: "Quality status requires its actual measurements or an explicit unavailable reason" });

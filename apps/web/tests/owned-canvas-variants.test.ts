@@ -194,7 +194,7 @@ describe("PNG delivery archive", () => {
     vi.spyOn(render, "exportOwnedPng").mockResolvedValue(new Blob([new Uint8Array(png)]));
     const invalid = vi.spyOn(psd, "exportOwnedPsd").mockResolvedValue(new Blob(["bad"]));
     await expect(exportVariantZip(doc, master, [frame], { includePsd: true })).rejects.toThrow(/PSD 格式/);
-    expect(invalid).toHaveBeenCalledWith(doc, { frameId: frame });
+    expect(invalid).toHaveBeenCalledWith(doc, { frameId: frame }, expect.objectContaining({ read: expect.any(Function) }));
     const header = new DataView(new ArrayBuffer(26));
     header.setUint32(0,0x38425053); header.setUint16(4,1); header.setUint32(14,1080); header.setUint32(18,1080);
     const large = new Blob([header.buffer]);

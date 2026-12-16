@@ -56,3 +56,25 @@ def test_requested_layer_count_mirrors_optional_not_nullable_wire_rule():
     assert StudioDecompositionView.model_validate(receipt() | dict(requestedLayerCount=2)).requestedLayerCount == 2
     for change in [dict(requestedLayerCount=None), dict(requestedLayerCount=3)]:
         with pytest.raises(ValidationError): StudioDecompositionView.model_validate(receipt() | change)
+
+
+def test_independent_pixel_triage_can_flag_a_residual_in_a_matching_composite():
+    region = dict(upperOrder=1, lowerOrder=0, left=10, top=20, width=30, height=20, matchedPixels=75)
+    edges = dict(revision="layer-separation-r1", status="SUSPECTED_RESIDUE", layerCount=2, regions=[region])
+    view = receipt("SUCCEEDED") | dict(requestedLayerCount=3)
+
+    def parse(separation):
+        return StudioDecompositionView.model_validate(view | dict(quality=quality() | dict(separation=separation)))
+
+    assert parse(edges).quality.status == "COMPOSITE_MATCH"
+    assert parse(edges).quality.separation.regions[0].matchedPixels == 75
+    for status in ("INCONCLUSIVE", "UNAVAILABLE"):
+        assert parse(edges | dict(status=status, regions=[])).quality.separation.status == status
+    for patch in (dict(status="CLEAN"), dict(status="INCONCLUSIVE"), dict(layerCount=3), dict(regions=[])):
+        with pytest.raises(ValidationError):
+            parse(edges | patch)
+    for patch in (dict(upperOrder=2), dict(lowerOrder=1), dict(left=100), dict(top=61), dict(matchedPixels=601)):
+        with pytest.raises(ValidationError):
+            parse(edges | dict(regions=[region | patch]))
+    with pytest.raises(ValidationError):
+        parse(None)

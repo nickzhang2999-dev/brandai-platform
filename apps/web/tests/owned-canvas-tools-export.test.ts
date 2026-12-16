@@ -1,7 +1,7 @@
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyOwnedDocument, parseOwnedDocument, serializeOwnedDocument, type OwnedCanvasItem } from "../src/lib/owned-canvas-model";
-import { exportOwnedPng, exportOwnedSvg, getExportDocument, getOwnedBounds, renderOwnedReviewSvg, selectOwnedExportScene } from "../src/lib/owned-canvas-export";
+import { createOwnedExportImages, exportOwnedPng, exportOwnedSvg, getExportDocument, getOwnedBounds, renderOwnedReviewSvg, selectOwnedExportScene } from "../src/lib/owned-canvas-export";
 import { getOwnedImageLayout, getOwnedTextLayout } from "../src/lib/owned-canvas-style";
 
 const item = (id: string, patch: Partial<OwnedCanvasItem> = {}): OwnedCanvasItem => ({
@@ -23,6 +23,37 @@ beforeEach(() => vi.stubGlobal("createImageBitmap", vi.fn(async (blob: Blob) => 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("owned tools self-contained export", () => {
+  it("shares validated bytes for adjacent frames while retaining byte and origin checks", async () => {
+    const bytes = await sharp({ create: { width: 8, height: 8, channels: 4, background: "white" } }).png().toBuffer();
+    const first = item("first", { kind: "image", url: "/image.png" });
+    const second = item("second", { kind: "image", url: "/other.png" });
+    const fetcher = imageFetcher(bytes), assets = createOwnedExportImages({ origin, fetcher });
+    const source = await assets.read(first, bytes.length);
+    assets.retain(selectOwnedExportScene(scene([first, second])));
+    expect(await assets.read({ ...first, id: "shape:copy", w: 20 }, bytes.length)).toBe(source);
+    await expect(assets.read(first, bytes.length - 1)).rejects.toThrow(/32 MiB/);
+    await expect(assets.read({ ...first, url: "https://elsewhere.test/image.png" }, bytes.length)).rejects.toThrow(/本站/);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(createImageBitmap).toHaveBeenCalledTimes(1);
+    assets.retain(selectOwnedExportScene(scene([second])));
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await expect(assets.read(first, bytes.length)).rejects.toThrow(/读取失败/);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+  it("checks for a stale document after decoding and even on a cached read", async () => {
+    const bytes = await sharp({ create: { width: 8, height: 8, channels: 4, background: "white" } }).png().toBuffer();
+    const image = item("first", { kind: "image", url: "/image.png" }), fetcher = imageFetcher(bytes);
+    let active = true;
+    const assets = createOwnedExportImages({ origin, fetcher }, () => { if (!active) throw new Error("stale"); });
+    const pending = assets.read(image, bytes.length);
+    active = false;
+    await expect(pending).rejects.toThrow("stale");
+    active = true;
+    await assets.read(image, bytes.length);
+    active = false;
+    await expect(assets.read(image, bytes.length)).rejects.toThrow("stale");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
   it("rejects explicit PNG allocation overflow before fetching assets without changing the document", async () => {
     const document = scene([item("large", { kind: "image", w: 3000, h: 3000, url: "/asset.png" })]);
     const before = structuredClone(document), fetcher = vi.fn();

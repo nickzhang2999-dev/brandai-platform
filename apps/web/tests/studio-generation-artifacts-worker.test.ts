@@ -26,6 +26,7 @@ vi.mock("@/lib/studio-generation-artifacts", () => ({ ensureStudioGenerationArti
   STUDIO_ARTIFACT_ERROR: "Archive failed; retry archive only", STUDIO_ARTIFACT_EXPIRED: "Raw recovery expired", STUDIO_ARTIFACT_RUN_MS: 60_000 }));
 import { runStudioGenerationArtifactJob, sweepStudioGenerationArtifacts } from "../src/lib/workers/studio-generation-artifacts.worker";
 import { ApiException } from "@/lib/api";
+import { generatedPsdIntent } from "@/lib/studio-generated-psd-state";
 import { ExactAssetTransform } from "../../../packages/contracts/src/resource-usage";
 
 let row: any, tx: any;
@@ -174,12 +175,26 @@ describe("generation archive worker (unit fixtures; no provider or remote storag
     expect(row.output.imageUrl).not.toBeNull(); expect(f.upload).not.toHaveBeenCalled(); expect(f.version).not.toHaveBeenCalled();
   });
 
-  it("starts an opted-in PSD only after a published original and isolates its failure from the image archive", async () => {
-    row.request.jobData = { studioPsdLayerCount: 2 };
-    f.psd.mockImplementation(async () => { expect(row.status).toBe("SUCCEEDED"); expect(row.assetId).toBeTruthy(); throw new Error("synthetic continuation outage"); });
+  it.each(["AUTO", "MANUAL"] as const)("wakes %s PSD immediately after publication and isolates a continuation outage", async mode => {
+    row.request.jobData = generatedPsdIntent(mode === "AUTO" ? undefined : 2, mode);
+    const publications: unknown[] = [];
+    f.psd.mockImplementation(async () => {
+      publications.push([row.status, row.assetId, row.output.imageUrl]);
+      throw new Error("synthetic continuation outage");
+    });
     await runStudioGenerationArtifactJob(job());
+    // A redelivered archive job cannot repeat the continuation. Recovery uses its own durable outbox.
+    await runStudioGenerationArtifactJob(job());
+    expect(publications).toEqual([["SUCCEEDED", "asset", null]]);
     expect(f.psd).toHaveBeenCalledWith("request"); expect(row.status).toBe("SUCCEEDED"); expect(row.output.imageUrl).toBeNull();
     expect(f.updateMany).not.toHaveBeenCalled();
+  });
+  it("does not wake automatic PSD if write permission was withdrawn before publication", async () => {
+    row.request.jobData = generatedPsdIntent(undefined, "AUTO");
+    f.gate.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new ApiException(403, "revoked"));
+    await runStudioGenerationArtifactJob(job());
+    expect(row.status).toBe("FAILED");
+    expect(f.psd).not.toHaveBeenCalled();
   });
   it("never enters a PSD continuation for an unselected generation", async () => {
     await runStudioGenerationArtifactJob(job()); expect(row.status).toBe("SUCCEEDED"); expect(f.psd).not.toHaveBeenCalled();

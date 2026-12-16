@@ -107,3 +107,8 @@
   [data-sol-mode] aside.sol-desk[aria-label="创作面板"] {height:calc(100dvh - 100px)}
 }
 @media(prefers-reduced-motion:reduce) {.sol-desk * {scroll-behavior:auto!important;transition:none!important;animation:none!important}}
+
+/* The preview widget remembers its drag position, including the composer corner. */
+body:has([data-cds-widget-root]:not([aria-hidden="true"])) [data-sol-mode] .sol-desk .sd-bottom {
+  padding-bottom: max(52px, env(safe-area-inset-bottom));
+}

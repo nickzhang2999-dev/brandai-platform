@@ -1,3 +1,4 @@
+import { deliverySource, validateDelivery } from "../src/lib/sol-delivery";
 import type { Prisma } from "@brandai/db";
 import type { StudioProjectContextSnapshot } from "@brandai/contracts";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -110,4 +111,31 @@ it("revalidates project links on approval even without memory evidence, and does
     trust.mockRejectedValue(error);
     await expect(selected([image])).rejects.toBe(error);
   }
+});
+
+it("only offers a master for an unambiguous, visible, in-scope image or aligned image stack", () => {
+  const both = doc(image, other);
+  expect(deliverySource(doc(title, image), "ws", [])).toBe(image.id);
+  expect(deliverySource(both, "ws", [])).toBeUndefined();
+  expect(deliverySource(both, "ws", [image.id], a)).toBe(image.id);
+  expect(deliverySource(both, "ws", [other.id], a)).toBeUndefined();
+  expect(deliverySource(both, "ws", [image.id, other.id])).toBeUndefined();
+  expect(deliverySource(doc(image, title), "ws", [image.id, title.id])).toBeUndefined();
+  expect(deliverySource(doc(image), "other", [image.id])).toBeUndefined();
+  expect(deliverySource(doc({ ...image, locked: true }), "ws", [image.id])).toBeUndefined();
+  const pair = [image, other].map(item => ({ ...item, groupId: "group:stack" }));
+  expect(deliverySource(doc(...pair), "ws", [other.id, image.id])).toBe(other.id);
+  expect(deliverySource(doc(...pair), "ws", [image.id], a)).toBeUndefined();
+  expect(deliverySource(doc(pair[0]!, { ...pair[1]!, x: 5 }), "ws", [image.id])).toBeUndefined();
+});
+
+it("requires an exact read and checks every channel copy field against withdrawn text", () => {
+  const plan = { sourceId: image.id, layout: "poster", sizes: ["portrait"], title: "春光" } as const;
+  const check = (id: string, read: string[], text = {}) =>
+    validateDelivery({ ...plan, sizes: [...plan.sizes], ...text }, id, new Set(read), ["永久"]);
+  expect(check(image.id, [image.id])).toBe(true);
+  expect(check(image.id, [other.id])).toBe(false);
+  expect(check(other.id, [image.id])).toBe(false);
+  for (const field of ["title", "kicker", "subtitle"])
+    expect(check(image.id, [image.id], { [field]: "永久有效" })).toBe(false);
 });

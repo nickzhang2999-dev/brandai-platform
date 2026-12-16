@@ -1,12 +1,13 @@
 "use client";
 
 import { OwnedMaster } from "./OwnedMaster";
-import { OwnedVariants } from "./OwnedVariants";
+import { createPortal } from "react-dom";
+import { OwnedVariants, VariantsDialog } from "./OwnedVariants";
 
 import { useBoundedTaskPoll, TASK_POLL_PAUSED_MESSAGE } from "../../lib/use-bounded-task-poll";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { StudioMaterial, resolveGenerationSize, type EditorDocumentView, type SolPosterInput, type SolPosterReceipt, type StudioConversationReference } from "@brandai/contracts";
+import { StudioMaterial, resolveGenerationSize, type SolCanvasDelivery, type EditorDocumentView, type SolPosterInput, type SolPosterReceipt, type StudioConversationReference } from "@brandai/contracts";
 import { NovartApiError } from "../../lib/novart-api-client";
 import { ownedCanvasEngine } from "../../lib/owned-canvas-engine";
 import { assignOwnedImageNames, ownedImageName, type OwnedCanvasDocument, type OwnedCanvasItem } from "../../lib/owned-canvas-model";
@@ -84,7 +85,8 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
   const [surface, setSurface] = useState<"canvas" | "writing">(initialSurface);
   const [studioMode,setStudioMode] = useState<StudioMode>("canvas");
   const [proofId,setProofId] = useState<string>();
-  const [master, setMaster] = useState<{ source: OwnedCanvasDocument; id: string; scope: string }>();
+  const [master, setMaster] = useState<{ source: OwnedCanvasDocument; id: string; scope: string; proposal?: SolCanvasDelivery; verify?:()=>Promise<void>; revision?: number }>();
+  const [prepared, setPrepared] = useState<{id:string; scope:string}>();
   const [proofFocus,setProofFocus] = useState<{id:string;request:number}>();
   const studio = solBriefEnabled && surface === "canvas";
   const viewingProof = studio && studioMode !== "canvas";
@@ -570,7 +572,7 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
       return saved.revision;
     } });
     projectContextRef.current = contextSession; const stopContext = contextSession.subscribe(setProjectContextState); setUseProjectContext(null);
-    setStudioMode("canvas"); setProofId(undefined); setProofFocus(undefined); setMaster(undefined);
+    setStudioMode("canvas"); setProofId(undefined); setProofFocus(undefined); setMaster(undefined); setPrepared(undefined);
     setCarry(undefined);setHandoff(undefined); setObjectsOpened(solBriefEnabled);
     const choice = solBriefEnabled ? readDeskChoice(solScope, {workspaceId, projectId, userId}) : "image";
     const startMode = choice ?? "objects";
@@ -1417,16 +1419,21 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
     onPointerDownCapture={keepCurrentMode} onKeyDownCapture={keepCurrentMode} onInputCapture={keepCurrentMode}
     data-sol-mode={studio?studioMode:undefined} data-testid="owned-editor" data-save-state={saveState} data-document-revision={view?.revision} data-surface={surface}>
     <div className={`${writingLayout.canvas} ${surface === "writing" ? writingExpanded ? writingLayout.hidden : writingLayout.dockedCanvas : ""}`}>
-    {master && master.scope === solScope && <OwnedMaster workspaceId={workspaceId} source={master.source} sourceId={master.id}
+    {prepared && prepared.scope===solScope && studio && canEdit && saveState==="saved" && document?.items.some(i=>i.id===prepared.id && i.kind==="frame") &&
+      createPortal(<VariantsDialog document={document} selectedIds={[prepared.id]} prepared={prepared.id}
+        readOnly={placingSolLayer || !!document.warnings.length} currentDocument={()=>docRef.current}
+        onChange={changeDocument} onNotice={setNotice} close={()=>setPrepared(undefined)}/>, window.document.body)}
+    {master && master.scope === solScope && <OwnedMaster workspaceId={workspaceId} source={master.source} sourceId={master.id} proposal={master.proposal} verifyProposal={master.verify}
       copy={confirmedProjectContextRevision !== undefined ? projectContextState?.server?.facts.approvedCopy : undefined}
-      disabled={!canEdit || placingSolLayer || master.source !== document || saveState === "error"} close={() => setMaster(undefined)}
+      disabled={!canEdit || placingSolLayer || master.source !== document || saveState === "error" || !!master.proposal && (saveState !== "saved" || master.revision !== view?.revision)} close={() => setMaster(undefined)}
       onApply={draft => {
-        if (!alive.current || !writableRef.current || saveBlocked.current || master.source !== docRef.current)
+        if (!alive.current || !writableRef.current || saveBlocked.current || master.source !== docRef.current || (master.proposal && master.revision !== viewRef.current?.revision))
           throw new Error("画布已变化，请重新选择图片。");
         changeDocument(draft.doc);
         const request = focusRequest + 1;
         setProofFocus({ id: draft.frameId, request }); setTitleFocus(undefined); setFocusImageId(draft.frameId); setFocusRequest(request);
         setMaster(undefined);
+        if (master.proposal) setPrepared({id:draft.frameId,scope:solScope});
         setNotice("已增加可编辑母稿。打开「导出 → 多尺寸」可继续适配或打包。");
       }} />}
     {studio ? <SolStudioHeader project={visibleName} mode={studioMode} onMode={setStudioMode}
@@ -1511,6 +1518,11 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
           {/* Tab and focus changes must keep the draft, selection and pending request in this document. */}
           {solBriefEnabled && objectsOpened && <div className={panel === "objects" ? "contents" : "hidden"}>
           <SolObjectPanel key={solScope} desk={objectDesk} activePanel={objectDesk.active}
+            onDelivery={studio ? (proposal,revision,verify) => {
+              if (!document || !canEdit || saveState!=="saved" || revision!==viewRef.current?.revision || docRef.current!==document || saveBlocked.current)
+                return setNotice("请在保存完成后按当前画布重新准备。");
+              setMaster({scope:solScope,source:document,id:proposal.sourceId,proposal,revision,verify});
+            } : undefined}
             onCanvasEmpty={setCanvasEmpty} hasImageHistory={hasImageHistory}
             generations={generations.filter(task => task.projectId === projectId)}
             onOpenTask={id => {

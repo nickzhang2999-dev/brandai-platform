@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { DecompositionTask } from "./owned-editor-api";
 import { LAYER_COMPARISON_TIMEOUT_MS, loadOwnedLayerComparison, type LayerComparisonImages } from "./owned-layer-comparison";
 import { ownedLayerQualityLabel } from "./owned-layer-options";
+import { StudioLayerSeparation } from "../../lib/studio-layer-separation";
 import { OwnedLayerResolution } from "./OwnedLayerResolution";
 
 const control = "rounded-full border border-border bg-card px-3 py-2 text-xs text-foreground disabled:opacity-40";
@@ -15,11 +16,30 @@ export function OwnedLayerQualitySummary({ task }: { task: DecompositionTask }) 
   return <div className="space-y-1 rounded-xl bg-accent-soft p-3 text-xs leading-5" data-testid="owned-layer-quality" data-quality={quality?.status ?? "UNCHECKED"}>
     <p className="font-medium">{ownedLayerQualityLabel(task)}</p>
     <OwnedLayerResolution task={task} />
-    <p>重合成相似还不够：请单独查看背景、移开主体，核对补丁、残影与投影；切换底色检查主体杂点和边缘。独立图层质量尚未审核。</p>
-    <p>像素初检不判断文字正确性、主体完整性或分组合理性。</p>
+    <p>合成检查只比较整图。请在对照中隐藏或移开主体，确认轮廓、残影和投影。独立图层质量尚未审核。</p>
     {quality?.warnings.length ? <ul className="list-inside list-disc">{quality.warnings.map(warning => <li key={warning}>{warningLabels[warning] ?? "请查看原图与图层对照"}</li>)}</ul> : null}
     {quality?.metrics && <details><summary className="cursor-pointer text-muted-foreground">查看初检详情</summary><p className="mt-1 text-muted-foreground">按 {quality.sampleWidth} × {quality.sampleHeight} 像素预览检查；变化像素约 {(quality.metrics.changedPixelRatio * 100).toFixed(1)}%。{quality.regions.length > 0 && `有 ${quality.regions.length} 处区域需要留意，可在对照中标出。`}</p></details>}
   </div>;
+}
+
+// Archived tasks may predate the server check. Use only the bounded, hash-verified
+// comparison bitmaps. No archive writes, additional requests or native-size buffers.
+function checkArchivedLayers(images: LayerComparisonImages) {
+  const canvas = document.createElement("canvas");
+  try {
+    const { width, height, layers } = images;
+    canvas.width = width; canvas.height = height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+    const check = new StudioLayerSeparation(width, height, layers.length);
+    for (const [order, layer] of layers.entries()) {
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(layer.bitmap, 0, 0);
+      check.addDecoded(ctx.getImageData(0, 0, width, height), order);
+    }
+    return check.finish();
+  } catch { return; }
+  finally { canvas.width = canvas.height = 0; }
 }
 
 /** Mounted only for the one explicitly opened task. All controls are local
@@ -29,6 +49,7 @@ export function OwnedLayerComparison({ task, workspaceId, projectId, userId }: {
 }) {
   const [attempt, setAttempt] = useState(0), [images, setImages] = useState<LayerComparisonImages | null>(null);
   const [error, setError] = useState(""), [hidden, setHidden] = useState<string[]>([]), [single, setSingle] = useState("");
+  const [localReport, setLocalReport] = useState<ReturnType<typeof checkArchivedLayers>>();
   const [showRegions, setShowRegions] = useState(false);
   const [background, setBackground] = useState("checker"), [zoom, setZoom] = useState(1);
   const [moveLayer, setMoveLayer] = useState(""), [moveX, setMoveX] = useState(25);
@@ -38,14 +59,16 @@ export function OwnedLayerComparison({ task, workspaceId, projectId, userId }: {
     task.sourceWidth, task.sourceHeight, task.layers.map(layer => [layer.assetId, layer.assetSha256, layer.order, layer.width, layer.height, layer.url])]);
   useEffect(() => {
     const controller = new AbortController(); let active = true, loaded: LayerComparisonImages | null = null;
-    setImages(null); setError(""); setHidden([]); setSingle(""); setShowRegions(false); setMoveLayer(""); setMoveX(25); setZoom(1); setBackground("checker");
+    setLocalReport(undefined); setImages(null); setError(""); setHidden([]); setSingle(""); setShowRegions(false); setMoveLayer(""); setMoveX(25); setZoom(1); setBackground("checker");
     const timer = setTimeout(() => {
       if (!active) return;
       controller.abort(); setError("对照加载超时，可重试或下载 PSD 查看。原图和已保存图层不受影响。");
     }, LAYER_COMPARISON_TIMEOUT_MS);
     void loadOwnedLayerComparison(task, workspaceId, projectId, userId, controller.signal).then(value => {
       if (!active || controller.signal.aborted) { value.dispose(); return; }
-      loaded = value; setImages(value);
+      loaded = value;
+      if (!task.quality?.separation || task.quality.separation.status === "UNAVAILABLE") setLocalReport(checkArchivedLayers(value));
+      setImages(value);
     }).catch(reason => { if (active && !controller.signal.aborted) setError(reason instanceof Error ? reason.message : "对照加载失败，请重试。"); })
       .finally(() => clearTimeout(timer));
     return () => { active = false; controller.abort(); clearTimeout(timer); loaded?.dispose(); };
@@ -66,14 +89,37 @@ export function OwnedLayerComparison({ task, workspaceId, projectId, userId }: {
     return () => { source.width = source.height = composite.width = composite.height = 0; };
   }, [images, hidden, single, moveLayer, moveX]);
   const layers = [...task.layers].sort((a, b) => a.order - b.order);
+  const report = localReport ?? task.quality?.separation;
+  const risk = report?.regions.filter(r => layers[r.upperOrder] && layers[r.lowerOrder]) ?? [];
+  const markers = !single && !moveLayer && hidden.length === 1
+    ? risk.filter(r => layers[r.upperOrder]?.assetId === hidden[0]) : [];
   const backdrop = background === "checker" ? checkerboard : { backgroundColor: background === "light" ? "#fff" : "#171717" };
   return <div className="space-y-3" data-testid="owned-layer-comparison" data-request-id={task.requestId} data-state={error ? "error" : images ? "ready" : "loading"}>
     {!images && !error && <p role="status" className="text-xs text-muted-foreground">正在读取原图和已保存图层…</p>}
     {error && <div role="alert" className="space-y-2 rounded-xl bg-muted p-3 text-xs leading-5"><p>{error}</p><button type="button" className={control} onClick={() => setAttempt(value => value + 1)}>重新加载对照</button></div>}
     {images && !error && <>
+      <section className="space-y-2 rounded-xl border border-border bg-card p-3 text-xs leading-5"
+        data-testid="layer-separation" data-result={report?.status ?? "UNAVAILABLE"}>
+        <p className="font-medium">{risk.length ? "发现疑似残影" :
+          report?.status === "INCONCLUSIVE" ? "未发现明显重复轮廓，仍需检查缺口和投影" : "暂时无法判断残影，请手动移开图层检查"}</p>
+        {risk.length > 0 && <>
+          <p>下层可能仍保留上层的轮廓。点选后会暂时隐藏对应层，框出可疑区域。只影响对照预览。</p>
+          <div className="flex flex-wrap gap-1.5">{[...new Set(risk.map(r => r.upperOrder))].map(order =>
+            <button type="button" key={order} className={control + " aria-pressed:border-primary aria-pressed:text-primary"}
+              aria-pressed={markers.some(r => r.upperOrder === order)}
+              onClick={() => { setSingle(""); setMoveLayer(""); setHidden([layers[order]!.assetId]); }}>
+              隐藏第 {order + 1} 层，检查第 {[...new Set(risk.filter(r=>r.upperOrder===order).map(r=>r.lowerOrder+1))].join("、")} 层
+            </button>)}
+            <button type="button" className={control} onClick={() => { setSingle(""); setMoveLayer(""); setHidden([]); }}>恢复对照</button>
+          </div>
+        </>}
+      </section>
       <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
         <figure className="min-w-0"><figcaption className="mb-2 text-xs font-medium">原图</figcaption><div className="max-h-96 overflow-auto rounded-lg"><div style={{ width: `${zoom * 100}%` }}><canvas ref={sourceCanvas} role="img" aria-label="保留的原图" className="block h-auto w-full rounded-lg border border-border" style={backdrop} /></div></div></figure>
-        <figure className="min-w-0"><figcaption className="mb-2 text-xs font-medium">{single ? "单层查看" : hidden.length ? "已选图层合成" : "全部图层重合成"}</figcaption><div className="max-h-96 overflow-auto rounded-lg"><div className="relative" style={{ width: `${zoom * 100}%` }}><canvas ref={compositeCanvas} role="img" aria-label="图片图层对照" className="block h-auto w-full rounded-lg border border-border" style={backdrop} />{showRegions && !single && !moveLayer && hidden.length === 0 && <svg aria-label="初检差异区域" className="pointer-events-none absolute inset-0 h-full w-full" viewBox={`0 0 ${task.sourceWidth} ${task.sourceHeight}`}>{task.quality?.regions.map((region, index) => <rect key={index} x={region.left} y={region.top} width={region.width} height={region.height} fill="none" stroke="rgb(var(--primary))" strokeWidth="2" vectorEffect="non-scaling-stroke" />)}</svg>}</div></div></figure>
+        <figure className="min-w-0"><figcaption className="mb-2 text-xs font-medium">{single ? "单层查看" : hidden.length ? "已选图层合成" : "全部图层重合成"}</figcaption><div className="max-h-96 overflow-auto rounded-lg"><div className="relative" style={{ width: `${zoom * 100}%` }}><canvas ref={compositeCanvas} role="img" aria-label="图片图层对照" className="block h-auto w-full rounded-lg border border-border" style={backdrop} />{markers.length > 0 && <svg aria-label="疑似残影区域" className="pointer-events-none absolute inset-0 h-full w-full"
+          viewBox={localReport ? "0 0 " + images.width + " " + images.height : "0 0 " + task.sourceWidth + " " + task.sourceHeight}>
+          {markers.map((r, i) => <rect key={i} x={r.left} y={r.top} width={r.width} height={r.height} fill="none" stroke="rgb(var(--primary))" strokeWidth="2" vectorEffect="non-scaling-stroke"/>)}
+        </svg>}{showRegions && !single && !moveLayer && hidden.length === 0 && <svg aria-label="初检差异区域" className="pointer-events-none absolute inset-0 h-full w-full" viewBox={`0 0 ${task.sourceWidth} ${task.sourceHeight}`}>{task.quality?.regions.map((region, index) => <rect key={index} x={region.left} y={region.top} width={region.width} height={region.height} fill="none" stroke="rgb(var(--primary))" strokeWidth="2" vectorEffect="non-scaling-stroke" />)}</svg>}</div></div></figure>
       </div>
       <p className="text-xs leading-5 text-muted-foreground">仅用已保存图层重合成，棋盘格表示透明区域，深浅底色仅用于检查。预览最长边 1024 像素，请重点核对文字、主体和边缘。</p>
       {!!task.quality?.regions.length && <label className="flex items-center gap-2 text-xs"><input type="checkbox" className="accent-primary" checked={showRegions} onChange={event => setShowRegions(event.target.checked)} />标出初检差异区域（全图层结果）</label>}

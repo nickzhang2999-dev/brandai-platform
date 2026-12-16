@@ -4,6 +4,7 @@ import { STUDIO_LAYER_QUALITY_REVISION, STUDIO_LAYER_QUALITY_THRESHOLDS, StudioL
   type StudioLayerQualityUnavailableReason } from "@brandai/contracts";
 import { artifactDeadline, STUDIO_ARTIFACT_MAX_BYTES } from "./studio-generation-artifacts-image";
 import { assertStudioLayerBudget, STUDIO_LAYER_TOTAL_PIXELS } from "./studio-decomposition-images";
+import { StudioLayerSeparation } from "./studio-layer-separation";
 import { ApiException } from "./api";
 
 type Source = { assetSha256: string; sourceWidth: number; sourceHeight: number; sourceSizeBytes: number; sourceMimeType: string };
@@ -21,6 +22,7 @@ export class StudioLayerQualityCheck {
   private nextOrder = 0;
   private readonly sampleWidth: number;
   private readonly sampleHeight: number;
+  private readonly separation: StudioLayerSeparation;
   private readonly warnings = new Set<StudioLayerQualityReport["warnings"][number]>();
   private readonly hashes = new Set<string>();
   private computeRemainingMs = 30_000;
@@ -31,6 +33,7 @@ export class StudioLayerQualityCheck {
     const scale = Math.min(1, 1024 / Math.max(expected.sourceWidth, expected.sourceHeight));
     this.sampleWidth = Math.max(1, Math.floor(expected.sourceWidth * scale));
     this.sampleHeight = Math.max(1, Math.floor(expected.sourceHeight * scale));
+    this.separation = new StudioLayerSeparation(expected.sourceWidth, expected.sourceHeight, layerCount, topDown);
   }
   get failureReason() { return this.reason; }
   private checkpoint() {
@@ -59,6 +62,7 @@ export class StudioLayerQualityCheck {
   }
   unavailable(reason: StudioLayerQualityUnavailableReason) {
     this.reason ??= reason;
+    this.separation.unavailable();
     this.source = null; this.composite = null;
   }
   async initialize(loadSource: (signal: AbortSignal) => Promise<Buffer>, sourceSignal: AbortSignal = this.signal) {
@@ -97,9 +101,10 @@ export class StudioLayerQualityCheck {
     if (this.reason) return;
     try {
       this.signal.throwIfAborted();
-      if (!this.source || !this.composite || order !== this.nextOrder || order >= this.layerCount) throw new Error("Quality layer order mismatch");
+      if (!this.source || !this.composite || order !== this.nextOrder || order < 0 || order >= this.layerCount) throw new Error("Quality layer order mismatch");
       this.compute(() => {
         const layer = this.sampled(pixels);
+        this.separation.addDecoded(pixels, order);
         for (let offset = 0; offset < layer.length; offset += 4) {
           if (offset % 65_536 === 0) this.checkpoint();
           const alpha = layer[offset + 3]! / 255, inverse = 1 - alpha;
@@ -124,6 +129,10 @@ export class StudioLayerQualityCheck {
   }
   finish(): StudioLayerQualityReport {
     let metrics: StudioLayerQualityReport["metrics"] = null;
+    const unmeasured: StudioLayerQualityReport["separation"] = {
+      revision: "layer-separation-r1", layerCount: this.layerCount, status: "UNAVAILABLE", regions: [],
+    };
+    let separation: StudioLayerQualityReport["separation"] = unmeasured;
     const regions: StudioLayerQualityReport["regions"] = [];
     let status: StudioLayerQualityReport["status"] = "UNAVAILABLE";
     try {
@@ -168,12 +177,13 @@ export class StudioLayerQualityCheck {
           || metrics.alphaMeanAbsoluteError > STUDIO_LAYER_QUALITY_THRESHOLDS.alphaMeanAbsoluteError) this.warnings.add("COMPOSITE_DIFFERENCE");
         if (regions.length) this.warnings.add("LOCAL_DIFFERENCE");
         status = this.warnings.size ? "REVIEW_REQUIRED" : "COMPOSITE_MATCH";
+        separation = this.separation.finish();
         });
       }
     } catch { this.unavailable(this.signal.aborted ? "CHECK_ABORTED" : "CHECK_FAILED"); }
     if (this.reason) { metrics = null; regions.length = 0; status = "UNAVAILABLE"; this.warnings.add("QUALITY_CHECK_UNAVAILABLE"); }
     this.source = null; this.composite = null;
-    const report = { revision: STUDIO_LAYER_QUALITY_REVISION, status,
+    const report = { revision: STUDIO_LAYER_QUALITY_REVISION, status, separation,
       sourceSha256: this.expected.assetSha256, sourceWidth: this.expected.sourceWidth, sourceHeight: this.expected.sourceHeight,
       sampleWidth: metrics ? this.sampleWidth : null, sampleHeight: metrics ? this.sampleHeight : null, metrics, regions,
       warnings: [...this.warnings], unavailableReason: this.reason, thresholds: STUDIO_LAYER_QUALITY_THRESHOLDS,
@@ -182,7 +192,7 @@ export class StudioLayerQualityCheck {
     if (parsed.success) return parsed.data;
     // Even a computation/schema bug cannot promote success or discard valid
     // files. Only the safe fixed reason is exposed; no diagnostic content.
-    return { ...report, status: "UNAVAILABLE", sampleWidth: null, sampleHeight: null, metrics: null, regions: [],
+    return { ...report, status: "UNAVAILABLE", sampleWidth: null, sampleHeight: null, metrics: null, regions: [], separation: unmeasured,
       warnings: ["QUALITY_CHECK_UNAVAILABLE"], unavailableReason: "CHECK_FAILED" };
   }
 }

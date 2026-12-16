@@ -94,6 +94,7 @@ function receipt(row: ReceiptRow) {
     status: row.status, error: row.error, workflow: studioLayerWorkflow(row, planning), createdAt: row.createdAt.toISOString(), expiresAt: row.expiresAt.toISOString(),
     archiveExpiresAt: row.archiveExpiresAt?.toISOString() ?? null, canRetryArchive: canRetry(row),
     layers, quality: quality?.success && quality.data.sourceSha256 === row.assetSha256
+      && (!quality.data.separation || quality.data.separation.layerCount === layers.length)
       && quality.data.sourceWidth === row.sourceWidth && quality.data.sourceHeight === row.sourceHeight ? quality.data : null });
 }
 

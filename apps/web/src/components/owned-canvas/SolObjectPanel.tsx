@@ -5,6 +5,7 @@ import { ArrowUp, Check, CircleCheck, Eye, Focus, LoaderCircle, LocateFixed, Ref
 import { SOL_REQUEST_MAX_LENGTH, resolveCanvasEdit, type SolCanvasConstraints, SolCanvasTaskRequest, SolCanvasTaskView, type StudioGenerationView } from "@brandai/contracts";
 import type { z } from "zod";
 import { useCanvasBrief } from "./useCanvasBrief";
+import { variantSizes } from "../../lib/owned-canvas-variants";
 import type { OwnedCanvasDocument } from "../../lib/owned-canvas-model";
 import { compareSolProofs } from "./sol-proof-scenes";
 import { SolCompareButton } from "./SolProofDesk";
@@ -20,6 +21,7 @@ type Props={
   workspaceId:string;projectId:string;userId:string;readOnly:boolean;revision?:number;
   selectedIds:string[];frameId?:string;
   savedDocument?:OwnedCanvasDocument|null;
+  onDelivery?:(plan:NonNullable<SolCanvasTaskView["delivery"]>,revision:number,verify:()=>Promise<void>)=>void;
   source?:{briefId:string;goal?:string;revision?:number};activePanel?:boolean;
   onOpenBrief?:(briefId:string)=>void;
   generations?:z.infer<typeof StudioGenerationView>[];
@@ -79,7 +81,7 @@ async function canvasRequest(endpoint:string,userId:string,body?:object,signal?:
   return SolCanvasTaskView.nullable().parse(result);
 }
 
-export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,savedDocument,selectedIds,frameId,prepare,refresh,source,activePanel=true,onOpenBrief,generations,onOpenTask,onCanvasEmpty,hasImageHistory,desk}:Props){
+export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,savedDocument,onDelivery,selectedIds,frameId,prepare,refresh,source,activePanel=true,onOpenBrief,generations,onOpenTask,onCanvasEmpty,hasImageHistory,desk}:Props){
   const base="/api/workspaces/"+encodeURIComponent(workspaceId)+"/projects/"+encodeURIComponent(projectId)+"/sol-poster-brief";
   const [row,setRow]=useState<SolCanvasTaskView|null>(null);
   const [localMessage,setLocalMessage]=useState("");
@@ -402,6 +404,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   const continueSummary=<>
     <p className="break-words">{row?.goal??linked?.goal??row?.message}</p>
     {prior && prior.message!==row?.goal && <p className="break-words">改稿要求 · {prior.message}</p>}
+    {onDelivery && selectedIds.length>0 && <p>要用选中的图片做多尺寸排版，请开始新任务，一起写明标题和所需尺寸。</p>}
     <button type="button" className="underline" disabled={frozen} onClick={detach}>解除关联，开始新任务</button>
   </>;
   const originLabel=(id:string)=>savedDocument?.items.find(item=>item.id===id)?.text?.slice(0,32) || id;
@@ -503,6 +506,22 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     {row?.recoveredFrom && !row.execution && <p role="status">已重新核对工具预演。请检查下面的实际改动，确认后才会保存。</p>}
     {!desk && row?.message && !parentTaskId && <p className="break-words text-xs text-muted-foreground">上次需求 · {row.message}</p>}
     {!desk && row?.recommendation && <p className="whitespace-pre-wrap text-[13px] leading-6">{row.recommendation}</p>}
+    {row?.status==="SUCCEEDED" && row.delivery && onDelivery && <section aria-label="多尺寸排版建议"
+      className="space-y-2.5 rounded-2xl border border-border bg-card p-3 text-xs leading-5">
+      <h3 className="break-words text-sm font-semibold">{row.delivery.title}</h3>
+      <div className="flex flex-wrap gap-1.5">{row.delivery.sizes.map(key=>
+        <span className="rounded-lg bg-muted px-2 py-1" key={key}>
+          {variantSizes[key].label} {variantSizes[key].w} × {variantSizes[key].h}
+        </span>)}</div>
+      {revision!==row.revision ? <p>画布已更新，旧建议无法重复创建。已保存的画框可从「导出 → 多尺寸」打包。</p> :
+        <button type="button" className={primary+" w-full"} disabled={frozen || !activePanel || !savedDocument || !!desk?.stale}
+          onClick={()=>onDelivery(row.delivery!,row.revision,async()=>{
+            const latest=await canvasRequest(base+"?canvasTask=",userId);
+            if(!latest || latest.id!==row.id || latest.status!=="SUCCEEDED" || latest.revision!==row.revision ||
+              JSON.stringify(latest.delivery)!==JSON.stringify(row.delivery))
+              throw new Error("当前任务、画布或资料已变化，请关闭后重新准备。");
+          })}>预览排版并校对文案</button>}
+    </section>}
     {row?.preview && !row.execution && withheld && <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
       <span>已保留原稿，画布未修改。</span>
       <button type="button" className={button} disabled={frozen} onClick={()=>setKept(undefined)}>重新查看预演</button>
@@ -556,7 +575,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     {row?.visualReceipt && <SolVisualReceiptDetails receipt={row.visualReceipt}/>}
     </div>
     {desk?<SolComposer desk={desk} value={message} onChange={setMessage} maxLength={SOL_REQUEST_MAX_LENGTH}
-      label="画布设计要求" placeholder={working?"先写下一条，完成后再发送":row?"继续说说你的想法…":"描述想调整的画面或文字…"}
+      label="画布设计要求" placeholder={working?"先写下一条，完成后再发送":row || parentTaskId?"继续说说你的想法…":onDelivery && selectedIds.length?"试试「标题用春日，做一套主图、竖版海报和横幅」":"描述想调整的画面或文字…"}
       onSend={()=>void submit()} disabled={blocked} locked={readOnly} action="准备画布操作" busy={working}
       settings={<div className="space-y-3">
         {settings}

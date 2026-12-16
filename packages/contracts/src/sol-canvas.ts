@@ -120,7 +120,20 @@ export const SolCanvasPreview=z.object({
   changes:z.array(z.object({before:SolCanvasReadback,after:SolCanvasReadback})).max(32),
 });
 export const SolCanvasExecution=z.object({revision:z.number().int().nonnegative(),objects:z.array(SolCanvasReadback).max(32)});
+// Suggestions contain no mutation, URL, approval, or provider instructions.
+// The editor composes and renders the linked frames before a local confirmation.
+export const SolCanvasDelivery = z.object({
+  sourceId: objectId,
+  layout: z.enum(["editorial", "square", "poster"]),
+  sizes: z.array(z.enum(["square", "portrait", "landscape"])).min(1).max(3)
+    .refine(sizes => new Set(sizes).size === sizes.length),
+  title: z.string().trim().min(1).max(80),
+  kicker: z.string().trim().max(60).optional(),
+  subtitle: z.string().trim().max(140).optional(),
+}).strict();
+export type SolCanvasDelivery = z.infer<typeof SolCanvasDelivery>;
 export const SolCanvasTaskView=z.object({
+  delivery: SolCanvasDelivery.optional(),
   activity:SolWorkActivity.optional(),cancelledBeforeStart:z.literal(true).optional(),
   id:SolCanvasTaskId,mutationId:z.string().uuid().optional(),revision:z.number(),status:z.enum(["PENDING","RUNNING","FAILED","SUCCEEDED"]),
   message:canvasTask.shape.message.optional(),editIntent:canvasIntent.optional(),goal:z.string().max(4000).optional(),

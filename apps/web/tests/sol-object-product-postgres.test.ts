@@ -133,8 +133,36 @@ it.skipIf(!database)("scopes a multi-object canvas task to one product and fence
     expect(different.observed).toMatchObject({ ...withheld, product: "cup.png" });
     expect(different.evidence).toMatchObject({ matches: [{ id: right.id }] });
 
+    // A multi-size offer must name an actually read source and cannot authorize a write.
+    const delivery = {sourceId:"shape:a",layout:"editorial" as const,title:"柔和暖光",sizes:["square" as const,"landscape" as const]};
+    const reads: boolean[] = [];
+    planner.mockImplementationOnce(async (...args: Parameters<typeof import("../src/lib/sol-brief-session").planSessionBrief>)=>{
+      const tools = args[11]!, journal = args[9]!, clientRequestId=randomUUID();
+      await journal.record({kind:"model_dispatch", call:1, clientRequestId},false);
+      await journal.record({kind:"model_response", call:1, clientRequestId, status:200},false);
+      reads.push(tools.acceptDelivery!(delivery));
+      await tools.queryObjects!({mode:"find",kind:"image"});
+      reads.push(tools.acceptDelivery!(delivery));
+      await tools.queryObjects!({mode:"read",id:"shape:b"});
+      reads.push(tools.acceptDelivery!({...delivery,sourceId:"shape:b"}));
+      await tools.queryObjects!({mode:"read",id:"shape:a"});
+      reads.push(tools.acceptDelivery!(delivery));
+      await journal.record({kind:"answer_received", bytes:12, seq:1},false);
+      return {kind:"review",delivery,review:{recommendation:"排版建议"},audit:{providerCalls:1}};
+    });
+    const request = await submitSolObjects(ws, projectId, owner, {
+      action:"plan-objects",mutationId:randomUUID(),revision:initial.revision,selectedIds:["shape:a"],
+      message:"台灯做方图和横幅，标题柔和暖光",
+    });
+    await runSolObjects(request.id);
+    const latest = await readSolObjects(ws,projectId,owner);
+    expect(reads).toEqual([false,false,false,true]);
+    expect(latest).toMatchObject({status:"SUCCEEDED",delivery});
+    expect(latest?.preview).toBeUndefined();
+    expect((await readEditorDocument(ws,projectId,owner)).revision).toBe(initial.revision);
     const stale = await task(["shape:a"], false);
     await revise(1, "全新标题");
+    expect((await readSolObjects(ws,projectId,owner,request.id))?.delivery).toBeUndefined();
     await expect(stale.approve()).rejects.toMatchObject({ status: 409 });
     const detached = await task(["shape:b"], false);
     await prisma.projectAsset.deleteMany({ where: { projectId, assetId: b.key.assetId } });

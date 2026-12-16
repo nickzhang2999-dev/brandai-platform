@@ -346,6 +346,7 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
     const receipt={name,width:f.w,height:f.h,sha256:hash(bytes),...digests};
     evidence.exports.push(receipt);return {bytes,receipt};
   };
+  const masterOnly=!preview && process.env.NOVART_OWNED_MASTER==='1';
   let current=null,routeError;
   async function planOrCommit(input) {
     const doc=await read();
@@ -363,6 +364,11 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
     assert.equal(req.revision,state().revision);assert.equal(req.inspect,undefined);
     const row={id:'sco_'+hash(req.mutationId),mutationId:req.mutationId,revision:req.revision,status:'SUCCEEDED',
       sourceBriefId:brief.id,parentTaskId:req.parentTaskId,message:req.message,goal:brief.conversation.message,error:null};
+    if(masterOnly){
+      assert.deepEqual(req.selectedIds,[product]);
+      return contracts.SolCanvasTaskView.parse({...row,delivery:{sourceId:product,layout:'editorial',
+        title:'风起山间',kicker:'SANO',subtitle:'一路轻行',sizes:['square','portrait','landscape']}});
+    }
     if(!req.candidateId) {
       assert.equal(req.parentTaskId,brief.id);assert.equal(req.requery,true);
       const found=contracts.querySolObjects(doc,{mode:'find',kind:'text',text:title},req.selectedIds);
@@ -435,9 +441,10 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
     const initial=await snapshot('01-original');
     assert.equal(initial.revision,brief.documentRevision);
     assert.equal(initial.writes,0);
-    if (!preview && process.env.NOVART_OWNED_MASTER==='1') {
+    if (masterOnly) {
       setStage('master-to-variants');
-      await require('./check-sol-master.cjs').run({page,product,check,requests,saved,read,screenshot});
+      await require('./check-sol-master.cjs').run({page,product,check,requests,saved,read,screenshot,state,
+        currentTask:()=>current});
       if(routeError)throw routeError;
       return;
     }

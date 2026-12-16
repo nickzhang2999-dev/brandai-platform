@@ -109,6 +109,7 @@ export const StudioDecompositionView = z.object({
     || (view.workflow.assessment !== null && (view.layerMode !== "AUTO" || view.analysisStatus !== "SUCCEEDED"))))
     context.addIssue({ code: "custom", message: "Workflow must reflect the actual saved task and successful scene analysis" });
   if (view.quality && (view.status !== "SUCCEEDED" || view.quality.sourceSha256 !== view.assetSha256
+    || (view.quality.separation && view.quality.separation.layerCount !== view.layerCount)
     || view.quality.sourceWidth !== view.sourceWidth || view.quality.sourceHeight !== view.sourceHeight))
     context.addIssue({ code: "custom", message: "Quality belongs only to its complete published source frame" });
   if (view.status !== "SUCCEEDED" && view.requestedLayerCount !== undefined && view.requestedLayerCount !== view.layerCount)

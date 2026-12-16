@@ -1,5 +1,5 @@
 import type { Layer, LayerTextData } from "ag-psd";
-import { ownedLayerRenderer, selectOwnedExportScene, type OwnedExportScene, type OwnedExportScope } from "./owned-canvas-export";
+import { createOwnedExportImages, ownedLayerRenderer, selectOwnedExportScene, type OwnedExportScene, type OwnedExportScope } from "./owned-canvas-export";
 import type { OwnedCanvasDocument, OwnedCanvasItem } from "./owned-canvas-model";
 import { getOwnedTextLayout } from "./owned-canvas-style";
 
@@ -62,7 +62,8 @@ function trim(ctx: CanvasRenderingContext2D, w: number, h: number, remaining: nu
   return { left, top, imageData: width === w && height === h ? data : ctx.getImageData(left, top, width, height) };
 }
 
-export async function exportOwnedPsd(doc: OwnedCanvasDocument, scope: OwnedExportScope = {}) {
+export async function exportOwnedPsd(doc: OwnedCanvasDocument, scope: OwnedExportScope = {},
+    images = createOwnedExportImages(scope)) {
   const scene = selectOwnedExportScene(doc, scope);
   // Never embed transparent text as recoverable type data.
   scene.document.items = scene.document.items.filter(item => item.opacity > 0);
@@ -70,7 +71,7 @@ export async function exportOwnedPsd(doc: OwnedCanvasDocument, scope: OwnedExpor
   if (!count) throw new Error("请先添加可见内容再导出 PSD。");
   if (w > 8192 || h > 8192 || count > 160 || w * h > 8_000_000 || w * h * count > 96_000_000) throw tooLarge();
   const { writePsd } = await import("ag-psd");
-  const render = ownedLayerRenderer(scene, scope);
+  const render = ownedLayerRenderer(scene, scope, images);
   const scratch = context(w, h, true), composite = context(w, h);
   const children: Layer[] = [];
   let remaining = MAX_RETAINED_PIXELS;

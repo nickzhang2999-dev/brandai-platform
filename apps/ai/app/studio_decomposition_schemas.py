@@ -211,6 +211,7 @@ class StudioDecompositionView(StrictModel):
                 or (self.workflow.assessment is not None and (self.layerMode != "AUTO" or self.analysisStatus != "SUCCEEDED"))):
             raise ValueError("Workflow must reflect the actual saved task and successful scene analysis")
         if self.quality and (self.status != "SUCCEEDED" or self.quality.sourceSha256 != self.assetSha256
+            or (self.quality.separation and self.quality.separation.layerCount != self.layerCount)
             or self.quality.sourceWidth != self.sourceWidth or self.quality.sourceHeight != self.sourceHeight):
             raise ValueError("Quality belongs only to its complete published source frame")
         if self.status != "SUCCEEDED" and self.requestedLayerCount is not None and self.requestedLayerCount != self.layerCount:
