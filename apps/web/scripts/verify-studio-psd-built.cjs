@@ -47,7 +47,7 @@ async function main() {
   initializeCanvas(() => { throw Error('No canvas needed'); }, (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }));
   const document = readPsd(body, { useImageData: true });
   assert.equal(document.children.length, 2);
-  assert.equal(document.children[0].imageData.data[3], 4);
+  assert.deepEqual(document.children.map(layer => layer.imageData.data[3]), [255, 4]);
   console.log(JSON.stringify({ passed: true, compiledNextCodec: true, syntheticPixels: true, modelCalls: 0, layerCount: 2, faintAlpha: 4, sizeBytes: body.length }));
 }
 main().catch(error => { console.error(JSON.stringify({ passed: false, name: error.name, status: error.status, message: error.message })); process.exitCode = 1; });

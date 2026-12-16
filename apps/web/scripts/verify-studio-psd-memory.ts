@@ -29,8 +29,10 @@ export async function verifyStudioPsdMemory(outputDir?: string) {
   const document = readPsdForFileProof(body, { useImageData: true, skipThumbnail: true, totalMemoryLimit: 128 * 1024 * 1024 });
   assert.equal(document.width, width); assert.equal(document.height, height); assert.equal(document.children?.length, 8);
   let checkedPixels = 0;
-  for (const [index, layer] of document.children!.entries()) {
-    const order = 7 - index, box = boxes[order]!;
+  // The source and the reopened document both start with the full-size background.
+  for (const [order, layer] of document.children!.entries()) {
+    const box = boxes[order]!;
+    assert.equal(layer.name, layers[order]!.name);
     assert.equal(layer.left, box.left); assert.equal(layer.top, box.top);
     assert.equal(layer.imageData?.width, box.width); assert.equal(layer.imageData?.height, box.height);
     for (let y = 0; y < box.height; y++) for (let x = 0; x < box.width; x++) {
