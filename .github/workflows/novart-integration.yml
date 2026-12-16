@@ -96,6 +96,7 @@ jobs:
           NOVART_OWNED_FOREGROUND_ONLY=1 NOVART_OWNED_REPORT=apps/web/.novart-ui-artifacts/generation-foreground.json node scripts/test-novart-owned-canvas-browser.cjs
           NOVART_ENGINE_REPORT=apps/web/.novart-ui-artifacts/owned-engine-fixture.json node scripts/test-novart-engine-browser.cjs
           NOVART_OWNED_LAYERS_ONLY=1 NOVART_OWNED_REPORT=apps/web/.novart-ui-artifacts/owned-layer-fixture.json node scripts/test-novart-owned-canvas-browser.cjs
+          NOVART_OWNED_LAYERS_ONLY=1 NOVART_OWNED_LAYERS_FAILURE_ONLY=1 NOVART_OWNED_REPORT=apps/web/.novart-ui-artifacts/owned-layer-failure-fixture.json node scripts/test-novart-owned-canvas-browser.cjs
           NOVART_KNOWLEDGE_REPORT=apps/web/.novart-ui-artifacts/brand-knowledge-fixture.json node scripts/test-novart-brand-knowledge-browser.cjs
           NOVART_LAYER_INBOX_REPORT=apps/web/.novart-ui-artifacts/layer-inbox-fixture.json node scripts/test-novart-layer-inbox.cjs
           NOVART_STUDIO_LAYOUT_REPORT=apps/web/.novart-ui-artifacts/studio-layout-fixture.json node scripts/test-novart-studio-layout-browser.cjs
@@ -198,13 +199,38 @@ jobs:
               'switching-selection-aborts-delayed-apply-and-explicit-replacement-is-in-place-after-reopen',
               'later-layer-preparation-identifies-the-current-archive-not-the-old-image',
           }
-          for name, expected in (('owned-layer-fixture.json', 10), ('brand-knowledge-fixture.json', 23), ('layer-inbox-fixture.json', 19), ('studio-layout-fixture.json', 12), ('brand-switch-fixture.json', 19), ('home-brand-leave-fixture.json', 9), ('brand-creation-recovery-fixture.json', 15), ('image-context-fixture.json', 22), ('target-fixture.json', len(target_checks)), ('sol-layer-edit-fixture.json', len(sol_layer_edit_checks))):
+          layer_checks = {
+              'owned-layer-fixture.json': {
+                  'empty-canvas-cannot-request-ai-layers',
+                  'uploaded-persistent-source-selected-and-saved-before-ai-layers',
+                  'strict-saved-source-request-pending-running-succeeded-without-auto-insert',
+                  'saved-layer-actions-come-first-and-reconfiguration-does-not-submit',
+                  'second-layer-download-failure-inserts-no-partial-group-and-preserves-source',
+                  'two-real-full-frame-png-fixtures-decode-with-transparent-foreground',
+                  'all-layers-insert-as-one-aligned-group-beside-visible-retained-source',
+                  'repeated-place-click-does-not-add-or-resave-duplicate-layers',
+                  'one-undo-keeps-source-and-redo-restores-entire-layer-group',
+                  'save-refresh-retains-visible-source-and-layer-group',
+                  'layer-request-deep-link-opens-existing-panel-without-model-call-or-placement',
+              },
+              'owned-layer-failure-fixture.json': {
+                  'empty-canvas-cannot-request-ai-layers',
+                  'uploaded-persistent-source-selected-and-saved-before-ai-layers',
+                  'failed-task-replaces-running-notice-preserves-source-and-does-not-retry',
+                  'known-planning-rejection-opens-manual-choices-without-a-paid-submit',
+              },
+          }
+          for name, expected in (('owned-layer-fixture.json', len(layer_checks['owned-layer-fixture.json'])),
+                                 ('owned-layer-failure-fixture.json', len(layer_checks['owned-layer-failure-fixture.json'])),
+                                 ('brand-knowledge-fixture.json', 23), ('layer-inbox-fixture.json', 19), ('studio-layout-fixture.json', 12), ('brand-switch-fixture.json', 19), ('home-brand-leave-fixture.json', 9), ('brand-creation-recovery-fixture.json', 15), ('image-context-fixture.json', 22), ('target-fixture.json', len(target_checks)), ('sol-layer-edit-fixture.json', len(sol_layer_edit_checks))):
               report = json.loads((root / name).read_text())
               assert report['passed'] is True and report['isolated'] is True, name
               assert report['realBackend'] is False and report['realProvider'] is False, name
               assert report['providerCalls'] == 0, name
               assert not report['externalRequests'] and not report['errors'], name
               assert len(report['checks']) == expected, name
+              if name in layer_checks:
+                  assert set(report['checks']) == layer_checks[name], name
               assert all(isinstance(check, str) or check['status'] == 'PASS' for check in report['checks']), name
               print(f'PASS {name}: {expected} isolated interaction checks; no real provider or database acceptance claimed')
           report = json.loads((root / 'brand-switch-fixture.json').read_text())
@@ -712,6 +738,7 @@ jobs:
             apps/web/.novart-ui-artifacts/owned-react-fixture.json
             apps/web/.novart-ui-artifacts/owned-engine-fixture.json
             apps/web/.novart-ui-artifacts/owned-layer-fixture.json
+            apps/web/.novart-ui-artifacts/owned-layer-failure-fixture.json
             apps/web/.novart-ui-artifacts/brand-knowledge-fixture.json
             apps/web/.novart-ui-artifacts/layer-inbox-fixture.json
             apps/web/.novart-ui-artifacts/studio-layout-fixture.json

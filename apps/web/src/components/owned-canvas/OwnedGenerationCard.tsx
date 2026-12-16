@@ -56,7 +56,7 @@ export function OwnedGenerationCard({ task, api, canEdit, onContinueEdit, onTask
       const receipt = await context.api.getGeneratedPsd(context.task.requestId, Math.max(1, Math.min(20000, psdRemaining())));
       if (!alive.current || latest.current.api !== context.api || latest.current.task.requestId !== context.task.requestId) return;
       if (receipt.decomposition && ((receipt.decomposition.layerMode ?? "MANUAL") !== chosen.mode
-        || chosen.mode === "MANUAL" && receipt.decomposition.layerCount !== chosen.count)) throw new Error("PSD 拆分方式与本次创作不一致，请刷新确认。");
+        || chosen.mode === "MANUAL" && (receipt.decomposition.requestedLayerCount ?? receipt.decomposition.layerCount) !== chosen.count)) throw new Error("PSD 拆分方式与本次创作不一致，请刷新确认。");
       setPsd(receipt); setPsdError("");
     } catch (error) {
       if (alive.current && latest.current.api === context.api && latest.current.task.requestId === context.task.requestId) setPsdError(explain(error));

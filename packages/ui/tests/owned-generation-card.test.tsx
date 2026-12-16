@@ -45,6 +45,51 @@ describe("owned generation card explicit actions", () => {
     expect(f.fetcher).toHaveBeenCalledTimes(1); expect(f.fetcher.mock.calls[0]![1]!.method).not.toBe("POST");
     expect(f.submit).not.toHaveBeenCalled(); expect(f.onInsert).not.toHaveBeenCalled();
   });
+  it.each([
+    { selection: 3, accepted: 3, actual: 2, allowed: true },
+    { selection: 2, accepted: 2, actual: 2, allowed: true },
+    { selection: null, accepted: 3, actual: 2, allowed: true },
+    { selection: 3, accepted: 4, actual: 3, allowed: false },
+    { selection: 2, accepted: undefined, actual: 2, allowed: true },
+    { selection: 3, accepted: undefined, actual: 2, allowed: false },
+  ])("checks PSD selection $selection against accepted count $accepted with $actual published layers", async ({ selection, accepted, actual, allowed }) => {
+    const mode = selection === null ? "AUTO" : "MANUAL";
+    const initial = task({ psdLayerMode: mode, psdLayerCount: selection });
+    const layers = Array.from({ length: actual }, (_, order) => {
+      const assetId = "sdl_split_" + order;
+      return { order, assetId, assetSha256: String(order).repeat(64), width: 16, height: 16, mimeType: "image/png",
+        url: "/api/workspaces/fixture-workspace/assets/" + assetId + "/raw", sizeBytes: 200,
+        alphaBounds: { left: 0, top: 0, width: 16, height: 16 }, inkCoverage: 0.5 };
+    });
+    const path = "/api/workspaces/fixture-workspace/studio/decomposition/split/export";
+    const receipt = { projectId: initial.projectId, requestId: initial.requestId, requested: true, status: "READY", error: null,
+      downloadUrl: path + "?projectId=fixture-project&format=psd",
+      decomposition: { projectId: initial.projectId, requestId: "split", mutationId: initial.mutationId, status: "SUCCEEDED",
+        layerMode: mode, requestedLayerCount: accepted, layerCount: actual, layers,
+        sourceShapeId: "shape:source", assetId: image.assetId, assetSha256: image.assetSha256, sourceWidth: 16, sourceHeight: 16,
+        analysisStatus: selection === null ? "SUCCEEDED" : "NOT_REQUESTED", analysisSummary: selection === null ? "商品与背景" : null,
+        documentRevision: 1, createdAt: "2026-01-01T00:00:00.000Z", expiresAt: initial.expiresAt, archiveExpiresAt: null,
+        canRetryArchive: false, error: null } };
+    const f = fixture(initial, true, url => url.pathname === path ? response({ error: "测试导出已拒绝" }, 403) : response(receipt));
+    await settle();
+    const download = () => screen.queryByTestId("owned-generated-psd-download");
+    expect(!!download()).toBe(allowed);
+    fireEvent.click(screen.getByRole("button", { name: "刷新 PSD 进度" }));
+    await settle();
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+    if (allowed) {
+      expect(screen.getByTestId("owned-generated-psd").textContent).toContain(actual + " 个图片图层");
+      fireEvent.click(screen.getByRole("button", { name: "下载 PSD" }));
+      await settle();
+      expect(screen.getByTestId("owned-generated-psd-download-status").textContent).toContain("测试导出已拒绝");
+      expect(f.fetcher).toHaveBeenCalledTimes(3);
+    } else {
+      expect(download()).toBeNull();
+      expect(screen.getByTestId("owned-generated-psd-status").textContent).toContain("不一致");
+    }
+    expect(f.fetcher.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
+    expect(f.submit).not.toHaveBeenCalled();
+  });
   it("shows automatic-analysis failure while retaining the usable original image action", async () => {
     fixture(task({ psdLayerMode: "AUTO" }), true, () => response({ projectId: "fixture-project", requestId: "fixture-request", requested: true, status: "FAILED", error: "内容分析服务未配置", decomposition: null, downloadUrl: null }));
     await settle(); expect(screen.getByTestId("owned-generated-psd-status").textContent).toContain("内容分析服务未配置");
