@@ -54,6 +54,7 @@ const refinedResults = refinements.map((layer, order) => ({...layerResults[1], o
   assetSha256: crypto.createHash('sha256').update(layer.png).digest('hex'), sizeBytes: layer.png.length,
   url: `/api/workspaces/${fixture.workspaceId}/assets/fixture-refined-${order}/raw`, alphaBounds: {left: 3 + order * 2, top: 2, width: 2, height: 3}, inkCoverage: 6 / 96}));
 const refinementInputs = [], refinementTasks = [];
+let imageToolPosts = 0;
 const psd = Buffer.from(psdCodec.writePsd({width: 12, height: 8, children: layers.map((layer, order) => ({name: '合成图层 ' + (order + 1), left: 0, top: 0, opacity: 1,
   imageData: {width: 12, height: 8, data: layer.pixels}})), imageData: {width: 12, height: 8, data: original.pixels}}, {noBackground: true, trimImageData: false, generateThumbnail: false}));
 const check = name => report.checks.push(name);
@@ -110,6 +111,11 @@ async function handle(req, res) {
     const value = contracts.StudioWorkflowSaveInput.parse(await body(req)); workflow = {...value, revision: workflow.revision + 1, updatedAt: Date.now(), issues: []}; return json(res, workflow);
   }
   if (url.pathname === '/studio/materials') return json(res, generations.length ? [material] : []);
+  if (url.pathname === `/api/workspaces/${fixture.workspaceId}/projects/${fixture.projectId}/studio-image-tools`) {
+    if (req.method !== 'GET') { imageToolPosts++; return json(res, {error:'Unexpected paid tool submission'}, 409); }
+    return json(res, {revision:'studio-image-tools-r1', removeBackground:{available:false, reason:'Not tested'},
+      inpaint:{available:true,reason:null}, maskConvention:'white-edit-black-preserve', maxMaskBytes:1048576, maxPixels:16777216});
+  }
   if (url.pathname === '/studio/material-upload') return json(res, {tasks: []});
   if (url.pathname === '/studio/generation') {
     if (req.method === 'POST') {
@@ -199,6 +205,8 @@ async function handle(req, res) {
   stage = 'failed-export'; await card.getByTestId('owned-generated-psd-download').click(); await card.getByTestId('owned-generated-psd-download-status').filter({hasText: '合成导出拒绝'}).waitFor(); assert.equal(downloadEvents, 0); assert.equal(await card.locator('img').isVisible(), true); assert.equal(shapes().length, 1); check('403-JSON-is-not-downloaded-as-PSD-and-original-remains');
   stage = 'actual-download'; denyExport = false; const pendingDownload = page.waitForEvent('download'); await card.getByTestId('owned-generated-psd-download').click(); const download = await pendingDownload, downloaded = fs.readFileSync(await download.path()); assert.equal(downloaded.slice(0, 4).toString(), '8BPS'); const decoded = psdCodec.readPsd(downloaded, {skipLayerImageData: true, skipCompositeImageData: true}); assert.equal(decoded.width, 12); assert.equal(decoded.height, 8); assert.equal(decoded.children.length, 2); report.download = {fileName: download.suggestedFilename(), sizeBytes: downloaded.length, signature: '8BPS', width: decoded.width, height: decoded.height, layerCount: decoded.children.length, actualBrowserDownload: true, syntheticPixels: true}; check('browser-download-produces-readable-two-layer-PSD-with-source-dimensions');
   assert.deepEqual(decoded.children.map(layer => layer.name), ['合成图层 1', '合成图层 2']);
+  assert.equal(shapes().length, 1);
+  assert.equal(shapes()[0].id, sourceShapeId, 'Auto-insert must use the same original as the PSD worker before expansion');
   stage = 'automatic-layer-placement'; await card.getByRole('button', {name: '展开图片图层', exact: true}).click(); await page.waitForFunction(() => document.querySelector('[data-testid="owned-editor"]')?.dataset.saveState === 'saved' && document.querySelectorAll('[data-testid="owned-canvas-item"]').length === 3); assert.equal(shapes().length, 3); const originalRecord = shapes().find(value => value.meta?.novartAssetId === material.assetId); assert.ok(originalRecord && !originalRecord.meta?.novartOwned?.hidden); assert.equal(originalRecord.meta.novartAssetId, material.assetId); assert(shapes().filter(value=>layerResults.some(layer=>layer.assetId===value.meta?.novartAssetId)).every(value=>value.x>=originalRecord.x+originalRecord.props.w)); report.originalImagePreserved = true; check('automatic-source-stays-visible-and-layers-are-inserted-to-its-right');
   stage = 'repeat-placement'; const originalCanvas = canvas, originalWrites = writes, originalShapes = structuredClone(shapes()); await card.getByRole('button', {name: '展开图片图层', exact: true}).click(); await page.locator('[data-testid="owned-notice"]:visible').filter({hasText: '这一组图层已经在画布中'}).waitFor(); assert.equal(canvas, originalCanvas); assert.equal(writes, originalWrites); assert.equal(shapes().length, 3); check('repeated-expand-preserves-current-layer-edit-identities-without-extra-save');
   stage = 'refresh-recovery'; const baselinePosts = generationPosts; await page.reload(); await ready(); assert.equal(await checkbox.isChecked(), true); assert.equal(await page.getByRole('combobox', {name: 'PSD图层数量', exact: true}).count(), 0); assert.equal(canvas, originalCanvas); assert.equal(generationPosts, baselinePosts); assert.equal(decompositionPosts, 0); report.selectionRestored = true; check('refresh-restores-server-automatic-intent-and-layer-document-without-model-post');
@@ -210,6 +218,18 @@ async function handle(req, res) {
   stage = 'refinement-target'; await openPanel('分层');
   const savedLayers = page.getByTestId('owned-layer-task').filter({has: page.getByTestId('owned-layer-compare-toggle')}).first();
   await revealLayerTask(savedLayers);
+  stage = 'auto-layer-repair-source';
+  const repair = savedLayers.getByTestId('owned-layer-repair-open');
+  assert.equal(await repair.isEnabled(), true);
+  await repair.click();
+  const mask = page.getByRole('dialog', {name: '图片蒙版擦除', exact: true});
+  await mask.waitFor();
+  assert.equal(await mask.locator('img').getAttribute('src'), material.url);
+  assert.equal(await mask.getByRole('button', {name:'擦除并补全', exact:true}).isDisabled(),true);
+  await mask.getByRole('button', {name:'关闭蒙版工具'}).click();
+  assert.equal(imageToolPosts, 0); assert.deepEqual(shapes(), originalShapes);
+  report.automaticRepairOriginalVerified = true;
+  stage = 'refinement-target'; await openPanel('分层'); await revealLayerTask(savedLayers);
   await savedLayers.getByTestId('owned-layer-compare-toggle').click();
   await savedLayers.getByRole('button', {name: '进一步分层：图层 2', exact: true}).click();
   const refinementPanel = page.getByTestId('owned-layer-panel');

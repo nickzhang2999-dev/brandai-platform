@@ -9,6 +9,7 @@ export function OwnedLayerResolution({ task }: { task: DecompositionTask }) {
     <p>原图 {task.sourceWidth} × {task.sourceHeight} 像素，原图文件仍保留。</p>
     {separation?.status === "SUSPECTED_RESIDUE" &&
       <p role="status" className="font-medium text-foreground">移开图层可能留下残影。建议保留原图，先在「分层」中打开原图对照。</p>}
+    {!!separation?.contactRegions?.length && <p>有 {separation.contactRegions.length} 处下缘暗线，请在原图对照中移开图层，核对主体底部和投影。</p>}
     {unknown && <p>部分历史图层未记录模型输出像素，有效分辨率未知，不能按文件尺寸判断清晰度。</p>}
     {upscaled && <p>模型输出低于画布尺寸。已保留的原图像素与生成补全部分请分别核对，小字、纹理和边缘仍需放大检查。</p>}
     <details><summary className="cursor-pointer">查看图层像素记录</summary><ul className="space-y-1">{task.layers.map(layer => {

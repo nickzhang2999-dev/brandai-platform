@@ -9,6 +9,12 @@ it("requires explicit visual scope and binds a frame to the single selection", (
   const frame = {scope:"rendered_frame", frameId};
   expect(SolCanvasTaskRequest.parse({...request, inspect:frame}).inspect).toEqual(frame);
   const canvas = {scope:"rendered_canvas"};
+  const review = {...request, inspect:frame, reviewOnly:true};
+  expect(SolCanvasTaskRequest.parse(review)).toEqual(review);
+  for (const override of [{reviewOnly:false}, {inspect:undefined}, {inspect:canvas}, {inspect:{frameId}},
+    {selectedIds:["shape:other"]}, {parentTaskId:"sco_"+"a".repeat(64)}, {constraints:{onlyTargets:true}}]) {
+    expect(SolStoredCanvasTaskRequest.safeParse({...review, ...override}).success).toBe(false);
+  }
   expect(SolCanvasTaskRequest.parse({...request, selectedIds:[], inspect:canvas}).inspect).toEqual(canvas);
   expect(SolCanvasTaskRequest.parse(request).inspect).toBeUndefined();
   for (const inspect of [{}, {frameId}, {scope:"rendered_frame"}, {...canvas, frameId}, {...frame, frameId:"shape:other"}]) {

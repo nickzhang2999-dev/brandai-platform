@@ -1,10 +1,18 @@
-import type { OwnedCanvasDocument } from "./owned-canvas-model";
+import type { OwnedCanvasDocument, OwnedCanvasItem } from "./owned-canvas-model";
 import { createOwnedExportImages, exportOwnedPng, ownedLayerRenderer, selectOwnedExportScene, type OwnedExportScene } from "./owned-canvas-export";
-import { readOwnedVariants, validVariantFrame, variantSizes } from "./owned-canvas-variants";
+import { readOwnedVariants, validVariantFrame, variantSizes, type VariantSize } from "./owned-canvas-variants";
 
 // No server-side archiver. ZIP method 0 retains existing PNG/PSD blobs without
 // copying all their bytes into a second contiguous buffer. One renderer at a time.
 const MAX_ZIP_BYTES = 64 * 1024 * 1024;
+
+// Unlike the fixed channel sizes a manually drawn master can be arbitrarily
+// large. Bound it before allocating the first alpha-inspection canvas.
+export function canPackageMaster(item?: OwnedCanvasItem) {
+  if (item?.kind !== "frame" || item.frameId || item.groupId || item.hidden || !item.opacity || item.rotation) return false;
+  const w = Math.ceil(item.w), h = Math.ceil(item.h);
+  return w > 0 && h > 0 && w <= 8192 && h <= 8192 && w * h <= 16_000_000;
+}
 
 // The frame can have an opaque fill even with no usable artwork. Reuse the PSD
 // renderer's exact frame clip, then read alpha in strips, not a full image copy.
@@ -75,9 +83,17 @@ function header(name: Uint8Array, length: number, crc: number, offset?: number) 
 }
 
 export async function exportVariantZip(doc: OwnedCanvasDocument, master: string, frames: readonly string[],
-  options: { includePsd?: boolean; active?: () => boolean } = {}) {
-  const entries = readOwnedVariants(doc).filter(e => e.master === master && frames.includes(e.frame));
-  if (!entries.length || entries.length !== frames.length || entries.length > 3) throw new Error("请选择需要导出的渠道画框。");
+  options: { includePsd?: boolean; includeMaster?: boolean; active?: () => boolean;
+    progress?: (label: string, index: number, total: number) => void } = {}) {
+  const links = readOwnedVariants(doc).filter(e => e.master === master);
+  const entries = links.filter(e => frames.includes(e.frame));
+  if (!links.length || (!entries.length && !options.includeMaster) || entries.length !== frames.length || entries.length > 3)
+    throw new Error("请选择需要导出的渠道画框。");
+  const requested: { frame: string; size: VariantSize | "master" }[] = [...entries];
+  if (options.includeMaster) {
+    if (!canPackageMaster(doc.items.find(i => i.id === master))) throw new Error("母稿不可用或尺寸过大，请取消勾选母稿。");
+    requested.push({ frame: master, size: "master" });
+  }
   const files: BlobPart[] = [], directory: BlobPart[] = [];
   const manifest = [];
   let count = 0, offset = 0, directorySize = 0;
@@ -98,17 +114,19 @@ export async function exportVariantZip(doc: OwnedCanvasDocument, master: string,
     count++;
   }
   const images = createOwnedExportImages({}, check);
-  for (const e of entries) {
+  for (const [index, e] of requested.entries()) {
     check();
     const frame = doc.items.find(i => i.id === e.frame);
-    if (!validVariantFrame(frame, e.size) || !doc.items.some(i => i.frameId === e.frame && !i.hidden && i.opacity > 0))
+    if ((e.size !== "master" && !validVariantFrame(frame, e.size)) || !doc.items.some(i => i.frameId === e.frame && !i.hidden && i.opacity > 0))
       throw new Error("存在尺寸已变化、隐藏或空白的画框，请取消勾选后重新打包。");
     const scope = { frameId: e.frame };
     const scene = selectOwnedExportScene(doc, scope);
+    const { w, h } = scene.bounds;
+    const label = e.size === "master" ? "母稿" : variantSizes[e.size].label;
+    options.progress?.(label, index + 1, requested.length);
     images.retain(scene);
     const visible = await inspectContent(scene, check, images);
     check();
-    const { w, h, label } = variantSizes[e.size];
     const base = e.size + "-" + w + "x" + h;
     const png = await exportOwnedPng(doc, { ...scope, pngResolution: 1 }, images);
     const view = new DataView(await png.slice(0, 24).arrayBuffer());

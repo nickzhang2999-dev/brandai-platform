@@ -2,12 +2,15 @@ import type { StudioLayerSeparationReport } from "@brandai/contracts";
 
 type Pixels = { data: Uint8Array | Uint8ClampedArray; width: number; height: number };
 type Region = StudioLayerSeparationReport["regions"][number];
+type Contact = NonNullable<StudioLayerSeparationReport["contactRegions"]>[number];
 
 // Match the compositing check's nearest pixel centres. Each cell retains only
 // the front two contributing samples, packed as (order + 1, R, G, B).
-// A translucent contributor blocks attribution to anything behind it.
-const TRANSLUCENT = 255;
+// A translucent contributor blocks opaque contour attribution. Preserve
+// its order for the separate check of the visible lower edge of glass etc.
+const TRANSLUCENT = 128;
 const orderOf = (sample: number) => sample >>> 24;
+const lightness = (rgb: number) => (54 * (rgb >>> 16 & 255) + 183 * (rgb >>> 8 & 255) + 19 * (rgb & 255)) / 256;
 function distance(a: number, b: number) {
   return Math.max(Math.abs((a & 255) - (b & 255)), Math.abs(((a >>> 8) & 255) - ((b >>> 8) & 255)),
     Math.abs(((a >>> 16) & 255) - ((b >>> 16) & 255)));
@@ -56,7 +59,8 @@ export class StudioLayerSeparation {
         const alpha = data[src + 3]!;
         // Ignore faint compression noise only in this diagnostic, never in the archive.
         if (alpha <= 12) continue;
-        const sample = ((alpha >= 220 ? order + 1 : TRANSLUCENT) << 24)
+        const tag = alpha >= 220 ? order + 1 : TRANSLUCENT + (alpha >= 96 ? order + 1 : 0);
+        const sample = (tag << 24)
           | (data[src]! << 16) | (data[src + 1]! << 8) | data[src + 2]!;
         if (this.topDown) {
           if (!this.front[i]) this.front[i] = sample;
@@ -76,7 +80,69 @@ export class StudioLayerSeparation {
     if (!front || !behind || this.next !== (this.topDown ? -1 : this.layerCount))
       return { ...base, status: "UNAVAILABLE", regions: [] };
     const regions = this.findEdges(front, behind);
-    return { ...base, status: regions.length ? "SUSPECTED_RESIDUE" : "INCONCLUSIVE", regions };
+    return { ...base, status: regions.length ? "SUSPECTED_RESIDUE" : "INCONCLUSIVE", regions,
+      contactRegions: this.findContacts(front, behind) };
+  }
+
+  // A dark band following the base of an object may be its shadow, an
+  // incomplete cut or just texture. Offer a local review without changing
+  // the repeated-contour verdict. Require the same opaque lower layer
+  // across a two-sided trough and a continuous run of neighbouring columns.
+  private findContacts(front: Uint32Array, behind: Uint32Array) {
+    const { width, height } = this;
+    const radius = Math.max(2, Math.round(Math.max(width, height) / 100));
+    type Run = { start: number; end: number; min: number; max: number; last: number; count: number };
+    const runs = new Map<number, Run>(), regions: Contact[] = [];
+    const upperAt = (i: number) => orderOf(front[i]!) & 127;
+    function trough(x: number, y: number, upper: number, lower: number) {
+      const at = (row: number) => {
+        const i = row * width + x;
+        const pixel = upper && (upperAt(i) === upper || orderOf(front[i]!) === TRANSLUCENT) ? behind[i]! : front[i]!;
+        return orderOf(pixel) === lower ? lightness(pixel) : NaN;
+      };
+      const reference = Math.min(at(y - 2 * radius), at(y + 3 * radius));
+      let previous = Infinity, low = Infinity;
+      for (let row = y - radius; row <= y + 2 * radius; row++) {
+        const luma = at(row);
+        low = Math.min(low, Math.max(previous, luma));
+        previous = luma;
+      }
+      return reference - low >= 40;
+    }
+    const finishRun = (pair: number, run: Run) => {
+      if (run.count < Math.max(8, radius * 3) || run.count < (run.end - run.start + 1) * .75) return;
+      const lower = pair & 15;
+      // Avoid highlighting a seam or stripe running right across the scene.
+      const before = run.start - 3 * radius, after = run.end + 3 * radius;
+      if ((before < 0 || trough(before, run.min, 0, lower)) && (after >= width || trough(after, run.last, 0, lower))) return;
+      const left = Math.floor(Math.max(0, run.start - 2 * radius) * this.sourceWidth / width);
+      const top = Math.floor((run.min - 2 * radius) * this.sourceHeight / height);
+      regions.push({ upperOrder: (pair >>> 4) - 1, lowerOrder: lower - 1, left, top,
+        width: Math.ceil(Math.min(width, run.end + 2 * radius + 1) * this.sourceWidth / width) - left,
+        height: Math.ceil((run.max + 3 * radius + 1) * this.sourceHeight / height) - top,
+        alignedColumns: run.count });
+    };
+    for (let x = 0; x < width; x++) {
+      let seen = 0;
+      for (let y = height - 1; y >= 2 * radius; y--) {
+        const i = y * width + x, upper = upperAt(i);
+        if (upper < 2 || seen & (1 << upper)) continue;
+        seen |= 1 << upper;
+        const lower = orderOf(behind[i]!);
+        if (!lower || lower >= TRANSLUCENT || y + 3 * radius >= height
+          || upperAt(i - 2 * radius * width) !== upper || orderOf(front[i + 3 * radius * width]!) !== lower
+          || !trough(x, y, upper, lower)) continue;
+        const pair = upper * 16 + lower, run = runs.get(pair);
+        if (!run || x - run.end > radius || Math.abs(run.last - y) > radius) {
+          if (run) finishRun(pair, run);
+          runs.set(pair, { start: x, end: x, min: y, max: y, last: y, count: 1 });
+        } else {
+          run.end = x; run.last = y; run.min = Math.min(run.min, y); run.max = Math.max(run.max, y); run.count++;
+        }
+      }
+    }
+    for (const [pair, run] of runs) finishRun(pair, run);
+    return regions.sort((a, b) => b.alignedColumns - a.alignedColumns).slice(0, 4);
   }
 
   private findEdges(front: Uint32Array, behind: Uint32Array) {
@@ -90,7 +156,7 @@ export class StudioLayerSeparation {
     const stride = Math.ceil(width / span) + 2;
     for (let y = radius; y < height - radius; y++) for (let x = radius; x < width - radius; x++) {
       const p = y * width + x, upper = orderOf(front[p]!), lower = orderOf(behind[p]!);
-      if (!lower || upper === TRANSLUCENT || lower === TRANSLUCENT || distance(front[p]!, behind[p]!) > 16) continue;
+      if (!lower || upper >= TRANSLUCENT || lower >= TRANSLUCENT || distance(front[p]!, behind[p]!) > 16) continue;
       let horizontal = false, vertical = false;
       for (let d = 0; d < offsets.length; d++) {
         const outside = p + offsets[d]!, inside = p - offsets[d]!;

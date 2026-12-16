@@ -55,4 +55,36 @@ describe("editable master", () => {
     const frame:Item={kind:"frame",id:"shape:frame",w:599,h:600,x:3,y:6,rotation:0,opacity:1};
     expect(()=>masterSources({...doc,items:[frame,...layers.map(i=>({...i,frameId:frame.id}))]},"shape:src1","team")).toThrow(/裁切/);
   });
+  it.each(["paper","forest","minimal"] as const)("keeps the %s suite legible and together when copy is edited",async style=>{
+    const words={title:"绿意入室",kicker:"SPRING EDIT",subtitle:"春日限定 · 藤枝扩香",style};
+    const measure=(value:string,size:number)=>size*value.length;
+    const base=composeMaster(doc,"shape:src1","editorial",words,"team",measure);
+    const suite=await composeMasterChannels(base,"shape:src1",words,"team",measure);
+    const saved=await decodeOwnedCanvas(await encodeOwnedCanvas(suite.doc));
+    const frames=saved.items.filter(i=>i.kind==="frame");
+    expect(frames).toHaveLength(4);
+    expect(new Set(frames.map(f=>f.fill)).size).toBe(1);
+    for(const f of frames) {
+      const children=saved.items.filter(i=>i.frameId===f.id), texts=children.filter(i=>i.kind==="text");
+      expect(texts.map(i=>i.text)).toEqual([words.kicker,words.title,words.subtitle]);
+      const heading=texts[1]!, subtitle=texts[2]!;
+      expect(heading.fontFamily).toBe(style==="minimal"?"sans":"serif");
+      expect(heading.fontSize).toBeGreaterThanOrEqual(80);
+      expect(subtitle.fontSize).toBeGreaterThanOrEqual(30);
+      expect(subtitle.y-heading.y-heading.h).toBeGreaterThan(0);
+      expect(subtitle.y-heading.y-heading.h).toBeLessThan(32);
+      for(const t of texts) {
+        expect(t.y).toBeGreaterThanOrEqual(f.y);
+        expect(t.y+t.h).toBeLessThanOrEqual(f.y+f.h);
+      }
+    }
+  });
+  it("collapses optional lines and sizes tracked text including manual line breaks",()=>{
+    const centered=composeMaster(doc,"shape:src1","editorial",{kicker:"",title:"山谷\n初春",subtitle:""},"team",(v,s)=>s*v.length);
+    const heading=centered.doc.items.find(i=>i.kind==="text")!;
+    const frame=centered.doc.items.find(i=>i.kind==="frame")!;
+    expect(heading.y+heading.h/2).toBeCloseTo(frame.y+frame.h/2+16,0);
+    const narrow=make("editorial","茶叶茶叶茶").doc.items.find(i=>i.text==="茶叶茶叶茶")!;
+    expect((narrow.fontSize!+narrow.letterSpacing!)*5).toBeLessThanOrEqual(narrow.w);
+  });
 });

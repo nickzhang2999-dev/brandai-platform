@@ -4,12 +4,19 @@ import { bounds, corners } from "./owned-canvas-engine/geometry";
 import { getOwnedFontFamily } from "./owned-canvas-style";
 
 export const layouts = {
-  editorial: { label: "左右编排", width: 1584, height: 1024, image: [560, 0, 1024, 1024], ink: "#302820", paper: "#f8f6f1" },
-  poster: { label: "竖版海报", width: 1080, height: 1440, image: [0, 0, 1080, 1080], ink: "#fafafa", paper: "#181b22" },
-  square: { label: "方形画册", width: 1080, height: 1080, image: [168, 54, 744, 744], ink: "#162e2b", paper: "#f1f4ef" },
+  editorial: { label: "左右编排", width: 1584, height: 1024, image: [560, 0, 1024, 1024] },
+  poster: { label: "竖版海报", width: 1080, height: 1440, image: [0, 0, 1080, 1080] },
+  square: { label: "方形画册", width: 1080, height: 1080, image: [168, 48, 744, 744] },
+} as const;
+// Artwork colours, independent of the editor theme. Saved as ordinary editable
+// fills, strokes and type attributes so existing documents need no migration.
+export const masterStyles = {
+  paper: { label: "纸感", paper: "#f8f6ee", ink: "#233b32", accent: "#826441", title: "serif" },
+  forest: { label: "墨绿", paper: "#153931", ink: "#fffaf0", accent: "#e1c38e", title: "serif" },
+  minimal: { label: "极简", paper: "#ffffff", ink: "#191a1d", accent: "#53555c", title: "sans" },
 } as const;
 export type MasterLayout = keyof typeof layouts;
-export type MasterCopy = { title: string; subtitle: string; kicker: string };
+export type MasterCopy = { title: string; subtitle: string; kicker: string; style?: keyof typeof masterStyles };
 
 export function masterSources(doc: Doc, id: string, workspace: string) {
   assertOwnedDocumentWritable(doc);
@@ -36,7 +43,8 @@ export function composeMaster(doc: Doc, sourceId: string, key: MasterLayout, cop
   const sources = masterSources(doc, sourceId, workspace), original = sources[0]!;
   const area = bounds(doc.items)!;
   const x = Math.ceil(area.x + area.w) + 96, y = Math.round(original.y);
-  const { width: w, height: h, image: [ix, iy, iw, ih], ink, paper } = wide && key === "editorial"
+  const { paper, ink, accent, title: face } = masterStyles[copy.style ?? "paper"];
+  const { width: w, height: h, image: [ix, iy, iw, ih] } = wide && key === "editorial"
     ? { ...layouts.editorial, width: 1920, height: 1080, image: [840, 0, 1080, 1080] as const }
     : layouts[key];
   const uid = () => "shape:" + crypto.randomUUID();
@@ -53,25 +61,42 @@ export function composeMaster(doc: Doc, sourceId: string, key: MasterLayout, cop
     items.push(fresh);
   }
   const side = key === "editorial", center = key === "square";
-  const left = side ? (wide ? 84 : 60) : 70, span = side ? ix - left * 2 : w - left * 2;
+  const left = side ? (wide ? 88 : 56) : 68, span = (side ? ix : w) - left * 2;
   const group = { parentId: doc.pageId, frameId: frame.id, opacity: 1, rotation: 0 };
-  function addText(value: string, top: number, max: number, min: number, family: "serif" | "sans", limit: number) {
+  // Measure the complete text block before placing it. Optional lines collapse
+  // into the block and explicit line breaks remain editable in both exports.
+  function text(value: string, max: number, min: number, family: "serif" | "sans", limit: number,
+    tracking: number, fill: string = ink, indent = 0): Item | undefined {
     if (!value.trim()) return;
     const lines = value.trim().split(/\r?\n/);
     if (lines.length > limit || value.length > 240) throw new Error("文字行数超出当前版式，请精简或改用左右编排。");
+    const width = span - indent;
     let size = max;
-    while (size >= min && lines.some(line => measure(line, size, getOwnedFontFamily(family)) > span - 8)) size--;
+    const spacing = () => Math.floor(tracking * size / max);
+    while (size >= min && lines.some(line =>
+      measure(line, size, getOwnedFontFamily(family)) + Array.from(line).length * spacing() > width - 8)) size--;
     if (size < min) throw new Error("当前文字过长，排版可能溢出。请缩短或换行后再创建。");
-    items.push({ ...group, id: uid(), kind: "text", x: x + left, y: y + top, w: span,
-      h: Math.ceil(size * 1.38 * lines.length + 3), text: value.trim(), textAlign: center ? "center" : "left",
-      fontSize: size, lineHeight: 1.32, fontFamily: family, fill: ink });
+    return { ...group, id: uid(), kind: "text", x: x + left + indent, y, w: width,
+      h: Math.ceil(size * 1.32 * lines.length + 2), text: value.trim(), textAlign: center ? "center" : "left",
+      fontSize: size, lineHeight: 1.32, letterSpacing: spacing(), fontFamily: family, fill };
   }
-  if (!copy.title.trim()) throw new Error("先填写主标题。");
-  addText(copy.kicker, side ? 72 : center ? 830 : 1122, 20, 16, "sans", 1);
-  if (side) items.push({ ...group, id: uid(), kind: "shape", shape: "rect", x: x + left, y: y + 131,
-    w: span, h: 2, fill: ink, stroke: "none", strokeWidth: 0 });
-  addText(copy.title, side ? 360 : center ? 882 : 1180, side ? (wide ? 88 : 74) : 68, 26, "serif", side ? 2 : 1);
-  addText(copy.subtitle, side ? 742 : center ? 993 : 1306, 26, 17, "sans", side ? 3 : 2);
+  const title = text(copy.title, side ? (wide ? 128 : 96) : center ? 82 : 94, 26, face, side ? 2 : 1, face === "serif" ? 4 : 1);
+  if (!title) throw new Error("先填写主标题。");
+  const rule = wide ? 84 : 58;
+  const kicker = text(copy.kicker, side && wide ? 28 : 23, 16, "sans", 1, 3, accent, side ? rule + 20 : 0);
+  const subtitle = text(copy.subtitle, side && wide ? 40 : 32, 17, "sans", side ? 3 : 2, 1);
+  const topGap = side ? (wide ? 42 : 32) : center ? 9 : 18;
+  const bottomGap = side ? (wide ? 22 : 16) : center ? 6 : 12;
+  const lead = kicker ? kicker.h + topGap : side ? topGap : 0;
+  const block = lead + title.h + (subtitle ? bottomGap + subtitle.h : 0);
+  const start = side ? 0 : iy + ih;
+  const top = y + start + Math.round((h - start - block) / 2);
+  title.y = top + lead;
+  if (kicker) items.push({ ...kicker, y: top });
+  if (side) items.push({ ...group, id: uid(), kind: "shape", shape: "rect", x: x + left,
+    y: top + Math.round((kicker?.fontSize ?? 0) * .62), w: rule, h: 2, fill: accent, stroke: "none", strokeWidth: 0 });
+  items.push(title);
+  if (subtitle) items.push({ ...subtitle, y: title.y + title.h + bottomGap });
   validateOwnedCanvasItems(items, doc.pageId);
   return { frameId: frame.id, doc: assignOwnedImageNames({ ...doc, items }), sourceCount: sources.length };
 }

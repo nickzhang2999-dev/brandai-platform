@@ -85,6 +85,7 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
   const [surface, setSurface] = useState<"canvas" | "writing">(initialSurface);
   const [studioMode,setStudioMode] = useState<StudioMode>("canvas");
   const [proofId,setProofId] = useState<string>();
+  const [reviewEntry,setReviewEntry]=useState<{scope:string; revision:number; id:string; label:string}>();
   const [master, setMaster] = useState<{ source: OwnedCanvasDocument; id: string; scope: string; proposal?: SolCanvasDelivery; verify?:()=>Promise<void>; revision?: number }>();
   const [prepared, setPrepared] = useState<{id:string; scope:string}>();
   const [proofFocus,setProofFocus] = useState<{id:string;request:number}>();
@@ -434,9 +435,10 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
     });
   }, []);
 
-  const placeImage = useCallback(async (material: PersistentImage, point?: { x: number; y: number }, identity?: string, sourceShapeId?: string, oncePerAsset = false): Promise<"placed" | "existing" | "hidden" | undefined> => {
+  const placeImage = useCallback(async (material: PersistentImage, point?: { x: number; y: number }, identity?: string, sourceShapeId?: string, oncePerAsset: boolean | "generated" = false): Promise<"placed" | "existing" | "hidden" | undefined> => {
     if (!writableRef.current || !docRef.current || !apiRef.current) throw new Error("当前画布只读，无法加入图片。");
     const api = apiRef.current;
+    const placementId = oncePerAsset === "generated" ? await generatedOwnedSourceShapeId(material.assetId) : identity;
     await requireReadableImage(api, material);
     if (!alive.current || apiRef.current !== api) return;
     if (!writableRef.current || !docRef.current) throw new Error("画布已变为只读，素材仍保留，图片尚未加入。");
@@ -452,7 +454,8 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
     const longest = Math.max(material.width, material.height), scale = Math.min(900 / longest, Math.max(1, 100 / longest));
     const w = material.width * scale, h = material.height * scale;
     const center = point ?? nextOwnedImagePosition(current, w, h, sourceShapeId);
-    const id = identity ?? "shape:" + crypto.randomUUID();
+    const id = placementId ?? "shape:" + crypto.randomUUID();
+    if (current.items.some(item => item.id === id)) throw new Error("原图位置已被其他对象占用，未覆盖画布。请先核对原图。");
     changeDocument({ ...current, items: [...current.items, { id, kind: "image", x: center.x - w / 2, y: center.y - h / 2, w, h, rotation: 0, opacity: 1, parentId: current.pageId, url: material.url, assetId: material.assetId, assetSha256: material.assetSha256, ...(material.versionId ? { versionId: material.versionId } : {}), ...(sourceShapeId ? { sourceShapeId } : {}) }] });
     if (!point) setFocusImageId(id);
     setNotice("图片已加入画布，保存状态见顶部。");
@@ -479,7 +482,7 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
           for (const image of images) {
             if (!alive.current || apiRef.current !== context) return;
             if (generationImageOnCanvas(docRef.current, image)) continue;
-            if (await placeImage(image, undefined, undefined, task.sourceShapeId, true) === "placed") count++;
+            if (await placeImage(image, undefined, undefined, task.sourceShapeId, "generated") === "placed") count++;
           }
           if (!alive.current || apiRef.current !== context || !docRef.current) return;
           const current = docRef.current;
@@ -572,7 +575,7 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
       return saved.revision;
     } });
     projectContextRef.current = contextSession; const stopContext = contextSession.subscribe(setProjectContextState); setUseProjectContext(null);
-    setStudioMode("canvas"); setProofId(undefined); setProofFocus(undefined); setMaster(undefined); setPrepared(undefined);
+    setStudioMode("canvas"); setProofId(undefined); setProofFocus(undefined); setMaster(undefined); setPrepared(undefined); setReviewEntry(undefined);
     setCarry(undefined);setHandoff(undefined); setObjectsOpened(solBriefEnabled);
     const choice = solBriefEnabled ? readDeskChoice(solScope, {workspaceId, projectId, userId}) : "image";
     const startMode = choice ?? "objects";
@@ -1308,7 +1311,7 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
             </>}
             {(briefTask ? [briefTask] : generations).map(task => <OwnedGenerationCard onRework={solBriefEnabled ? openRework : undefined} compact isImagePlaced={image => generationImageOnCanvas(document, image)} key={projectId + ":" + task.requestId} task={task} api={apiRef.current} canEdit={canEdit} onNotice={setNotice}
               onTask={updated => { setBriefTask(current => current?.requestId === updated.requestId ? updated : current); setGenerations(current => mergeTask(current, updated, value => value.requestId)); generationPoll.resume(); setPollPaused(false); }}
-              onInsert={image => insertImage(image, undefined, undefined, task.sourceShapeId, true)} onInsertLayers={insertLayers} />)}
+              onInsert={image => insertImage(image, undefined, undefined, task.sourceShapeId, "generated")} onInsertLayers={insertLayers} />)}
   </>;
   function locateProof(id:string) {
     const doc=docRef.current;
@@ -1398,12 +1401,33 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
   const planDesk = channel(mode==="discuss" ? "discuss" : "plan");
   const imageDesk = channel("image");
   const desk = mode==="objects" ? objectDesk : mode==="image" ? imageDesk : planDesk;
+  const inspectSet = studio && saveState==="saved" && !!document && view?.revision!==undefined
+    ? (id:string)=>{
+      if(docRef.current!==document || viewRef.current?.revision!==view.revision)return;
+      setProofId(id);
+      setStudioMode("review");
+    } : undefined;
+
+  function askForCritique(id:string,label:string) {
+    if(!canEdit || !studio || !view || !document || saveState!=="saved" || placingSolLayer ||
+       docRef.current!==document || viewRef.current?.revision!==view.revision || saveBlocked.current ||
+       !document.items.some(item=>item.id===id && item.kind==="frame") || getSceneFlags(document.items).get(id)?.hidden)return;
+    if(objectDraft.draft && objectDraft.previous && !window.confirm("审稿会保留当前草稿并替换上一次暂存的草稿。继续吗？"))return;
+    objectDraft.newChat();
+    setHandoff(undefined);
+    setCarry(undefined);
+    setReset(prev=>({...prev,objects:prev.objects+1}));
+    locateProof(id);
+    switchMode("objects");
+    setReviewEntry({scope:solScope,revision:view.revision,id,label});
+  }
+
   const startFresh = () => {
     const next = mode==="image" ? "objects" : mode;
     const key = next==="objects" ? "objects" : "plan";
     const draft = next==="objects" ? objectDraft : planDraft;
     if (draft.draft && draft.previous && !window.confirm("新对话会保留当前草稿，替换上一次暂存的草稿。确定继续？")) return;
-    setCarry(undefined);draft.newChat();
+    setReviewEntry(undefined);setCarry(undefined);draft.newChat();
     setHandoff(undefined);
     setReset(prev=>({...prev,[key]:prev[key]+1}));
     switchMode(next);
@@ -1412,7 +1436,7 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
   const pngExportControl = <select aria-label="PNG 导出像素" className={button} value={pngResolution} onChange={event => setPngResolution(event.target.value === "source" ? "source" : Number(event.target.value) as 1 | 2)}><option value="source">原图像素（至少 1×）</option><option value="1">1× 画布像素</option><option value="2">2× 画布像素</option></select>;
   const saveLabel = saveState === "loading" ? "正在打开…" : saveState === "saving" ? "正在保存…" : saveState === "dirty" ? "有未保存修改" : saveState === "conflict" ? "保存冲突" : saveState === "error" ? "保存未确认" : view?.updatedAt ? "已保存 " + new Date(view.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "已打开";
   const exportControls = <>{pngExportControl}
-    {studio && document && <OwnedVariants key={projectId} document={document} selectedIds={selectedIds}
+    {studio && document && <OwnedVariants key={projectId} document={document} selectedIds={selectedIds} inspectSet={inspectSet}
       readOnly={!canEdit || placingSolLayer || saveState === "error" || saveState === "saving" || !!document.warnings.length}
       currentDocument={() => docRef.current} onChange={changeDocument} onNotice={setNotice} />}{selectedIds.length === 1 && document?.items.find(item => item.id === selectedIds[0] && item.kind === "image" && item.assetId) && <a className={button} href={`/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(document.items.find(item => item.id === selectedIds[0])!.assetId!)}/raw`} download="图片原文件">下载原文件</a>}{(["png", "svg", "psd", "json"] as const).map(format => <button key={format} className={button} disabled={!document || !!document.warnings.length} onClick={() => void exportDocument(format).catch(() => undefined)} title={format === "psd" ? "按可见对象导出 1× 图层，保留画布文字，不拆分图片、不调用模型" : undefined}>{format === "psd" ? "画布 PSD" : format.toUpperCase()}</button>)}</>;
   return <div className={`flex h-dvh min-h-0 overflow-hidden bg-background text-foreground${studioMode==="review" && studio?" dark":""}`}
@@ -1420,7 +1444,7 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
     data-sol-mode={studio?studioMode:undefined} data-testid="owned-editor" data-save-state={saveState} data-document-revision={view?.revision} data-surface={surface}>
     <div className={`${writingLayout.canvas} ${surface === "writing" ? writingExpanded ? writingLayout.hidden : writingLayout.dockedCanvas : ""}`}>
     {prepared && prepared.scope===solScope && studio && canEdit && saveState==="saved" && document?.items.some(i=>i.id===prepared.id && i.kind==="frame") &&
-      createPortal(<VariantsDialog document={document} selectedIds={[prepared.id]} prepared={prepared.id}
+      createPortal(<VariantsDialog document={document} selectedIds={[prepared.id]} prepared={prepared.id} inspectSet={inspectSet}
         readOnly={placingSolLayer || !!document.warnings.length} currentDocument={()=>docRef.current}
         onChange={changeDocument} onNotice={setNotice} close={()=>setPrepared(undefined)}/>, window.document.body)}
     {master && master.scope === solScope && <OwnedMaster workspaceId={workspaceId} source={master.source} sourceId={master.id} proposal={master.proposal} verifyProposal={master.verify}
@@ -1465,6 +1489,12 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
         projectCopy={confirmedProjectContextRevision !== undefined && projectContextState?.server?.projectId === projectId
           ? { revision: confirmedProjectContextRevision, text: projectContextState.server.facts.approvedCopy } : undefined}
         onReview={id=>{setProofId(id);setStudioMode("review");}} onLocate={locateProof}
+        onRequestCritique={canEdit && !placingSolLayer ? askForCritique : undefined}
+        onPack={canEdit && !placingSolLayer && inspectSet ? id=>{
+          if(docRef.current!==document || viewRef.current?.revision!==view?.revision)return;
+          setStudioMode("canvas");
+          setPrepared({id,scope:solScope});
+        } : undefined}
         onExport={exportDocument} readOnly={!canEdit} revision={saveState==="saved"?view?.revision:undefined}/>}
     {/* Keep the real document, history, pending inputs and selections mounted behind the proof desk. */}
     <div className="sd-layout relative flex min-h-0 flex-1" inert={viewingProof || undefined}
@@ -1518,6 +1548,8 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
           {/* Tab and focus changes must keep the draft, selection and pending request in this document. */}
           {solBriefEnabled && objectsOpened && <div className={panel === "objects" ? "contents" : "hidden"}>
           <SolObjectPanel key={solScope} desk={objectDesk} activePanel={objectDesk.active}
+            reviewEntry={reviewEntry?.scope===solScope ? reviewEntry : undefined}
+            dismissReview={()=>setReviewEntry(undefined)} onReviewFrame={inspectSet}
             onDelivery={studio ? (proposal,revision,verify) => {
               if (!document || !canEdit || saveState!=="saved" || revision!==viewRef.current?.revision || docRef.current!==document || saveBlocked.current)
                 return setNotice("请在保存完成后按当前画布重新准备。");
@@ -1627,7 +1659,7 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
           {solBriefEnabled && panel === "generate" && (solLayerSelected || solLayerGroupSelected) && <p className="text-xs text-muted-foreground">{solLayerGroupSelected ? "请从图层列表选中要修改的单个图层。" : "已选中分层图片。请打开 Sol 设计助手，提交这层的修改需求。"}</p>}
           <fieldset disabled={targetResolving || !!targetError || (solBriefEnabled && (solLayerSelected || solLayerGroupSelected))} aria-busy={targetResolving} hidden={panel === "tasks"} style={{ display: panel === "tasks" ? "none" : "block" }} className="min-h-0 min-w-0 flex-1"><OwnedConversationPanel imageNotice={imageNotice} resultReference={solBriefEnabled ? resultReference : undefined} onHistoryReady={setHasImageHistory} desk={solBriefEnabled?imageDesk:undefined} onRework={solBriefEnabled ? openRework : undefined} ref={conversationRef} workspaceId={workspaceId} projectId={projectId} userId={userId} readOnly={!canEdit || pendingGeneration || generationRecoveryBlocked || pendingImageTool} isImagePlaced={image => generationImageOnCanvas(document, image)} api={apiRef.current} outputFrameId={outputFrameId || undefined} prepare={prepareConversation} projectContext={{ enabled: projectContextEnabled, available: hasProjectContext(projectContextState?.server),
             blocked: projectContextEnabled && (projectContextState?.status !== "ready" || !!projectContextState?.busy || !!projectContextState?.dirty || !!projectContextState?.server?.issues.length),
-            onChange: setUseProjectContext, onOpen: () => setProjectContentOpen(true), prepare: prepareProjectContext }} selectedReferenceIds={references => ownedConversationSelectedIds(docRef.current, selectedIds, references)} onAddReference={() => setPanel("materials")} onAdvancedSettings={() => { setPanel("settings"); if (!workflowRef.current?.snapshot().dirty) void refreshWorkflow(); }} activity={layerTasks.map(task => <button key={task.requestId} className="flex w-full items-center justify-between rounded-2xl border border-border px-3 py-3 text-xs" onClick={() => setPanel("layers")}><span>图片分层 · {task.layerMode === "AUTO" ? "按内容" : `${task.layerCount} 层`}</span><span>{task.status === "SUCCEEDED" ? "查看图层" : task.status === "FAILED" ? "未完成 · 查看" : "处理中…"}</span></button>)} onNotice={setNotice} onGeneration={task => { setGenerations(current => mergeTask(current, task, value => value.requestId)); generationPoll.resume(); setPollPaused(false); }} onInsert={(image, sourceShapeId) => insertImage(image, undefined, undefined, sourceShapeId, true)} onInsertLayers={insertLayers} /></fieldset>
+            onChange: setUseProjectContext, onOpen: () => setProjectContentOpen(true), prepare: prepareProjectContext }} selectedReferenceIds={references => ownedConversationSelectedIds(docRef.current, selectedIds, references)} onAddReference={() => setPanel("materials")} onAdvancedSettings={() => { setPanel("settings"); if (!workflowRef.current?.snapshot().dirty) void refreshWorkflow(); }} activity={layerTasks.map(task => <button key={task.requestId} className="flex w-full items-center justify-between rounded-2xl border border-border px-3 py-3 text-xs" onClick={() => setPanel("layers")}><span>图片分层 · {task.layerMode === "AUTO" ? "按内容" : `${task.layerCount} 层`}</span><span>{task.status === "SUCCEEDED" ? "查看图层" : task.status === "FAILED" ? "未完成 · 查看" : "处理中…"}</span></button>)} onNotice={setNotice} onGeneration={task => { setGenerations(current => mergeTask(current, task, value => value.requestId)); generationPoll.resume(); setPollPaused(false); }} onInsert={(image, sourceShapeId) => insertImage(image, undefined, undefined, sourceShapeId, "generated")} onInsertLayers={insertLayers} /></fieldset>
           </div>
           {panel === "tasks" && <section aria-label="项目任务记录" className="sd-history min-h-0 flex-1 space-y-3 overflow-y-auto">
             {solBriefEnabled && <><div className="text-sm font-medium">继续项目对话</div><nav>

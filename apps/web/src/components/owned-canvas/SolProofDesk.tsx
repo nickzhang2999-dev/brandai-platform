@@ -7,6 +7,7 @@ import { exportOwnedSvg, selectOwnedExportScene, type OwnedExportScope, type Own
 import { getSceneFlags } from "../../lib/owned-canvas-operations";
 import { ownedImageName, type OwnedCanvasDocument } from "../../lib/owned-canvas-model";
 import { type compareSolProofs, collectSolProofs, proofTextPlacement, type SolProof } from "./sol-proof-scenes";
+import { checkProofSet } from "./sol-set-check";
 import { appendProofCopy, inspectProofCopy, measureProofImage } from "./sol-proof-inspection";
 
 type Props = {
@@ -16,6 +17,8 @@ type Props = {
   onActive(id: string): void;
   onReview(id: string): void;
   onLocate(id: string): void;
+  onRequestCritique?(id:string, label:string): void;
+  onPack?(master:string): void;
   onExport(format: "png" | "svg" | "psd", scope: OwnedExportScope): Promise<void>;
   readOnly: boolean;
   revision?: number;
@@ -269,7 +272,7 @@ function ImageMeasure({ scene, blob }: { scene: OwnedExportScene; blob: Blob }) 
   </div>;
 }
 
-function Review({ document: doc, pieces, proof, readOnly, revision, projectCopy, onLocate, onActive, onExport }: Props & { pieces: SolProof[]; proof: SolProof }) {
+function Review({ document: doc, pieces, proof, readOnly, revision, projectCopy, onLocate, onActive, onExport, onRequestCritique, onPack }: Props & { pieces: SolProof[]; proof: SolProof }) {
   const { url, blob, error, retry } = usePreview(doc, proof);
   const scene = useMemo(() => selectOwnedExportScene(doc, proof.scope), [doc, proof]);
   const { w, h } = scene.bounds;
@@ -281,6 +284,10 @@ function Review({ document: doc, pieces, proof, readOnly, revision, projectCopy,
   const sourceRevision = checklist?.scene === scene ? checklist.sourceRevision : undefined;
   const addition = !noText && projectCopy?.text.trim() ? appendProofCopy(reference, projectCopy.text) : undefined;
   const copy = useMemo(() => inspectProofCopy(scene, flags, reference, noText), [scene, flags, reference, noText]);
+  const set = useMemo(()=>{
+    try { return checkProofSet(doc,proof.id); }
+    catch { return null; }
+  },[doc,proof.id]);
   const index = pieces.indexOf(proof);
   const [busy, setBusy] = useState(false);
   const [exportError, setExportError] = useState("");
@@ -360,6 +367,27 @@ function Review({ document: doc, pieces, proof, readOnly, revision, projectCopy,
             <div className="flex justify-between"><dt className="text-muted-foreground">图层</dt><dd>{items.length} 项 · {items.filter(i => flags.get(i.id)?.locked).length} 锁定</dd></div>
           </dl>
         </div>
+        {proof.scope.frameId && onRequestCritique && !readOnly && <div className="border-b border-border px-5 py-4">
+          <button type="button" data-testid="sol-proof-ask" disabled={!url || busy || revision===undefined}
+            onClick={()=>onRequestCritique(proof.scope.frameId!,proof.label)} className={secondary+" w-full"}>
+            <Scan size={14}/>请设计助手审这张</button>
+          <p className="mt-2 text-xs leading-5 text-muted-foreground">下一步确认后才会发送当前画框，可能产生视觉与文字模型费用。</p>
+        </div>}
+        {set===null ? <p role="alert" className="p-5 text-xs text-warning">尺寸关联不完整，请回到画布核对。</p> : set.length>0 &&
+          <section aria-label="整套校对" className="border-b border-border p-5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">整套校对 · {set.length} 幅</h3>
+              {onPack && <button type="button" className={action+" underline"} disabled={busy || revision===undefined}
+                onClick={()=>onPack(set[0]!.id)}>返回打包</button>}
+            </div>
+            <p className="my-2 text-xs leading-5 text-muted-foreground">比对尺寸、原生文字和图片来源。图内文字与实际效果请逐幅查看。</p>
+            {set.map(entry=><button type="button" key={entry.id} data-testid="sol-set-piece" data-frame={entry.id}
+              disabled={entry.hidden || busy} aria-pressed={entry.id===proof.id} onClick={()=>onActive(entry.id)}
+              className="mt-1 block w-full rounded-lg px-2 py-2 text-left text-xs hover:bg-muted aria-pressed:bg-accent-soft disabled:opacity-60">
+              <span className="flex justify-between gap-2"><strong>{entry.label}</strong><span className="tabular-nums">{entry.dimensions}</span></span>
+              {entry.issues.length>0 && <span className="mt-1 block text-warning">{entry.issues.join(" · ")}</span>}
+            </button>)}
+          </section>}
         {blob && <ImageMeasure key={url} scene={scene} blob={blob} />}
         <div className="flex-1 p-5">
           <h3 className="flex items-center gap-2 text-sm font-semibold"><Scan size={16} />原生文字 <span className="font-normal text-muted-foreground">{copy.rows.length}</span></h3>

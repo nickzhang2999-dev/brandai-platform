@@ -45,14 +45,35 @@ class StudioLayerSeparationRegion(StrictModel):
     matchedPixels: int = Field(gt=0, le=1024 * 1024)
 
 
+class StudioLayerContactRegion(StrictModel):
+    upperOrder: int = Field(gt=0)
+    lowerOrder: int = Field(ge=0)
+    left: int = Field(ge=0)
+    top: int = Field(ge=0)
+    width: Dimension
+    height: Dimension
+    alignedColumns: int = Field(ge=8, le=1024)
+
+
 class StudioLayerSeparationReport(StrictModel):
     revision: Literal["layer-separation-r1"]
     status: Literal["SUSPECTED_RESIDUE", "INCONCLUSIVE", "UNAVAILABLE"]
     layerCount: int = Field(ge=2, le=10)
     regions: list[StudioLayerSeparationRegion] = Field(max_length=8)
+    contactRegions: list[StudioLayerContactRegion] | None = Field(default=None, max_length=4)
+
+    @field_validator("contactRegions", mode="before")
+    @classmethod
+    def no_null_contacts(cls, value):
+        if value is None:
+            raise ValueError("contactRegions must be omitted, not null")
+        return value
 
     @model_validator(mode="after")
     def coherent_edges(self):
+        if any(self.status == "UNAVAILABLE" or r.upperOrder >= self.layerCount
+               or r.lowerOrder >= r.upperOrder or r.alignedColumns > r.width for r in self.contactRegions or []):
+            raise ValueError("Contact samples need an ordered pair of layers and a measurable span")
         if ((self.status == "SUSPECTED_RESIDUE") != bool(self.regions)
                 or any(r.upperOrder >= self.layerCount or r.lowerOrder >= r.upperOrder
                        or r.matchedPixels > r.width * r.height for r in self.regions)):
@@ -89,6 +110,8 @@ class StudioLayerQualityReport(StrictModel):
     @model_validator(mode="after")
     def coherent_measurements(self):
         if self.separation and ((self.status == "UNAVAILABLE" and self.separation.status != "UNAVAILABLE")
+                or any(r.left + r.width > self.sourceWidth or r.top + r.height > self.sourceHeight
+                       or r.alignedColumns > (self.sampleWidth or 0) for r in self.separation.contactRegions or [])
                 or any(r.left + r.width > self.sourceWidth or r.top + r.height > self.sourceHeight
                        for r in self.separation.regions)
                 or sum(r.matchedPixels for r in self.separation.regions) > (self.sampleWidth or 0) * (self.sampleHeight or 0)):

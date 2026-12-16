@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { emptyOwnedDocument, type OwnedCanvasItem } from "../src/lib/owned-canvas-model";
 import { requireOwnedLayerRepairMaterial, requireOwnedLayerRepairSource } from "../src/components/owned-canvas/owned-layer-repair";
 import { StudioDecompositionView } from "../../../packages/contracts/src/studio-decomposition";
+import { generatedOwnedSourceShapeId, placeGeneratedOwnedLayers } from "../src/components/owned-canvas/owned-generated-layer-placement";
 
 const task = StudioDecompositionView.parse({ requestId: "task", mutationId: "00000000-0000-4000-8000-000000000001", projectId: "p", sourceShapeId: "shape:original", assetId: "original", assetSha256: "a".repeat(64), documentRevision: 0,
   sourceWidth: 1024, sourceHeight: 768, layerCount: 2, status: "SUCCEEDED", error: null, createdAt: "2026-10-30T00:00:00.000Z", expiresAt: "2026-10-30T00:06:00.000Z", archiveExpiresAt: null, canRetryArchive: false,
@@ -12,6 +13,18 @@ document.items = [original, { ...original, id: "shape:foreground", assetId: "l1"
 const material = { assetId: task.assetId, assetSha256: task.assetSha256, url: original.url!, width: 1024, height: 768 };
 
 describe("explicit layer background repair source", () => {
+  it("keeps the automatic parent editable but never rebinds a legacy random ID by asset alone", async () => {
+    const automatic = { ...task, sourceShapeId: await generatedOwnedSourceShapeId(task.assetId) };
+    const current = { ...original, id: automatic.sourceShapeId };
+    const expand = (image: OwnedCanvasItem) => placeGeneratedOwnedLayers({ ...document, items: [image] },
+      automatic, "w", material, [], { besideSource: true });
+    const placed = await expand(current);
+    expect(requireOwnedLayerRepairSource(placed.document, automatic, "p")).toEqual(current);
+    const legacy = await expand(original);
+    expect(legacy.document.items[0]).toEqual(original);
+    expect(() => requireOwnedLayerRepairSource(legacy.document, automatic, "p")).toThrow(/原图对象.*不一致.*不关联本次分层/);
+    expect(() => requireOwnedLayerRepairSource(legacy.document, { ...automatic, assetSha256: "c".repeat(64) }, "p")).toThrow(/已变化/);
+  });
   it("targets the saved original even when a decomposed layer follows it; no input is mutated", () => {
     const before = structuredClone(document);
     expect(requireOwnedLayerRepairSource(document, task, "p")).toBe(original);

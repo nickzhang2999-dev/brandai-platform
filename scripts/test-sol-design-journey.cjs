@@ -361,7 +361,23 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
         objects:contracts.solObjectReadback(await read(),preview.affected)}});
     }
     const req=contracts.SolCanvasTaskRequest.parse(input);
-    assert.equal(req.revision,state().revision);assert.equal(req.inspect,undefined);
+    assert.equal(req.revision,state().revision);
+    if (masterOnly && req.inspect) {
+      assert.equal(req.inspect.scope,'rendered_frame');
+      assert.deepEqual(req.selectedIds,[req.inspect.frameId]);
+      assert(!req.parentTaskId && !req.constraints && !req.candidateId);
+      const frame=(await read()).items.find(i=>i.id===req.inspect.frameId);
+      assert.equal(frame.kind,'frame');
+      const requestId='svi_'+hash(req.mutationId).slice(0,32);
+      return contracts.SolCanvasTaskView.parse({
+        id:'sco_'+hash(req.mutationId),mutationId:req.mutationId,revision:req.revision,status:'SUCCEEDED',error:null,
+        recommendation:'试着缩短副标题和主标题的距离。',message:req.message,
+        visual:{...req.inspect,revision:req.revision,renderSha256:hash(frame.id),width:frame.w,height:frame.h,evidence:['固定观察']},
+        visualReceipt:{requestId,scope:req.inspect.scope,state:'valid',serviceDispatch:'attempted',localReservation:'reserved',
+          settlement:'provider_usage_reported',updatedAt:new Date().toISOString()},
+      });
+    }
+    assert.equal(req.inspect,undefined);
     const row={id:'sco_'+hash(req.mutationId),mutationId:req.mutationId,revision:req.revision,status:'SUCCEEDED',
       sourceBriefId:brief.id,parentTaskId:req.parentTaskId,message:req.message,goal:brief.conversation.message,error:null};
     if(masterOnly){

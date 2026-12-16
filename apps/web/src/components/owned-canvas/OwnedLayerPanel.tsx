@@ -30,6 +30,7 @@ export function OwnedLayerPanel({ api, workspaceId, projectId, userId, document,
   const [newFor, setNewFor] = useState<string | null>(null);
   const options = useRef<HTMLDetailsElement>(null), readVersion = useRef(0);
   const [comparisonId, setComparisonId] = useState<string | null>(null);
+  const repairOptions = useRef<HTMLDivElement>(null);
   const [pending, setPending] = useState(false), [busy, setBusy] = useState(false), [reading, setReading] = useState(false);
   const [blocked, setBlocked] = useState(false), [notice, setNotice] = useState("");
   const [downloads, setDownloads] = useState<Record<string, { state: "preparing" | "started" | "error"; message: string }>>({});
@@ -203,7 +204,11 @@ export function OwnedLayerPanel({ api, workspaceId, projectId, userId, document,
       {task.analysisSummary && <p className="text-xs leading-5 text-muted-foreground">{task.analysisSummary}</p>}
       {task.error && <div role="alert" className="text-xs leading-5 text-muted-foreground"><p>{/画幅|尺寸比例/.test(task.error) ? "分层结果尺寸与原图不一致，已保留原图。" : task.error}</p>{/画幅|尺寸比例/.test(task.error) && <details><summary>查看详情</summary>{task.error}</details>}</div>}
       {task.status === "SUCCEEDED" && <><OwnedLayerQualitySummary task={task} /><button type="button" className={control} data-testid="owned-layer-compare-toggle" aria-expanded={comparisonId === task.requestId} onClick={() => setComparisonId(value => value === task.requestId ? null : task.requestId)}>{comparisonId === task.requestId ? "收起原图对照与图层" : "查看原图对照与图层"}</button></>}
-      {comparisonId === task.requestId && task.layers.length > 0 && <><OwnedLayerComparison key={`${workspaceId}:${projectId}:${task.requestId}`} task={task} workspaceId={workspaceId} projectId={projectId} userId={userId} /><div className="grid grid-cols-2 gap-2">{task.layers.map(layer => {
+      {comparisonId === task.requestId && task.layers.length > 0 && <><OwnedLayerComparison key={`${workspaceId}:${projectId}:${task.requestId}`} task={task} workspaceId={workspaceId} projectId={projectId} userId={userId}
+        onLocateRepair={backgroundRepair && task.status === "SUCCEEDED" ? () => {
+          repairOptions.current?.focus({ preventScroll: true });
+          repairOptions.current?.scrollIntoView({ block: "nearest" });
+        } : undefined} /><div className="grid grid-cols-2 gap-2">{task.layers.map(layer => {
         const label = layer.name || `图层 ${layer.order + 1}`;
         // No pixel reaches the visible-ink threshold: the model returned an
         // almost empty layer. Keep it (never drop real pixels) but say so.
@@ -221,9 +226,11 @@ export function OwnedLayerPanel({ api, workspaceId, projectId, userId, document,
         if (!reason) { try { requireOwnedLayerRepairSource(document, task, projectId); } catch (error) { reason = message(error); } }
         if (!reason && readOnly) reason = "当前项目为只读，可检查图层，不能提交背景修复。";
         if (!reason && backgroundRepair.pending) reason = "请先到任务记录确认上一份操作，再修复背景。";
-        return <div className="space-y-2 rounded-xl bg-muted p-3" data-testid="owned-layer-repair">
+        if (!reason && (blocked || pending)) reason = "请先检查上次分层状态，确认结果后再修复背景。";
+        return <div className="space-y-2 rounded-xl bg-muted p-3" data-testid="owned-layer-repair"
+          ref={comparisonId === task.requestId ? repairOptions : undefined} tabIndex={-1} role="group" aria-label="背景修复选项">
           <button type="button" className={control} data-testid="owned-layer-repair-open" disabled={!backgroundRepair.available || !!reason || readOnly || busy || pending || blocked} onClick={() => void repair(task)}>修复原图背景</button>
-          <p className="text-xs leading-5 text-muted-foreground">在原图上涂抹主体和需移除的投影，另存背景修复版本。遮挡处由模型推断，需检查纹理与结构；现有图层保留。</p>
+          <p className="text-xs leading-5 text-muted-foreground">在原图上涂抹主体和需移除的投影，确认提交后才调用付费模型，结果另存。遮挡处由模型推断，请检查纹理与结构。现有图层保留。</p>
           {reason && <p className="text-xs leading-5 text-muted-foreground" data-testid="owned-layer-repair-reason">{reason}</p>}
         </div>;
       })()}

@@ -18,6 +18,7 @@ const offer={primarySkill:"targeted-revision",recommendation:"已批准并导出
 type DeliveryTurn={unbound?:boolean;noGate?:boolean;denied?:boolean;nativeCanvasOnly?:boolean;access?:"review"|"suggest"|"prepare-edit";
   query?:"none"|"snapshot"|"missing-receipt"|"receipt-only"|"find"|"other"|"refused"};
 function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair?:boolean;correction?:unknown;budget?:number;visualSource?:string;
+  message?:string;inspection?:{error:boolean;outcome:string|null};reviewOnly?:true;
   deliveryTurn?:DeliveryTurn;extraTool?:string;loaded?:string;withoutObjectTools?:boolean;continuation?:boolean;skipCanvas?:boolean}={}){
   vi.stubEnv("SOL_DSH_EXECUTABLE","fixture");
   const record=vi.fn<ExecutionJournal["record"]>().mockResolvedValue(undefined);
@@ -49,6 +50,9 @@ function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair
       const seq=repair?9:5;
       const calls=repair?1:3;
       const evidence=(item:unknown)=>stdout.write(JSON.stringify({op:"evidence",item})+"\n");
+      if (!repair && options.inspection) evidence({kind:"tool_result",tool:"inspect_visual",seq:2,...options.inspection});
+      if (options.reviewOnly && options.extraTool==="preview_objects")
+        stdout.write(JSON.stringify({op:"preview_objects",args:{operations:[]}})+"\n");
       // Deliver the lookup through the real session pipe, independently of
       // the tool names attested later by the fixed native reply.
       if(turn && !repair && query!=="none" && query!=="receipt-only"){
@@ -69,13 +73,13 @@ function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair
     return {stdin,stdout,kill:vi.fn()};
   });
   const result=planSessionBrief({product:"香水",brand:"样片",goal:"",audience:"",approvedCopy:"",visualRequirements:"",rules:[]},
-    {message:turn?"将选中图片排成主图、竖版海报和横幅，标题用一壶春色。":"请对比左右两图的瓶盖，只点评，不修改。",
-      access:turn?.access??"prepare-edit",nativeCanvasOnly:turn?.nativeCanvasOnly??true},
+    {message:options.message??(turn?"将选中图片排成主图、竖版海报和横幅，标题用一壶春色。":"请对比左右两图的瓶盖，只点评，不修改。"),
+      access:turn?.access??(options.reviewOnly?"review":"prepare-edit"),nativeCanvasOnly:turn?.nativeCanvasOnly??true},
     {id:"a".repeat(64),affinity:"test",resume:false,audience:""},5000,
     {canvas:{name:"画布",revision:5,continuation:options.continuation?{}:undefined},work:[],
       vision:options.vision??(turn?{versionId:null,checkedHash:null,evidence:[]}:vision)},
     options.budget??4,new AbortController().signal,undefined,undefined,{record,claimRepair:async()=>true},false,
-    options.withoutObjectTools?undefined:{previewObjects,hasPreview:()=>true,
+    options.withoutObjectTools?undefined:{reviewOnly:options.reviewOnly,previewObjects,hasPreview:()=>true,
       ...(turn && {queryObjects,deliverySource:turn.unbound?undefined:target.shapeId,acceptDelivery:turn.noGate?undefined:acceptDelivery})});
   return {result,frames,record,previewObjects,queryObjects,acceptDelivery};
 }
@@ -98,6 +102,56 @@ it.each([false,true])("uses the current image read to offer unapproved linked la
 
 const offerSizes=(sizes:unknown)=>({...offer,delivery:{...delivery,sizes}});
 const deliveryRun={deliveryTurn:{},loaded:"targeted-revision"};
+it.each([null,"disabled"])("accepts a confirmed empty visual lookup (%s), without claiming a visual review",async outcome=>{
+  const trial=replay({...deliveryRun,message:"把选中图做成电商方图+小红书竖版+首页横幅，主标题「向山而行」，副标题：春茶  新采。",
+    answer:offer,extraTool:"inspect_visual",inspection:{outcome,error:false}});
+  await expect(trial.result).resolves.toMatchObject({delivery:{...delivery,title:"向山而行",subtitle:"春茶  新采"},
+    review:{checkedHash:null,evidence:[]},audit:{providerCalls:3}});
+  expect(trial.frames).toHaveLength(1);
+  expect(trial.previewObjects).not.toHaveBeenCalled();
+});
+
+it.each([
+  {inspection:{outcome:"disabled",error:true}}, {inspection:{outcome:"read",error:false}},
+  {inspection:{outcome:"denied",error:false}}, {inspection:{outcome:"unexpected",error:false}},
+  {vision:{...vision,rendered:undefined}}, {vision:{...vision,rendered:{...render,receiptState:"unknown"}}},
+  {deliveryTurn:{query:"find" as const}}, {deliveryTurn:{query:"refused" as const}},
+  {continuation:true},{extraTool:"preview_objects"},
+])("does not turn visual evidence, errors or missing permissions into an empty read %#",async opts=>{
+  const trial=replay({...deliveryRun,extraTool:"inspect_visual",inspection:{error:false,outcome:null},...opts,answer:offer});
+  await expect(trial.result).rejects.toThrow();
+  expect(trial.frames.length).toBeLessThanOrEqual(2);
+});
+
+it.each(["做一套方图、竖版和横幅，只审稿。","不用多尺寸，请点评。","先不要做方图和横幅。","仅移动横幅和方图的标题。",
+  "做方图和 9:16 竖图。","做方图 1080×1440 和横幅。","对比这张图，标题「做方图和横幅」。"])(
+  "does not offer channels for contradictory, ordinary or refused requests %s", async message=>{
+    const trial=replay({...deliveryRun,message,answer:offer});
+    await expect(trial.result).rejects.toThrow();
+    expect(trial.acceptDelivery).not.toHaveBeenCalled();
+    expect(trial.frames[0]!.prompt).not.toContain("delivery.sizes");
+  });
+
+it("limits a correction to explicitly requested channels and the master layout",async()=>{
+  const message="用选中图做成方图与横幅。母稿左文右图。主标题原样使用「一方天地」，眉题「山间」，副标题「茶  ·  器」。";
+  const trial=replay({...deliveryRun,message,answer:{...offer,delivery:{...delivery,layout:"poster",sizes:["portrait"]}},
+    correction:{fields:{"delivery.sizes":["square","landscape"],"delivery.layout":"editorial"}}});
+  await expect(trial.result).resolves.toMatchObject({delivery:{...delivery,layout:"editorial",sizes:["square","landscape"],
+    title:"一方天地",kicker:"山间",subtitle:"茶  ·  器"}});
+  expect(trial.frames[0]!.prompt).toContain('{"sizes":["square","landscape"]}');
+  expect(trial.frames[1]!.prompt).toContain('"delivery.sizes":["square","landscape"]');
+  expect(trial.frames[1]!.prompt).toContain('"delivery.layout":"editorial"');
+  expect(trial.queryObjects).toHaveBeenCalledOnce();
+});
+
+it.each([["square"],["square","landscape","portrait"]].map(sizes=>({sizes})))(
+  "does not invent missing channels, accept extras or resend when repair is unavailable %#",async({sizes})=>{
+    const trial=replay({...deliveryRun,budget:3,message:"做一套方图和横幅，标题「花与器」。",answer:offerSizes(sizes)});
+    await expect(trial.result).rejects.toThrow();
+    expect(trial.frames).toHaveLength(1);
+    expect(trial.acceptDelivery).not.toHaveBeenCalled();
+  });
+
 it("normalizes exact dimensions locally while keeping the wire contract and the prompt example canonical",async()=>{
   const sizes=[{width:1920,height:1080},"1080x1080","1080 px × 1440 px"];
   const {result,frames,record,acceptDelivery}=replay({...deliveryRun,answer:offerSizes(sizes)});
@@ -210,9 +264,28 @@ it.each([false,true])("retains the current rendered critique without write autho
   }
 });
 it("allows a selected frame with the same receipt protections",async()=>{
-  const {result}=replay({vision:{...vision,rendered:{...render,scope:"rendered_frame",frameId:"frame:a"}},
+  const frame={...vision,rendered:{...render,scope:"rendered_frame",frameId:"frame:a"}};
+  const {result}=replay({vision:frame,
     answer:{recommendation:"画框右侧留白足够。"}});
   await expect(result).resolves.toMatchObject({kind:"review",review:{checkedHash:vision.checkedHash}});
+  const proof=replay({reviewOnly:true,vision:frame,repair:true});
+  await expect(proof.result).resolves.toMatchObject({kind:"review",audit:{skill:"design-critique/v1"},
+    review:{checkedHash:vision.checkedHash,evidence:vision.evidence,editInstruction:null}});
+  expect(proof.frames[0]).toMatchObject({facts:{access:"review",objectPreview:false}});
+  expect(proof.frames[0]?.prompt).not.toMatch(/targeted-revision|layerChange|preview_objects/);
+  for(const unavailable of [vision,{...frame,rendered:{...frame.rendered,receiptState:"unknown"}}]){
+    const invalid=replay({reviewOnly:true,vision:unavailable});
+    await expect(invalid.result).rejects.toThrow("只读审稿");
+    expect(invalid.frames).toHaveLength(0);
+  }
+  for(const attempt of [{extraTool:"preview_objects"},{skipCanvas:true},
+    {loaded:"targeted-revision",answer:{primarySkill:"targeted-revision",recommendation:"可以批准了。"}},
+    {repair:true,correction:{...answer,previewId:"11111111-1111-4111-8111-111111111111"}},
+    {repair:true,correction:offer}]) {
+    const denied=replay({reviewOnly:true,vision:frame,...attempt});
+    await expect(denied.result).rejects.toThrow();
+    expect(denied.previewObjects).not.toHaveBeenCalled();
+  }
 });
 it.each([
   {vision:{...vision,rendered:undefined}},

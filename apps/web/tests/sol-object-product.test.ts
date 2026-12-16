@@ -1,4 +1,5 @@
 import { compileDelivery, deliverySource, validateDelivery } from "../src/lib/sol-delivery";
+import { deliveryRequest } from "../src/lib/sol-delivery-request";
 import type { Prisma } from "@brandai/db";
 import type { StudioProjectContextSnapshot } from "@brandai/contracts";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -151,4 +152,21 @@ it("preserves current label-bound copy across model revisions and fails closed o
   expect(build("眉题「永久有效」")).toBeUndefined();
   expect(build("主标题「」")).toBeUndefined();
   expect(build("主标题「" + "字".repeat(81) + "」")).toBeUndefined();
+});
+
+it("derives requested outputs from the current task, excluding source dimensions, master and quoted prose",()=>{
+  expect(deliveryRequest("把方图适配成横幅，主标题「小红书竖版，春日版」，副标题：春风  又至。"))
+    .toMatchObject({requested:true,sizes:["landscape"],copy:{title:"小红书竖版，春日版",subtitle:"春风  又至"}});
+  expect(deliveryRequest("用选中的图做多尺寸排版。母稿方形画册，做小红书竖版和横幅。请勿重新生图。"))
+    .toMatchObject({requested:true,layout:"square",sizes:["portrait","landscape"]});
+  expect(deliveryRequest("做 1:1、3:4、16:9 三种渠道图。母稿左右编排。"))
+    .toMatchObject({requested:true,layout:"editorial",sizes:["square","portrait","landscape"]});
+  const goal=deliveryRequest("需要方图 square 1080×1080、竖版 portrait 1080×1440、横幅 landscape 1920×1080。母稿左文右图。主标题「茶席」，眉题「TEA  01」。");
+  expect(goal).toMatchObject({requested:true,layout:"editorial",sizes:["square","portrait","landscape"]});
+  const plan={sourceId:image.id,layout:"editorial" as const,title:"模型给的标题",sizes:goal.sizes};
+  const compile=(proposal:typeof plan)=>compileDelivery(proposal,goal,image.id,new Set([image.id]),[]);
+  expect(compile(plan)).toMatchObject({title:"茶席",kicker:"TEA  01"});
+  expect(compile({...plan,sizes:["portrait","square"]})).toBeUndefined();
+  expect(compile({...plan,sourceId:other.id})).toBeUndefined();
+  expect(compileDelivery(plan,goal,image.id,new Set([image.id]),["茶席"])).toBeUndefined();
 });

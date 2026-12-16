@@ -9,7 +9,7 @@ import {
   createOwnedVariants, fitVariant, planVariantText, readOwnedVariants, syncVariantText, validVariantFrame, variantKeys,
   variantSizes, type OwnedVariant, type VariantAlignment, type VariantPlan, type VariantSize,
 } from "../../lib/owned-canvas-variants";
-import { exportVariantZip } from "../../lib/owned-canvas-variants-zip";
+import { canPackageMaster, exportVariantZip } from "../../lib/owned-canvas-variants-zip";
 
 type Props = {
   document: Doc;
@@ -18,6 +18,7 @@ type Props = {
   onChange: (doc: Doc) => void;
   currentDocument: () => Doc | null;
   onNotice: (message: string) => void;
+  inspectSet?: (id: string) => void;
 };
 
 const button = "inline-flex items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-3 py-2 text-sm font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40";
@@ -32,7 +33,7 @@ export function OwnedVariants(props: Props) {
   </>;
 }
 
-export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDocument, onChange, onNotice, close, prepared }: Props & { close: () => void; prepared?: string }) {
+export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDocument, onChange, onNotice, inspectSet, close, prepared }: Props & { close: () => void; prepared?: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const allowed = useRef(!readOnly);
   allowed.current = !readOnly;
@@ -44,12 +45,19 @@ export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDo
 
   const [align, setAlign] = useState<VariantAlignment>("center");
   const [includePsd, setIncludePsd] = useState(!!prepared);
+  const [includeMaster, setIncludeMaster] = useState(false);
   let links: OwnedVariant[] = [], problem = "";
   try { links = readOwnedVariants(doc); }
   catch { problem = "多尺寸关联读取失败。请保留原稿并重新打开。"; }
   const byId = new Map(doc.items.map(i => [i.id, i]));
   const linked = new Set(links.map(e => e.frame));
   const masters = doc.items.filter(i => i.kind === "frame" && !i.hidden && i.opacity && !i.frameId && !linked.has(i.id));
+  const titles = new Map<string, { size: number; text: string }>();
+  for (const i of doc.items) {
+    if (!i.frameId || i.kind !== "text" || i.hidden || !i.opacity || !i.text?.trim()) continue;
+    const size = i.fontSize ?? 24;
+    if (size > (titles.get(i.frameId)?.size ?? 0)) titles.set(i.frameId, { size, text: i.text });
+  }
   const [master, setMaster] = useState(() => {
     if (prepared) return prepared;
     const selected = byId.get(selectedIds[0] ?? ""), frame = selected?.frameId ?? selected?.id;
@@ -61,6 +69,8 @@ export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDo
   const selected = variants.filter(e => targets.includes(e.frame)).map(e => e.frame);
   const changes = review?.changes.filter(c => picked.includes(c.target)) ?? [];
   const original = masters.find(m => m.id === master);
+  const masterAvailable = canPackageMaster(original);
+  const downloadCount = selected.length + Number(masterAvailable && includeMaster);
   const canWrite = !readOnly && original && !original.locked && !original.rotation && !original.groupId;
   useEffect(() => {
     const element = dialog.current!;
@@ -80,10 +90,13 @@ export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDo
     try {
       check();
       if (action === "download") {
-        const zip = await exportVariantZip(doc, master, selected, { active, includePsd });
+        const zip = await exportVariantZip(doc, master, selected, {
+          active, includePsd, includeMaster,
+          progress: (name, index, total) => setBusy("正在打包" + name + " · " + index + " / " + total),
+        });
         check();
         const a = window.document.createElement("a");
-        a.href = URL.createObjectURL(zip); a.download = "DeepFlare-" + selected.length + "-sizes.zip";
+        a.href = URL.createObjectURL(zip); a.download = "DeepFlare-" + downloadCount + "-sizes.zip";
         a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
         setReport("已开始下载，请检查 ZIP 中的图片和尺寸。");
         return;
@@ -112,7 +125,7 @@ export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDo
   }
 
   return <dialog ref={dialog} aria-label="多尺寸交付" onCancel={close} onKeyDown={e => e.stopPropagation()}
-    className="m-auto max-h-[88dvh] w-[min(520px,94vw)] overflow-auto rounded-3xl border border-border bg-card p-5 text-foreground shadow-xl backdrop:bg-foreground/30">
+    className="m-auto max-h-[92dvh] w-[min(520px,94vw)] overflow-auto rounded-3xl border border-border bg-card p-3 text-foreground shadow-xl backdrop:bg-foreground/30 sm:p-5">
     <div className="mb-4 flex items-center justify-between">
       <h2 className="flex items-center gap-2 font-semibold"><PanelsTopLeft size={18} className="text-primary"/>多尺寸交付</h2>
       <button type="button" className="rounded-full p-2 hover:bg-muted" aria-label="关闭多尺寸" onClick={close}><X size={17}/></button>
@@ -120,10 +133,10 @@ export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDo
     {problem || !masters.length ? <p className="text-sm">{problem || "先用画框工具框住要复用的图文，再来这里创建多种尺寸。"}</p> :
     <fieldset disabled={!!busy} className="min-w-0 space-y-4">
       <label className="block text-sm">母稿画框
-        <select className="mt-1.5 w-full rounded-xl border border-border bg-background p-2" value={master} onChange={e => {
-          setMaster(e.target.value); setSizes([]); setTargets([]); setIncludePsd(false); setAlign("center"); reset();
+        <select className="mt-1.5 w-full min-w-0 max-w-full rounded-xl border border-border bg-background p-2" value={master} onChange={e => {
+          setMaster(e.target.value); setSizes([]); setTargets([]); setIncludePsd(false); setIncludeMaster(false); setAlign("center"); reset();
         }}>
-          {masters.map((f, i) => <option key={f.id} value={f.id}>画框 {i + 1}　{Math.round(f.w)} × {Math.round(f.h)}　{doc.items.find(t => t.frameId === f.id && t.kind === "text" && !t.hidden)?.text?.slice(0, 20)}</option>)}
+          {masters.map((f, i) => <option key={f.id} value={f.id}>画框 {i + 1}　{Math.ceil(f.w)} × {Math.ceil(f.h)}　{titles.get(f.id)?.text.slice(0, 20)}</option>)}
         </select>
       </label>
       <div className="grid grid-cols-3 gap-2">
@@ -139,11 +152,11 @@ export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDo
               style={{ width: size.w * unit, height: size.h * unit }}>
               {fit && original ? <span className="absolute bg-primary/60" style={{ left: fit.left * unit, top: fit.top * unit,
                 width: original.w * fit.scale * unit, height: original.h * fit.scale * unit }}/> :
-                <span className="absolute inset-0 grid place-items-center bg-accent-soft text-primary">✓</span>}
+                <span className="absolute inset-0 grid place-items-center bg-accent-soft text-primary">{checked && valid ? "✓" : ""}</span>}
             </span></span>
             <span className="font-medium"><input type="checkbox" aria-label={size.label} checked={checked} disabled={!valid}
               className="mr-1 accent-primary" onChange={() => { reset(); if (entry) setTargets(toggle(targets, entry.frame)); else setSizes(toggle(sizes, key)); }}/>{size.label}</span>
-            <span className="text-muted-foreground">{size.w} × {size.h}</span>
+            <span className="text-center tabular-nums text-muted-foreground">{size.w} × {size.h}</span>
             <span className={entry ? "text-primary" : "text-muted-foreground"}>{entry ? valid ? "已创建" : "画框已变化" : "待创建"}</span>
           </label>;
         })}
@@ -162,14 +175,23 @@ export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDo
       {variants.length < 3 && <button type="button" className={primary + " w-full"} data-testid="owned-variants-create"
         disabled={!canWrite || !sizes.length} onClick={() => void run("create")}>创建所选新尺寸{sizes.length ? "（" + sizes.length + "）" : ""}</button>}
       {!!variants.length && <section className="space-y-3 border-t border-border pt-3">
+        <label className="flex flex-wrap items-center gap-2 text-sm"><input className="accent-primary" type="checkbox"
+          data-testid="owned-variants-include-master" aria-label="同时打包母稿" disabled={!masterAvailable} checked={includeMaster && masterAvailable}
+          onChange={e => { setIncludeMaster(e.target.checked); setReport(""); }}/>同时打包母稿
+          <span className="ml-auto text-xs tabular-nums text-muted-foreground">{masterAvailable && original ?
+            Math.ceil(original.w) + " × " + Math.ceil(original.h) + " px" : "母稿暂不可打包"}</span>
+        </label>
         <label className="flex items-center gap-2 text-sm"><input className="accent-primary" type="checkbox" checked={includePsd}
-          onChange={e => setIncludePsd(e.target.checked)}/>同时打包可编辑 PSD</label>
-        <p className="text-xs leading-5 text-muted-foreground">仅含勾选的已有尺寸、PNG 和交付清单。PSD 保留画布文字，图片内的字仍是像素。每包最多 64 MiB。</p>
+          onChange={e => { setIncludePsd(e.target.checked); setReport(""); }}/>同时打包可编辑 PSD</label>
+        <p className="text-xs leading-5 text-muted-foreground">PSD 保留画布文字，图片内的字仍是像素。每包最多 64 MiB。</p>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground">已选 {selected.length} 个已有尺寸</span>
+          <span className="text-xs tabular-nums text-muted-foreground" aria-live="polite">{downloadCount ?
+            downloadCount + " PNG" + (includePsd ? " + " + downloadCount + " PSD" : "") + " + 清单" : "请选择要打包的画框"}</span>
           <div className="flex flex-wrap gap-2">
             <button type="button" data-testid="owned-variants-sync" disabled={!selected.length || !canWrite} className={button} onClick={() => void run("preview")}>核对文案</button>
-            <button type="button" data-testid="owned-variants-download" disabled={!selected.length} className={button} onClick={() => void run("download")}><Download size={14}/>打包下载</button>
+            {masterAvailable && inspectSet && <button type="button" data-testid="owned-variants-inspect" className={button}
+              onClick={() => { if (currentDocument() === doc) { close(); inspectSet(master); } }}>整套校对</button>}
+            <button type="button" data-testid="owned-variants-download" disabled={!downloadCount} className={primary+" inline-flex items-center gap-1.5"} onClick={() => void run("download")}><Download size={14}/>打包下载</button>
           </div>
         </div>
         {review && (review.snapshot !== doc ? <p className="text-xs">画布已变化，请重新核对。</p> : <>

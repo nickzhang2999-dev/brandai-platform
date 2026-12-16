@@ -18,6 +18,9 @@ import { canvasReceiptJournal, canvasTranscript, previousTaskId, type CanvasTurn
 
 type Props={
   desk?:SolDesk;
+  reviewEntry?:{id:string;revision:number;label:string};
+  dismissReview?:()=>void;
+  onReviewFrame?:(id:string)=>void;
   workspaceId:string;projectId:string;userId:string;readOnly:boolean;revision?:number;
   selectedIds:string[];frameId?:string;
   savedDocument?:OwnedCanvasDocument|null;
@@ -81,7 +84,7 @@ async function canvasRequest(endpoint:string,userId:string,body?:object,signal?:
   return SolCanvasTaskView.nullable().parse(result);
 }
 
-export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,savedDocument,onDelivery,selectedIds,frameId,prepare,refresh,source,activePanel=true,onOpenBrief,generations,onOpenTask,onCanvasEmpty,hasImageHistory,desk}:Props){
+export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,savedDocument,onDelivery,reviewEntry,dismissReview,onReviewFrame,selectedIds,frameId,prepare,refresh,source,activePanel=true,onOpenBrief,generations,onOpenTask,onCanvasEmpty,hasImageHistory,desk}:Props){
   const base="/api/workspaces/"+encodeURIComponent(workspaceId)+"/projects/"+encodeURIComponent(projectId)+"/sol-poster-brief";
   const [row,setRow]=useState<SolCanvasTaskView|null>(null);
   const [localMessage,setLocalMessage]=useState("");
@@ -270,8 +273,15 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
 
   const blocked=submissionPaused || !!desk?.stale || !edit || !loaded || !activePanel || outdated || (!!parentTaskId && sourceStale) ||
     readOnly || busy || retryBlocked || !!unresolved.current || active(row) || (!pending.current && !message.trim());
-  async function submit(){
-    if(blocked || action.current || unresolved.current)return;
+  const canCritique=!!reviewEntry && !!desk && activePanel && !readOnly && !busy && !retryBlocked &&
+    !submissionPaused && loaded && !active(row) && !pending.current && !unresolved.current && !desk.stale &&
+    !!savedDocument && revision===reviewEntry.revision && frameId===reviewEntry.id &&
+    desk.selected?.length===1 && desk.selected[0]===frameId && selectedIds.length===1 && selectedIds[0]===frameId &&
+    !parentTaskId && !message.trim() && !constraints && !visual &&
+    !(row && !row.execution && (row.recoverablePreviewId || (row.preview && kept!==row.preview.previewId)));
+  async function submit(critique=false){
+    if((critique ? !canCritique : blocked) || action.current || unresolved.current)return;
+    dismissReview?.();
     atEnd.current=true;
     action.current=true;setBusy(true);setError("");
     try{
@@ -279,13 +289,21 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         const before=scopeVersion.current;
         setVisual(false);
         const scope=await prepare();
-        if(before!==scopeVersion.current || ((desk || visual || goals) && (revision!==scope.revision || frameId!==scope.frameId ||
+        if(before!==scopeVersion.current || ((desk || visual || goals || critique) && (revision!==scope.revision || frameId!==scope.frameId ||
           JSON.stringify(selectedIds)!==JSON.stringify(scope.selectedIds))))
-          throw new Error(visual?"画布版本或选区已变化，请重新确认审稿范围。":"画布版本或选区已变化，请重新提交。");
+          throw new Error(visual || critique?"画布版本或选区已变化，请重新确认审稿范围。":"画布版本或选区已变化，请重新提交。");
         if(parentTaskId && (requery ? requeryRevision!==scope.revision : parentRevision!==undefined && parentRevision!==scope.revision))
           throw new Error("原任务版本已变化，请从当前画布重新查找对象。");
         const inspect=frameId ? {scope:"rendered_frame",frameId} : {scope:"rendered_canvas"};
-        const next=SolCanvasTaskRequest.parse({action:"plan-objects",mutationId:crypto.randomUUID(),
+        // A proof action is always one fresh request for precisely one saved frame.
+        // Never promote a stale frame to whole-canvas inspection or inherit an edit.
+        if(critique && (!reviewEntry || scope.frameId!==reviewEntry.id || scope.revision!==reviewEntry.revision))
+          throw new Error("画框或版本已变化，请重新选择作品。");
+        const next=SolCanvasTaskRequest.parse(critique ? {
+          action:"plan-objects",mutationId:crypto.randomUUID(),revision:scope.revision,selectedIds:scope.selectedIds,
+          message:"请只审阅所选画框的实际成图，不改画布，不重新生图。核对主标题原文、商品完整性、文案与留白。结合画框内的实际位置，指出最影响交付的一处问题和具体修改建议。若没有明显问题请直说，看不清的内容请注明。",
+          reviewOnly:true,inspect:{scope:"rendered_frame",frameId:scope.frameId},
+        } : {action:"plan-objects",mutationId:crypto.randomUUID(),
           revision:scope.revision,selectedIds:scope.selectedIds,message,parentTaskId,candidateId,constraints,...(requery && {requery:true}),...(visual && {inspect})});
         if(desk){
           try{journal().remember(next.mutationId);}
@@ -573,6 +591,12 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     {row?.visual && <details open={row.status==="FAILED" || desk?.prefs.expanded} className="space-y-1 text-xs"><summary>视觉审稿 · 版本 {row.visual.revision}</summary>
       <ul className="space-y-1">{row.visual.evidence.map((value,index)=><li key={index}>{value}</li>)}</ul></details>}
     {row?.visualReceipt && <SolVisualReceiptDetails receipt={row.visualReceipt}/>}
+    {desk && row?.visual?.scope==="rendered_frame" && row.visual.frameId && row.visualReceipt?.state==="valid" &&
+      row.status==="SUCCEEDED" && onReviewFrame && <div className="flex flex-wrap items-center gap-2 text-xs">
+      {row.revision===revision && savedDocument?.items.some(i=>i.id===row.visual?.frameId && i.kind==="frame") ? <>
+        <button type="button" className={button} onClick={()=>onReviewFrame(row.visual!.frameId!)}>对照审稿原画框</button>
+      </> : <span>当前画布已变更，以上为历史审稿意见。</span>}
+    </div>}
     </div>
     {desk?<SolComposer desk={desk} value={message} onChange={setMessage} maxLength={SOL_REQUEST_MAX_LENGTH}
       label="画布设计要求" placeholder={working?"先写下一条，完成后再发送":row || parentTaskId?"继续说说你的想法…":onDelivery && selectedIds.length?"试试「标题用春日，做一套主图、竖版海报和横幅」":"描述想调整的画面或文字…"}
@@ -587,6 +611,14 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         :submissionPaused?<span>暂未开放画布任务。草稿会保留。{hasImageHistory && desk
           ? <button type="button" className="sd-link underline" onClick={()=>desk.switchMode("image")}>查看原图对话</button>
           : "可在本轮设置中重新读取。"}</span>
+        :reviewEntry?<div className="grid gap-2" data-testid="sol-frame-consent">
+          <span>{canCritique ? reviewEntry.label+" · 版本 "+reviewEntry.revision+"。仅发送这一幅的渲染图，核对商品、文字和构图。会使用视觉与文字模型，不改画布。"
+            : !loaded || working ? "正在核对画框与任务状态…" : "请核对当前选区、保存状态和待处理的任务，或返回审稿重新选取画框。"}</span>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={primary} disabled={!canCritique} onClick={()=>void submit(true)}>确认审稿一次</button>
+            <button type="button" className={button} disabled={busy} onClick={dismissReview}>取消</button>
+          </div>
+        </div>
         :visual?<span>已允许一次{frameId?"所选画框":"整张画布"}视觉审稿</span>
         :working && message.trim()?<span>保留补充内容，完成后由你发送。</span>:undefined}
       empty={empty && !readOnly}/> :

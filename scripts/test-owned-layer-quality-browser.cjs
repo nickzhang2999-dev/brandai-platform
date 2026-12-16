@@ -49,6 +49,10 @@ function task(id, qualityStatus, projectId = 'p') {
     layers:layerIds.map((assetId,order)=>({assetId,order,assetSha256:hash(bytes[order+1]),mimeType:'image/png',width:12,height:8,sizeBytes:bytes[order+1].length,url:`/api/workspaces/w/assets/${assetId}/raw`,alphaBounds:{left:0,top:0,width:12,height:8},inkCoverage:0.5}))};
 }
 const tasks = [task('legacy', null), task('match', 'COMPOSITE_MATCH'), task('review', 'REVIEW_REQUIRED'), task('unavailable', 'UNAVAILABLE')];
+tasks.find(value=>value.requestId==='review').quality.separation={
+  revision:'layer-separation-r1',layerCount:2,status:'INCONCLUSIVE',regions:[],
+  contactRegions:[{upperOrder:1,lowerOrder:0,left:2,top:2,width:8,height:5,alignedColumns:8}]
+};
 tasks.push({...task('old-failure', null),createdAt:'2026-10-20T00:00:00.000Z',status:'FAILED',layers:[],error:'上游 HTTP 403，原图片保留'});
 tasks.find(value=>value.requestId==='review').workflow={stage:'READY_FOR_REVIEW',assessment:{occlusions:[{target:'草地',kind:'CONTINUOUS_TEXTURE',evidence:'周围存在连续草纹',action:'INFER_BACKGROUND',reason:'可合理推断纹理'}],preserve:['保留白线和足球原像素'],shadowPolicy:'KEEP_WITH_SUBJECT',shadowEvidence:'投影与主体相连'},backgroundCompletion:'NOT_PERFORMED',independentQuality:'NOT_REVIEWED'};
 Object.assign(tasks.find(value=>value.requestId==='review'),{layerMode:'AUTO',analysisStatus:'SUCCEEDED',analysisSummary:'草地可合理补全'});
@@ -122,6 +126,11 @@ return <main className="mx-auto w-full max-w-2xl space-y-4 p-4"><p>交互测试�
   stage='ordered-composite';await toggle('legacy').click();await ready('legacy');
   assert.deepEqual(rawReads.map(value=>value.id),['legacy-source','legacy-back','legacy-front']);assert(rawReads.every(value=>value.user==='u'&&value.cookie));
   assert.deepEqual(await pixel(4,3),[220,70,90,255]);assert.deepEqual(await pixel(0,0),[124,92,255,255]);
+  const previewButton=name=>card('legacy').getByRole('button',{name,exact:true});
+  await previewButton('移开第 2 层').click();assert.deepEqual(await pixel(4,3),[124,92,255,255]);
+  await previewButton('隐藏第 2 层').click();assert.equal(await previewButton('移开第 2 层').getAttribute('aria-pressed'),'false');
+  await previewButton('还原预览，保留原图').click();assert.deepEqual(await pixel(4,3),[220,70,90,255]);
+  assert.equal(rawReads.length,3);assert.equal(posts,0);
   await page.getByRole('combobox',{name:'对照查看范围'}).selectOption('legacy-front');assert.deepEqual(await pixel(0,0),[0,0,0,0]);
   await page.getByRole('combobox',{name:'图层检查底色'}).selectOption('dark');assert.deepEqual(await pixel(0,0),[0,0,0,0]);
   await page.getByRole('combobox',{name:'图层检查放大'}).selectOption('2');
@@ -136,6 +145,18 @@ return <main className="mx-auto w-full max-w-2xl space-y-4 p-4"><p>交互测试�
   stage='read-error-retry';mode='fail';await toggle('match').click();await card('match').getByRole('alert').waitFor();assert.match(await card('match').getByRole('alert').innerText(),/暂时无法读取/);await page.getByRole('button',{name:'重新加载对照'}).click();await ready('match');check('failed-asset-read-has-retry-and-successful-recovery');
   stage='task-switch';await toggle('review').click();await ready('review');assert.equal(await page.getByTestId('owned-layer-comparison').count(),1);assert.equal(await toggle('match').getAttribute('aria-expanded'),'false');await page.getByRole('checkbox',{name:'标出初检差异区域（全图层结果）'}).check();assert.equal(await page.locator('svg[aria-label="初检差异区域"] rect').count(),1);check('switching-tasks-disposes-old-preview-and-shows-local-difference-region');await card('review').getByTestId('owned-layer-assessment').locator('summary').click();assert.match(await card('review').getByTestId('owned-layer-assessment').innerText(),/未执行专门的背景/);check('scene-proposal-does-not-claim-repair-completed');
   stage='read-only-mobile';await page.getByRole('button',{name:'切换只读',exact:true}).click();assert.equal(await card('review').getByRole('button',{name:'展开图片图层',exact:true}).isDisabled(),true);assert.equal(await toggle('review').isEnabled(),true);
+  await card('review').getByRole('button',{name:'移开第 2 层',exact:true}).click();
+  assert.equal(await card('review').getByTestId('layer-separation').getAttribute('data-result'),'INCONCLUSIVE');
+  assert.equal(await card('review').locator('svg[aria-label="疑似残影区域"]').count(),0);
+  assert.equal(await card('review').locator('svg[aria-label="接触边缘复查区域"] rect').count(),1);
+  assert.deepEqual(await card('review').locator('canvas[aria-label="原位置局部"]').evaluate(c=>
+    Array.from(c.getContext('2d').getImageData(3,2,1,1).data)),[124,92,255,255]);
+  await card('review').getByRole('button',{name:'查看背景修复选项',exact:true}).click();
+  assert(await card('review').getByTestId('owned-layer-repair').evaluate(node=>document.activeElement===node));
+  assert(await card('review').getByTestId('owned-layer-repair-open').isDisabled());
+  assert.equal(await page.getByRole('dialog').count(),0);assert.equal(posts,0);
+  await card('review').getByRole('button',{name:'恢复对照',exact:true}).click();
+  assert.equal(await card('review').locator('svg[aria-label="接触边缘复查区域"]').count(),0);
   await page.setViewportSize({width:375,height:812});await page.getByRole('combobox',{name:'对照查看范围'}).selectOption('review-front');assert.deepEqual(await pixel(0,0),[0,0,0,0]);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);await page.screenshot({path:path.join(output,'mobile-fixture.png'),fullPage:true});check('read-only-still-allows-inspection-and-mobile-layout-fits-375px');
   stage='project-switch-during-read';await toggle('review').click();mode='hang';const readsBefore=rawReads.length;await toggle('match').click();await page.waitForFunction(()=>document.querySelector('[data-testid="owned-layer-comparison"]')?.dataset.state==='loading');await page.waitForTimeout(100);assert(rawReads.length>readsBefore);
   await page.getByRole('button',{name:'项目二',exact:true}).click();await card('other').waitFor();await zeroBitmaps();assert.equal(await page.getByTestId('owned-layer-comparison').count(),0);mode='';await toggle('other').click();await ready('other');assert.equal(await page.getByTestId('owned-layer-comparison').getAttribute('data-request-id'),'other');assert.equal(closedRequests>0,true);check('project-switch-aborts-asset-read-and-never-revives-old-task');

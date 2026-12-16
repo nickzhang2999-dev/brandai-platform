@@ -66,7 +66,9 @@ const canvasTask=z.object({action:z.literal("plan-objects"),mutationId:z.string(
   selectedIds:SolObjectSelection,constraints:SolCanvasConstraints.optional(),message:z.string().trim().min(1).max(SOL_REQUEST_MAX_LENGTH),
   parentTaskId:parentTaskId.optional(),candidateId:objectId.optional(),requery:z.literal(true).optional(),
 }).strict();
-export const SolCanvasTaskRequest=canvasTask.extend({inspect:SolCanvasInspection.optional()})
+export const SolCanvasTaskRequest=canvasTask.extend({inspect:SolCanvasInspection.optional(),reviewOnly:z.literal(true).optional()})
+  .refine(r=>!r.reviewOnly || (r.inspect?.scope==="rendered_frame" && !r.constraints && !r.parentTaskId && !r.candidateId && !r.requery),
+    "只读审稿须独立提交选中画框，不能携带改稿目标")
   .refine(r=>!r.constraints || !!r.candidateId || r.selectedIds.length>0,"请先指定需要保护的对象")
   .refine(r=>r.constraints?.degrees===undefined || r.constraints.degrees===canvasEndState(r)?.degrees,"角度要求冲突，请核对最终角度")
   .refine(r=>!r.requery || (!!r.parentTaskId && !r.candidateId),"请按新版本重新查找，不能指定旧候选")

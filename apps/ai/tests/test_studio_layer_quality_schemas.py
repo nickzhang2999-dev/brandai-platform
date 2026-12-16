@@ -70,6 +70,15 @@ def test_independent_pixel_triage_can_flag_a_residual_in_a_matching_composite():
     assert parse(edges).quality.separation.regions[0].matchedPixels == 75
     for status in ("INCONCLUSIVE", "UNAVAILABLE"):
         assert parse(edges | dict(status=status, regions=[])).quality.separation.status == status
+    contact = dict(upperOrder=1, lowerOrder=0, left=10, top=20, width=30, height=20, alignedColumns=21)
+    review = edges | dict(status="INCONCLUSIVE", regions=[], contactRegions=[contact])
+    assert parse(review).quality.separation.contactRegions[0].alignedColumns == 21
+    for patch in (dict(status="UNAVAILABLE"), dict(contactRegions=None), dict(contactRegions=[contact] * 5)):
+        with pytest.raises(ValidationError):
+            parse(review | patch)
+    for patch in (dict(upperOrder=2), dict(lowerOrder=1), dict(left=100), dict(top=61), dict(alignedColumns=31)):
+        with pytest.raises(ValidationError):
+            parse(review | dict(contactRegions=[contact | patch]))
     for patch in (dict(status="CLEAN"), dict(status="INCONCLUSIVE"), dict(layerCount=3), dict(regions=[])):
         with pytest.raises(ValidationError):
             parse(edges | patch)

@@ -9,10 +9,12 @@ import { newSolVisualExecution, visualReceiptUpdate } from "./sol-visual-receipt
 import { posterPlanner } from "./deepflare-v2/feature";
 import { saveEditorDocumentTransaction } from "./editor-documents";
 import { decodeOwnedCanvas, encodeOwnedCanvas } from "./owned-canvas-codec";
+import { selectOwnedExportScene } from "./owned-canvas-export";
 import { getConfirmedRules } from "./rules";
 import { planSessionBrief, SolSessionReplyError } from "./sol-brief-session";
 import { taskExecutionJournal } from "./sol-execution-journal";
 import { compileDelivery, deliverySource } from "./sol-delivery";
+import { applyDeliveryRequest, deliveryRequest } from "./sol-delivery-request";
 import { previewSolObjects, querySolObjects, solObjectReadback } from "./sol-object-harness";
 import { pilotAccount, pilotModel, pilotVisionModel, pilotScope, PilotBindingUnavailable } from "./sol-pilot-binding";
 import { SOL_FRESH_TURN_MINIMUM } from "./sol-pilot-budget";
@@ -29,6 +31,7 @@ const kind="SOL_CANVAS_OBJECTS_V1";
 const active=["PENDING","RUNNING"] as const;
 const expired="画布设计任务等待超时。视觉回执可能待核对，请查看原任务。";
 const resultSchema=SolCanvasTaskView.pick({delivery:true,recommendation:true,question:true,candidates:true,preview:true,execution:true,visual:true,trace:true,recoveredFrom:true});
+const critiqueSchema=resultSchema.pick({recommendation:true,visual:true,trace:true});
 const hash=(data:unknown)=>createHash("sha256").update(JSON.stringify(data)).digest("hex");
 
 function permit(workspaceId:string,userId:string){
@@ -42,12 +45,14 @@ function owner(workspaceId:string,projectId:string,userId:string):Prisma.AsyncTa
 }
 function taskView(row:{id:string;status:string;error:string|null;inputJson:unknown;resultJson:unknown}){
   const stored=row.inputJson as {request:unknown;editIntent?:unknown;canvasCheckpoint?:unknown;visualReceipt?:unknown;goal?:string;sourceBriefId?:string};
-  const saved=resultSchema.parse(row.resultJson??{}),request=SolStoredCanvasTaskRequest.parse(stored.request);
-  const checkpoint=row.status==="FAILED" && !saved.preview && SolCanvasPreview.safeParse(stored.canvasCheckpoint);
+  const request=SolStoredCanvasTaskRequest.parse(stored.request);
+  const reviewOnly="reviewOnly" in request && request.reviewOnly;
+  const saved=reviewOnly ? {...critiqueSchema.parse(row.resultJson??{}),preview:undefined,execution:undefined} : resultSchema.parse(row.resultJson??{});
+  const checkpoint=!reviewOnly && row.status==="FAILED" && !saved.preview && SolCanvasPreview.safeParse(stored.canvasCheckpoint);
   return SolCanvasTaskView.parse({...(checkpoint && checkpoint.success && {recoverablePreviewId:checkpoint.data.previewId}),id:row.id,mutationId:request.mutationId,status:row.status,error:row.error,revision:request.revision,
     activity:solWorkActivity(stored,row.status),
     ...(row.status==="FAILED" && (row.resultJson as {cancelledBeforeStart?:unknown}|null)?.cancelledBeforeStart===true && {cancelledBeforeStart:true}),
-    message:request.message,editIntent:stored.editIntent??resolveCanvasEdit(request)?.intent,
+    message:request.message,editIntent:reviewOnly ? undefined : stored.editIntent??resolveCanvasEdit(request)?.intent,
     parentTaskId:request.parentTaskId,candidateId:request.candidateId,
     goal:stored.goal,sourceBriefId:stored.sourceBriefId,requery:request.requery,memoryCount:sessionKnowledge.parse(stored).memoryEvidence?.length,
     ...saved,...(saved.preview && {recommendation:solChangeSummary(saved.preview,saved.execution)}),visualReceipt:stored.visualReceipt});
@@ -220,6 +225,8 @@ export async function readSolObjects(workspaceId:string,projectId:string,userId:
       const request=SolCanvasTaskRequest.parse(stored.request);
       if(view.status!=="SUCCEEDED" || request.parentTaskId || request.inspect ||
         pilotScope(workspaceId,userId).bindingId!==stored.bindingId) throw sourceChanged();
+      const goal=deliveryRequest(request.message);
+      if(!goal.requested || hash(applyDeliveryRequest(view.delivery,goal) ?? null)!==hash(view.delivery))throw sourceChanged();
       const doc=await savedCanvas(prisma,workspaceId,projectId,request.revision);
       const product=sessionKnowledge.parse(stored).memoryProduct;
       if(deliverySource(doc,workspaceId,request.selectedIds,product)!==view.delivery.sourceId)throw sourceChanged();
@@ -282,6 +289,9 @@ async function reviewPreview(workspaceId:string,projectId:string,userId:string,
     const scope=owner(workspaceId,projectId,userId);
     const row=await tx.asyncTask.findFirst({where:{id:approval.id,...scope,status:{in:["SUCCEEDED","FAILED"]}}});
     if(!row)throw new ApiException(409,"请读取已完成的画布预演。");
+    const originalRequest=SolStoredCanvasTaskRequest.parse((row.inputJson as {request:unknown}).request);
+    if("reviewOnly" in originalRequest && originalRequest.reviewOnly)
+      throw new ApiException(409,"只读审稿不能恢复或批准画布修改。");
     const saved=resultSchema.parse(row.resultJson??{});
     const recover=approval.action==="recover-objects";
     const original=(row.inputJson as {canvasCheckpoint?:unknown}).canvasCheckpoint;
@@ -416,12 +426,16 @@ export async function runSolObjects(id:string){
     let visual:NonNullable<ReturnType<typeof taskView>["visual"]>|undefined;
     let visualState:string|undefined;
     const model=pilotModel(pilot,"text");
-    const goals=(parent?.edit??resolveCanvasEdit(request))?.goals;
-    const sourceId=!request.inspect && !request.parentTaskId && !goals
+    const goals=request.reviewOnly ? undefined : (parent?.edit??resolveCanvasEdit(request))?.goals;
+    const deliveryGoal=deliveryRequest(request.message);
+    const sourceId=deliveryGoal.requested && !request.inspect && !request.parentTaskId && !goals
       ? deliverySource(doc,workspaceId,request.selectedIds,memoryProduct) : undefined;
     const readImages=new Set<string>();
     let previewTried=false;
-    const overview={...querySolObjects(doc,{mode:"overview"},request.selectedIds),endState:goals};
+    const readable=request.reviewOnly && request.inspect?.scope==="rendered_frame"
+      ? selectOwnedExportScene(doc,{frameId:request.inspect.frameId}).document : doc;
+    const overview={...querySolObjects(readable,{mode:"overview"},request.selectedIds),endState:goals,
+      ...(request.reviewOnly && {editable:false})};
     const reservation=await prisma.$transaction(tx=>reserveSolText(tx,pilot,id,8,SOL_FRESH_TURN_MINIMUM));
     const budget=reservation.reserved;
     const journal=taskExecutionJournal(id,workspaceId,validate,reservation.pass);
@@ -443,6 +457,10 @@ export async function runSolObjects(id:string){
           // Keep the original receipt. A failed visual check can still allow a geometry-only answer.
         }
         visualState=visualExecution.current.state;
+        if(request.reviewOnly && (visualState!=="valid" || visual?.scope!=="rendered_frame" ||
+          request.inspect.scope!=="rendered_frame" || visual.frameId!==request.inspect.frameId ||
+          visual.revision!==request.revision || visual.renderSha256!==visualExecution.current.inputSha256))
+          throw new ApiException(409,"未取得当前画框的有效审稿证据，画布未修改。请查看本次视觉回执。");
       }
       await validate();
       model.dispatchWindow?.verifyBeforeDispatch();
@@ -459,16 +477,17 @@ export async function runSolObjects(id:string){
         if(parent)await resolveParent(db,scope,request,doc);
       },
     }));
-    const result=await planSessionBrief(facts,{message:request.message,access:"prepare-edit",nativeCanvasOnly:true},
+    const result=await planSessionBrief(facts,{message:request.message,access:request.reviewOnly?"review":"prepare-edit",nativeCanvasOnly:true},
       {id:hash([workspaceId,projectId,userId,id]),affinity:id,resume:false,audience:facts.audience},
       85_000,{canvas:{name:"当前画布",revision:request.revision,overview,lastExecution:parent?.lastExecution,continuation:parent?.continuation},
         work:parent?.work??[],vision:{versionId:null,checkedHash:visual?.renderSha256??null,evidence:visual?.evidence??[],
           ...(request.inspect && {rendered:{...request.inspect,revision:request.revision,
             width:visual?.width??0,height:visual?.height??0,receiptState:visualState}})}},budget,signal,model,undefined,journal,false,{
-        deliverySource:sourceId,acceptDelivery:plan=>!!compileDelivery(plan,request.message,sourceId,readImages,excludedCopy),
+        reviewOnly:request.reviewOnly,deliverySource:sourceId,acceptDelivery:plan=>!!compileDelivery(plan,deliveryGoal,sourceId,readImages,excludedCopy),
         queryObjects:async args=>{
           await validate();
-          const found=querySolObjects(doc,args,request.selectedIds);
+          const found=querySolObjects(readable,args,request.selectedIds);
+          if(request.reviewOnly)return {revision:request.revision,...found,editable:false,capabilities:[]};
           if("items" in found && found.items){
             candidates=found.items.map(item=>{
               const target=doc.items.find(i=>i.id===item.id)!;
@@ -479,9 +498,10 @@ export async function runSolObjects(id:string){
           if(found.status==="ok" && "kind" in found && found.kind==="image" && found.id) readImages.add(found.id);
           return {revision:request.revision,...found};
         },
-        previewObjects:async args=>{
+        previewObjects:request.reviewOnly ? undefined : async args=>{
           preview=undefined;previewTried=true;
           await validate();
+          if(sourceId)return {status:"unsupported_action",ok:false,next:"多尺寸提案不修改已有对象。请先核对用户目标。"};
           const plan=previewSolObjects(doc,(args as {operations?:unknown}|null)?.operations,goals);
           if(!plan.ok && plan.code==="goal_mismatch" && request.candidateId && "field" in plan && plan.field==="onlyTargets")
             return {status:"candidate_mismatch",ok:false,candidateId:request.candidateId};
@@ -517,6 +537,10 @@ export async function runSolObjects(id:string){
     await validate();
     await knowledge.check();
     if(result.kind!=="review")throw new SolSessionReplyError("画布任务只接受画布预演或澄清。");
+    if(request.reviewOnly && (!visual || result.audit.skill!=="design-critique/v1" || result.review.checkedHash!==visual.renderSha256 ||
+      !isDeepStrictEqual(result.review.evidence,visual.evidence) || result.review.question || result.review.editInstruction ||
+      "objectPreviewId" in result || "delivery" in result || previewTried))
+      throw new SolSessionReplyError("只读审稿只接受基于本次画框渲染的建议，画布未修改。");
     const trace=result.audit.libraryRevision ? {skills:result.audit.skills,libraryRevision:result.audit.libraryRevision,
       toolReads:[...new Set(result.audit.reads.map(read=>read.name))]} : undefined;
     // Never turn a model's description into a claim of execution. Display
@@ -528,7 +552,7 @@ export async function runSolObjects(id:string){
       ? "目标角度 "+goals.degrees+"°。本轮没有可保存的预演，画布未修改。"
       : result.review.recommendation;
     const offer="delivery" in result ? result.delivery : undefined;
-    const delivery=offer && compileDelivery(offer,request.message,sourceId,readImages,excludedCopy);
+    const delivery=offer && compileDelivery(offer,deliveryGoal,sourceId,readImages,excludedCopy);
     if(offer && (previewTried || !delivery))throw sourceChanged();
     const resultJson=resultSchema.parse({visual,trace,delivery,...(result.review.question
       ? {question:result.review.question,candidates} : proposed ? {preview:proposed} :

@@ -25,7 +25,17 @@ export const StudioLayerSeparationReport = z.object({
     left: z.number().int().nonnegative(), top: z.number().int().nonnegative(), width: dimension, height: dimension,
     matchedPixels: z.number().int().positive().max(1024 * 1024),
   }).strict()).max(8),
+  // Independent prompts to inspect contact shadows, never proof of residue.
+  // Omitted on older archives that only tested repeated opaque contours.
+  contactRegions: z.array(z.object({
+    upperOrder: z.number().int().positive(), lowerOrder: z.number().int().nonnegative(),
+    left: z.number().int().nonnegative(), top: z.number().int().nonnegative(), width: dimension, height: dimension,
+    alignedColumns: z.number().int().min(8).max(1024),
+  }).strict()).max(4).optional(),
 }).strict().superRefine((result, context) => {
+  if (result.contactRegions?.some(r => result.status === "UNAVAILABLE" || r.upperOrder >= result.layerCount
+    || r.lowerOrder >= r.upperOrder || r.alignedColumns > r.width))
+    context.addIssue({ code: "custom", message: "Contact samples need an ordered pair of layers and a measurable span" });
   if ((result.status === "SUSPECTED_RESIDUE") !== (result.regions.length > 0)
     || result.regions.some(r => r.upperOrder >= result.layerCount || r.lowerOrder >= r.upperOrder
       || r.matchedPixels > r.width * r.height))
@@ -53,6 +63,8 @@ export const StudioLayerQualityReport = z.object({
   checkedAt: z.string().datetime(),
 }).strict().superRefine((report, context) => {
   if (report.separation && ((report.status === "UNAVAILABLE" && report.separation.status !== "UNAVAILABLE")
+    || report.separation.contactRegions?.some(r => r.left + r.width > report.sourceWidth || r.top + r.height > report.sourceHeight
+      || r.alignedColumns > (report.sampleWidth ?? 0))
     || report.separation.regions.some(r => r.left + r.width > report.sourceWidth || r.top + r.height > report.sourceHeight)
     || report.separation.regions.reduce((total, r) => total + r.matchedPixels, 0) > (report.sampleWidth ?? 0) * (report.sampleHeight ?? 0)))
     context.addIssue({ code: "custom", message: "Separation findings must fit the measured source frame" });

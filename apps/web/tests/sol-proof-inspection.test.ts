@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { appendProofCopy, inspectProofCopy, visibleSpan } from "../src/components/owned-canvas/sol-proof-inspection";
 import { selectOwnedExportScene } from "../src/lib/owned-canvas-export";
 import { emptyOwnedDocument, type OwnedCanvasDocument, type OwnedCanvasItem } from "../src/lib/owned-canvas-model";
+import { checkProofSet } from "../src/components/owned-canvas/sol-set-check";
 import { getSceneFlags } from "../src/lib/owned-canvas-operations";
 import { previewSolObjects } from "../src/lib/sol-object-harness";
 import { makeAssets, createScene } from "./sol-design-acceptance-scene.mjs";
@@ -162,3 +163,39 @@ it.skipIf(!process.env.TEST_CHROME)("checks transparent margins, foreground occl
     expect(issues).toEqual([]);
   } finally { await browser.close(); }
 }, 30_000);
+
+function linkedPosters(): OwnedCanvasDocument {
+  const doc = emptyOwnedDocument();
+  const frame: OwnedCanvasItem = { id: "shape:main", kind: "frame", x: 0, y: 0, w: 1080, h: 1080, rotation: 0, opacity: 1, locked: false };
+  const title: OwnedCanvasItem = { ...frame, kind: "text", id: "shape:one", text: "让午后慢下来", w: 300, h: 80, frameId: frame.id };
+  const image: OwnedCanvasItem = { ...frame, kind: "image", id: "shape:photo", frameId: frame.id, assetId:"product", assetSha256: "a".repeat(64) };
+  const variant = { ...frame, id: "shape:child", x: 1200 };
+  const copy = { ...title, frameId: variant.id, id: "shape:two", x: 1200 };
+  doc.items = [frame, image, title, variant, { ...image, frameId: variant.id, id: "shape:other", x: 1200 }, copy];
+  doc.source.novartCanvasVariants = {version: 1, frames:[{
+    master: frame.id, frame: variant.id, size: "square", texts: [{from: title.id, to: copy.id, baseline: "0".repeat(64)}],
+  }]};
+  return doc;
+}
+
+it("finds the set from a channel and checks live copy, clipping, asset identity and size", () => {
+  const doc = linkedPosters();
+  const audit = () => checkProofSet(doc, "shape:child");
+  expect(audit().map(row => [row.id, row.issues])).toEqual([["shape:main", []], ["shape:child", []]]);
+  doc.items[3].w = 960;
+  doc.items[4].assetSha256 = "b".repeat(64);
+  Object.assign(doc.items[5], {x: 2100, text: "午后慢下来"});
+  expect(audit()[1].issues).toEqual(["尺寸有变", "文字超出画框", "文案与母稿有差异", "用图与母稿有差异"]);
+  expect(audit()[0].issues).toEqual([]);
+});
+
+it("never treats a hidden frame as matching or a deleted text link as still present", () => {
+  const doc = linkedPosters();
+  doc.items[3].hidden = true;
+  expect(checkProofSet(doc,"shape:main")[1].issues).toEqual(["画框不可见"]);
+  doc.items[3].hidden = false;
+  doc.items[5].id = "shape:replacement";
+  expect(checkProofSet(doc,"shape:child")[1].issues).toEqual(["文案与母稿有差异"]);
+  doc.items = doc.items.filter(i=>i.id !== "shape:main");
+  expect(checkProofSet(doc,"shape:child")).toEqual([]);
+});

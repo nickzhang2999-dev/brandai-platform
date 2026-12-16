@@ -48,6 +48,15 @@ describe("persisted layer pixel triage", () => {
         regions: [{ upperOrder: 1, lowerOrder: 0, left: 22, top: 14, width: 52, height: 36, matchedPixels: 304 }] } });
     const { separation, ...legacy } = result;
     expect(StudioLayerQualityReport.parse(legacy)).not.toHaveProperty("separation");
+    const contact = { upperOrder: 1, lowerOrder: 0, left: 10, top: 20, width: 30, height: 20, alignedColumns: 21 };
+    const review = { ...separation, status: "INCONCLUSIVE", regions: [] };
+    const valid = (contactRegions?: unknown) => StudioLayerQualityReport.safeParse({
+      ...result, separation: { ...review, contactRegions },
+    }).success;
+    expect(valid()).toBe(true); expect(valid([contact])).toBe(true);
+    for (const invalid of [null, Array(5).fill(contact), ...[{ upperOrder: 2 }, { lowerOrder: 1 },
+      { left: 77 }, { top: 61 }, { alignedColumns: 31 }].map(patch => [{ ...contact, ...patch }])])
+      expect(valid(invalid)).toBe(false);
     const [region] = separation!.regions;
     for (const altered of [{ status: "CLEAN" }, { status: "INCONCLUSIVE" }, { status: "UNAVAILABLE" }, { regions: [] },
       ...[{ left: 92 }, { lowerOrder: 1 }, { upperOrder: 2 }, { width: 0 }, { matchedPixels: 0 }, { matchedPixels: 2000 }]
@@ -178,6 +187,26 @@ describe("separation triage shared by archive worker and browser", () => {
     const report = diagnose(frames, true);
     expect(report).toEqual(diagnose(frames));
     expect(report).toMatchObject({ status: "SUSPECTED_RESIDUE", regions: [{ upperOrder: 2, lowerOrder: 0 }] });
+  });
+  it("flags a local dark band under a translucent object for review, without declaring residue", () => {
+    const glass = layer((x, y) => square(x, y) ? [212, 151, 49, 135] : invisible);
+    const base = layer((x, y) => x >= 16 && x < 48 && y >= 60 && y <= 62 ? dark : paper);
+    const report = diagnose([base, glass]);
+    expect(report).toEqual(diagnose([base, glass], true));
+    expect(report).toMatchObject({ status: "INCONCLUSIVE", regions: [], contactRegions: [
+      { upperOrder: 1, lowerOrder: 0, left: 12, top: 55, width: 40, height: 11, alignedColumns: 32 },
+    ] });
+    expect(diagnose([base, layer(() => paper), glass]).contactRegions).toEqual([]);
+    expect(diagnose([base, layer((x, y) => square(x, y) ? [212, 151, 49, 25] : invisible)]).contactRegions).toEqual([]);
+  });
+  it("does not flag a through-going tabletop stripe, single line, isolated dots or broad lighting change", () => {
+    for (const base of [
+      layer((_, y) => y >= 60 && y <= 62 ? dark : paper),
+      layer((x, y) => x >= 16 && x < 48 && y === 60 ? dark : paper),
+      layer((x, y) => x % 4 === 0 && y >= 60 && y <= 62 ? dark : paper),
+      layer((x, y) => x >= 16 && x < 48 && y >= 60 ? dark : paper),
+      layer((x, y) => x >= 16 && x < 48 && y >= 60 && y <= 62 ? [210, 210, 210, 255] : paper),
+    ]) expect(diagnose([base, subject]).contactRegions).toEqual([]);
   });
   it("requires more than similar tones, a straight seam, transparency or an obscured contour", () => {
     const matches = { status: "INCONCLUSIVE", regions: [] };

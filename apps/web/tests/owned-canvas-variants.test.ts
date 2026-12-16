@@ -187,6 +187,23 @@ describe("PNG delivery archive", () => {
     vi.spyOn(render,"exportOwnedPng").mockResolvedValue(new Blob(["bad"]));
     await expect(exportVariantZip(doc, master, [frame])).rejects.toThrow();
   });
+  it("requires an existing link and a safely renderable master, even when no channels are checked",async()=>{
+    const doc=await createOwnedVariants(fixture(),master,["square"]);
+    const frame=readOwnedVariants(doc)[0]!.frame;
+    const spy=vi.spyOn(render,"exportOwnedPng");
+    await expect(exportVariantZip(doc,master,[])).rejects.toThrow();
+    await expect(exportVariantZip(doc,frame,[],{includeMaster:true})).rejects.toThrow();
+    for(const damaged of [{hidden:true},{rotation:.1},{w:8193},{w:5000,h:5000}]){
+      await expect(exportVariantZip(edit(doc,master,damaged),master,[frame],{includeMaster:true})).rejects.toThrow(/母稿/);
+    }
+    expect(spy).not.toHaveBeenCalled();
+    const bytes=await sharp({create:{width:540,height:540,channels:4,background:"white"}}).png().toBuffer();
+    spy.mockResolvedValue(new Blob([new Uint8Array(bytes)]));
+    const zip=await exportVariantZip(doc,master,[],{includeMaster:true});
+    const data=Buffer.from(await zip.arrayBuffer());
+    expect(data.readUInt16LE(data.length-12)).toBe(2);
+    expect(data.includes("master-540x540.png")).toBe(true);
+  });
   it("bounds file size before reading the PSD, verifies its frame and never publishes a partial ZIP", async () => {
     const doc = await createOwnedVariants(fixture(), master, ["square","portrait"]);
     const frame = readOwnedVariants(doc)[0]!.frame;

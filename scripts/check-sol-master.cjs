@@ -7,7 +7,7 @@ const {readVariantZip} = require('./read-variant-zip.cjs');
 const sizes=[['square','方图',1080,1080],['portrait','竖版',1080,1440],['landscape','横幅',1920,1080]];
 const approvedText=['SANO','风起山野','一路轻行'];
 
-async function checkDelivery(download) {
+async function checkDelivery(download,includeMaster=false) {
   const modules=path.resolve(__dirname,'../apps/web/node_modules');
   const sharp=require(path.join(modules,'sharp'));
   const {initializeCanvas,readPsd}=require(path.join(modules,'ag-psd'));
@@ -15,10 +15,11 @@ async function checkDelivery(download) {
     (width,height)=>({width,height,data:new Uint8ClampedArray(width*height*4),colorSpace:'srgb'}));
   assert.equal(await download.failure(),null);
   const files=await readVariantZip(await download.path());
-  assert.equal(files.size,7);
+  const expected=includeMaster?[...sizes,['master','母稿',1584,1024]]:sizes;
+  assert.equal(files.size,expected.length*2+1);
   const manifest=JSON.parse(files.get('manifest.json').toString('utf8'));
-  assert.equal(manifest.frames.length,3);
-  for(const [size,label,w,h] of sizes) {
+  assert.equal(manifest.frames.length,expected.length);
+  for(const [size,label,w,h] of expected) {
     const info=manifest.frames.find(f=>f.label===label), base=size+'-'+w+'x'+h;
     assert.deepEqual([info.png,info.psd,info.width,info.height,info.canvasTextLayers,info.canvasImageLayers],
       [base+'.png',base+'.psd',w,h,3,1]);
@@ -127,13 +128,27 @@ exports.run = async ({ page, product, check, requests, saved, read, screenshot, 
     assert.deepEqual(await modal.getByAltText(label+'预览').evaluate(async img=>{
       await img.decode(); return [img.naturalWidth,img.naturalHeight];
     }),[w,h]);
+    assert.equal(await modal.getByTestId('owned-master-dimensions').innerText(),label+' · '+w+' × '+h+' px');
   };
   assert.equal(await modal.getByPlaceholder('输入设计标题').inputValue(),'风起山间');
   await dimensions('母稿',1584,1024);
+  const viewport=page.viewportSize();
+  await page.setViewportSize({width:360,height:760});
+  await modal.getByRole('button',{name:'极简',exact:true}).click();
+  await dimensions('横幅',1920,1080);
+  assert(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await modal.getByRole('button',{name:'原始像素',exact:true}).click();
+  assert.equal(await modal.getByAltText('横幅预览').evaluate(img=>img.clientWidth),1920);
+  assert(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await modal.getByRole('button',{name:'适应窗口',exact:true}).click();
+  assert(await modal.getByAltText('横幅预览').evaluate(img=>img.clientWidth<360));
+  await screenshot('sol-delivery-narrow');
+  await page.setViewportSize(viewport);
   await modal.getByRole('button',{name:'关闭编排'}).click();
   assert.deepEqual(state(),before);
   await openProposal.click();
   await modal.getByPlaceholder('输入设计标题').fill(approvedText[1]);
+  await modal.getByRole('button',{name:'墨绿',exact:true}).click();
   for(const [,label,w,h] of sizes)await dimensions(label,w,h);
   await screenshot('sol-delivery-preview');
   assert.deepEqual(state(),before);
@@ -151,6 +166,7 @@ exports.run = async ({ page, product, check, requests, saved, read, screenshot, 
   const links=createdDoc.source.novartCanvasVariants.frames.filter(v=>v.master===master.id);
   assert.deepEqual(links.map(v=>v.size),sizes.map(s=>s[0]));
   assert.equal(fresh.filter(i=>i.kind==='frame').length,4);
+  assert(fresh.filter(i=>i.kind==='frame').every(i=>i.fill==='#153931'));
   for(const id of [master.id,...links.map(v=>v.frame)]) {
     const items=fresh.filter(i=>i.frameId===id);
     assert.deepEqual(items.filter(i=>i.kind==='image').map(i=>i.assetSha256),[selected.assetSha256]);
@@ -160,10 +176,50 @@ exports.run = async ({ page, product, check, requests, saved, read, screenshot, 
   for(const name of [...sizes.map(s=>s[1]),'同时打包可编辑 PSD'])
     assert.equal(await dialog.getByLabel(name,{exact:true}).isChecked(),true);
   await screenshot('sol-delivery-download');
+  const masterOption=dialog.getByTestId('owned-variants-include-master');
+  assert.equal(await masterOption.isChecked(),false);
   const [download]=await Promise.all([page.waitForEvent('download',{timeout:30000}),
     dialog.getByTestId('owned-variants-download').click()]);
   await checkDelivery(download);
   check('sol-delivery-saved-once-preselected-three-channels-zip-png-and-approved-psd-text');
+  await masterOption.check();
+  const [all]=await Promise.all([page.waitForEvent('download',{timeout:45000}),
+    dialog.getByTestId('owned-variants-download').click()]);
+  await checkDelivery(all,true);
+  check('sol-delivery-current-preview-size-narrow-viewport-style-master-and-three-channel-zip');
+  if(process.env.NOVART_OWNED_SET_REVIEW==='1'){
+    const unchanged=state().writes;
+    const go=()=>page.getByTestId('owned-variants-inspect').click();
+    await go();
+    const audit=page.getByRole('region',{name:'整套校对'});
+    await audit.waitFor();
+    assert.equal(await audit.getByTestId('sol-set-piece').count(),4);
+    const other=links.find(e=>e.size==='portrait').frame;
+    await audit.locator('[data-frame="'+other+'"]').click();
+    await page.locator('[data-testid="sol-proof-review"][data-proof-id="'+other+'"]').waitFor();
+    await audit.getByRole('button',{name:'返回打包'}).click();
+    await dialog.waitFor();
+    await go();
+    await page.locator('[data-testid="sol-proof-review"][data-proof-id="'+master.id+'"]').waitFor();
+    await page.locator('[data-testid="sol-proof-ask"]:enabled').waitFor();
+    await screenshot('sol-proof-set');
+    await page.getByTestId('sol-proof-ask').click();
+    const send=page.getByRole('button',{name:'确认审稿一次'});
+    await send.waitFor();
+    assert.equal(requests.length,1);
+    await screenshot('sol-proof-scope');
+    await send.click({timeout:12000});
+    await page.getByRole('button',{name:'对照审稿原画框'}).waitFor({timeout:9000});
+    assert.equal(requests.length,2);
+    assert.deepEqual(requests[1].inspect,{scope:'rendered_frame',frameId:master.id});
+    assert.equal(requests[1].reviewOnly,true);
+    await page.getByRole('button',{name:'对照审稿原画框'}).click();
+    await page.locator('[data-testid="sol-proof-review"][data-proof-id="'+master.id+'"]').waitFor();
+    assert.equal(requests.length,2);
+    assert.equal(state().writes,unchanged);
+    check('set-proof-unchanged-document-single-frame-consent-critique-return-to-original');
+    return;
+  }
   await page.reload();
   await page.locator('[data-owned-id="'+master.id+'"]').waitFor({state:'attached'});
   await card.getByText(/旧建议无法重复创建/).waitFor();

@@ -471,6 +471,33 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     expect((await decodeOwnedCanvas((await readEditorDocument(workspaceId,projectId,owner)).canvas)).items
       .find(item=>item.id===target.id)?.rotation).toBe(0);
     expect(visualIds).toHaveLength(1);
+
+    // A dedicated frame review cannot fall back to an editable geometry task on a failed inspection.
+    const proof={...queuedRequest,revision:tilted.revision+1,mutationId:randomUUID(),reviewOnly:true,message:"只点评当前画框"};
+    const readOnly=await submitSolObjects(workspaceId,projectId,owner,proof);
+    await expect(submitSolObjects(workspaceId,projectId,owner,{...proof,reviewOnly:undefined})).rejects.toMatchObject({status:409});
+    const beforeReview=requests;
+    await runSolObjects(readOnly.id);
+    await runSolObjects(readOnly.id);
+    const failedReview=await readSolObjects(workspaceId,projectId,owner,readOnly.id);
+    expect(failedReview).toMatchObject({status:"FAILED",error:expect.stringContaining("审稿证据"),
+      visualReceipt:{state:"unknown",scope:"rendered_frame",serviceHttpStatus:500}});
+    expect(visualIds).toHaveLength(2);
+    expect(requests).toBe(beforeReview);
+    // Even a copied, previously valid checkpoint must not turn review consent into approval.
+    const proofRow=await prisma.asyncTask.findUniqueOrThrow({where:{id:readOnly.id}});
+    const copied=JSON.parse(JSON.stringify(proofRow.inputJson));
+    copied.canvasCheckpoint=proposal!.preview;
+    await prisma.asyncTask.update({where:{id:readOnly.id},data:{inputJson:copied}});
+    const proofToken={...token,id:readOnly.id};
+    expect((await readSolObjects(workspaceId,projectId,owner,readOnly.id))?.recoverablePreviewId).toBeUndefined();
+    await expect(recover({...proofToken,action:"recover-objects"})).rejects.toMatchObject({status:409,message:expect.stringContaining("只读")});
+    await prisma.asyncTask.update({where:{id:readOnly.id},data:{status:"SUCCEEDED",resultJson:{preview:copied.canvasCheckpoint}}});
+    expect((await readSolObjects(workspaceId,projectId,owner,readOnly.id))?.preview).toBeUndefined();
+    await expect(approveSolObjects(workspaceId,projectId,owner,proofToken)).rejects.toMatchObject({status:409,message:expect.stringContaining("只读")});
+    expect((await readEditorDocument(workspaceId,projectId,owner)).revision).toBe(proof.revision);
+    expect(requests).toBe(beforeReview);
+    expect(visualIds).toHaveLength(2);
   }finally{
     await new Promise<void>(resolve=>{server.close(()=>resolve());server.closeAllConnections();});
     vi.restoreAllMocks();
