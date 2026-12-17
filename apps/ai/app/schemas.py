@@ -734,7 +734,50 @@ class ComplianceReport(BaseModel):
 
 
 # Mirrors for the Web desk. These describe evidence only and are not AI execution endpoints.
+class SolMethodExplanation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    application: str
+    check: str
+
+    @field_validator("application", "check")
+    @classmethod
+    def validate_text(cls, value: str) -> str:
+        value = value.strip()
+        if not 1 <= len(value.encode("utf-16-le")) // 2 <= 240:
+            raise ValueError("Invalid method explanation length")
+        return value
+
+
+class SolMethodProposal(SolMethodExplanation):
+    methodRef: str = Field(pattern=r"^M-[a-f0-9]{24}$")
+
+
+class SolMethodUse(SolMethodExplanation):
+    methodId: str = Field(pattern=r"^em_[a-f0-9]{32}$")
+    version: int = Field(strict=True, ge=1, le=9007199254740991)
+    validation: Literal["hypothesis", "supported_in_context", "contested"]
+
+
+class SolMethodPending(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ticket: str = Field(pattern=r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+
+
+class SolMethodCheck(SolMethodPending):
+    briefId: str = Field(pattern=r"^spb_[0-9a-f]{64}$")
+    ticket: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+
+    @field_validator("ticket")
+    @classmethod
+    def omit_unknown_ticket(cls, value):
+        if value is None:
+            raise ValueError("Omit unavailable ticket")
+        return value
+
+
+SolMethodAccess = Literal["check", "verified", "unavailable"]
 SolActivityAction = Literal[
+    "search_omni_methods", "read_omni_method",
     "query_objects", "preview_objects", "search_references", "read_reference", "search_design_memory",
     "read_skill_reference", "get_brand_context", "get_project_context", "get_selected_product",
     "observe_canvas", "inspect_visual", "read_work_result", "prepare_generation", "prepare_edit",

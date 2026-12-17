@@ -2,12 +2,13 @@ import { ApiException, requireUser } from "@/lib/api";
 import { cancelQueuedSolObjects, approveSolObjects, recoverSolObjects, readSolObjects, submitSolObjects, CanvasSubmissionClosed, canvasSubmissionReady } from "@/lib/sol-object-task";
 import { isWorkbenchSameOrigin } from "@/lib/workbench-origin";
 import { readWorkbenchJson } from "@/lib/workbench-request";
-import { readCanvasBrief, posterBriefPage, inspectPosterDrafts, createPosterBrief, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, prepareSolCanvas, stopPosterWork } from "@/lib/sol-poster-brief";
+import { omniMethodsEnabled } from "@/lib/sol-omni-methods";
+import { readMethodBrief, readCanvasBrief, posterBriefPage, inspectPosterDrafts, createPosterBrief, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, prepareSolCanvas, stopPosterWork } from "@/lib/sol-poster-brief";
 import { ZodError } from "zod";
 import { nativeDispatchEnabled, posterPlanner } from "@/lib/deepflare-v2/feature";
 import { pilotAccount, pilotScope, PilotBindingUnavailable } from "@/lib/sol-pilot-binding";
 import { readPilotBudget } from "@/lib/sol-pilot-budget";
-import { STUDIO_IMAGE_TOOL_MASK_MAX_BYTES } from "@brandai/contracts";
+import { SolMethodCheck, STUDIO_IMAGE_TOOL_MASK_MAX_BYTES } from "@brandai/contracts";
 import { solMaskedEditAvailable } from "@/lib/studio-image-tools";
 type Context = { params: Promise<{ wsId: string; projectId: string }> };
 async function handle(req: Request, ctx: Context) {
@@ -45,12 +46,18 @@ async function handle(req: Request, ctx: Context) {
       ...(bindingUnavailable && {"X-Sol-Pilot-Binding":"unavailable"}),
       "Cache-Control": "no-store", "X-Sol-Pilot":ready ? "1" : "0", "X-Sol-Conversation":posterPlanner(wsId) ? "1" : "0",
       "X-Sol-Agent":ready && posterPlanner(wsId)==="dsh" ? "1":"0",
+      "X-Sol-Omni-Methods":ready && omniMethodsEnabled({workspaceId:wsId,projectId,userId:user.id}) ? "1":"0",
       "X-Sol-Detail-Layout":canArrangeDetail ? "1":"0",
       "X-Sol-Layer-Edit":budget?.text.state==="available" && budget.edit.state==="available" && posterPlanner(wsId)==="dsh" && nativeDispatchEnabled(wsId) ? "1":"0",
       "X-Sol-Masked-Edit":maskedEdit ? "1" : "0",
       "X-Sol-Appearance":budget?.generate.state==="available" ? "1" : "0" } });
     }
     if (!isWorkbenchSameOrigin(req)) throw new ApiException(403, "请求来源无效。");
+    if (new URL(req.url).searchParams.has("methodCheck")) {
+      const {briefId,ticket}=SolMethodCheck.parse(await readWorkbenchJson(req,1024));
+      const result=await readMethodBrief(wsId,projectId,user.id,briefId,ticket);
+      return Response.json(result,{status:"ticket" in result?202:200,headers:{"Cache-Control":"no-store"}});
+    }
     const masked = req.headers.get("X-Sol-Masked-Edit") === "1";
     if (masked) pilotScope(wsId,user.id);
     const input = await readWorkbenchJson(req, masked ? Math.ceil(STUDIO_IMAGE_TOOL_MASK_MAX_BYTES/3)*4 + 8192 : 8192);

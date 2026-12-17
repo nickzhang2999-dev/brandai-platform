@@ -10,12 +10,14 @@ import { requireStudioMaterialProject } from "../studio-materials";
 import { artifactDeadline, inspectArtifactImage, readArtifactImageBytes, STUDIO_ARTIFACT_MAX_PIXELS } from "../studio-generation-artifacts-image";
 import { recordUsage } from "../usage";
 import { dispatchPosterBriefs, runPosterBrief } from "../sol-poster-brief";
+import { dispatchOmniVerifications, runOmniVerification } from "../sol-omni-verification";
 
 import { dispatchSolVisualRecovery } from "../sol-visual-recovery";
 import { dispatchSolObjects, runSolObjects } from "../sol-object-task";
 
 export async function runStudioCopywriting(job: Job<{ taskId: string }>) {
   const id = job.data.taskId;
+  if (job.name === "sol-omni-verify") return runOmniVerification(id);
   if (job.name === "sol-canvas-objects") return runSolObjects(id);
   if (job.name === "sol-poster-brief") return runPosterBrief(id);
   const task = await prisma.asyncTask.findUnique({ where: { id } });
@@ -66,7 +68,7 @@ export function createStudioCopywritingWorker() {
     if (busy) return;
     busy = true;
     try {
-      const results = await Promise.allSettled([dispatchCopywriting(), dispatchPosterBriefs(), dispatchSolObjects(), dispatchSolVisualRecovery()]);
+      const results = await Promise.allSettled([dispatchCopywriting(), dispatchPosterBriefs(), dispatchSolObjects(), dispatchSolVisualRecovery(), dispatchOmniVerifications()]);
       if (results.some(result => result.status === "rejected")) console.warn("[copywriting] outbox unavailable");
     } finally { busy = false; }
   };

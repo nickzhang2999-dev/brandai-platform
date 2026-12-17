@@ -26,6 +26,52 @@ const TOOLS: [&str; 15] = [
     "search_references",
     "skill",
 ];
+const METHOD_TOOLS: [&str; 2] = ["read_omni_method", "search_omni_methods"];
+
+// Only the worker can opt an eligible turn in. Neither a previous session nor
+// a loaded skill grants access on its own. Never propagate worker credentials.
+fn methods_enabled(job: &Value) -> bool {
+    let facts = &job["facts"];
+    facts["access"] == "suggest"
+        && facts["referencePlanning"] == true
+        && facts["omniMethods"] == true
+        && job["readOnly"] != true
+        && job["repairOnly"] != true
+}
+
+fn tool_surface(methods: bool) -> Vec<&'static str> {
+    let mut tools = TOOLS.to_vec();
+    if methods {
+        tools.extend(METHOD_TOOLS);
+        tools.sort_unstable();
+    }
+    tools
+}
+
+// The SDK accepts extra root properties. Reject them before crossing the
+// process boundary. The worker enforces the vocabulary and resolves opaque refs.
+fn method_arg_error(name: &str, args: &Value) -> Option<&'static str> {
+    let invalid = if name == "search_omni_methods" { "invalid_query" } else { "invalid_request" };
+    let Some(fields) = args.as_object() else { return Some(invalid) };
+    let valid = if name == "search_omni_methods" {
+        fields.contains_key("q") && fields.iter().all(|(key, value)| {
+            let Some(text) = value.as_str() else { return false };
+            let max_len = match key.as_str() {
+                "q" | "constraint" => 200,
+                "medium" => 80,
+                "validation" => return matches!(text, "hypothesis" | "supported_in_context" | "contested"),
+                _ => return false,
+            };
+            !text.trim().is_empty() && text.encode_utf16().count() <= max_len
+        })
+    } else {
+        fields.len() == 1 && args["methodRef"].as_str().is_some_and(|s| {
+            s.len() == 26 && s.starts_with("M-")
+                && s.bytes().skip(2).all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        })
+    };
+    (!valid).then_some(invalid)
+}
 
 // The model sees the same turn-local restriction that the callback enforces.
 // Older hosts omit availability flags and still enforce their own handler scope.
@@ -60,7 +106,7 @@ fn skill_gate(scope: &str, facts: &Value, loaded: &[String], p: &Value) -> Resul
     let choices: &[&str] = match name {
         "prepare_generation" => &["brand-poster", "product-imagery", "product-detail", "brand-campaign"],
         "prepare_edit" => &["design-critique", "targeted-revision"],
-        "read_reference" | "search_references" => &["design-research"],
+        "read_reference" | "search_references" | "search_omni_methods" | "read_omni_method" => &["design-research"],
         "preview_objects" => &["targeted-revision"],
         "read_skill_reference" => {
             let token = |s: &str| !s.is_empty() && s.len() <= 48 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
@@ -142,6 +188,7 @@ struct Runtime {
     end_reason: Option<TurnEndReason>,
     stream: bool,
     repair: bool,
+    method_reads_open: bool,
     tool_names: std::collections::HashMap<String, String>,
     skill_calls: std::collections::HashMap<String, String>,
     loaded: Vec<String>,
@@ -174,11 +221,20 @@ impl Runtime {
             return Err("tool budget exceeded".into());
         }
         self.read_attempts += 1;
+        let name = p["name"].as_str().unwrap_or("");
+        let method = METHOD_TOOLS.contains(&name);
+        if method && !self.method_reads_open {
+            return Ok(json!({"status":"disabled"}));
+        }
         if let Some(denial) = skill_gate(&self.scope, &self.facts, &self.loaded, p)? {
             return Ok(denial);
         }
-        let name = p["name"].as_str().unwrap_or("");
-        if matches!(name, "read_reference" | "search_references" | "search_design_memory" | "query_objects" | "preview_objects") {
+        if method {
+            if let Some(status) = method_arg_error(name, &p["args"]) {
+                return Ok(json!({"status":status}));
+            }
+        }
+        if method || matches!(name, "read_reference" | "search_references" | "search_design_memory" | "query_objects" | "preview_objects") {
             let research = matches!(name, "read_reference" | "search_references");
             self.calls.push(json!({"name":name,"source":"agent"}));
             if research && self.facts["referencePlanning"] != true {
@@ -189,6 +245,9 @@ impl Runtime {
             let mut line = String::new();
             io::stdin().lock().take(96 * 1024).read_line(&mut line)?;
             if !line.ends_with('\n') { return Err("incomplete tool response".into()); }
+            if method && line.trim_end_matches(['\r', '\n']).len() > 32 * 1024 {
+                return Ok(json!({"status":"unavailable"}));
+            }
             return Ok(serde_json::from_str(&line)?);
         }
         if p["name"] == "read_skill_reference" {
@@ -239,7 +298,7 @@ impl Runtime {
         let rewritten = e.pointer("/surfaceOp/op").and_then(Value::as_str) == Some("replace");
         if kind == "tool/call" && !rewritten {
             if let (Some(id), Some(name)) = (e["data"]["callId"].as_str(), e["data"]["name"].as_str()) {
-                if TOOLS.contains(&name) {
+                if TOOLS.contains(&name) || (self.method_reads_open && METHOD_TOOLS.contains(&name)) {
                     self.evidence(json!({"kind":"tool_start","tool":name,"seq":seq}))?;
                     self.tool_names.insert(id.into(), name.into());
                 }
@@ -251,7 +310,7 @@ impl Runtime {
             let msg = &e["data"]["message"];
             let name = msg["toolCallId"].as_str().and_then(|id| self.tool_names.remove(id)).unwrap_or_else(|| "unknown".into());
             let skill = msg["toolCallId"].as_str().and_then(|id| self.skill_calls.get(id));
-            let outcome = if matches!(name.as_str(), "search_references" | "read_reference" | "search_design_memory"
+            let outcome = if METHOD_TOOLS.contains(&name.as_str()) || matches!(name.as_str(), "search_references" | "read_reference" | "search_design_memory"
                 | "prepare_generation" | "prepare_edit" | "preview_objects" | "query_objects" | "read_skill_reference") {
                 msg.pointer("/content/0/text").and_then(Value::as_str)
                     .and_then(|s| serde_json::from_str::<Value>(s).ok())
@@ -380,6 +439,8 @@ fn run() -> Result<Value> {
     let repair = v["repairOnly"] == true;
     if repair && (budget != 1 || v["resume"] != true) { return Err("invalid repair scope".into()); }
     if repair { cmd.env("SOL_REPAIR_ONLY","1"); }
+    let methods = methods_enabled(&v);
+    if methods { cmd.env("SOL_DSH_METHOD_LOOKUP", "1"); }
     if v["streamEvidence"] == true { cmd.env("SOL_STREAM_EVIDENCE","1"); }
     for (name, key) in [("query_objects", "SOL_DSH_QUERY_DENIED"), ("preview_objects", "SOL_DSH_PREVIEW_DENIED")] {
         if let Some(next) = object_tool_denial(&v["facts"], name) {
@@ -417,6 +478,7 @@ fn run() -> Result<Value> {
         end_reason: None,
         stream: false,
         repair,
+        method_reads_open: false,
         tool_names: Default::default(),
         skill_calls: Default::default(),
         loaded: vec![],
@@ -433,7 +495,7 @@ fn run() -> Result<Value> {
         json!({"cwd":work,"model":model,"provider":"sol-pilot","maxTokens":output_tokens}),
     )?;
     if hello["serverInfo"]["name"] != "deepseek-harness-sdk-runtime"
-        || hello["tools"] != json!(TOOLS)
+        || hello["tools"] != json!(tool_surface(methods))
     {
         return Err("incorrect SDK or tool surface".into());
     }
@@ -461,6 +523,7 @@ fn run() -> Result<Value> {
     rt.answer = None;
     rt.end_reason = None;
     rt.events.clear();
+    rt.method_reads_open = methods;
     rt.stream = v["streamEvidence"] == true;
     let prompt = v["prompt"].as_str().ok_or("no admitted prompt")?;
     let accepted = rt.rpc(
@@ -504,6 +567,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn method_reads_require_an_explicit_current_suggestion_scope() {
+        let job = json!({"facts":{"referencePlanning":true,"omniMethods":true,"access":"suggest"}});
+        assert!(methods_enabled(&job));
+        let mut expected = TOOLS.to_vec();
+        expected.extend(["search_omni_methods", "read_omni_method"]);
+        expected.sort_unstable();
+        assert_eq!(tool_surface(true), expected);
+        assert_eq!(tool_surface(false), TOOLS);
+        for field in ["repairOnly", "readOnly"] {
+            let mut denied = job.clone();
+            denied[field] = json!(true);
+            assert!(!methods_enabled(&denied));
+        }
+        for (field, value) in [
+            ("referencePlanning", json!(false)), ("omniMethods", json!(false)),
+            ("omniMethods", json!("true")), ("access", json!("review")),
+            ("access", json!("prepare-edit")), ("access", Value::Null),
+        ] {
+            let mut denied = job.clone();
+            denied["facts"][field] = value;
+            assert!(!methods_enabled(&denied));
+        }
+        assert!(!methods_enabled(&json!({"facts":{"referencePlanning":true,"access":"suggest"}})));
+    }
+
+    #[test]
+    fn only_opaque_method_refs_and_valid_search_fields_reach_the_host() {
+        let search = "search_omni_methods";
+        let read = "read_omni_method";
+        let opaque = "M-1234567890abcdef12345678";
+        assert_eq!(method_arg_error(search, &json!({"q":"系列","medium":"海报","constraint":"构图","validation":"hypothesis"})), None);
+        assert_eq!(method_arg_error(read, &json!({"methodRef":opaque})), None);
+        for args in [
+            json!({}), json!({"q":" "}), json!({"q":"系列","limit":2}),
+            json!({"q":"系列","validation":"all"}), json!({"q":"系列","medium":false}),
+            json!({"q":"x".repeat(201)}), json!({"q":"系列","medium":"👍".repeat(41)}),
+        ] {
+            assert_eq!(method_arg_error(search, &args), Some("invalid_query"));
+        }
+        for args in [
+            json!({"methodRef":opaque,"version":1}), json!({"methodRef":opaque,"url":"not-allowed"}),
+            json!({"methodRef":"M-123"}), json!({"methodRef":"R-1234567890abcdef12345678"}),
+            json!({"methodRef":"M-1234567890ABCDEF12345678"}), json!({"method_id":"em_1"}),
+        ] {
+            assert_eq!(method_arg_error(read, &args), Some("invalid_request"));
+        }
+    }
+
+    #[test]
     fn a_missing_skill_can_be_loaded_but_not_inherited_or_substituted() {
         let facts = json!({"access":"prepare-edit", "canvas":{"id":"private"}});
         for (tool, args, skill) in [
@@ -512,6 +624,8 @@ mod tests {
             ("preview_objects", json!({"operations":[]}), "targeted-revision"),
             ("search_references", json!({"query":"test"}), "design-research"),
             ("read_reference", json!({"ref":"R-test"}), "design-research"),
+            ("search_omni_methods", json!({"q":"系列"}), "design-research"),
+            ("read_omni_method", json!({"methodRef":"M-1234567890abcdef12345678"}), "design-research"),
             ("read_skill_reference", json!({"skill":"brand-poster","scene":"hero"}), "brand-poster"),
         ] {
             let p = json!({"sessionId":"current","name":tool,"args":args});

@@ -113,8 +113,9 @@ export async function getTask(
     t = libraryTask;
   }
   if (!t || t.workspaceId !== workspaceId) return null;
-  // Service-only image analysis is polled through its fixed bearer scope.
-  if (t.kind === "OMNI_INSPIRATION_ANALYSIS") return null;
+  // Neither service-only image analysis nor a one-use method verification
+  // ticket is a generic task. The latter can only be consumed by its owner.
+  if (t.kind === "OMNI_INSPIRATION_ANALYSIS" || t.kind === "SOL_OMNI_METHOD_VERIFY_V1") return null;
   // Personal conversations and briefs remain private even inside a shared workspace.
   // Generic task polling must not bypass the dedicated conversation endpoint.
   if (t.kind === "INSPIRATION_CHAT" || t.kind === "STUDIO_WRITING" || t.kind === "SOL_POSTER_BRIEF_V1") {

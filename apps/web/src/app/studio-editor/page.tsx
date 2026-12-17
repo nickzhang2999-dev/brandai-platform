@@ -20,6 +20,8 @@ export default async function OwnedEditorPage({ searchParams }: {
   for (const name of ["workspaceId", "projectId", "surface", "writingTaskId"]) {
     if (typeof params[name] === "string") query.set(name, params[name]);
   }
+  if (typeof params.inspiration === "string" && /^[0-9a-f-]{36}$/.test(params.inspiration))
+    query.set("inspiration", params.inspiration);
   for (const name of ["taskId", "requestId", "layerRequestId"]) {
     const value = params[name];
     for (const id of typeof value === "string" ? [value] : value ?? []) query.append(name, id);
@@ -35,6 +37,7 @@ export default async function OwnedEditorPage({ searchParams }: {
       ? await prisma.studioWritingDocument.findUnique({ where: { workspaceId_projectId_userId: { workspaceId, projectId, userId: user.id } }, select: { id: true } }) : null;
     const initialSurface = !initialTask && (query.get("surface") === "writing" || previousWriting) ? "writing" : "canvas";
     return <OwnedEditorClient key={JSON.stringify([workspaceId,projectId,user.id])} solBriefEnabled={isDeepFlareV2Enabled(workspaceId)} workspaceId={workspaceId} projectId={projectId} userId={user.id}
+      inspirationId={!initialTask ? query.get("inspiration") ?? undefined : undefined}
       imageNotice={await studioImageNotice()} readOnly={document.readOnly} projectName={project?.name ?? "项目画布"} initialTask={initialTask} initialSurface={initialSurface} writingTaskId={query.get("writingTaskId") ?? undefined} />;
   } catch (error) {
     if (error instanceof ApiException || error instanceof EditorDocumentError) {

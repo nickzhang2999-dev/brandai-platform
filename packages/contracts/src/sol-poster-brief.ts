@@ -69,6 +69,20 @@ const imageId = z.string().regex(/^sgr_[a-f0-9]{32}$/);
 export const SolImageSet = z.object({appearance: imageId, scene: imageId, detail: imageId}).strict();
 export const SolSkillName=z.enum(["brand-poster","product-imagery","product-detail","brand-campaign","design-research","design-critique","targeted-revision","brand-guidance"]);
 export const SolSkillVersion=z.enum(["brand-poster/v1","product-imagery/v1","product-detail/v1","brand-campaign/v1","design-research/v1","design-critique/v1","targeted-revision/v1","brand-guidance/v1"]);
+// The model sees only a per-turn handle. The server resolves the handle to a
+// versioned attribution, scoped by its position in the accepted suggestion.
+const methodExplanation = z.object({
+  application:z.string().trim().min(1).max(240),
+  check:z.string().trim().min(1).max(240),
+}).strict();
+export const SolMethodProposal = methodExplanation.extend({methodRef:z.string().regex(/^M-[a-f0-9]{24}$/)});
+export const SolMethodUse = methodExplanation.extend({
+  methodId:z.string().regex(/^em_[a-f0-9]{32}$/),
+  version:z.number().int().positive().safe(),
+  validation:z.enum(["hypothesis","supported_in_context","contested"]),
+});
+export type SolMethodUse = z.infer<typeof SolMethodUse>;
+const methodUses = z.array(SolMethodUse).max(2).refine(uses=>new Set(uses.map(use=>use.methodId)).size===uses.length).optional();
 const adoptedTechnique=z.object({
   ref:z.string().regex(/^R-[a-f0-9]{24}$/), imageId:evidenceId, claimId:evidenceId,
   application:z.string().trim().min(1).max(240),
@@ -78,6 +92,7 @@ export const SolDesignDraft = z.object({
   title:z.string().trim().min(1).max(60),
   direction:creativeDirection,
   ratio:z.enum(["1:1","4:5","9:16","16:9","3:4"]),
+  methodUses,
   techniques:z.array(adoptedTechnique).max(12).optional(),
 }).strict();
 export const SolDesignPlan = z.object({
@@ -85,7 +100,7 @@ export const SolDesignPlan = z.object({
   rationale:z.string().trim().min(1).max(2000).optional(),
 }).strict();
 export type SolDesignPlan=z.infer<typeof SolDesignPlan>;
-export const SolReadTool = z.enum(["query_objects","preview_objects","search_references","read_reference","search_design_memory","read_skill_reference","get_brand_context","get_project_context","get_selected_product","observe_canvas","inspect_visual","read_work_result","prepare_generation","prepare_edit"]);
+export const SolReadTool = z.enum(["query_objects","preview_objects","search_references","read_reference","search_omni_methods","read_omni_method","search_design_memory","read_skill_reference","get_brand_context","get_project_context","get_selected_product","observe_canvas","inspect_visual","read_work_result","prepare_generation","prepare_edit"]);
 export const SolLayerOperation = z.discriminatedUnion("kind", [
   z.object({kind:z.literal("frame-layout"), left:z.number().min(0).max(1), top:z.number().min(0).max(1),
     width:z.number().positive().max(1)}).strict(),
@@ -150,10 +165,11 @@ export const SolEditComparison = z.object({
 }).strict();
 export type SolEditComparison = z.infer<typeof SolEditComparison>;
 export const SolReview = z.object({
+  methodUses,
   question:z.string().trim().min(1).max(320).optional(),
   directions:z.object({requested:z.number().int().min(1).max(12).optional(),
     items:z.array(z.object({title:z.string().trim().min(1).max(80),idea:z.string().trim().min(1).max(800),
-      draftNumber:z.number().int().min(1).max(3).optional(),techniques:SolDesignDraft.shape.techniques})).min(1).max(12)}).optional(),
+      draftNumber:z.number().int().min(1).max(3).optional(),methodUses,techniques:SolDesignDraft.shape.techniques})).min(1).max(12)}).optional(),
   recommendation: z.string().trim().min(1).max(800), editInstruction: z.string().trim().min(1).max(600).nullable(),
   detailLayoutProposal:SolDetailSelection.extend({mode:SolDetailLayoutMode}).optional(),
   maskEdge:z.literal("soft").optional(), layerChange:SolLayerChange.optional(), evidence: z.array(z.string().max(320)).max(8), versionId:z.string().nullable(), checkedHash:z.string().nullable(),
@@ -236,7 +252,11 @@ export const SolWorkActivity = z.object({
 }).strict();
 export type SolWorkActivity=z.infer<typeof SolWorkActivity>;
 
+export const SolMethodAccess = z.enum(["check","verified","unavailable"]);
+export const SolMethodCheck = z.object({briefId, ticket:z.string().uuid().optional()}).strict();
+export const SolMethodPending = z.object({ticket:z.string().uuid()}).strict();
 export const SolPosterReceipt = z.object({
+  methodAccess:SolMethodAccess.optional(),
   activity:SolWorkActivity.optional(),
   visualReceipts:z.array(SolVisualExecutionReceipt).max(2).optional(),
   layerEdit:StudioLayerEditTarget.optional(),

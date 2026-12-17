@@ -7,7 +7,9 @@ import { agentCaseResearch } from "./sol-case-research";
 import { createReferenceTool, userReferenceIntent } from "./sol-reference-tool";
 import { referenceLookupNotice } from "./sol-reference-notice";
 import { readDesignMemoryScope } from "./sol-memory";
-import { referencesCurrent, requireSessionKnowledge, sessionKnowledge, sessionKnowledgeCurrent, sessionKnowledgeTools, sessionLayerSourcesCurrent } from "./sol-session-knowledge";
+import { createOmniMethodTool, omniMethodKeysBound, omniWorkerMethodsEnabled } from "./sol-omni-methods";
+import { asksForMethods, methodDraftsAsText, methodResearchTurn, requireMethodAttributions } from "./sol-method-research";
+import { requireTextKnowledge, methodUnavailable, referencesCurrent, requireSessionKnowledge, sessionKnowledge, sessionKnowledgeCurrent, sessionKnowledgeTools, sessionLayerSourcesCurrent } from "./sol-session-knowledge";
 import { iterationInstruction, iterationOrigin, locateDelivery, matchGrant, readDelivery, requireIteration, type IterationOrigin } from "./sol-iteration";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
@@ -118,7 +120,7 @@ async function previousTextReply(workspaceId:string,projectId:string,userId:stri
     const stored=Stored.parse(previous.inputJson);
     if(stored.session?.id!==sessionId || stored.withdrawnAt || stored.sessionStopped ||
       (target && (stored.assetId!==target.assetId || stored.input.target.assetSha256!==target.sha256)))return;
-    await requireSessionKnowledge(prisma,workspaceId,projectId,userId,stored);
+    await requireTextKnowledge(prisma,workspaceId,projectId,userId,stored);
     const prior=receipt(previous);
     const old=prior.review?.directions;
     if(old || (target && prior.review)){
@@ -334,9 +336,25 @@ async function archivedEditAssessment(view:SolPosterReceipt,workspaceId:string,p
 
 type ReadMemoryScope = (product?: SolMemoryProduct) => ReturnType<typeof readDesignMemoryScope>;
 
-async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:string,readScope?:ReadMemoryScope){
+async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:string,readScope?:ReadMemoryScope,
+  methodProof?:string){
   const r=receipt(row), sources=savedSources(row), stored=Stored.parse(row.inputJson);
-  const {memoryScopeVersion,seenReferences}=stored;
+  const {memoryScopeVersion,seenReferences,seenMethods}=stored;
+  if(seenMethods && row.status==="SUCCEEDED"){
+    const available=!r.withdrawnAt && !r.sessionStopped && !!r.review &&
+      omniMethodKeysBound({workspaceId,projectId,userId},seenMethods);
+    if(!available || !methodProof || methodProof!==(await import("./sol-omni-verification")).omniBriefDigest(row)) {
+      // Never send restricted prose, selected images, past notes, or a usable
+      // approval payload while a read is waiting for external authorization.
+      return SolPosterReceipt.parse({id:r.id,mutationId:r.mutationId,createdAt:r.createdAt,status:r.status,
+        product:r.product,brand:r.brand,target:r.target,contextRevision:r.contextRevision,
+        documentRevision:r.documentRevision,result:null,error:null,withdrawnAt:r.withdrawnAt,sessionStopped:r.sessionStopped,
+        activity:r.activity,conversation:r.conversation && {...r.conversation,designNotes:undefined,question:null,questionKind:undefined},
+        methodAccess:available && !methodProof?"check":"unavailable"});
+    }
+    requireMethodAttributions(r.review!,seenMethods);
+    r.methodAccess="verified";
+  }
   if (stored.seenLayers?.length && !await sessionLayerSourcesCurrent(prisma,workspaceId,projectId,userId,stored.seenLayers)) {
     return SolPosterReceipt.parse({id:r.id,mutationId:r.mutationId,createdAt:r.createdAt,status:r.status,product:r.product,brand:r.brand,
       target:r.target,contextRevision:r.contextRevision,documentRevision:r.documentRevision,result:null,error:null,goalStatus:"waiting_user",
@@ -359,7 +377,7 @@ async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:st
   const memoryStale=!!memoryScopeVersion && memoryScopeVersion!==scope?.version;
   const sourceStale=references?.stale || !await referencesCurrent(prisma,workspaceId,projectId,seenReferences);
   if(!memoryStale && !sourceStale)return {...r,references,...await archivedEditAssessment(r,workspaceId,projectId,userId,row,stored.pilotBindingId)};
-  const advice=memoryStale && !sourceStale && !r.withdrawnAt && row.status==="SUCCEEDED" && scope &&
+  const advice=!seenMethods && memoryStale && !sourceStale && !r.withdrawnAt && row.status==="SUCCEEDED" && scope &&
     scope.matchesEarlierVersion(memoryScopeVersion,stored.brandRulesHash===hashBrandRules(scope.rules)) ? historicalAdvice(r) : [];
   return {...r,references:references && {...references,stale:sourceStale,selected:null,research:undefined},memoryStale,
     ...(advice.length ? {memoryHistory:advice} : {}),
@@ -425,6 +443,24 @@ export async function readCanvasBrief(workspaceId:string,projectId:string,userId
   const row=await prisma.asyncTask.findFirst({where:{kind,workspaceId,refId:projectId,id,...ownedBriefFilter(userId)}});
   if(!row)throw new ApiException(404,"原对话已不可用。");
   return liveReceipt(row,workspaceId,projectId,userId);
+}
+
+/** This endpoint only consumes a single-use Worker receipt for the same
+ * immutable brief. No Web handler waits on Omni or accepts client proof. */
+export async function readMethodBrief(workspaceId:string,projectId:string,userId:string,briefId:string,ticket?:string) {
+  permit(workspaceId,false);
+  await requireStudioMaterialProject(workspaceId,userId,projectId,true);
+  const {verifyOmniBrief}=await import("./sol-omni-verification");
+  const check=await verifyOmniBrief({workspaceId,projectId,userId},briefId,ticket);
+  if(check.status==="pending")return {ticket:check.ticket};
+  if(check.status!=="verified")throw new ApiException(409,methodUnavailable);
+  const row=await prisma.asyncTask.findFirst({where:{kind,workspaceId,refId:projectId,id:briefId,
+    status:"SUCCEEDED",...ownedBriefFilter(userId)}});
+  if(!row)throw new ApiException(409,methodUnavailable);
+  const verified=await liveReceipt(row,workspaceId,projectId,userId,undefined,check.proof);
+  if(verified.methodAccess!=="verified" || !verified.review || verified.memoryStale || verified.references?.stale)
+    throw new ApiException(409,methodUnavailable);
+  return verified;
 }
 
 export async function listPosterBriefs(workspaceId: string, projectId: string, userId: string, before?: string | null) {
@@ -683,6 +719,9 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
       const validSources=!priorView || (!priorView.stale && priorView.candidates.length===priorSources!.candidates.length);
       const resume = !!previousSession && !chain?.withdrawn && validMemory && validSources && !changingToLocal &&
         (previousSession.affinity===affinity || previousSession.rootAffinity===affinity || !!descendant);
+      if (previous?.seenMethods && !changingToLocal && (!resume || !methodResearchTurn(input.conversation) ||
+        !!requiredSession || !!reworkSession || !!layerTarget))
+        throw new ApiException(409,methodUnavailable);
       if (recovering && !resume)
         throw new ApiException(409,"上次提交未完成，原会话的作品或资料已变化。请核对后继续，或从新需求开始。");
       if (resume && previous && previousRow && (previous.confirmedComparison || previous.comparisonParents?.length)) {
@@ -1374,7 +1413,7 @@ export async function dispatchPosterBriefs() {
   await Promise.all(pending.map(row => enqueueStudioCopywriting(row.id, "sol-poster-brief")));
 }
 
-async function restorePosterSession(scope:SolCheckpointScope,parentId:string|undefined) {
+async function restorePosterSession(scope:SolCheckpointScope,parentId:string|undefined,expectedMethods:z.infer<typeof sessionKnowledge>["seenMethods"]) {
   if(!parentId)throw new SolSessionReplyError(unavailableSession);
   const {workspaceId,projectId,userId,sessionId,bindingId}=scope;
   const parent=await prisma.asyncTask.findFirst({where:{id:parentId,kind,workspaceId,refId:projectId,status:"SUCCEEDED",
@@ -1383,15 +1422,19 @@ async function restorePosterSession(scope:SolCheckpointScope,parentId:string|und
   const stored=Stored.parse(parent.inputJson);
   if(stored.session?.id!==sessionId || stored.pilotBindingId!==bindingId || stored.sessionStopped || stored.withdrawnAt)
     throw new SolSessionReplyError(unavailableSession);
-  await requireSessionKnowledge(prisma,workspaceId,projectId,userId,parent.inputJson);
+  if(hashStudioPayload(stored.seenMethods??[])!==hashStudioPayload(expectedMethods??[]))
+    throw new ApiException(409,methodUnavailable);
+  await requireTextKnowledge(prisma,workspaceId,projectId,userId,parent.inputJson);
   const checkpoint=await prisma.solSessionCheckpoint.findUnique({
     where:{sessionId,taskId:parentId,workspaceId,projectId,userId,bindingId},select:{ciphertext:true}});
   if(checkpoint){
     await restoreSolCheckpoint({...scope,taskId:parentId},checkpoint.ciphertext);
     return;
   }
-  // Older deliveries can still have a native log in the current Worker.
-  if(z.object({nativeCheckpoint:z.literal(true)}).safeParse(parent.resultJson).success)
+  // A failed child can leave a newer file than the last accepted checkpoint.
+  // Never restore an unbound local log if any turn in this session saw Omni text.
+  if(expectedMethods || z.object({nativeCheckpoint:z.literal(true)}).safeParse(parent.resultJson).success ||
+    (await sessionWork(prisma,workspaceId,projectId,userId,sessionId)).rows.some(item=>sessionKnowledge.parse(item.inputJson).seenMethods))
     throw new SolSessionReplyError(unavailableSession);
 }
 
@@ -1479,6 +1522,8 @@ export async function runPosterBrief(id: string) {
     await validate();
     if (+expiresAt <= Date.now()) throw new Error("expired");
     const signal = AbortSignal.timeout(Math.max(1, Math.min(90_000, +expiresAt - Date.now())));
+    const methodScope={workspaceId:row.workspaceId,projectId,userId};
+    let methods:ReturnType<typeof createOmniMethodTool>|undefined;
     let sources=inheritedSources;
     const referenceTool=createReferenceTool(validate,async (query,image,requiredDetails,depth)=>{
       const found=await searchPosterSources(row.workspaceId,projectId,query,row.createdAt,image,requiredDetails,depth);
@@ -1505,6 +1550,12 @@ export async function runPosterBrief(id: string) {
           console.warn("[sol] Completed reply without a session checkpoint");
         }
       }
+      if(knowledge.methods) {
+        if(methods?.exposedFailed() || !checkpointScope)throw new ApiException(409,methodUnavailable);
+        if(!resultJson.directionCancelled)
+          requireMethodAttributions(ReviewResult.parse(resultJson).review,knowledge.methods);
+        await knowledge.verifyMethods(signal,+expiresAt);
+      }
       const markSucceeded=(db:Prisma.TransactionClient)=>db.asyncTask.updateMany({
         where:{id,kind,status:"RUNNING",expiresAt:{gt:new Date()}},
         data:{status:"SUCCEEDED",progress:100,resultJson:{...resultJson,...(ciphertext && {nativeCheckpoint:true})}}
@@ -1518,7 +1569,9 @@ export async function runPosterBrief(id: string) {
           await requireArtifactWrite(tx,checkpointScope.workspaceId,projectId,userId);
           checkDirectionScope(chain.rows);
           const completing=chain.rows.find(item=>item.id===id);
-          if(completing)await requireSessionKnowledge(tx,checkpointScope.workspaceId,projectId,userId,completing.inputJson);
+          if(!completing || hashStudioPayload(sessionKnowledge.parse(completing.inputJson).seenMethods??[])!==hashStudioPayload(knowledge.methods??[]))
+            throw new ApiException(409,methodUnavailable);
+          await requireTextKnowledge(tx,checkpointScope.workspaceId,projectId,userId,completing.inputJson);
           if(sources?.selected)await requireSelectedSource(tx,checkpointScope.workspaceId,projectId,sources);
         }
         if(observedPair){
@@ -1542,10 +1595,19 @@ export async function runPosterBrief(id: string) {
       if (posterPlanner(row.workspaceId) !== planner) throw new ApiException(503,"简报模型配置已变更，请重新核对。");
       const textModel=pilotModel(pilot,"text");
       const turn=sessionParentId ? {...input.conversation,parentId:sessionParentId} : input.conversation;
+      const allowMethods=planner==="dsh" && methodResearchTurn(turn) && !inheritedSources?.currentOnly &&
+        !layerTarget && !returnedRequests?.length && !input.reworkReview && !referenceTool.hasTarget;
+      if (allowMethods && asksForMethods(turn.message) && !omniWorkerMethodsEnabled(methodScope))
+        throw new ApiException(409,"当前无法查找 Omni 方法。本轮未发送模型请求，可以改为独立构思。");
       if(checkpointScope){
         requireSolCheckpointKey();
         if(session.resume){
-          await restorePosterSession(checkpointScope,turn.parentId);
+          // Never load a checkpoint containing methods into a narrower turn.
+          if(knowledge.methods && (!methodResearchTurn(turn) || inheritedSources?.currentOnly ||
+              layerTarget || returnedRequests?.length || input.reworkReview))
+            throw new ApiException(409,methodUnavailable);
+          await knowledge.verifyMethods(signal,+expiresAt);
+          await restorePosterSession(checkpointScope,turn.parentId,knowledge.methods);
           await requireSolSessionLog(session);
         }
       }
@@ -1664,6 +1726,10 @@ export async function runPosterBrief(id: string) {
         const reservation=inspectionBudget??await reserveModelSteps(previousTextSkill ? 1 : SOL_FRESH_TURN_MINIMUM,reviewBudget);
         const abort=new AbortController();
         let checking=false;
+        if(referencePlanning && !reviewBudget && allowMethods && omniWorkerMethodsEnabled(methodScope)){
+          methods??=createOmniMethodTool({scope:methodScope,validateTask:validate,remember:knowledge.rememberMethods,
+            signal:AbortSignal.any([abort.signal,signal]),deadline:+expiresAt!});
+        }
         const monitor=setInterval(async()=>{
           if(checking)return;
           checking=true;
@@ -1679,8 +1745,13 @@ export async function runPosterBrief(id: string) {
             if(chain.stopped || chain.withdrawn)throw new ApiException(409,"设计任务已终止或有方案已撤回。");
           },
         }));
-        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,reservation.reserved,abort.signal,textModel,referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,validate,reservation.pass),!!returnedRequests?.length,
-          {readReference:referencePlanning?referenceTool.read:undefined,searchMemory:reviewBudget || turn.detailSelection ? undefined : knowledge.recall,previousTextSkill,directionGoal:goal})
+        const authorizeDispatch=async()=>{
+          await validate();
+          if(knowledge.methods && (methods?.exposedFailed() || !omniWorkerMethodsEnabled(methodScope)))
+            throw new ApiException(409,methodUnavailable);
+        };
+        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,reservation.reserved,abort.signal,textModel,referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,authorizeDispatch,reservation.pass),!!returnedRequests?.length,
+          {omniMethods:referencePlanning?methods:undefined,readReference:referencePlanning?referenceTool.read:undefined,searchMemory:reviewBudget || turn.detailSelection ? undefined : knowledge.recall,previousTextSkill,directionGoal:goal})
           .finally(()=>clearInterval(monitor));
         closeInvalidOutput=undefined;
         const tools=dsh.audit.reads.filter(read=>read.source==="agent").map(read=>read.name);
@@ -1689,7 +1760,10 @@ export async function runPosterBrief(id: string) {
           trace:{...(reviewBudget && {reviewBudget}),skills:dsh.audit.skills,tools,calls:dsh.audit.providerCalls,model:dsh.model,
             ...(dsh.audit.historicalSkill && {historicalSkill:dsh.audit.historicalSkill})},
         }));
+        if(methods?.exposedFailed())throw new ApiException(409,methodUnavailable);
         if(dsh.kind==="review")return {review:dsh.review,model:dsh.model,audit:dsh.audit,search:dsh.search};
+        if(knowledge.methods || (methods && tools.includes("search_omni_methods")) || (allowMethods && asksForMethods(turn.message)))
+          return {review:methodDraftsAsText(dsh),model:dsh.model,audit:dsh.audit,search:dsh.search};
         if(directionScope || resumedDirection)throw new SolSessionReplyError("本次只修改文字方向，请保留原组并返回指定项");
         if(dsh.kind==="design")return {reply:{design:dsh.design,model:dsh.model,search:dsh.search,totalTokens:undefined},audit:dsh.audit};
         return {reply:SolPosterModelReply.parse({choices:dsh.choices,model:dsh.model,search:dsh.search}),audit:dsh.audit};
@@ -1733,7 +1807,11 @@ export async function runPosterBrief(id: string) {
           }
         }
         if(sources?.selected)await requireSelectedSource(prisma,row!.workspaceId,projectId,sources);
-         await saveResult({review,model:pass.model,audit:pass.audit,...(sources && {sources})} as Prisma.InputJsonObject);
+        if(allowMethods && !needsSource && asksForMethods(turn.message) && !knowledge.methods && !review.question) {
+          const gap="本次没有可核验的 Omni 方法。可以更换设计问题，或仅用项目资料继续。";
+          review={recommendation:gap,question:gap,editInstruction:null,evidence:[],versionId:null,checkedHash:null};
+        }
+        await saveResult({review,model:pass.model,audit:pass.audit,...(sources && {sources})} as Prisma.InputJsonObject);
       }
       if(referenceTool.sources)sources=referenceTool.sources;
       const modelSearch=!referenceTool.sources && !chosen && !sources?.currentOnly ? (pass.review?pass.search:pass.reply.search) : null;

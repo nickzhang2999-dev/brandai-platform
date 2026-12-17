@@ -59,7 +59,7 @@ import { createOwnedEditorApi, type Material, type UploadTask, type GenerationTa
 
 type InitialTask = { kind: "STUDIO_UPLOAD" | "STUDIO_GENERATION" | "STUDIO_DECOMPOSITION"; id: string };
 type SolMaskEdit = { briefId: string; target: SolPosterInput["target"]; instruction: string; submit(mask: string): Promise<void> };
-export type OwnedEditorClientProps = { imageNotice?: string | null; workspaceId: string; projectId: string; userId: string; solBriefEnabled?: boolean; readOnly?: boolean; projectName?: string; initialTask?: InitialTask; initialSurface?: "canvas" | "writing"; writingTaskId?: string };
+export type OwnedEditorClientProps = { inspirationId?: string; imageNotice?: string | null; workspaceId: string; projectId: string; userId: string; solBriefEnabled?: boolean; readOnly?: boolean; projectName?: string; initialTask?: InitialTask; initialSurface?: "canvas" | "writing"; writingTaskId?: string };
 type ProductApi = ReturnType<typeof createOwnedEditorApi>;
 const { decodeDocument: decodeOwnedCanvas, encodeDocument: encodeOwnedCanvas, serializeDocument: serializeOwnedDocument,
   exportPng: exportOwnedPng, exportSvg: exportOwnedSvg, getBounds: getOwnedBounds } = ownedCanvasEngine;
@@ -70,7 +70,7 @@ const mergeTask = <T,>(items: T[], item: T, identity: (value: T) => string) => [
 const button = "rounded-full border border-border bg-card px-3 py-2 text-xs text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40";
 const headerButton = "shrink-0 whitespace-nowrap rounded-full border border-border bg-card px-2 py-2 text-xs text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40 sm:px-3";
 
-export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId, solBriefEnabled = false, readOnly = false, projectName = "创作项目", initialTask, initialSurface = "canvas", writingTaskId }: OwnedEditorClientProps) {
+export function OwnedEditorClient({ inspirationId, imageNotice, workspaceId, projectId, userId, solBriefEnabled = false, readOnly = false, projectName = "创作项目", initialTask, initialSurface = "canvas", writingTaskId }: OwnedEditorClientProps) {
   const [document, setDocument] = useState<OwnedCanvasDocument | null>(null);
   const [view, setView] = useState<EditorDocumentView | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("loading");
@@ -577,7 +577,7 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
     projectContextRef.current = contextSession; const stopContext = contextSession.subscribe(setProjectContextState); setUseProjectContext(null);
     setStudioMode("canvas"); setProofId(undefined); setProofFocus(undefined); setMaster(undefined); setPrepared(undefined); setReviewEntry(undefined);
     setCarry(undefined);setHandoff(undefined); setObjectsOpened(solBriefEnabled);
-    const choice = solBriefEnabled ? readDeskChoice(solScope, {workspaceId, projectId, userId}) : "image";
+    const choice = solBriefEnabled && inspirationId ? "plan" : solBriefEnabled ? readDeskChoice(solScope, {workspaceId, projectId, userId}) : "image";
     const startMode = choice ?? "objects";
     const startPanel = startMode === "objects" ? "objects" : "generate";
     setHasImageHistory(false); setCanvasEmpty(false);
@@ -622,7 +622,7 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
       setSaveError(messageOf(error)); setSaveState("error"); send("startup-error", { code: "OWNED_CANVAS_LOAD_FAILED" });
     });
     return () => { alive.current = false; workflowSession.dispose(); stopWorkflow(); contextSession.dispose(); stopContext(); controller.abort(); if (saveTimer.current) clearTimeout(saveTimer.current); };
-  }, [workspaceId, projectId, userId, refresh, send, save, openExistingTask, initialTaskKind, initialTaskId, imageToolJournal, solScope, solBriefEnabled]);
+  }, [workspaceId, projectId, userId, refresh, send, save, openExistingTask, initialTaskKind, initialTaskId, imageToolJournal, solScope, solBriefEnabled, inspirationId]);
 
   useEffect(() => {
     if (!document) return;
@@ -1578,7 +1578,7 @@ export function OwnedEditorClient({ imageNotice, workspaceId, projectId, userId,
           </div>}
           <div className={panel === "objects" ? "hidden" : "contents"}>
           {solBriefEnabled && <div className={panel === "tasks" || mode==="image" ? "hidden" : "contents"}>
-          <SolPosterBriefPanel key={solScope} desk={planDesk} activePanel={planDesk.active}
+          <SolPosterBriefPanel key={solScope} inspirationId={inspirationId} desk={planDesk} activePanel={planDesk.active}
             focusBrief={focusBrief} onContinueCanvas={(briefId, goal, revision) => {
               setHandoff({ scope: solScope, canvasSource: { briefId, goal, revision }, focusBrief });
               showCanvasDesign();

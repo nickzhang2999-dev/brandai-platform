@@ -56,6 +56,119 @@ class ModelProtocol(BaseHTTPRequestHandler):
 
 
 
+METHOD_SEARCH = "search_omni_methods"
+METHOD_READ = "read_omni_method"
+METHOD_REF = "M-1234567890abcdef12345678"
+METHOD_ANSWER = {"primarySkill":"design-research", "recommendation":"固定标题间距，窄横幅先核对裁切。",
+                 "methodUses":[{"methodRef":METHOD_REF, "application":"三款音箱的标题距顶边一个字高。",
+                                "check":"混排缩略图检查能否识别系列。"}]}
+
+
+class MethodGateway(ModelProtocol):
+    """Fixed model replies. Only Rust can forward admitted calls to our host stub."""
+    def do_POST(self):
+        assert self.path == "/v1/chat/completions"
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        tools = {tool["function"]["name"]: tool["function"] for tool in req["tools"]}
+        state = self.server.scenario
+        assert set(tools) == (TOOLS | {METHOD_SEARCH, METHOD_READ} if state["enabled"] else TOOLS)
+        assert "private-method-token-path" not in json.dumps(req)
+        index = state["count"]
+        state["count"] += 1
+        if state["enabled"]:
+            assert set(tools[METHOD_READ]["parameters"]["properties"]) == {"methodRef"}
+            assert tools[METHOD_SEARCH]["parameters"]["required"] == ["q"]
+            assert "系列" in tools[METHOD_SEARCH]["parameters"]["properties"]["q"]["enum"]
+        if index:
+            assert state["calls"][index - 1][2] in req["messages"][-1]["content"]
+        if index == len(state["calls"]):
+            content = json.dumps(METHOD_ANSWER, ensure_ascii=False) if state.get("adopt") else "DONE"
+            return self.reply("protocol", {"role":"assistant", "content":content}, "stop")
+        name, args, _ = state["calls"][index]
+        delta = {"role":"assistant","tool_calls":[{"index":0, "id":"call_" + secrets.token_hex(5),
+                 "type":"function", "function":{"name":name, "arguments":json.dumps(args)}}]}
+        self.reply("protocol", delta, "tool_calls")
+
+
+def check_methods():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), MethodGateway)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as home:
+            env = {**os.environ, "SOL_DSH_HOME":home, "SOL_DSH_MODEL":"protocol",
+                   "SOL_OMNI_METHODS_READ_TOKEN_FILE":"private-method-token-path",
+                   "SOL_DSH_METHOD_LOOKUP":"1",  # stale process setting must never authorize a turn
+                   "SOL_DSH_MODEL_URL":f"http://127.0.0.1:{server.server_port}/v1"}
+            sid = secrets.token_hex(32)
+            facts = {"access":"suggest", "referencePlanning":True, "omniMethods":True}
+            search = {"q":"系列"}
+            read = {"methodRef":METHOD_REF}
+            calls = [(METHOD_SEARCH, search, "skill_required"),
+                     ("skill", {"name":"design-research"}, '<skill_content name="design-research">'),
+                     (METHOD_SEARCH, {**search, "url":"invalid"}, "invalid_query"),
+                     (METHOD_SEARCH, search, METHOD_REF),
+                     (METHOD_READ, {**read, "version":2}, "invalid_request"),
+                     (METHOD_READ, read, "fixture-only-condition")]
+            server.scenario = {"count":0, "enabled":True, "calls":calls, "adopt":True}
+            events, requests, results = [], [], []
+            job = {"sessionId":sid, "prompt":"同款三色音箱，研究系列设计方法，只给文字。",
+                   "facts":facts, "streamEvidence":True}
+            with subprocess.Popen([env["SOL_DSH_EXECUTABLE"]], env=env, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, encoding="utf-8") as child:
+                timer = threading.Timer(40, child.kill)
+                timer.start()
+                try:
+                    print(json.dumps(job), file=child.stdin, flush=True)
+                    for line in child.stdout:
+                        frame = json.loads(line)
+                        if "op" not in frame:
+                            results.append(frame)
+                            continue
+                        if frame["op"] == "evidence":
+                            events.append(frame["item"])
+                            reply = True
+                        else:
+                            requests.append(frame)
+                            if frame["op"] == METHOD_SEARCH:
+                                reply = {"status":"found","items":[read],"hasMore":False}
+                            elif frame["op"] == METHOD_READ:
+                                reply = {"status":"read",**read,"method":{"fails_when":["fixture-only-condition"]}}
+                            else:
+                                raise AssertionError("unexpected host callback")
+                        print(json.dumps(reply), file=child.stdin, flush=True)
+                    assert child.wait() == 0, child.stderr.read()
+                finally:
+                    timer.cancel()
+            result, = results
+            assert requests == [{"op":METHOD_SEARCH, "args":search}, {"op":METHOD_READ, "args":read}]
+            assert json.loads(result["text"]) == METHOD_ANSWER and result["providerCalls"] == len(calls) + 1
+            assert result["skills"] == ["design-research"]
+            assert [r["name"] for r in result["reads"] if r["source"] == "agent"] == [METHOD_SEARCH, METHOD_READ]
+            outcomes = [(e["tool"], e["outcome"]) for e in events if e["kind"] == "tool_result"
+                        and e["tool"] in (METHOD_SEARCH, METHOD_READ)]
+            assert outcomes == [(METHOD_SEARCH, "denied"), (METHOD_SEARCH, "invalid_query"),
+                                (METHOD_SEARCH, "found"), (METHOD_READ, "invalid_request"), (METHOD_READ, "read")]
+            assert "fixture-only-condition" not in json.dumps(events) and METHOD_REF not in json.dumps(events)
+            # A reloaded skill and fresh permission are each required on a resumed turn.
+            for enabled, overrides in [(True, {}), (False, {"facts":{**facts, "omniMethods":False}}),
+                                       (False, {"facts":{**facts, "access":"review"}}),
+                                       (False, {"facts":{**facts, "referencePlanning":False}}),
+                                       (False, {"repairOnly":True, "callBudget":1})]:
+                server.scenario = {"count":0, "enabled":enabled, "calls":calls[:1] if enabled else []}
+                follow = {**job, "streamEvidence":False, "resume":True, "prompt":"继续", **overrides}
+                result = subprocess.run([env["SOL_DSH_EXECUTABLE"]], env=env, input=json.dumps(follow) + "\n",
+                                        capture_output=True, timeout=35, encoding="utf-8", text=True)
+                assert result.returncode == 0, result.stderr
+                assert json.loads(result.stdout)["text"] == "DONE"
+                assert server.scenario["count"] == (2 if enabled else 1)
+        print(json.dumps({"omniMethods":"pass", "workerCalls":2, "restoredSkillInherited":False,
+                          "disabledOn":["optOut","review","referencePlanningOff","repair"]}))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 # A real Rust + DSH execution against an in-process Flash protocol fixture. Only
 # the gateway is scripted. Capture actual HTTP requests to account for auxiliary
 # summary calls under the same allowance as the designer's turn.
@@ -243,5 +356,6 @@ def run():
 
 if __name__ == "__main__":
     run()
+    check_methods()
     check_compaction()
     check_pressure(ModelProtocol)

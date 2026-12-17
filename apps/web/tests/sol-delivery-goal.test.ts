@@ -109,6 +109,16 @@ describe("server evaluation of saved designer turns",()=>{
     expect(directionSelection("只改第二个方向。可以吗？",undefined,3)).toEqual([2]);
     expect(directionSelection("只改第二个方向，如果可以，把颜色调亮。",undefined,3)).toEqual([2]);
   });
+  it("keeps the selected draft when a sibling is explicitly preserved",()=>{
+    for(const command of ["只改第二稿，保留第一稿。","保留第一稿，只改第二个方向。","只改第２稿，第一稿不变。",
+      "只改第二个方向，保留第一稿。试试彩色边光，标题侧排。"]){
+      expect(directionSelection(command,undefined,2)).toEqual([2]);
+    }
+    expect(directionSelection("保留第二稿。",[2],2)).toEqual([]);
+    expect(directionSelection("取消对第二稿的修改。",[2],2)).toEqual([]);
+    expect(directionSelection("标题改为「只改第二稿」",undefined,2)).toBeUndefined();
+    expect(directionSelection("只改第二张海报",undefined,2)).toBeUndefined();
+  });
   it("keeps every unselected direction when only one ordinal was revised",()=>{
     const newItem={title:"纸的轨迹",idea:"穿过三层折页"};
     const other={title:"不该修改",idea:"错误"};

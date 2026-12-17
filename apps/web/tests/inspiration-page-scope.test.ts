@@ -47,6 +47,8 @@ describe("standalone inspiration page session and workspace boundary", () => {
   it("keeps the explicit member brand over a different preference cookie and returns to the same Studio", async () => {
     const root = await page({ workspaceId: "shared-brand" });
     expect(client(root)?.props.wsId).toBe("shared-brand");
+    expect(client(root)?.props.userId).toBe("current-user");
+    expect(client(root)?.props.canEdit).toBe(false);
     expect(returnLink(root)?.props.href).toBe("/studio?workspaceId=shared-brand");
     expect(root.props["data-workspace-id"]).toBe("shared-brand");
     expect(f.membership).toHaveBeenCalledWith({ where: { userId_workspaceId: { userId: "current-user", workspaceId: "shared-brand" } }, select: { role: true } });
@@ -83,7 +85,7 @@ describe("standalone inspiration page session and workspace boundary", () => {
     expect(f.user).not.toHaveBeenCalled();
     expect(f.workspaces).not.toHaveBeenCalled();
   });
-  it.each(["revision","libraryId"])("rejects ambiguous citation parameter %s without falling back to the current case",async key=>{
+  it.each(["caseId","revision","libraryId"])("rejects ambiguous citation parameter %s without falling back to the current case",async key=>{
     const root=await page({workspaceId:"shared-brand",caseId:"poster",[key]:["1","2"]});
     expect(client(root)).toBeUndefined();expect(alert(root)?.props.children).toContain("不能重复");
   });
@@ -99,6 +101,8 @@ describe("standalone inspiration page session and workspace boundary", () => {
   it("uses the validated session workspace when no explicit workspace was supplied", async () => {
     const root = await page();
     expect(client(root)?.props.wsId).toBe("owned-brand");
+    expect(client(root)?.props.userId).toBe("current-user");
+    expect(client(root)?.props.canEdit).toBe(true);
     expect(returnLink(root)?.props.href).toBe("/studio?workspaceId=owned-brand");
     expect(f.membership).not.toHaveBeenCalled();
   });

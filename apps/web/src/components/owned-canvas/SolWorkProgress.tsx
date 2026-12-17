@@ -8,6 +8,7 @@ const label:Record<NonNullable<SolWorkActivity["current"]>,string>={
   summary:"整理上下文", repair:"修正答复格式", skill:"加载设计技能",
   read_skill_reference:"查阅技能资料", query_objects:"查找画布对象",
   preview_objects:"预演画布修改", search_references:"搜索参考案例", read_reference:"读取参考资料",
+  search_omni_methods:"查找 Omni 设计方法", read_omni_method:"核对方法与适用条件",
   search_design_memory:"检索设计经验", get_brand_context:"核对品牌规范",
   get_project_context:"读取项目资料",get_selected_product:"读取所选商品",
   observe_canvas:"查看画布",inspect_visual:"检查视觉资料",read_work_result:"核对作品记录",

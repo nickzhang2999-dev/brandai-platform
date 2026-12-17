@@ -22,6 +22,13 @@ const fresh=()=>({libraryKind:'SHARED',task:null,allowed:true,configured:true,re
 const task=(status,id='isolated-receipt')=>({id,status,error:status==='FAILED'?'知识包校验未通过，请检查发布端。':null,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+360000).toISOString()});
 function state(ws){if(!scenarios.has(ws))scenarios.set(ws,fresh());return scenarios.get(ws);}
 
+async function openLibrary(page) {
+  const button = page.locator('button[aria-controls="inspiration-library"]');
+  await button.waitFor();
+  if (await button.getAttribute('aria-expanded') !== 'true') await button.click();
+  await page.getByRole('region', { name: '库动态', exact: true }).waitFor();
+}
+
 async function start(){
  const pkg=fs.readdirSync(path.join(repo,'node_modules/.pnpm')).find(name=>/^esbuild@/.test(name));assert.ok(pkg);
  const esbuild=require(path.join(repo,'node_modules/.pnpm',pkg,'node_modules/esbuild'));
@@ -79,12 +86,12 @@ async function enabled(locator){await locator.waitFor();await locator.page().wai
   const page=await context.newPage();page.setDefaultTimeout(10000);page.on('pageerror',error=>report.errors.push(error.message));
   await page.goto(origin+'/inspiration?workspaceId=receive-a');
   const receive=()=>page.getByRole('button',{name:'接收最新灵感',exact:true});
-  await enabled(receive());await page.getByTestId('inspiration-library-scope').filter({hasText:'当前为公司共享灵感库'}).waitFor();
+  await openLibrary(page);await enabled(receive());await page.getByTestId('inspiration-library-scope').filter({hasText:'当前为公司共享灵感库'}).waitFor();
   s.libraryKind='WORKSPACE';await refresh(page);await page.getByTestId('inspiration-library-scope').filter({hasText:'当前为品牌私有灵感库'}).waitFor();await page.getByText('接收与当前品牌匹配的已发布案例，仅更新当前品牌私有库；公司共享库需由管理员另行接入。',{exact:true}).waitFor();assert.equal(await page.getByText(/公司灵感库自动更新|最新案例进入公司灵感库/).count(),0);check(spec.name+': private library never promises company-wide sharing');
   s.libraryKind='SHARED';await refresh(page);await page.getByTestId('inspiration-library-scope').filter({hasText:'当前为公司共享灵感库'}).waitFor();assert.equal(s.posts,0);check(spec.name+': refresh is read-only');
   await receive().evaluate(button=>{button.click();button.click();});
   await page.getByRole('button',{name:'接收排队中…'}).waitFor();assert.equal(s.posts,1);check(spec.name+': rapid double click submits once');
-  await page.reload();await page.getByRole('button',{name:'接收排队中…'}).waitFor();assert.equal(s.posts,1);check(spec.name+': refresh restores durable pending task');
+  await page.reload();await openLibrary(page);await page.getByRole('button',{name:'接收排队中…'}).waitFor();assert.equal(s.posts,1);check(spec.name+': refresh restores durable pending task');
   s.task={...s.task,status:'RUNNING'};await refresh(page);await page.getByRole('button',{name:'正在接收…'}).waitFor();check(spec.name+': running is server state');
   s.task={...s.task,status:'SUCCEEDED'};s.count=2;await refresh(page);await page.getByText('库内 2 个案例',{exact:true}).waitFor();await enabled(receive());check(spec.name+': completion refreshes catalog');
   s.task=task('FAILED');await refresh(page);await page.getByRole('alert').filter({hasText:'知识包校验未通过'}).waitFor();await enabled(receive());assert.equal(await page.getByTestId('inspiration-case').count(),2);assert.equal(await page.getByText(/已提交接收请求|接收请求暂未确认/).count(),0);check(spec.name+': failed receipt preserves prior cases and has no stale submit notice');
@@ -94,7 +101,7 @@ async function enabled(locator){await locator.waitFor();await locator.page().wai
   s.getFailure=false;s.task=null;await page.getByRole('button',{name:'重新读取接收状态'}).click();await enabled(receive());
   s.loseResponse=true;await receive().click();await page.getByRole('button',{name:'接收排队中…'}).waitFor();assert.equal(s.posts,2);await page.waitForFunction(()=>!document.body.textContent.includes('接收请求暂未确认'));check(spec.name+': lost POST response recovers authoritative task and clears uncertain notice without retry');
   s.task={...s.task,expiresAt:new Date(Date.now()-1000).toISOString()};await refresh(page);await page.getByRole('alert').filter({hasText:'已超时'}).waitFor();await enabled(receive());check(spec.name+': expired server task has bounded exit');
-  s.task=task('RUNNING','old-brand-running');b.allowed=false;await refresh(page);await page.getByRole('button',{name:'正在接收…'}).waitFor();await page.getByTestId('switch-workspace').click();await page.getByText('当前账号不能接收新灵感，请联系公司灵感库管理员；已有案例仍可浏览。',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'正在接收…'}).count(),0);assert.equal(b.posts,0);check(spec.name+': workspace switch clears old receipt state');
+  s.task=task('RUNNING','old-brand-running');b.allowed=false;await refresh(page);await page.getByRole('button',{name:'正在接收…'}).waitFor();await page.getByTestId('switch-workspace').click();await openLibrary(page);await page.getByText('当前账号不能接收新灵感，请联系公司灵感库管理员；已有案例仍可浏览。',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'正在接收…'}).count(),0);assert.equal(b.posts,0);check(spec.name+': workspace switch clears old receipt state');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);check(spec.name+': no horizontal overflow');
   assert.equal(s.posts,2);await context.close();
  }
@@ -114,7 +121,7 @@ async function enabled(locator){await locator.waitFor();await locator.page().wai
  assert.equal(await setupPage.getByText('服务暂时不可用，请稍后重试。',{exact:true}).count(),0);
  assert.equal(await setupPage.getByRole('button',{name:'接收最新灵感',exact:true}).count(),0);
  await init.evaluate(button=>{button.click();button.click();});
- await enabled(setupPage.getByRole('button',{name:'接收最新灵感',exact:true}));
+ await openLibrary(setupPage);await enabled(setupPage.getByRole('button',{name:'接收最新灵感',exact:true}));
  await setupPage.getByText('库内 0 个案例',{exact:true}).waitFor();
  assert.equal(owner.setupPosts,1);
  assert.equal(owner.posts,0);

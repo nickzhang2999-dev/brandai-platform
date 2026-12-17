@@ -50,6 +50,13 @@ function syncStatus() {
   };
 }
 
+async function openLibrary(page) {
+  const button = page.locator('button[aria-controls="inspiration-library"]');
+  await button.waitFor();
+  if (await button.getAttribute('aria-expanded') !== 'true') await button.click();
+  await page.getByRole('region', { name: '库动态', exact: true }).waitFor();
+}
+
 async function start() {
   const esbuildPackage = fs.readdirSync(path.join(repo,'node_modules/.pnpm')).find(name => name.startsWith('esbuild@0.28.'));
   assert.ok(esbuildPackage, 'Use installed esbuild without downloading tools');
@@ -147,6 +154,8 @@ async function noOverflow(page) {assert.equal(await page.evaluate(()=>document.d
     assert.ok(await legacy.getByText('分类待补审',{exact:true}).isVisible());assert.equal(await legacy.getByText('数字界面',{exact:true}).count(),0);
     check(spec.name+': readable Chinese tags and explicit legacy classification');
 
+    assert.equal(await page.getByRole('region',{name:'库动态',exact:true}).count(),0);
+    await openLibrary(page);
     const updates=page.getByRole('region',{name:'灵感库更新状态',exact:true});
     assert.equal(await updates.getByText('正常',{exact:true}).count(),2);
     assert.equal(await updates.locator('details').getAttribute('open'),null);
@@ -158,6 +167,8 @@ async function noOverflow(page) {assert.equal(await page.evaluate(()=>document.d
 
     const before=listRequests.length;
     await page.getByRole('textbox',{name:'搜索案例',exact:true}).fill('字体');
+    const disclosure=page.getByRole('button',{name:'筛选条件',exact:true});
+    if (await disclosure.isVisible()) await disclosure.click();
     await selection(page,'案例类型').selectOption('reference');
     await selection(page,'行业筛选').selectOption('food-beverage');
     await selection(page,'媒介筛选').selectOption('packaging');
@@ -170,6 +181,7 @@ async function noOverflow(page) {assert.equal(await page.evaluate(()=>document.d
     assert.ok(await tea.isVisible());check(spec.name+': four dimensions and keyword submit atomically into API and URL');
     await page.reload();await displayed(page,1);
     assert.equal(await page.getByRole('textbox',{name:'搜索案例',exact:true}).inputValue(),'字体');
+    if (await disclosure.isVisible()) await disclosure.click();
     for(const [label,value]of [['案例类型','reference'],['行业筛选','food-beverage'],['媒介筛选','packaging'],['设计任务','series']])assert.equal(await selection(page,label).inputValue(),value);
     assert.equal(new URL(page.url()).searchParams.get('workspaceId'),workspace);assert.equal(new URL(page.url()).searchParams.get('conversationId'),conversation);
     check(spec.name+': refresh restores all filters without losing workspace or conversation');
@@ -189,6 +201,8 @@ async function noOverflow(page) {assert.equal(await page.evaluate(()=>document.d
     check(spec.name+': ads stay distinct from references and legacy defaults never match digital media');
 
     phase='withdrawal-error';await page.getByRole('button',{name:'刷新状态',exact:true}).click();
+    await page.getByText(/新的撤回可能尚未收到/).first().waitFor();
+    await openLibrary(page);
     await updates.getByText('撤回检查暂未成功，请稍后重试。',{exact:true}).waitFor();
     assert.equal(await updates.getByText('正常',{exact:true}).count(),1);assert.equal(await updates.getByText('暂未成功',{exact:true}).count(),1);
     assert.ok(await updates.getByText(/已知撤回仍生效/).isVisible());assert.equal(await updates.getByText(/正在展示上次同步成功/).count(),0);

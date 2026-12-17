@@ -1,5 +1,11 @@
 # 2.0 接口合同 v1
 
+## 2026-12-17 · 文字方法和方案重开
+
+- `search_omni_methods` 接收词表内的 `q` 及可选 `medium`、`constraint`、`validation`，每轮最多查一次，至多返回三条。`read_omni_method` 仅接收本轮临时 `methodRef`，最多读两个不同详情。单次 GET 限 2 秒，探索累计 5 秒。
+- 模型用 `methodUses` 关联整份文字建议或指定稿件。每处最多两条，每条均需本轮详情及 `application` 和 `check`。持久化时仅由服务端解析成 `methodId`、`version`、`validation`，保留使用位置与说明。涉及方法的稿件只可交付文字。
+- 原项目 `sol-poster-brief` GET 的 `X-Sol-Omni-Methods` 代表 Web 本地配置。受限记录的 `methodAccess` 为 `check` 或 `unavailable`。同源 POST 到同一路径的 `?methodCheck=1`，提交 `briefId`。202 返回 `ticket`，用原编号与票据轮询。核验 17 秒内完成，成功票据最多 3 秒、仅消费一次。200 且 `verified` 方可显示。失效或无法确认时隐藏建议，拒绝继续使用。结果禁止缓存。
+
 原生模块标题替换使用 `module-title-text`，只接受用户本轮给出的原文，并经版本和选中模块确认。见[原生模块修改与读取审计](logs/2026-12-10-native-canvas-execution.md)。
 
 画布观察的可选 `layer.frameLayout` 描述独立图像所在画框的宽高和相对位置。`frame-layout` 命令接收相对左距、顶距和宽度，保留高宽比，写入时重新校验作品与边界。详见[已保存图层的读取与相对排版](logs/2026-12-09-native-canvas-layout.md)。

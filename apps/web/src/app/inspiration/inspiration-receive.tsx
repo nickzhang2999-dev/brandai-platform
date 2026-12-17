@@ -9,8 +9,9 @@ import { ApiFetchError, apiFetch } from "@/lib/client";
 const active = (status?: string) => status === "PENDING" || status === "RUNNING";
 
 /** Workspace authenticates the consumer; receiving updates its resolved source library. */
-export default function InspirationReceive({ wsId, setupOnly, setupFallback }: {
+export default function InspirationReceive({ wsId, setupOnly, setupFallback, onState }: {
   wsId: string; setupOnly?: boolean; setupFallback?: ReactNode;
+  onState?: (state: "running" | "error" | "idle") => void;
 }) {
   const cache = useQueryClient();
   const base = `/api/workspaces/${encodeURIComponent(wsId)}/inspiration`;
@@ -32,6 +33,9 @@ export default function InspirationReceive({ wsId, setupOnly, setupFallback }: {
   const canInitialize = !status.isError && status.data?.canInitializeSharedLibrary === true;
   const expired = Boolean(task && active(task.status) && (!task.expiresAt || Date.parse(task.expiresAt) <= now));
   const running = Boolean(task && active(task.status) && !expired);
+  useEffect(() => {
+    onState?.(status.isError || expired || task?.status === "FAILED" ? "error" : running || submitting ? "running" : "idle");
+  }, [status.isError, expired, task?.status, running, submitting, onState]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
     // A fresh authoritative task supersedes transient submit/uncertain text,

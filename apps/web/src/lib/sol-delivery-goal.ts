@@ -35,10 +35,13 @@ const namesOtherDirections=/(?:其他|其它|其余|剩下的|另外).{0,14}(?:�
 const mentionsEdit=new RegExp(editVerb,"u");
 
 function directionInstruction(message:string){
-  return message.normalize("NFKC").replace(/「[^」\n]*」|“[^”\n]*”|"[^"\n]*"/gu,quoted=>{
+  const instruction=message.normalize("NFKC").replace(/「[^」\n]*」|“[^”\n]*”|"[^"\n]*"/gu,quoted=>{
     const text=quoted.slice(1,-1).trim();
-    return /^第\s*(?:[0-9]+|[一二两三四五六七八九十]+)\s*(?:个|项|条)?\s*(?:创意)?(?:方向|方案|构思|提案)$/u.test(text)?text:"〔文案〕";
+    return /^第\s*(?:[0-9]+|[一二两三四五六七八九十]+)\s*(?:个|项|条)?\s*(?:创意)?(?:方向|方案|构思|提案|稿)$/u.test(text)?text:"〔文案〕";
   });
+  // Treat a numbered draft as a direction within a saved text group.
+  // Keep quantities of images (第二张海报) outside this parser.
+  return instruction.replace(/(第\s*(?:[0-9]+|[一二两三四五六七八九十]+))\s*稿(?!件)/gu,"$1个方向");
 }
 
 // Identify control clauses before looking for edit verbs: "取消修改" must not become "修改".
@@ -60,7 +63,7 @@ function revisionClauses(message:string) {
       if(cancelEdit.test(clause) || cancelRevision.test(clause)){
         stopped=true;
         clauses.length=0;
-      }else clauses.push(clause);
+      }else clauses.push(clause.replace(/^(?:请)?(?:保留|沿用|保持)\s*(第.+?(?:方向|方案|提案|构思))$/u,"$1保持原样"));
     }
   }
   return {clauses,stopped};

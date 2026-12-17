@@ -11,20 +11,34 @@ const report={isolated:true,realBackend:false,realAuthentication:false,realProvi
 const library={id:'synthetic-company-library',kind:'SHARED'},legacy={id:'synthetic-legacy-library',kind:'WORKSPACE'};
 const brands=[{id:'brand-a',name:'测试品牌甲',role:'OWNER'},{id:'brand-b',name:'测试品牌乙',role:'EDITOR'},{id:'brand-c',name:'只读品牌',role:'VIEWER'}];
 const uuid='c78bfd95-d837-47de-a13c-aae41b32ea3f';
+let mode='normal';
 let browser,server,receipt=null,denied=false,posts=[],details=[],saved=[],chats=[];
 const check=name=>report.checks.push(name);
 const json=(res,data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
-function card(ws,source=library){return{libraryId:source.id,caseId:'same-case',revision:1,title:source.id===library.id?'公司共享案例':'旧品牌案例',summary:'只用于交互自测的合成记录',brandOrTeam:'合成来源',analysisAllowed:true,tags:{},images:[{imageId:'image-1',url:`/api/workspaces/${ws}/inspiration/cases/same-case/images/image-1?libraryId=${source.id}&revision=1`}],sources:[],claims:[]};}
+function card(ws,source=library){return{libraryId:source.id,caseId:'same-case',revision:1,title:source.id===library.id?'公司共享案例':'旧品牌案例',summary:'只用于交互自测的合成记录',brandOrTeam:'合成来源',analysisAllowed:mode!=='no-analysis',tags:{},images:[{imageId:'image-1',url:`/api/workspaces/${ws}/inspiration/cases/same-case/images/image-1?libraryId=${source.id}&revision=1`}],sources:[],claims:[]};}
+async function openLibrary(page) {
+  const button = page.locator('button[aria-controls="inspiration-library"]');
+  await button.waitFor();
+  if (await button.getAttribute('aria-expanded') !== 'true') await button.click();
+  await page.getByRole('region', { name: '库动态', exact: true }).waitFor();
+}
+
 async function start(){
  const pkg=fs.readdirSync(path.join(repo,'node_modules/.pnpm')).find(n=>/^esbuild@/.test(n)),esbuild=require(path.join(repo,'node_modules/.pnpm',pkg,'node_modules/esbuild'));
  const entry=path.join(directory,'entry.tsx'),nav=path.join(directory,'navigation.ts');
  fs.writeFileSync(nav,"export function useSearchParams(){return new URLSearchParams(location.search);}");
- fs.writeFileSync(entry,`import React from 'react';import{createRoot}from'react-dom/client';import{QueryClient,QueryClientProvider}from'@tanstack/react-query';import Client from ${JSON.stringify(path.join(repo,'apps/web/src/app/inspiration/inspiration-client').replaceAll('\\','/'))};import BrandContext from ${JSON.stringify(path.join(repo,'apps/web/src/app/inspiration/inspiration-brand-context').replaceAll('\\','/'))};const brands=${JSON.stringify(brands)},brand=brands.find(b=>b.id===new URLSearchParams(location.search).get('workspaceId'))||brands[0];const cache=new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false}}});createRoot(document.getElementById('root')!).render(<QueryClientProvider client={cache}><main className="mx-auto max-w-7xl px-5 py-6 sm:px-8"><BrandContext workspaceId={brand.id} workspaceName={brand.name} workspaces={brands} query={location.search}/><Client wsId={brand.id} workspaceName={brand.name} canEdit={brand.role!=='VIEWER'}/></main></QueryClientProvider>);`);
+ fs.writeFileSync(entry,`import React from 'react';import{createRoot}from'react-dom/client';import{QueryClient,QueryClientProvider}from'@tanstack/react-query';import Client from ${JSON.stringify(path.join(repo,'apps/web/src/app/inspiration/inspiration-client').replaceAll('\\','/'))};import BrandContext from ${JSON.stringify(path.join(repo,'apps/web/src/app/inspiration/inspiration-brand-context').replaceAll('\\','/'))};import {readSolInspiration} from '${path.join(repo,'apps/web/src/lib/sol-inspiration-handoff').replaceAll('\\','/')}';
+const params=new URLSearchParams(location.search);
+const brands=${JSON.stringify(brands)},brand=brands.find(b=>b.id===new URLSearchParams(location.search).get('workspaceId'))||brands[0];const cache=new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false}}});const root=createRoot(document.getElementById('root')!);
+if(location.pathname==='/studio-editor'){
+ const scope={workspaceId:brand.id,projectId:params.get('projectId')!,userId:'fixture-user'};
+ readSolInspiration(params.get('inspiration')!,scope,new AbortController().signal,true).then(result=>root.render(<p>{result}</p>),error=>root.render(<p role="alert">{error.message}</p>));
+} else root.render(<QueryClientProvider client={cache}><main className="mx-auto max-w-7xl px-5 py-6 sm:px-8"><BrandContext workspaceId={brand.id} workspaceName={brand.name} workspaces={brands} query={location.search}/><Client wsId={brand.id} userId="fixture-user" workspaceName={brand.name} canEdit={brand.role!=='VIEWER'}/></main></QueryClientProvider>);`);
  await esbuild.build({entryPoints:[entry],outfile:path.join(directory,'app.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',tsconfig:path.join(repo,'apps/web/tsconfig.json'),nodePaths:[path.join(repo,'apps/web/node_modules')],define:{'process.env.NODE_ENV':'"development"','process.env':'{}'},logLevel:'silent',plugins:[{name:'local-nav',setup(build){build.onResolve({filter:/^next\/navigation$/},()=>({path:nav}));}}]});
  const css=spawnSync(process.execPath,[path.join(repo,'apps/web/node_modules/tailwindcss/lib/cli.js'),'-i',path.join(repo,'packages/ui/src/styles.css'),'-o',path.join(directory,'tokens.css'),'-c',path.join(repo,'apps/web/tailwind.config.ts'),'--content',['apps/web/src/app/inspiration/*.tsx','apps/web/src/app/(brandai)/_ui.tsx','packages/ui/src/**/*.{ts,tsx}'].map(v=>path.join(repo,v)).join(',')],{cwd:repo,encoding:'utf8',timeout:60000});assert.equal(css.status,0,css.stderr);
  server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://127.0.0.1');
-  if(url.pathname==='/inspiration'){res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/tokens.css"></head><body><div id="root"></div><script src="/app.js"></script></body></html>');}
+  if(url.pathname==='/inspiration'||url.pathname==='/studio-editor'){res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/tokens.css"></head><body><div id="root"></div><script src="/app.js"></script></body></html>');}
   if(url.pathname==='/favicon.ico'){res.writeHead(204);return res.end();}
   if(['/app.js','/tokens.css'].includes(url.pathname)){res.setHeader('Content-Type',url.pathname.endsWith('.js')?'application/javascript':'text/css');return res.end(fs.readFileSync(path.join(directory,url.pathname.slice(1))));}
   if(/^\/fonts\/inter-latin-(400|500|600)\.woff2$/.test(url.pathname)){res.setHeader('Content-Type','font/woff2');return res.end(fs.readFileSync(path.join(repo,'apps/web/public',url.pathname)));}
@@ -32,18 +46,25 @@ async function start(){
   if(!match){report.unexpectedRequests.push(url.pathname);return json(res,{error:'Unknown isolated route'},404);}
   const ws=match[1],route=match[2];let body=null;
   if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;body=raw?JSON.parse(raw):{};posts.push({ws,route,body});}
+  if(route==='projects'&&mode==='no-projects')return json(res,[]);
   if(route==='projects')return json(res,[{id:'project-'+ws,name:'项目 '+ws}]);
   if(route==='inspiration'&&denied)return json(res,{error:'当前账号不再具有此品牌灵感库读取权限。'},403);
-  if(route==='inspiration')return json(res,{enabled:true,syncConfigured:true,sourceLibrary:library,activeRelease:{id:'shared-release',sequence:1,createdAt:new Date().toISOString()},caseCount:1,withdrawalSequence:0,lastSyncAt:null,error:null,searchMode:'keyword-tags',cases:[card(ws)]});
+  if(route==='inspiration')return json(res,{enabled:true,syncConfigured:true,sourceLibrary:library,activeRelease:{id:'shared-release',sequence:1,createdAt:new Date().toISOString()},caseCount:mode==='empty'?0:1,withdrawalSequence:0,lastSyncAt:null,error:null,searchMode:'keyword-tags',cases:mode==='empty'?[]:[card(ws)]});
   if(route==='inspiration/sync'){
    if(req.method==='POST'){receipt={id:'shared-task',status:'RUNNING',error:null,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+360000).toISOString()};return json(res,{id:receipt.id,status:receipt.status},202);}
    return json(res,{enabled:true,configured:true,mode:'manual',canReceive:ws==='brand-a',canReceiveReason:ws==='brand-a'?null:'请由公司灵感库管理员接收；当前品牌仍可引用共享案例。',sourceLibrary:library,task:receipt});
   }
   if(route==='inspiration/cases/same-case'){
+   if(mode==='revoked')return json(res,{error:'案例已撤回、版本已更新或不可访问。'},404);
    const id=url.searchParams.get('libraryId'),revision=url.searchParams.get('revision');details.push({ws,libraryId:id,...(revision!==null&&{revision})});
    if(revision!==null&&revision!=='1')return json(res,{error:'案例已撤回、版本已更新或不可访问。'},404);
    if(![library.id,legacy.id].includes(id))return json(res,{error:'Missing source identity'},400);
-   return json(res,card(ws,id===legacy.id?legacy:library));
+   const current=card(ws,id===legacy.id?legacy:library);
+   if(mode==='multi'){
+    current.images.push(...['image-2','image-3'].map(imageId=>({...current.images[0],imageId})));
+    current.claims.push({claimId:'claim',text:'图三的视觉观察',kind:'visual_observation',sourceIds:[],imageIds:['image-3']});
+   }
+   return json(res,current);
   }
   if(route==='inspiration/cases/same-case/images/image-1'){
    if(![library.id,legacy.id].includes(url.searchParams.get('libraryId')))return json(res,{error:'Missing image source'},400);
@@ -71,6 +92,84 @@ async function start(){
 }
 async function openCase(page,title='公司共享案例'){await page.getByTestId('inspiration-case').filter({hasText:title}).click();const dialog=page.getByRole('dialog',{name:'案例详情'});await dialog.getByRole('heading',{name:title,exact:true}).waitFor();return dialog;}
 async function closeCase(dialog){await dialog.getByRole('button',{name:'关闭详情',exact:true}).click();}
+async function exerciseDraftHandoff(page,origin,width){
+ const enter=()=>page.goto(origin+'/inspiration?workspaceId=brand-a');
+ const find=page.getByRole('button',{name:'找设计方法',exact:true});
+ const project=page.getByRole('combobox',{name:'目标项目'});
+ const go=page.getByRole('button',{name:'打开项目，带到 Sol'});
+ const before=posts.length;
+ assert.equal(await find.count(),0,'revoking library access also closes the transfer controls');
+ mode='empty';
+ await enter();
+ await page.getByRole('heading',{name:'从设计问题开始'}).waitFor();
+ await page.getByRole('button',{name:/系列感/}).click();
+ const method=page.getByRole('dialog',{name:'找设计方法'});
+ await method.waitFor();
+ const question=method.getByRole('textbox',{name:'设计问题'});
+ assert.match(await question.inputValue(),/三种颜色/);
+ assert.equal(await go.isDisabled(),true);
+ await project.selectOption('project-brand-a');
+ await question.fill('   ');assert.equal(await go.isDisabled(),true);
+ await question.fill('如何统一系列的字体层级？');
+ await go.click();
+ await page.getByText(/如何统一系列的字体层级？/).waitFor();
+ const dest=new URL(page.url());
+ assert.equal(dest.pathname,'/studio-editor');
+ assert.deepEqual([...dest.searchParams.keys()].sort(),['inspiration','projectId','surface','workspaceId']);
+ assert.equal(dest.searchParams.get('projectId'),'project-brand-a');
+ assert.equal(dest.searchParams.get('workspaceId'),'brand-a');
+ assert.match(dest.searchParams.get('inspiration'),/^[0-9a-f-]{36}$/);
+ assert.match(await page.locator('body').innerText(),/只给文字建议/);
+ assert.equal(posts.length,before);
+ check(width+': empty library templates lead to an editable scoped draft with no query in URL or automatic task');
+ mode='no-projects';await enter();await find.click();
+ await page.getByRole('link',{name:'回工作台创建项目'}).waitFor();
+ assert.equal(await go.isDisabled(),true);
+ await page.keyboard.press('Escape');await method.waitFor({state:'hidden'});
+ await find.waitFor();
+ mode='no-analysis';await enter();
+ let dialog=await openCase(page);
+ await dialog.getByText(/尚未授权模型分析/).waitFor();
+ assert.equal(await dialog.getByRole('button',{name:'带到 Sol'}).count(),0);
+ assert.equal(await dialog.getByRole('checkbox').count(),0);
+ await closeCase(dialog);
+ check(width+': missing projects have an exit and browse-only cases never offer an analysis draft');
+ mode='multi';await enter();
+ dialog=await openCase(page);
+ const viewer=dialog.getByRole('group',{name:'查看案例图片'});
+ await viewer.press('ArrowRight');
+ await dialog.getByText('2 / 3',{exact:true}).waitFor();
+ await dialog.getByRole('button',{name:'图 3',exact:true}).click();
+ await dialog.getByText('3 / 3',{exact:true}).waitFor();
+ assert.equal(await dialog.getByRole('button',{name:'下一张图片'}).isDisabled(),true);
+ await dialog.getByRole('checkbox',{name:'image-1'}).check();
+ await dialog.getByRole('checkbox',{name:'image-2'}).check();
+ assert.equal(await dialog.getByRole('checkbox',{name:'image-3'}).isDisabled(),true);
+ await closeCase(dialog);
+ await page.getByRole('textbox',{name:'向灵感助手提问'}).waitFor();
+ assert.equal(posts.length,before);
+ check(width+': keyboard carousel, evidence links and image limits work without auto-submitting');
+ mode='normal';await enter();
+ dialog=await openCase(page);
+ const handoff=page.getByRole('dialog',{name:'带到 Sol',exact:true});
+ await dialog.getByRole('button',{name:'带到 Sol'}).click();
+ await handoff.getByText(/引用第 1 版/).waitFor();
+ assert.equal(await handoff.evaluate(element=>element.scrollWidth>element.clientWidth),false);
+ await page.keyboard.press('Escape');await handoff.waitFor({state:'hidden'});
+ await dialog.getByRole('button',{name:'带到 Sol'}).click();
+ await project.selectOption('project-brand-a');
+ const oldDetails=details.length;
+ await go.click();
+ await page.getByText(/参考案例《公司共享案例》/).waitFor();
+ assert.equal(details.length,oldDetails+1);
+ assert.deepEqual(details.at(-1),{ws:'brand-a',libraryId:library.id,revision:'1'});
+ assert.equal(new URL(page.url()).searchParams.has('caseId'),false);
+ assert.equal(posts.length,before);
+ mode='revoked';await page.reload();await page.getByRole('alert').filter({hasText:'案例已撤回'}).waitFor();
+ assert.doesNotMatch(await page.locator('body').innerText(),/公司共享案例/);
+ assert.equal(posts.length,before);
+ mode='normal';check(width+': opening Sol re-reads the exact case version, drops revoked details, never auto-submits');
+}
 (async()=>{
  const origin=await start();browser=await chromium.launch({executablePath:process.env.NOVART_CHROMIUM_EXECUTABLE||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined),headless:true,args:['--disable-background-networking','--no-proxy-server']});
  for(const viewport of [{width:1440,height:1000},{width:390,height:844}]){
@@ -82,19 +181,45 @@ async function closeCase(dialog){await dialog.getByRole('button',{name:'关闭�
   await page.getByRole('dialog',{name:'案例详情'}).getByRole('alert').getByText(/案例已撤回、版本已更新或不可访问/).waitFor();
   assert.equal(details.at(-1).revision,'2');check(viewport.width+': pinned citation cannot open another revision');
   await page.goto(origin+'/inspiration?workspaceId=brand-a&q=字体');await page.getByRole('heading',{name:'统一灵感库',exact:true}).waitFor();
-  let dialog=await openCase(page);assert.deepEqual(details.at(-1),{ws:'brand-a',libraryId:library.id});
+  let dialog=await openCase(page);assert.deepEqual(details.at(-1),{ws:'brand-a',libraryId:library.id,revision:'1'});
+  assert.equal(new URL(page.url()).searchParams.get('revision'),'1');
+  await page.reload();dialog=page.getByRole('dialog',{name:'案例详情'});await dialog.getByRole('heading',{name:'公司共享案例',exact:true}).waitFor();
+  assert.deepEqual(details.at(-1),{ws:'brand-a',libraryId:library.id,revision:'1'});
+  check(viewport.width+': card pins the exact revision through a reload');
   await dialog.getByRole('combobox',{name:'收藏项目',exact:true}).selectOption('project-brand-a');await dialog.getByRole('textbox',{name:'案例借鉴点'}).fill('品牌甲项目笔记');await dialog.getByRole('button',{name:'保存案例',exact:true}).click();await dialog.getByText(/已保存到测试品牌甲的项目收藏/).waitFor();
   assert.equal(saved.at(-1).libraryId,library.id);assert.equal(saved.at(-1).projectId,'project-brand-a');assert.equal(saved.at(-1).ws,'brand-a');assert.ok(await dialog.getByText(/不会自动加入画布/).isVisible());check(viewport.width+': shared source saved only to the selected brand project with honest reference wording');
   await dialog.getByText('反馈案例问题',{exact:true}).click();await dialog.getByRole('button',{name:'提交反馈',exact:true}).click();await dialog.getByText('反馈已进入工作区审核队列。',{exact:true}).waitFor();assert.equal(posts.filter(p=>p.route==='inspiration/feedback').at(-1).body.libraryId,library.id);
   await dialog.getByRole('checkbox',{name:'image-1',exact:true}).check();await closeCase(dialog);await page.getByRole('textbox',{name:'向灵感助手提问'}).fill('请比较这个案例');await page.getByRole('button',{name:'发送',exact:true}).click();await page.getByText('合成回答',{exact:true}).waitFor();assert.equal(chats.at(-1).libraryId,library.id);assert.equal(chats.at(-1).selectedImages[0].libraryId,library.id);check(viewport.width+': feedback chat and selected image keep source library identity');
+  const followUp='再说说商品和画面留白的关系';
+  let releasePost, receivedPost;
+  const hold=new Promise(resolve=>{releasePost=resolve;});
+  const received=new Promise(resolve=>{receivedPost=resolve;});
+  const holdPost=async route=>{
+    if(route.request().method()!=='POST')return route.continue();
+    const response=await route.fetch();receivedPost();await hold;await route.fulfill({response});
+  };
+  await page.route('**/inspiration/chat',holdPost);
+  const ask=page.getByRole('textbox',{name:'向灵感助手提问'});
+  await ask.fill(followUp);
+  await page.getByRole('button',{name:'发送',exact:true}).click();
+  let stopWaiting;
+  try { await Promise.race([received,new Promise((_,reject)=>{stopWaiting=setTimeout(()=>reject(Error('No follow-up receipt')),8000);})]); }
+  finally { clearTimeout(stopWaiting); }
+  await ask.fill('下一条问题还在写');
+  releasePost();
+  await page.getByText(followUp,{exact:true}).waitFor({timeout:4500});
+  assert.equal(await ask.inputValue(),'下一条问题还在写');
+  assert.equal(chats.at(-1).conversationId,uuid);
+  await page.unroute('**/inspiration/chat',holdPost);
+  check(viewport.width+': a follow-up refreshes the same conversation and preserves the next draft');
   await page.getByRole('button',{name:'我的收藏',exact:true}).click();await page.getByRole('button',{name:'旧品牌案例',exact:true}).click();dialog=page.getByRole('dialog',{name:'案例详情'});await dialog.getByRole('heading',{name:'旧品牌案例',exact:true}).waitFor();assert.deepEqual(details.at(-1),{ws:'brand-a',libraryId:legacy.id,revision:'1'});await closeCase(dialog);check(viewport.width+': identical case id in legacy bookmark resolves its original library');
   await page.getByRole('button',{name:'案例反馈',exact:true}).click();await page.getByRole('button',{name:'旧版反馈引用',exact:true}).click();dialog=page.getByRole('dialog',{name:'案例详情'});await dialog.getByRole('heading',{name:'旧品牌案例',exact:true}).waitFor();assert.deepEqual(details.at(-1),{ws:'brand-a',libraryId:legacy.id,revision:'1'});await closeCase(dialog);check(viewport.width+': feedback opens its saved revision and library');
-  await page.getByRole('button',{name:'接收最新灵感',exact:true}).click();await page.getByRole('button',{name:'正在接收…',exact:true}).waitFor();
-  await page.locator('summary').filter({hasText:'当前品牌：测试品牌甲'}).click();await page.getByRole('link',{name:'测试品牌乙',exact:true}).click();await page.getByRole('button',{name:'正在接收…',exact:true}).waitFor();
+  await openLibrary(page);await page.getByRole('button',{name:'接收最新灵感',exact:true}).click();await page.getByRole('button',{name:'正在接收…',exact:true}).waitFor();
+  await page.locator('summary').filter({hasText:'当前品牌：测试品牌甲'}).click();await page.getByRole('link',{name:'测试品牌乙',exact:true}).click();await openLibrary(page);await page.getByRole('button',{name:'正在接收…',exact:true}).waitFor();
   assert.equal(new URL(page.url()).searchParams.get('workspaceId'),'brand-b');assert.equal(new URL(page.url()).searchParams.get('q'),'字体');assert.equal(new URL(page.url()).searchParams.has('conversationId'),false);assert.equal(posts.filter(p=>p.route==='inspiration/sync').length,1);await page.getByText('请由公司灵感库管理员接收；当前品牌仍可引用共享案例。',{exact:true}).waitFor();await page.getByRole('button',{name:'我的收藏',exact:true}).click();await page.getByText(/尚未收藏案例/).waitFor();assert.equal(await page.getByText('旧品牌私有笔记',{exact:true}).count(),0);check(viewport.width+': navigation shares one receipt but resets private brand conversation and bookmarks');
   receipt=null;await page.goto(origin+'/inspiration?workspaceId=brand-a&conversationId=old-conversation');await page.getByText('旧库回答',{exact:true}).waitFor();await page.getByRole('button',{name:'[1] 旧品牌案例',exact:true}).click();dialog=page.getByRole('dialog',{name:'案例详情'});await dialog.getByRole('heading',{name:'旧品牌案例',exact:true}).waitFor();assert.deepEqual(details.at(-1),{ws:'brand-a',libraryId:legacy.id,revision:'1'});await closeCase(dialog);dialog=await openCase(page);await dialog.getByRole('checkbox',{name:'image-1',exact:true}).check();await closeCase(dialog);await page.getByRole('textbox',{name:'向灵感助手提问'}).fill('继续比较');const before=chats.length;await page.getByRole('button',{name:'发送',exact:true}).click();await page.getByText(/所选图片与当前对话来自不同灵感库/).waitFor();assert.equal(chats.length,before);check(viewport.width+': old-library conversation cannot silently submit a different library image');
-  await page.goto(origin+'/inspiration?workspaceId=brand-c');await page.getByRole('heading',{name:'统一灵感库',exact:true}).waitFor();await page.getByText(/你在此品牌具有只读权限；收藏与问答需要编辑权限/).waitFor();assert.equal(await page.getByRole('button',{name:'接收最新灵感',exact:true}).isDisabled(),true);dialog=await openCase(page);assert.equal(await dialog.getByRole('button',{name:'保存案例',exact:true}).isDisabled(),true);assert.equal(await dialog.getByRole('checkbox',{name:'image-1',exact:true}).isDisabled(),true);await closeCase(dialog);await page.getByRole('textbox',{name:'向灵感助手提问'}).fill('无权提交');assert.equal(await page.getByRole('button',{name:'发送',exact:true}).isDisabled(),true);check(viewport.width+': read-only brand can browse but cannot mutate references or chat');
-  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);check(viewport.width+': actual shared library UI fits viewport');denied=true;await page.getByRole('button',{name:'刷新状态',exact:true}).click();await page.getByText('当前账号不再具有此品牌灵感库读取权限。',{exact:true}).waitFor();assert.equal(await page.getByTestId('inspiration-case').count(),0);assert.equal(await page.getByRole('button',{name:'接收最新灵感',exact:true}).count(),0);check(viewport.width+': revoked read permission immediately hides cached cases and actions');await context.close();
+  await page.goto(origin+'/inspiration?workspaceId=brand-c');await page.getByRole('heading',{name:'统一灵感库',exact:true}).waitFor();await page.getByText(/你在此品牌具有只读权限；收藏与问答需要编辑权限/).waitFor();assert.equal(await page.getByRole('button',{name:'找设计方法'}).count(),0);await openLibrary(page);assert.equal(await page.getByRole('button',{name:'接收最新灵感',exact:true}).isDisabled(),true);dialog=await openCase(page);assert.equal(await dialog.getByRole('button',{name:'保存案例',exact:true}).isDisabled(),true);assert.equal(await dialog.getByRole('checkbox',{name:'image-1',exact:true}).isDisabled(),true);await closeCase(dialog);await page.getByRole('button',{name:'灵感助手',exact:true}).click();await page.getByRole('textbox',{name:'向灵感助手提问'}).fill('无权提交');assert.equal(await page.getByRole('button',{name:'发送',exact:true}).isDisabled(),true);check(viewport.width+': read-only brand can browse but cannot mutate references or chat');
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);check(viewport.width+': actual shared library UI fits viewport');denied=true;await page.getByRole('button',{name:'刷新状态',exact:true}).click();await page.getByText('当前账号不再具有此品牌灵感库读取权限。',{exact:true}).waitFor();assert.equal(await page.getByTestId('inspiration-case').count(),0);assert.equal(await page.getByRole('button',{name:'接收最新灵感',exact:true}).count(),0);check(viewport.width+': revoked read permission immediately hides cached cases and actions');denied=false;await exerciseDraftHandoff(page,origin,viewport.width);await context.close();
  }
  assert.deepEqual(report.errors,[]);assert.deepEqual(report.unexpectedRequests,[]);assert.deepEqual(report.externalRequests,[]);report.passed=true;
 })().catch(error=>{report.errors.push(error.stack);process.exitCode=1;}).finally(async()=>{await browser?.close();if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}fs.writeFileSync(reportPath,JSON.stringify(report,null,2));console.log(JSON.stringify({passed:report.passed,checks:report.checks.length,errors:report.errors,reportPath}));});

@@ -11,6 +11,8 @@ import { z } from "zod";
 import { SolCanvasCommand, solDetailPageIssueText, type SolDetailPageCheck } from "./sol-design-placement";
 import { SolDesignMemory, SolMemoryEvidence } from "./SolDesignMemory";
 import { SolGenerationInputAudit } from "./SolGenerationInputAudit";
+import { SolMethodReview } from "./SolMethodReview";
+import { SolInspirationDraft } from "./SolInspirationDraft";
 import { SolCaseResearch } from "./SolCaseResearch";
 import type { MeasuredLayout } from "../../lib/sol-memory-layout";
 import { SolResearchEvidence } from "./SolResearchEvidence";
@@ -31,6 +33,7 @@ const solNote="rounded-xl border border-primary/15 bg-accent-soft px-3 py-2 text
 type ArchivedTarget=SolPosterInput["target"] & {requestId:string;assetId:string;versionId:string};
 type CompareTarget=ArchivedTarget & {briefId:string};
 type Props = {
+  inspirationId?: string;
   desk?: SolDesk;
   workspaceId: string; projectId: string; userId: string; readOnly: boolean;
   name?: string; selectionId?: string; selectionAssetId?: string; selectionHash?: string;
@@ -186,6 +189,7 @@ export function SolPosterBriefPanel(input: Props) {
   const [maskReady,setMaskReady]=useState(false);
   const [detailLayoutReady,setDetailLayoutReady]=useState(false);
   const [submittedLayers,setSubmittedLayers]=useState<string[]>([]);
+  const [methodsReady,setMethodsReady]=useState(false);
   const [pilotReady,setPilotReady]=useState(false);
   const [bindingUnavailable,setBindingUnavailable]=useState(false);
   const [agentMode,setAgentMode]=useState(false);
@@ -342,6 +346,7 @@ export function SolPosterBriefPanel(input: Props) {
     }
     const textReady=res.headers.get("X-Sol-Pilot")==="1";
     const nextBudget=readCanvasBudget(res.headers.get("X-Sol-Pilot-Budget"));
+    setMethodsReady(res.headers.get("X-Sol-Omni-Methods")==="1");
     setPilotReady(textReady);
     setBindingUnavailable(res.headers.get("X-Sol-Pilot-Binding")==="unavailable");
     latestBudget.current=nextBudget;
@@ -939,7 +944,7 @@ export function SolPosterBriefPanel(input: Props) {
         {pinnedReceipt?.error??"正在读取原对话…"}</p>}
   </>;
   const autoReview=<>
-      {!discuss && agentMode && latest && !props.layerSelection && !latest.layerEdit && ((canReturnAfterImage && (canGenerate || canEdit)) || returnFor===latest.id) && !stale(latest) && !latest.withdrawnAt &&
+      {!discuss && agentMode && latest && !latest.methodAccess && !props.layerSelection && !latest.layerEdit && ((canReturnAfterImage && (canGenerate || canEdit)) || returnFor===latest.id) && !stale(latest) && !latest.withdrawnAt &&
         <label className="flex gap-2"><input type="checkbox" checked={returnFor===latest.id} onChange={e=>setReturnFor(e.target.checked?latest.id:null)}/>确认出图时，让 {assistant} 在结果返回后再审阅一轮（使用本任务文字额度）</label>}
   </>;
   const fetchEarlier=ready && !historyEnd && rows.length===20 && <button type="button" className="underline" disabled={busy} onClick={()=>void readOlder()}>查看更早的方案</button>;
@@ -977,7 +982,14 @@ export function SolPosterBriefPanel(input: Props) {
       {header}
       {desk && row.activity && !stale(row) && !row.withdrawnAt && !row.sessionStopped && !error &&
         <SolWorkProgress activity={row.activity} running={active(row)} expanded={desk.prefs.expanded} reduce={desk.prefs.reduce}/>}
-      {stale(row)?<>
+      {row.methodAccess ? <>
+        {!desk && questionText}
+        <SolMethodReview key={journal+row.id+row.mutationId} row={row} userId={props.userId} endpoint={endpoint}
+          active={open && ready && !busy && !error && props.activePanel!==false && desk?.active!==false} auto={latest?.id===row.id}/>
+        {row.withdrawnAt ? <p>方案已撤回</p> : !props.readOnly &&
+          <button type="button" disabled={busy} className="underline" onClick={()=>void stop({action:"withdraw-brief",briefId:row.id})}>撤回方案</button>}
+        {sessionStopButton(row.id)}
+      </> : stale(row)?<>
         {row.memoryHistory
           ? <><p>设计经验已更新。可以回看当时的建议，继续设计时请重新确认。</p>
             <ul className="list-disc pl-4">{row.memoryHistory.map((line,index)=><li key={index}>{line}</li>)}</ul></>
@@ -1141,6 +1153,18 @@ export function SolPosterBriefPanel(input: Props) {
         {ready && !discuss && props.layerSelection && !canPrepareLayer && <p className={solNote}>
           {props.layerSelection==="group"?"请在图层列表中选择一个图层。":"图层改图当前不可用，已有改稿仍可查看。"}</p>}
         {handoff}
+        {props.inspirationId && <SolInspirationDraft key={journal+props.inspirationId} id={props.inspirationId}
+          selectionKey={JSON.stringify([props.selectionId,props.selectionHash,desk.selected])} active={desk.active && !discuss}
+          workspaceId={props.workspaceId} projectId={props.projectId} userId={props.userId} methodsReady={methodsReady}
+          ready={ready} hasDraft={!!message.trim()} hasProduct={!!props.selectionHash && !props.layerSelection}
+          blocked={!!(props.readOnly || pending || busy || locked.current || rows.some(active) || rework || !agentMode || resolvingEdit)}
+          insert={text=>{
+            if (locked.current || latestDraft.current.trim()) return false;
+            setSourceChoice(undefined);setStyleChoice("");setReuse(false);setAudience("");setAccess("suggest");
+            setInspectImage(false);setLocateEditRegion(false);setCompareTarget(null);setEditTarget(null);setIteration(null);
+            setUnresolvedSelection(null);setStartFresh(true);setDeskStart(lastBrief.current);setShowAll(false);setFocusId(undefined);
+            desk.bind(desk.selected??[]);setMessage(text);setComposerOpen(true);return true;
+          }}/>}
         {selectionStatus}
         {!rework && !props.layerSelection && sessionMode && !compareTarget && followQuestion}
         {pending && <div role="status" className={solNote}>

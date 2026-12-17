@@ -12,3 +12,5 @@ metadata:
 key-visual、channel-series 是可按需查阅的资料。涉及真实参考时结合 design-research 和授权来源，按任务选择是否查阅场景资料或预检制作资格。
 
 准备交付逐图研究过的方案时，逐稿使用 design.items，每项含 title、direction、ratio 和 techniques。每个实际采用的观察写成 {"ref":"本次 read_reference 返回的 R-标识","imageId":"原图标识","claimId":"观察标识","application":"在这张稿上具体怎么用"}。只可选择带有匹配 singleImageId 的逐图观察，application 与 direction 分项展示供设计师确认，编译时按同一稿件关联。只查阅资料、没有借用具体逐图观察时填空数组。单纯的文字建议沿用原格式。
+
+如本轮通过 design-research 读到并采用 Omni 方法，按该技能的 methodUses 规则逐稿写明应用与检查方式。方法引用和逐图 techniques 分开，不能替代商品事实、批准文案或生成授权。
