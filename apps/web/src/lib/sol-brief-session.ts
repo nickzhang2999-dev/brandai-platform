@@ -512,14 +512,21 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     }
     if(liveTools?.previewObjects){
       if(canDeliver)throw new RepairableOutputError("请按本轮明确要求返回多尺寸 delivery 提案。尚未精确读取来源或依据不足时只返回 question，不可声称已经创建。",skill);
-      const plan=z.object({recommendation:SolReview.shape.recommendation,previewId:z.string().uuid().optional()}).strict().safeParse(output);
+      // An acknowledgement names the live preview. Its prose is never used
+      // as an approval or a change summary. A standalone answer still needs
+      // a bounded recommendation backed by an observation.
+      const plan=z.union([
+        z.object({previewId:z.string().uuid(),recommendation:z.string().optional()}).strict(),
+        z.object({previewId:z.undefined().optional(),recommendation:SolReview.shape.recommendation}).strict(),
+      ]).safeParse(output);
       if(!plan.success || (plan.data.previewId && (!called("preview_objects") || !liveTools.hasPreview?.(plan.data.previewId))) ||
         (!plan.data.previewId && called("preview_objects")) ||
         (!plan.data.previewId && !(observation.vision.rendered && called("inspect_visual")) &&
           !called("query_objects") && !called("observe_canvas")))
         throw new RepairableOutputError("请提交最后一次有效预演的 previewId 和 recommendation。",skill,undefined,
           !plan.success ? "preview_format" : plan.data.previewId || called("preview_objects") ? "preview_mismatch" : "observation");
-      return {kind:"review" as const,objectPreviewId:plan.data.previewId,review:SolReview.parse(prose(plan.data.recommendation)),model:r.model,audit:trace};
+      const recommendation=plan.data.previewId!==undefined ? "已取得本轮预演，等待确认。画布尚未修改。" : plan.data.recommendation;
+      return {kind:"review" as const,objectPreviewId:plan.data.previewId,review:SolReview.parse(prose(recommendation)),model:r.model,audit:trace};
     }
     if (turn.detailSelection) {
       const observed = observation.canvas.detailLayout;

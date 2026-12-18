@@ -5,6 +5,7 @@ import { solWorkActivity } from "./sol-work-activity";
 import { resolveCanvasEdit, SolCanvasQueueCancel, SolCanvasBriefId, SolCanvasReadback, SolCanvasPreview, SolCanvasTaskApproval, SolCanvasTaskRecovery, SolCanvasTaskId, SolCanvasTaskRequest, SolStoredCanvasTaskRequest, SolCanvasTaskView, SolPosterModelInput } from "@brandai/contracts";
 import { ApiException } from "./api-exception";
 import { inspectSavedCanvas } from "./sol-canvas-vision";
+import { guardCanvasRecommendation } from "./sol-canvas-fidelity";
 import { newSolVisualExecution, visualReceiptUpdate } from "./sol-visual-receipt";
 import { posterPlanner } from "./deepflare-v2/feature";
 import { saveEditorDocumentTransaction } from "./editor-documents";
@@ -453,7 +454,10 @@ export async function runSolObjects(id:string){
           visual=resultSchema.shape.visual.unwrap().parse(inspected);
           await prisma.asyncTask.updateMany({where:{id,status:"RUNNING"},
             data:{resultJson:{visual:JSON.parse(JSON.stringify(visual))}}});
-        }catch{
+        }catch(error){
+          // Do not spend a text turn to cover up a missing or rejected visual grant.
+          if(error instanceof PilotBindingUnavailable ||
+            (error instanceof ApiException && visualExecution.current.state==="provider_rejected"))throw error;
           // Keep the original receipt. A failed visual check can still allow a geometry-only answer.
         }
         visualState=visualExecution.current.state;
@@ -502,7 +506,8 @@ export async function runSolObjects(id:string){
           preview=undefined;previewTried=true;
           await validate();
           if(sourceId)return {status:"unsupported_action",ok:false,next:"多尺寸提案不修改已有对象。请先核对用户目标。"};
-          const plan=previewSolObjects(doc,(args as {operations?:unknown}|null)?.operations,goals);
+          const plan=previewSolObjects(doc,(args as {operations?:unknown}|null)?.operations,goals,
+            {message:request.message,prior:parent?.edit.intent.message});
           if(!plan.ok && plan.code==="goal_mismatch" && request.candidateId && "field" in plan && plan.field==="onlyTargets")
             return {status:"candidate_mismatch",ok:false,candidateId:request.candidateId};
           if(!plan.ok)return {status:plan.code,...plan};
@@ -556,7 +561,7 @@ export async function runSolObjects(id:string){
     if(offer && (previewTried || !delivery))throw sourceChanged();
     const resultJson=resultSchema.parse({visual,trace,delivery,...(result.review.question
       ? {question:result.review.question,candidates} : proposed ? {preview:proposed} :
-        {recommendation:advice})});
+        {recommendation:request.inspect ? guardCanvasRecommendation(advice,visual?.evidence??[]) : advice})});
     await prisma.asyncTask.updateMany({where:{id,status:"RUNNING",expiresAt:{gt:new Date()}},data:{
       status:"SUCCEEDED",progress:100,resultJson:JSON.parse(JSON.stringify(resultJson)),
     }});

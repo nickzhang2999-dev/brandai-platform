@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { isAdminUser } from "@/lib/admin";
 import { getMaskedAiSettings } from "@/lib/settings";
+import { studioVisionChoices } from "@/lib/sol-pilot-binding";
 import { AiSettingsForm } from "./AiSettingsForm";
 
 /**
@@ -25,7 +26,7 @@ export default async function AdminAiSettingsPage() {
         平台级密钥,保存后即时生效、无需重新部署。留空的字段回退到环境变量。
         密钥加密存库,页面只显示掩码。
       </p>
-      <AiSettingsForm initial={initial} />
+      <AiSettingsForm initial={initial} solVisionModels={studioVisionChoices()} />
     </div>
   );
 }

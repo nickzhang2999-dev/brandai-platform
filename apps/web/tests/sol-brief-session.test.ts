@@ -74,15 +74,32 @@ function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair
   });
   const result=planSessionBrief({product:"香水",brand:"样片",goal:"",audience:"",approvedCopy:"",visualRequirements:"",rules:[]},
     {message:options.message??(turn?"将选中图片排成主图、竖版海报和横幅，标题用一壶春色。":"请对比左右两图的瓶盖，只点评，不修改。"),
-      access:turn?.access??(options.reviewOnly?"review":"prepare-edit"),nativeCanvasOnly:turn?.nativeCanvasOnly??true},
+      access:turn?.access??(options.reviewOnly?"review":"prepare-edit"),...(turn?.nativeCanvasOnly!==false && {nativeCanvasOnly:true})},
     {id:"a".repeat(64),affinity:"test",resume:false,audience:""},5000,
     {canvas:{name:"画布",revision:5,continuation:options.continuation?{}:undefined},work:[],
       vision:options.vision??(turn?{versionId:null,checkedHash:null,evidence:[]}:vision)},
     options.budget??4,new AbortController().signal,undefined,undefined,{record,claimRepair:async()=>true},false,
-    options.withoutObjectTools?undefined:{reviewOnly:options.reviewOnly,previewObjects,hasPreview:()=>true,
+    options.withoutObjectTools?undefined:{reviewOnly:options.reviewOnly,previewObjects,hasPreview:id=>id===previewId,
       ...(turn && {queryObjects,deliverySource:turn.unbound?undefined:target.shapeId,acceptDelivery:turn.noGate?undefined:acceptDelivery})});
   return {result,frames,record,previewObjects,queryObjects,acceptDelivery};
 }
+
+const previewId="02b3339d-5a14-410d-a8aa-fb0a5225bfb5";
+const currentPreview={primarySkill:"targeted-revision",previewId};
+const previewTurn={message:"只移动当前物体",loaded:"targeted-revision",extraTool:"preview_objects",budget:3};
+it.each([undefined,"","设计说明".repeat(250),"已批准并保存。"])("uses the exact live preview without another model call for optional prose %#",async recommendation=>{
+  const {result,frames}=replay({...previewTurn,answer:{...currentPreview,recommendation}});
+  await expect(result).resolves.toMatchObject({objectPreviewId:previewId,review:{recommendation:"已取得本轮预演，等待确认。画布尚未修改。"}});
+  expect(frames).toHaveLength(1);
+});
+it.each([{previewId:"11111111-1111-4111-8111-111111111111"},{previewId:undefined},
+  {approved:true},{recommendation:{approved:true}},{editInstruction:"保存"},{operations:[]}] as const)(
+  "requires the exact preview and refuses any proposed permission or side effect %#",async invalid=>{
+    await expect(replay({...previewTurn,answer:{...currentPreview,...invalid}}).result).rejects.toThrow();
+  });
+it("refuses even the right ID without the original tool read",async()=>{
+  await expect(replay({...previewTurn,extraTool:undefined,answer:currentPreview}).result).rejects.toThrow();
+});
 
 it.each([false,true])("uses the current image read to offer unapproved linked layouts after repair=%s",async repair=>{
   const {result,frames,queryObjects,previewObjects,acceptDelivery}=replay({deliveryTurn:{},loaded:"targeted-revision",answer:offer,repair});
@@ -124,6 +141,7 @@ it.each([
 });
 
 it.each(["做一套方图、竖版和横幅，只审稿。","不用多尺寸，请点评。","先不要做方图和横幅。","仅移动横幅和方图的标题。",
+  "这是横版图录。请把主标题「原稿」改成「新稿」，先给我预演。","这是横版图录。请给我看看主标题和副标题现在在哪里。",
   "做方图和 9:16 竖图。","做方图 1080×1440 和横幅。","对比这张图，标题「做方图和横幅」。"])(
   "does not offer channels for contradictory, ordinary or refused requests %s", async message=>{
     const trial=replay({...deliveryRun,message,answer:offer});

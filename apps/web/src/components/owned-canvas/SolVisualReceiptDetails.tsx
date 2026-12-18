@@ -8,9 +8,13 @@ const scopes:Record<SolVisualExecutionReceipt["scope"],string>={
   source_asset:"原始素材",source_comparison:"前后对照",rendered_canvas:"整张画布",rendered_frame:"画框",
 };
 export function SolVisualReceiptDetails({receipt}:{receipt:SolVisualExecutionReceipt}){
+  const upstream=receipt.provider?.requestId===receipt.requestId ? receipt.provider.upstreamStatus : undefined;
+  const rejected=receipt.state==="provider_rejected" && !!upstream && upstream>=400 && upstream<500;
   return <details className="text-xs">
-    <summary>{scopes[receipt.scope]}视觉回执 · {states[receipt.state]}</summary>
+    <summary>{scopes[receipt.scope]}视觉回执 · {states[receipt.state]}{rejected ? "（"+upstream+"）" : ""}</summary>
     <div className="space-y-1 break-all">
+      {rejected && (upstream===401 || upstream===403) && <p>请管理员核对视觉型号和访问权限。系统不会自动重发。</p>}
+      {receipt.serviceHttpStatus!==undefined && <p>视觉服务响应 {receipt.serviceHttpStatus}</p>}
       {receipt.recoveredAt && <p>已按原请求查回回执。没有重新提交模型请求，任务状态和审批保持不变。</p>}
       <p>客户端请求 {receipt.requestId}</p>
       {receipt.provider?.gatewayRequestId && <p>网关请求 {receipt.provider.gatewayRequestId}</p>}

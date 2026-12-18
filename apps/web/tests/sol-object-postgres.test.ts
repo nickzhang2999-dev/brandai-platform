@@ -498,6 +498,38 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     expect((await readEditorDocument(workspaceId,projectId,owner)).revision).toBe(proof.revision);
     expect(requests).toBe(beforeReview);
     expect(visualIds).toHaveLength(2);
+
+    // Frame placement must survive an invalid final answer, reissue and
+    // approval without reinterpretation. Use a native shape as a pixel-free
+    // stand-in with the original case's frame, position and dimensions.
+    bindTestPilot(owner,base+"/v1",randomUUID());
+    const horizontal=emptyOwnedDocument();
+    horizontal.items=[item("frame","frame",2956,100,1000,900),
+      {...item("shape","shape",2996,340,400,400),shape:"ellipse",frameId:"shape:frame"}];
+    const basePlacement=await saveEditorDocument(workspaceId,projectId,owner,{revision:proof.revision,
+      mutationId:randomUUID(),format:"novart-native-v1",canvas:await encodeOwnedCanvas(horizontal)});
+    scenario="broken";
+    scenarios.broken=[...observe,["query_objects",{mode:"read",id:"shape:shape"}],
+      ["preview_objects",{operations:[{id:"shape:shape",action:"frame-layout",left:.56,top:.2667,width:.4}]}]];
+    const move=await submitSolObjects(workspaceId,projectId,owner,{...input,mutationId:randomUUID(),selectedIds:["shape:shape"],
+      revision:basePlacement.revision,constraints:{keepSize:true},message:"仅把选中图形的中心水平移到画框宽度的 76%，纵向位置、尺寸不变。"});
+    await runSolObjects(move.id);
+    const interruptedMove=await readSolObjects(workspaceId,projectId,owner,move.id);
+    expect(interruptedMove,interruptedMove?.error??"interrupted horizontal placement").toMatchObject({status:"FAILED",recoverablePreviewId:expect.any(String)});
+    const oldId=interruptedMove!.recoverablePreviewId!;
+    const calls=requests;
+    await expect(approveSolObjects(workspaceId,projectId,owner,{...token,id:move.id,previewId:oldId})).rejects.toMatchObject({status:409});
+    const reissued=await recover({action:"recover-objects",id:move.id,previewId:oldId});
+    expect(reissued.preview!.previewId).not.toBe(oldId);
+    expect(reissued.preview!.changes).toMatchObject([{before:{x:2996,y:340},after:{x:3516,y:340,width:400,height:400}}]);
+    expect((await readEditorDocument(workspaceId,projectId,owner)).revision).toBe(basePlacement.revision);
+    await approveSolObjects(workspaceId,projectId,owner,{...token,id:move.id,previewId:reissued.preview!.previewId});
+    const reopenedMove=await readEditorDocument(workspaceId,projectId,owner);
+    expect(reopenedMove.revision).toBe(basePlacement.revision+1);
+    const before=(await decodeOwnedCanvas(basePlacement.canvas)).items;
+    expect((await decodeOwnedCanvas(reopenedMove.canvas)).items).toEqual([before[0],{...before[1],x:3516}]);
+    expect(requests).toBe(calls);
+    expect(visualIds).toHaveLength(2);
   }finally{
     await new Promise<void>(resolve=>{server.close(()=>resolve());server.closeAllConnections();});
     vi.restoreAllMocks();

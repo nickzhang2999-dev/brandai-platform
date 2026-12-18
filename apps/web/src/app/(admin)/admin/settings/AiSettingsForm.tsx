@@ -80,7 +80,7 @@ const LABELS: Record<Kind, { title: string; hint: string }> = {
   },
 };
 
-export function AiSettingsForm({ initial }: { initial: Masked }) {
+export function AiSettingsForm({ initial, solVisionModels }: { initial: Masked; solVisionModels?:readonly string[] }) {
   // Prefill the provider so it's never left blank — a blank provider with a key
   // silently falls back to the mock provider (no real calls, no error).
   const [initialView] = useState<Masked>(() => ({
@@ -270,6 +270,14 @@ export function AiSettingsForm({ initial }: { initial: Masked }) {
           <CreamCard key={kind}>
             <h2 className="font-serif text-lg text-foreground">{LABELS[kind].title}</h2>
             <p className="mt-1 text-xs text-muted-foreground">{LABELS[kind].hint}</p>
+            {kind==="vlm" && solVisionModels && (
+              <div className="mt-2 break-words text-xs leading-5 text-muted-foreground">
+                <p>Sol 审稿与工作台共用这里保存的视觉设置。允许的型号为 {solVisionModels.join("、")}。</p>
+                <p>审稿前会核对网关目录。型号缺失或目录不可用时，Sol 会停止发图。列出型号仍需验证实际看图权限。</p>
+                {!solVisionModels.includes(p.model.trim()) &&
+                  <p role="status" className="font-medium text-amber-700">当前填写的型号未获 Sol 授权，保存后 Sol 无法审稿。</p>}
+              </div>
+            )}
             <div className="mt-4 grid gap-3">
               <div>
                 <Label>Provider</Label>
@@ -297,7 +305,7 @@ export function AiSettingsForm({ initial }: { initial: Masked }) {
                 <Label>Model</Label>
                 <Input
                   value={p.model}
-                  placeholder={KIND_PLACEHOLDER[kind].model}
+                  placeholder={(kind==="vlm" && solVisionModels?.[0]) || KIND_PLACEHOLDER[kind].model}
                   autoComplete="off"
                   data-1p-ignore
                   data-lpignore="true"

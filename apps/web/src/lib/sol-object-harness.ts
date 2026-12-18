@@ -2,6 +2,7 @@ import { SolCanvasQuery, SolObjectBatch, type canvasEndState } from "@brandai/co
 import { expandSelection, getSceneFlags, moveItems, type OwnedSceneFlags } from "./owned-canvas-operations";
 import { validateOwnedCanvasItems, type OwnedCanvasDocument, type OwnedCanvasItem } from "./owned-canvas-model";
 import { frameClipConflict } from "./sol-object-frame-impact";
+import { solFrameLayout, type SolObjectDraft } from "./sol-object-layout";
 
 const degreesOf=(radians:number)=>Number((radians*180/Math.PI).toFixed(9));
 
@@ -98,13 +99,14 @@ function goalConflict(before:OwnedCanvasItem[],after:OwnedCanvasItem[],ops:SolOb
   }
 }
 
-export function previewSolObjects(doc:OwnedCanvasDocument,raw:unknown,goals?:Goals) {
+export function previewSolObjects(doc:OwnedCanvasDocument,raw:unknown,goals?:Goals,draft?:SolObjectDraft) {
   const parsed=SolObjectBatch.safeParse(raw);
   if(!parsed.success)return {ok:false as const,code:"invalid_parameters",paths:parsed.error.issues.map(x=>x.path)};
   if(doc.warnings.length)return {ok:false as const,code:"unsupported_document"};
   let items=doc.items;
   const flags=getSceneFlags(items);
-  for(const [index,op] of parsed.data.entries()){
+  for(let index=0;index<parsed.data.length;index++){
+    const op=parsed.data[index]!;
     const item=items.find(i=>i.id===op.id);
     if(!item)return {ok:false as const,code:"object_missing",index,id:op.id};
     const moveImpact=op.action==="move"?moveScope(items,op.id,flags):undefined;
@@ -126,11 +128,19 @@ export function previewSolObjects(doc:OwnedCanvasDocument,raw:unknown,goals?:Goa
             break;
           }
           case "frame-layout":{
-            const frame=layoutParent(items,item)!;
-            const w=frame.w*op.width,h=w*item.h/item.w;
-            if(op.left+op.width>1+1e-9 || op.top+h/frame.h>1+1e-9)
-              return {ok:false as const,code:"outside_frame",index,id:op.id};
-            Object.assign(patch,{x:frame.x+frame.w*op.left,y:frame.y+frame.h*op.top,w,h});
+            const layout=solFrameLayout(layoutParent(items,item)!,item,op,draft);
+            if(!layout)return {ok:false as const,code:"outside_frame",index,id:op.id};
+            if(layout.native){
+              // Re-enter through the ordinary operation checks, including the
+              // batch limit, move scope, protection and per-step validation.
+              parsed.data.splice(index,1,...layout.native);
+              const checked=SolObjectBatch.safeParse(parsed.data);
+              if(!checked.success)return {ok:false as const,code:"invalid_parameters",paths:checked.error.issues.map(x=>x.path)};
+              index--;
+              continue;
+            }
+            parsed.data[index]=layout.op;
+            Object.assign(patch,layout.box);
             break;
           }
           case "resize":patch.w=op.width;patch.h=op.height;break;

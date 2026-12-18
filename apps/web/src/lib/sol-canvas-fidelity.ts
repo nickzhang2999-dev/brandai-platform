@@ -1,0 +1,104 @@
+import type { VisualFidelityCheck, VisualFidelityConstraint, VisualFidelityReport } from "@brandai/contracts";
+import { bounds, rotate, type Bounds } from "./owned-canvas-engine/geometry";
+import type { OwnedExportScene } from "./owned-canvas-export";
+import { canvasReviewFinding, missingCanvasDetail } from "./sol-frame-review";
+import { fillAlpha } from "./sol-object-frame-impact";
+
+/** Only identify potential regions in the authorized raster. A material placed
+ * next to a generated image is not necessarily its original, or even visible. */
+export function canvasStructureChecks(scene:OwnedExportScene, materials:ReadonlySet<string>, available:number):VisualFidelityConstraint[] {
+  const { frame, document } = scene, view = frame ?? scene.bounds;
+  const covers:Bounds[] = [];
+  const regions:{material:boolean; location:string}[] = [];
+  for (let i=document.items.length-1;i>=0;i--) {
+    const item=document.items[i]!;
+    if (!item.opacity || item.hidden) continue;
+    const image=item.kind==="image";
+    if (!image && !((item.kind==="frame" || (item.kind==="shape" && item.shape==="rect")) &&
+      item.opacity===1 && fillAlpha(item.fill)===1)) continue;
+    const origin=rotate({x:item.x-view.x,y:item.y-view.y},-(frame?.rotation??0));
+    const rotation=item.rotation-(frame?.rotation??0);
+    const box=bounds([{...item,...origin,rotation}])!;
+    const x=Math.max(0,box.x), y=Math.max(0,box.y);
+    const right=Math.min(view.w,box.x+box.w), bottom=Math.min(view.h,box.y+box.h);
+    if (right<=x || bottom<=y || covers.some(b=>b.x<=x && b.y<=y && b.x+b.w>=right && b.y+b.h>=bottom)) continue;
+    // A covering image might be transparent. Do not nominate the image under
+    // it as a separate reference, or infer product occlusion from the boxes.
+    if (rotation===0 && item.opacity===1) covers.push(box);
+    if (!image) continue;
+    const pct=(n:number,total:number)=>Math.round(100*n/total)+"%";
+    regions.push({material:materials.has(item.url!),
+      location:`横向 ${pct(x,view.w)}–${pct(right,view.w)}，纵向 ${pct(y,view.h)}–${pct(bottom,view.h)}`});
+  }
+  if (regions.length<2) return [];
+  const candidates=regions.filter(r=>r.material);
+  const reference=candidates.length===1 ? candidates[0] : undefined;
+  const drafts=regions.reverse().filter(r=>r!==reference);
+  // Keep every measurement and never present a sampled subset as the whole set.
+  if (drafts.length>available) return [];
+  const compare=reference ? "候选参照区（"+reference.location+"）" : "同图其他区域的对应主体，未指定原件";
+  return drafts.map((draft,i)=>({
+    id:"structure-"+(i+1),source:"user",strength:"soft",target:"图区 "+(i+1)+"（"+draft.location+"）",
+    attribute:"仅以本次渲染左上角为起点定位，对照"+compare+"。区域只供定位，先确认两边清楚可见、确属同一主体，勿将装饰、阴影、不同商品或风格参考当作部件。",
+    expected:"逐幅独立核对可见部件数量、连接点和连接关系、额外或缺失的附属物。observation 写本幅部位与现象，evidence 写对照区位置、对应结构及差异。可见不符用 fail。主体不明、遮挡、裁切或视角导致证据不足用 unknown 并说明原因。不得推测不可见部分。"
+  }));
+}
+
+const difference="可见结构有差异 · ";
+const uncertain="结构待核对 · ";
+const noComparison="本次渲染不足以确认与原件一致，交付前仍需人工核对。";
+// A visual service can report observations, never acceptance or a separate
+// source inspection. Keep ordinary advice such as “通过调整留白…” intact.
+function verdict(text:string) {
+  return /通过(?=$|[\s\p{P}]|了?(?:本次|本轮|全部|最终)?(?:审稿|审核|验收|核验|检查|评审))/u.test(text) ||
+    /(?:可(?:以)?|能够|建议|适合|直接|放心)(?:直接|正式|立即|放心)?(?:交付|上线|发布|定稿)|\b(?:pass(?:ed)?|approved|ready for delivery)\b/iu.test(text);
+}
+function sourceClaim(text:string) {
+  return text.split(/[，。！？；,!?;\n]/u).some(clause=>
+    /原件|原图|源图|原稿|实物|原始(?:照片|素材|图片)/u.test(clause) &&
+    !/(?:请|建议|需要|仍需|待|未能|无法|未)(?:人工|另行|再)?(?:核对|对照|比对|核实)|(?:原件|原图|实物)(?:不在|未提供|未展示|不可见)/u.test(clause));
+}
+
+function detail(check:VisualFidelityCheck) {
+  function observation(text="") {
+    // A label on a card is only a reference within the raster, not a verified source.
+    const local=check.id==="review" ? text : text.replace(/(?:原件|原图)(?:对照)?卡/gu,"参照区");
+    const safe=local.split(/(?<=[。！？；!?;\n])/u).filter(part=>!verdict(part) && !sourceClaim(part)).join("").trim();
+    return missingCanvasDetail(safe) ? "" : safe;
+  }
+  const region=observation(check.objectRegion), seen=observation(check.observation), basis=observation(check.evidence);
+  const text=region && (seen || basis) ? [region.slice(0,60),seen.slice(0,105),basis].filter(Boolean).join(" · ") : "";
+  const located=region && !/^(?:整图|全图|画面|图片|画面整体|整个画面)$/u.test(region);
+  const unclear=/看不清|不确定|(?:无法|难以)(?:确认|判断|确定|看清|辨认|识别|定位)/u.test(seen+basis);
+  return {descriptive:!!(located && seen && basis && seen!==basis && !unclear),text};
+}
+
+/** Input has already been bound to the exact plan, revision and render hash by
+ * reviewFidelity. "valid" means useful observations, never approval to ship. */
+export function canvasReviewEvidence(report:VisualFidelityReport|null, layout:string[]) {
+  const review=canvasReviewFinding(report);
+  if (!review || !report) return;
+  const summary=detail(review);
+  let hasObservation=!!summary.text;
+  const rows=report.checks.slice(1).map((check,i)=>{
+    const {descriptive,text}=detail(check);
+    if (descriptive && check.status!=="unknown") hasObservation=true;
+    const label=!descriptive || check.status==="unknown" ? uncertain :
+      check.status==="fail" ? difference : "同图结构观察 · ";
+    return (label+"图区 "+(i+1)+" · "+(text || "未取得两处可定位的对应结构，请核对可见范围和遮挡。")).slice(0,320);
+  });
+  if (!hasObservation) return;
+  const overview=summary.text ? [(review.status==="fail" ? "画面问题 · " : "画面观察 · ")+summary.text.slice(0,310)] : [];
+  return [...rows.filter(s=>s.startsWith(difference)),...overview,...rows.filter(s=>!s.startsWith(difference)),...layout];
+}
+
+/** Only server-authored row prefixes are used to surface a contradiction.
+ * Never promote the model's free-form interpretation into a sign-off. */
+export function guardCanvasRecommendation(advice:string, evidence:readonly string[]):string {
+  const mismatch=evidence.find(line=>line.startsWith(difference));
+  if (mismatch) return mismatch+" 请先核对该处部件和连接关系，修正后再复审。";
+  const pending=evidence.find(line=>line.startsWith(uncertain));
+  const blanketMatch=/(?:商品|产品|主体|结构|部件|两稿|各稿)(?:外观|结构|数量|细节)?(?:完全|都|均|基本|保持)?(?:一致|相符|相同|无差异|无问题)/u;
+  if (!verdict(advice) && !sourceClaim(advice) && !blanketMatch.test(advice)) return advice;
+  return pending ?? (evidence.length ? noComparison : "未取得本轮有效的渲染证据，只能核对画布布局。");
+}

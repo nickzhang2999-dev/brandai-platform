@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import sharp from "sharp";
 import { expect, it, vi } from "vitest";
-import type { ComplianceCheckRequest, VisualFidelityReport } from "@brandai/contracts";
+import type { ComplianceCheckRequest, VisualFidelityCheck, VisualFidelityReport } from "@brandai/contracts";
 import { SolCanvasTaskView, SolReview } from "@brandai/contracts";
 import { frameReviewForDisplay } from "../src/components/owned-canvas/SolFrameReview";
 import { encodeOwnedCanvas } from "../src/lib/owned-canvas-codec";
@@ -8,18 +9,19 @@ import { selectOwnedExportScene } from "../src/lib/owned-canvas-export";
 import { emptyOwnedDocument, type OwnedCanvasItem } from "../src/lib/owned-canvas-model";
 import { composeMaster } from "../src/lib/owned-master";
 import { inspectSavedCanvas } from "../src/lib/sol-canvas-vision";
+import { canvasReviewEvidence, canvasStructureChecks, guardCanvasRecommendation } from "../src/lib/sol-canvas-fidelity";
 import { canvasReviewFinding, measureFrameRows } from "../src/lib/sol-frame-review";
 import { newSolVisualExecution, type SolVisualExecution } from "../src/lib/sol-visual-receipt";
 
-const f = vi.hoisted(() => ({ read: vi.fn(), inspect: vi.fn() }));
+const f = vi.hoisted(() => ({ read: vi.fn(), inspect: vi.fn(), material: vi.fn() }));
 vi.mock("../src/auth", () => ({ auth: vi.fn() }));
 vi.mock("../src/lib/editor-documents", () => ({ readEditorDocument: f.read }));
 vi.mock("../src/lib/sol-visual-inspection", () => ({ runSolVisualInspection: f.inspect }));
 vi.mock("../src/lib/sol-pilot-binding", () => ({ pilotVisionModel: async () => ({}) }));
 vi.mock("../src/lib/rules", () => ({ getConfirmedRules: async () => [] }));
 vi.mock("../src/lib/compliance", () => ({ loadTermLib: async () => [] }));
-vi.mock("../src/lib/sol-decomposition-target", () => ({}));
-vi.mock("../src/lib/studio-brand-materials", () => ({}));
+vi.mock("../src/lib/sol-decomposition-target", () => ({ isSolDecompositionItem: () => false }));
+vi.mock("../src/lib/studio-brand-materials", () => ({ requireTrustedStudioBrandProjectMaterial: f.material }));
 vi.mock("@brandai/db", async load => ({ ...await load<object>(), prisma: { user: { findUnique: async () => ({ isActive:true }) } } }));
 
 const frame: OwnedCanvasItem = { id: "shape:frame", kind: "frame", x: 400, y: 60, w: 720, h: 350, rotation: 0, opacity: 1 };
@@ -117,4 +119,148 @@ it("binds the geometry to one actual saved render and separates it from later la
     return {report:{visualFidelityReport:null}};
   });
   await expect(inspect()).rejects.toMatchObject({status:409});
+});
+
+// Synthetic rasters exercise the actual saved-document, clipping and single-render path.
+// The fixed checks verify response handling only, not a provider's ability to see a defect.
+const square = { ...frame, id:"shape:square", x:0, y:0, w:300, h:300 };
+const wide = { ...square, id:"shape:wide", x:320, w:480 };
+const card = { ...square, id:"shape:card", x:820, w:160 };
+const overview:VisualFidelityCheck = { ...finding, objectRegion:"上方标题", observation:"上方文字清晰。", evidence:"字形与底色对比明显。" };
+const first:VisualFidelityCheck = { id:"structure-1", status:"pass", objectRegion:"左侧方稿顶部",
+  observation:"两条提手分别连接两侧，未见额外挂件或遮挡。", evidence:"右侧参照区也有两条，左右接点可见。" };
+const second:VisualFidelityCheck = { id:"structure-2", status:"fail", objectRegion:"中间横稿下沿",
+  observation:"两条提手以外还有一条下垂带，接在侧面。", evidence:"右侧参照区仅有两条，侧面轮廓连续且无遮挡。" };
+async function inspectPosters(checks:VisualFidelityCheck[], frameId?:string, override:Partial<VisualFidelityReport>={}) {
+  f.material.mockReset();
+  f.inspect.mockReset();
+  const objects:OwnedCanvasItem[] = [];
+  const materials = new Map();
+  for (const [i,box] of [square,wide,card].entries()) {
+    const assetId="private-asset-"+i;
+    const bytes=await sharp({create:{width:box.w,height:box.h,channels:3,background:["#001133","#000044","#eeeeee"][i]!}}).png().toBuffer();
+    materials.set(assetId,{imageUrl:"data:image/png;base64,"+bytes.toString("base64"),generationVersionId:i<2?"version-"+i:null});
+    objects.push(box,{...box,kind:"image",id:"shape:photo"+i,frameId:box.id,url:"/api/workspaces/ws/assets/"+assetId+"/raw",
+      assetId,assetSha256:createHash("sha256").update(bytes).digest("hex")});
+  }
+  f.material.mockImplementation(async(_db,ws,project,id)=>{
+    expect([ws,project]).toEqual(["ws","project"]);
+    return materials.get(id);
+  });
+  f.read.mockResolvedValue({canvas:await encodeOwnedCanvas(doc(...objects)),revision:7,checksum:"same",readOnly:false});
+  f.inspect.mockImplementation(async(request:ComplianceCheckRequest,_signal,_pilot,execution:SolVisualExecution)=>{
+    await execution.record({serviceDispatch:"attempted"});
+    await execution.providerEvidence({requestId:execution.current.requestId,dispatch:"attempted"});
+    return {report:{visualFidelityReport:{...report,inputSha256:request.visualFidelityPlan!.inputSha256,outputSha256:request.outputSha256,
+      overall:"pass",checks,...override}}};
+  });
+  const result=await inspectSavedCanvas("ws","project","user",{revision:7,question:"这组设计怎么样？",
+    inspect:frameId ? {scope:"rendered_frame",frameId} : {scope:"rendered_canvas"}},new AbortController().signal,
+    {workspaceId:"ws",projectId:"project",userId:"user",bindingId:"fixture"},newSolVisualExecution("sco_"+"1".repeat(64),"canvas"));
+  expect(f.inspect).toHaveBeenCalledTimes(1);
+  const request=f.inspect.mock.calls[0]![0] as ComplianceCheckRequest;
+  expect(request.referenceImages).toEqual([]);
+  expect(request.fidelitySourceImages).toBeUndefined();
+  expect(request.providerRetryPolicy).toBe("never");
+  expect(JSON.stringify(request.visualFidelityPlan)).not.toMatch(/private-asset|shape:|\/api\/|version-|提手|提带|下垂带|帆布袋/u);
+  return {...result,plan:request.visualFidelityPlan!};
+}
+
+it("retains both drafts and prioritizes a visible structural contradiction over the overview and provider verdict", async()=>{
+  const {plan,receipt,evidence}=await inspectPosters([overview,second,first]);
+  expect(plan.constraints.map(c=>c.id)).toEqual(["review","structure-1","structure-2"]);
+  for (const row of plan.constraints.slice(1)) {
+    const instruction=row.attribute+row.expected;
+    for (const word of ["数量","连接","附属","遮挡","unknown","fail"]) expect(instruction).toContain(word);
+  }
+  expect(receipt.state).toBe("valid");
+  expect(evidence[0]).toContain("下垂带");
+  expect(evidence.join("")).toContain("左侧方稿");
+  expect(evidence.join("")).not.toMatch(/\bpass\b|通过|可直接交付/iu);
+  const advice=guardCanvasRecommendation("已对照原件，整套通过，可直接交付。",evidence);
+  expect(advice).toContain("中间横稿");
+  expect(advice).not.toMatch(/通过|可直接交付|已对照原件/u);
+  expect(SolReview.shape.evidence.safeParse(evidence).success).toBe(true);
+});
+
+it("never treats the original in a sibling frame as part of a selected-frame inspection",async()=>{
+  const {plan,receipt,evidence}=await inspectPosters([{...overview,evidence:"已对照原件，审稿通过，可直接交付。"}],wide.id);
+  expect(f.material.mock.calls.map(call=>call[3])).toEqual(["private-asset-1"]);
+  expect(plan.constraints).toHaveLength(1);
+  expect(plan.constraints[0]!.attribute).toContain("原件");
+  expect(receipt.scope).toBe("rendered_frame");
+  expect(evidence.join("")).not.toMatch(/已对照原件|\bpass\b|通过|可直接交付/iu);
+  expect(evidence.join("")).toContain("上方文字清晰");
+});
+
+it("rejects mismatched, missing and duplicated checks instead of trusting the provider's pass",async()=>{
+  for (const checks of [[overview,first],[overview,first,first,second],[overview,first,{...second,id:"different"}]]) {
+    const inspected=await inspectPosters(checks);
+    expect(inspected.receipt.state).toBe("result_unqualified");
+    expect(inspected.evidence.join("")).not.toMatch(/标题|提手|通过/u);
+  }
+  const stale=await inspectPosters([overview,first,second],undefined,{outputSha256:"f".repeat(64)});
+  expect(stale.receipt.state).toBe("result_unqualified");
+  expect(stale.evidence.join("")).not.toContain("下垂带");
+});
+
+it("preserves a visible discrepancy next to uncertainty and rejects a blanket verdict as structure evidence",()=>{
+  const unsure={...first,status:"unknown" as const,observation:"左侧接点被遮挡，无法判断连接关系。",evidence:"无法判断"};
+  const rows=canvasReviewEvidence({...report,checks:[overview,unsure,{...second,evidence:"右侧原件卡仅有两条，侧面无遮挡。"}]},[]);
+  expect(rows?.[0]).toContain("下垂带");
+  expect(rows?.join("")).toContain("左侧接点被遮挡");
+  const uncertain=canvasReviewEvidence({...report,checks:[overview,{...first,observation:"一致",evidence:"符合要求"}]},[])!;
+  expect(uncertain.join("")).toContain("待核对");
+  expect(guardCanvasRecommendation("商品结构完全一致。",uncertain)).toContain("待核对");
+  expect(canvasReviewEvidence({...report,checks:[{...overview,observation:"通过",evidence:"已核对原件。"}]},[])).toBeUndefined();
+});
+
+it("keeps ordinary layout advice, separates lack of an original from a visible fault, and does not grant sign-off",()=>{
+  for (const evidence of [[],["pass · 右侧眉题 · 对比鲜明"],["画面观察 · 对齐良好","框内测量 · 文字框 (50,50)"]]) {
+    for (const advice of ["通过减少字距留出呼吸感。","可以通过增加留白扩大层次。","标题与横线对齐，建议保持。","原件未展示，建议人工对照原件。"])
+      expect(guardCanvasRecommendation(advice,evidence)).toBe(advice);
+    for (const advice of ["标题清楚，已对照原图。","已与参考原稿比对。","通过。","已通过本次审稿。","可以直接交付。"])
+      expect(guardCanvasRecommendation(advice,evidence)).not.toMatch(/已对照原图|已与参考原稿|通过|直接交付|有差异/u);
+  }
+});
+
+it("never promotes a generic or obscured detail to a structural defect",()=>{
+  for (const result of [{objectRegion:"全图",observation:"不一致",evidence:"看起来不一样。"},
+    {objectRegion:"顶部",observation:"连接点被挡住，无法判断数量。",evidence:"参照区可见两个接点。"}]) {
+    const rows=canvasReviewEvidence({...report,checks:[overview,{...first,status:"fail",...result}]},[])!;
+    expect(rows.join("")).toContain("待核对");
+    expect(rows.join("")).not.toContain("有差异");
+  }
+  const unknown={...first,status:"unknown" as const,observation:"无法判断",evidence:"看不清"};
+  expect(canvasReviewEvidence({...report,checks:[{...overview,observation:"已核对原件。",evidence:"可直接交付。"},unknown]},[])).toBeUndefined();
+});
+
+it("keeps five original geometry rows distinct at the eight-entry review limit",()=>{
+  const layout=measure(frame,line,...[0,1,2,3].map(i=>({...copy,id:"shape:label"+i,y:100+i*50})));
+  const rows=canvasReviewEvidence({...report,checks:[{...overview,evidence:"清晰".repeat(800)},first,
+    {...second,evidence:second.evidence+"连续".repeat(800)}]},layout)!;
+  expect(rows).toHaveLength(8);
+  expect(rows.slice(-5)).toEqual(layout);
+  expect(SolReview.shape.evidence.safeParse(rows).success).toBe(true);
+});
+
+it("restricts comparison candidates to the same rotated frame, clipped area and visible placements",()=>{
+  const image=(box:OwnedCanvasItem):OwnedCanvasItem=>({...box,kind:"image",frameId:frame.id,url:"/api/workspaces/ws/assets/"+box.id.slice(6)+"/raw"});
+  const raw=image({...card,x:920,y:60}), generated=image({...square,x:420,y:60});
+  const outside={...image({...wide,x:1200,y:60})};
+  const materials=new Set([raw.url!,outside.url!]);
+  const inspect=(...items:OwnedCanvasItem[])=>canvasStructureChecks(selectOwnedExportScene(doc(...items),{frameId:frame.id}),materials,2);
+  const ref=inspect(frame,generated,raw);
+  expect(ref).toHaveLength(1);
+  expect(ref[0]!.attribute).toContain("候选参照");
+  const rotateItem=(item:OwnedCanvasItem)=>({...item,x:frame.x-(item.y-frame.y),y:frame.y+(item.x-frame.x),rotation:Math.PI/2});
+  expect(inspect(...[frame,generated,raw,outside].map(rotateItem))).toEqual(ref);
+  const cover={...raw,kind:"shape" as const,shape:"rect" as const,id:"shape:cover",url:undefined,fill:"#fff"};
+  expect(inspect(frame,generated,raw,cover)).toEqual([]);
+  for(const skip of [{hidden:true},{opacity:0},{x:1200}]) expect(inspect(frame,generated,{...raw,...skip})).toEqual([]);
+  const peer={...raw,url:"/api/workspaces/ws/assets/peer/raw"};
+  const comparisons=inspect(frame,generated,peer);
+  expect(comparisons).toHaveLength(2);
+  expect(comparisons.every(row=>row.attribute.includes("未指定原件"))).toBe(true);
+  expect(canvasStructureChecks(selectOwnedExportScene(doc(frame,generated,peer)),materials,1)).toEqual([]);
 });

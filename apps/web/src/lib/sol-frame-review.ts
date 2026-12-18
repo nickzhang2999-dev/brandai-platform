@@ -6,12 +6,15 @@ import { fillAlpha } from "./sol-object-frame-impact";
 
 // A returned verdict alone is not evidence. Match only empty answers, never
 // discard a concrete observation because it also mentions an obscured detail.
-const missing = (text?: string) => !text || /^(?:看不清|不确定|不详|未知|无法(?:判断|确认|看清|辨认|识别|定位)|不可(?:辨认|见)|无依据|unknown|n\/a)[。.!！]?$/iu.test(text.trim());
+export const missingCanvasDetail = (text?: string) => !text?.trim() ||
+  /^(?:看不清|不确定|不详|未知|无法(?:判断|确认|看清|辨认|识别|定位)|不可(?:辨认|见)|无依据|通过|一致|不一致|不符|符合(?:要求)?|已核对|ok|pass|fail|unknown|n\/a)[。.!！]?$/iu.test(text.trim());
 export function canvasReviewFinding(report?: VisualFidelityReport | null) {
   const check = report?.checks[0];
-  if (!report?.checkPerformed || report.overall === "unknown" || report.checks.length !== 1 ||
-      check?.id !== "review" || check.status === "unknown" || missing(check.objectRegion) ||
-      (missing(check.observation) && missing(check.evidence))) return;
+  // reviewFidelity restores saved plan order, including during checkpoint recovery.
+  if (!report?.checkPerformed || report.overall === "unknown" ||
+      report.checks.slice(1).some((row,i)=>row.id!=="structure-"+(i+1)) ||
+      check?.id !== "review" || check.status === "unknown" || missingCanvasDetail(check.objectRegion) ||
+      (missingCanvasDetail(check.observation) && missingCanvasDetail(check.evidence))) return;
   return check;
 }
 

@@ -30,6 +30,7 @@ import type {
   SolPosterModelInput,
 } from "@brandai/contracts";
 import { reservePilotPost } from "./sol-pilot-budget";
+import { ApiException } from "./api-exception";
 import { PilotMediaPostNotSent, preparePilotPost, type PilotScope } from "./sol-pilot-binding";
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -138,7 +139,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
   const visual = path === "/v1/compliance/check" && requireVisualCheck ? options?.visualExecution : undefined;
   const requestId = visual?.current.requestId ?? options?.requestId;
   const studioImage = requestId && /^sgr_[a-f0-9]{32}$/.test(requestId) && (path === "/v1/generate" || requireStudioEdit);
-  const pilotPost = options?.solPilot ? await withinAiDeadline(preparePilotPost(options.solPilot, path, !!(body as {imageUrl?: string}).imageUrl), signal) : undefined;
+  const pilotPost = options?.solPilot ? await withinAiDeadline(preparePilotPost(options.solPilot, path, !!(body as {imageUrl?: string}).imageUrl, signal), signal) : undefined;
   const setup = Promise.all([resolveAiService(requireVisualCheck || requireSingleAttempt ? {
     ...(studioImage || visual ? { preferImageReceipts: true } : {}),
     ...(visual ? {requireSolVisualReceipt:true} : {}),
@@ -258,6 +259,10 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
       provider?.upstreamStatus!==undefined && provider.upstreamStatus>=400 && provider.upstreamStatus<500 ? "provider_rejected" :
       code==="PROVIDER_NETWORK" ? "transport_failed" : "unknown";
     await visual.record({state,serviceHttpStatus:res.status});
+    if (state==="provider_rejected" && provider?.dispatch==="attempted" && provider.requestId===visual.current.requestId &&
+        (provider.upstreamStatus===401 || provider.upstreamStatus===403)) {
+      throw new ApiException(502,"视觉网关拒绝了本次看图请求（"+provider.upstreamStatus+"）。请管理员核对型号和访问权限。不会自动重发，费用待核对。");
+    }
   }
   if (recovery && !signal.aborted && [502, 503, 504].includes(res.status) && !(error instanceof AiServiceFailure)) {
     return recoverStudioImage<TRes>(service.base, recovery, signal, limit, options?.verifyReceiptRead);

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { ApiException } from "./api-exception";
 import { isDeepFlareV2Enabled } from "./deepflare-v2/feature";
+import { allowedStudioModels, checkStudioDirectory, studioVisionEndpoint } from "./sol-studio-vision";
 
 export type PilotOperation = "text" | "vision" | "generate" | "edit";
 export type PilotScope = { workspaceId: string; userId: string; bindingId: string; projectId?: string };
@@ -70,8 +71,8 @@ function parsePilotBinding(binding: string): { bindingId: string; provider: Pilo
   return { bindingId: raw.bindingId, workspaceId: raw.workspaceId, userId: raw.userId, provider: { model: raw.model, apiKey: raw.apiKey, baseUrl: raw.baseUrl } };
 }
 
-function requireDedicatedModel(provider: PilotModel, model: string) {
-  if (provider.model !== model || !provider.baseUrl.startsWith("https://") ||
+function requireDedicatedModel(provider: PilotModel, model: string | readonly string[]) {
+  if (!(typeof model === "string" ? provider.model === model : model.includes(provider.model)) || !provider.baseUrl.startsWith("https://") ||
       /^(?:[*.•]+|redacted|disabled|unset|placeholder|none|revoked)$/i.test(provider.apiKey)) throw new PilotBindingUnavailable();
 }
 
@@ -206,38 +207,48 @@ export function pilotModel(scope: PilotScope, operation: PilotOperation): PilotM
 
 // A scoped reference grants access to the Studio VLM, never its image or text
 // credentials. Dedicated bindings and signed windows keep their original rules.
-function usesStudioVision(scope: PilotScope) {
-  if (!isContinuousBinding(scope.bindingId)) return false;
+function studioVisionGrant(scope: PilotScope) {
+  if (!isContinuousBinding(scope.bindingId)) return;
   const raw = process.env.SOL_PILOT_VISION_BINDING;
-  if (!raw) return false;
+  if (!raw) return;
   let ref;
   try { ref = JSON.parse(raw); } catch { throw new PilotBindingUnavailable(); }
-  if (!ref || typeof ref !== "object" || !("source" in ref)) return false;
-  if (ref.source !== "studio-vlm" || Object.keys(ref).length !== 4 ||
+  if (!ref || typeof ref !== "object" || !Object.hasOwn(ref,"source")) return;
+  const models = allowedStudioModels(ref);
+  if (ref.source !== "studio-vlm" || !models ||
       ref.bindingId !== scope.bindingId || ref.workspaceId !== scope.workspaceId || ref.userId !== scope.userId ||
       activePilotScope(scope.workspaceId, scope.userId).bindingId !== scope.bindingId ||
       (process.env.DF_WORKER_ROLE || "all") !== "all") throw new PilotBindingUnavailable();
-  return true;
+  return models;
+}
+
+/** For the admin settings page. No secret, account, binding or gateway lookup. */
+export function studioVisionChoices() {
+  try {
+    const scope = activePilotScope(process.env.DEEPFLARE_V2_WORKSPACE_IDS?.trim() ?? "",process.env.SOL_PILOT_USER_ID ?? "");
+    return studioVisionGrant(scope);
+  } catch { return undefined; }
 }
 
 async function studioVisionModel(scope: PilotScope): Promise<PilotModel> {
   try {
-    if (!usesStudioVision(scope)) throw new PilotBindingUnavailable();
+    const models = studioVisionGrant(scope);
+    if (!models) throw new PilotBindingUnavailable();
     const { savedStudioVision } = await import("./settings");
     const { provider, apiKey, model, baseUrl } = await savedStudioVision();
-    if (provider !== "openai" || baseUrl !== "https://api.vveai.com/v1" ||
+    if (provider !== "openai" || baseUrl !== studioVisionEndpoint ||
         !/^[!-~]+$/.test(apiKey)) throw new PilotBindingUnavailable();
-    requireDedicatedModel({apiKey, model, baseUrl}, "gemini-3-flash-preview");
+    requireDedicatedModel({apiKey, model, baseUrl}, models);
     return { apiKey, model, baseUrl };
   } catch { throw new PilotBindingUnavailable("工作台视觉配置不可用，请核对已授权的模型和凭据。"); }
 }
 
 export async function pilotVisionModel(scope: PilotScope) {
-  if (!usesStudioVision(scope)) return pilotModel(scope, "vision");
+  if (!studioVisionGrant(scope)) return pilotModel(scope, "vision");
   const provider = await studioVisionModel(scope);
   function verifyBeforeDispatch() {
     try {
-      if (usesStudioVision(scope) && process.env.DEEPFLARE_V2_NATIVE_DISPATCH !== "paused") return;
+      if (studioVisionGrant(scope)?.includes(provider.model) && process.env.DEEPFLARE_V2_NATIVE_DISPATCH !== "paused") return;
     } catch { /* Revoked or changed grant */ }
     throw new PilotMediaPostNotSent();
   }
@@ -246,7 +257,7 @@ export async function pilotVisionModel(scope: PilotScope) {
 }
 
 export function pilotCallLimit(scope: PilotScope, operation: PilotOperation): number | null {
-  if (operation === "vision" && usesStudioVision(scope)) return null;
+  if (operation === "vision" && studioVisionGrant(scope)) return null;
   return isContinuousBinding(scope.bindingId) || process.env.SOL_PILOT_TRIAL_MODE === "continuous" || requiresMediaWindow(scope.bindingId) || (operation === "text" && process.env.SOL_PILOT_TEXT_REUSE_GRANT)
     ? resolvePilotBinding(scope, operation).limit : pilotLimits[operation];
 }
@@ -276,9 +287,9 @@ function boundPost(operation: PilotOperation, binding: PilotModel) {
   return { operation, headers, verifyBeforeDispatch: binding.dispatchWindow?.verifyBeforeDispatch };
 }
 
-export async function preparePilotPost(scope: PilotScope, path: string, hasImage: boolean) {
+export async function preparePilotPost(scope: PilotScope, path: string, hasImage: boolean, signal?:AbortSignal) {
   const operation = pilotOperation(path, hasImage);
-  const shared = operation === "vision" && usesStudioVision(scope);
+  const shared = operation === "vision" && studioVisionGrant(scope);
   const binding = shared ? await pilotVisionModel(scope) : pilotModel(scope, operation);
   const verifySettings = shared ? async () => {
     try {
@@ -287,6 +298,14 @@ export async function preparePilotPost(scope: PilotScope, path: string, hasImage
     } catch { /* No delivery when the saved configuration can no longer be verified. */ }
     throw new PilotMediaPostNotSent();
   } : undefined;
+  if (verifySettings) {
+    const check = await checkStudioDirectory(binding,signal);
+    if (check !== "listed") throw new PilotBindingUnavailable(check === "missing"
+      ? "网关目录中没有工作台选定的视觉型号，本次未发送图片。请管理员核对模型授权和工作台设置。"
+      : "暂时无法核对视觉模型目录，本次未发送图片。请管理员检查网关连接和访问权限。");
+    await verifySettings();
+    binding.dispatchWindow?.verifyBeforeDispatch();
+  }
   return { ...boundPost(operation, binding), verifySettings };
 }
 
