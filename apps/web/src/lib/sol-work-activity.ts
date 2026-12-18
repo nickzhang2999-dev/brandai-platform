@@ -21,19 +21,28 @@ export function solWorkActivity(input:unknown,status:string):SolWorkActivity|und
   const recent:SolWorkActivity["recent"]=[];
   let current:SolWorkActivity["current"]=null;
   let partial=rows.length>96;
+  let lastQueryPass:string | undefined;
   for(const row of rows.slice(-96)){
     const parsed=savedExecutionEvent.safeParse(row);
-    if(!parsed.success){partial=true;current=null;continue;}
+    if(!parsed.success){partial=true;current=null;lastQueryPass=undefined;continue;}
     const {event,repair}=parsed.data;
     switch(event.kind){
       case "tool_start":
         current=event.tool==="unknown" ? null : event.tool;
         break;
-      case "tool_result":
+      case "tool_result": {
         current=null;
-        if(event.tool!=="unknown")recent.push({action:event.tool,result:toolResult(event.outcome,event.error)});
-        else partial=true;
+        const result=toolResult(event.outcome,event.error);
+        const previous=recent.at(-1);
+        const query=event.tool==="query_objects" && result==="confirmed";
+        if(query && lastQueryPass===parsed.data.pass && previous?.action==="query_objects" && previous.result==="confirmed"){
+          previous.count=(previous.count??1)+1;
+        }else if(event.tool!=="unknown"){
+          recent.push({action:event.tool,result});
+        }else partial=true;
+        lastQueryPass=query ? parsed.data.pass : undefined;
         break;
+      }
       case "model_dispatch":
         current=repair?"repair":event.purpose==="compaction"?"summary":"model";
         break;
@@ -41,7 +50,12 @@ export function solWorkActivity(input:unknown,status:string):SolWorkActivity|und
         current=event.status>=200 && event.status<300 ? (repair?"repair":event.purpose==="compaction"?"summary":"checking") : null;
         break;
       case "answer_received": current="checking";break;
-      case "runtime_exit":current="stopping";break;
+      case "runtime_exit":
+        if(event.lastToolEvent==="tool_start" && event.lastTool && event.lastTool!=="unknown"){
+          recent.push({action:event.lastTool,result:"interrupted"});
+        }
+        current="stopping";
+        break;
       case "context_compaction":
         if(event.phase==="started")current="summary";
         if(event.phase==="completed" || event.phase==="failed"){

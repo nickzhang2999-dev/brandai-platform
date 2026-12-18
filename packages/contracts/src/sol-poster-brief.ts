@@ -245,7 +245,8 @@ export const SolPosterModelReply = z.object({
 export const SolWorkActivity = z.object({
   recent:z.array(z.object({
     action:z.union([SolReadTool,z.enum(["skill","summary","repair"])]),
-    result:z.enum(["returned","empty","blocked","failed","confirmed"]),
+    result:z.enum(["returned","empty","blocked","failed","confirmed","interrupted"]),
+    count:z.number().int().min(2).max(96).optional(),
   }).strict()).max(8),
   current:z.union([SolReadTool,z.enum(["skill","summary","repair","model","checking","stopping"])]).nullable(),
   partial:z.boolean(),

@@ -7,7 +7,7 @@ import { agentCaseResearch } from "./sol-case-research";
 import { createReferenceTool, userReferenceIntent } from "./sol-reference-tool";
 import { referenceLookupNotice } from "./sol-reference-notice";
 import { readDesignMemoryScope } from "./sol-memory";
-import { createOmniMethodTool, omniMethodKeysBound, omniWorkerMethodsEnabled } from "./sol-omni-methods";
+import { createOmniMethodTool, omniMethodKeysBound, omniReaderReady } from "./sol-omni-methods";
 import { asksForMethods, methodDraftsAsText, methodResearchTurn, requireMethodAttributions } from "./sol-method-research";
 import { requireTextKnowledge, methodUnavailable, referencesCurrent, requireSessionKnowledge, sessionKnowledge, sessionKnowledgeCurrent, sessionKnowledgeTools, sessionLayerSourcesCurrent } from "./sol-session-knowledge";
 import { iterationInstruction, iterationOrigin, locateDelivery, matchGrant, readDelivery, requireIteration, type IterationOrigin } from "./sol-iteration";
@@ -1597,7 +1597,8 @@ export async function runPosterBrief(id: string) {
       const turn=sessionParentId ? {...input.conversation,parentId:sessionParentId} : input.conversation;
       const allowMethods=planner==="dsh" && methodResearchTurn(turn) && !inheritedSources?.currentOnly &&
         !layerTarget && !returnedRequests?.length && !input.reworkReview && !referenceTool.hasTarget;
-      if (allowMethods && asksForMethods(turn.message) && !omniWorkerMethodsEnabled(methodScope))
+      const readerReady=allowMethods && await omniReaderReady(methodScope);
+      if (allowMethods && asksForMethods(turn.message) && !readerReady)
         throw new ApiException(409,"当前无法查找 Omni 方法。本轮未发送模型请求，可以改为独立构思。");
       if(checkpointScope){
         requireSolCheckpointKey();
@@ -1726,7 +1727,7 @@ export async function runPosterBrief(id: string) {
         const reservation=inspectionBudget??await reserveModelSteps(previousTextSkill ? 1 : SOL_FRESH_TURN_MINIMUM,reviewBudget);
         const abort=new AbortController();
         let checking=false;
-        if(referencePlanning && !reviewBudget && allowMethods && omniWorkerMethodsEnabled(methodScope)){
+        if(referencePlanning && !reviewBudget && readerReady){
           methods??=createOmniMethodTool({scope:methodScope,validateTask:validate,remember:knowledge.rememberMethods,
             signal:AbortSignal.any([abort.signal,signal]),deadline:+expiresAt!});
         }
@@ -1747,7 +1748,8 @@ export async function runPosterBrief(id: string) {
         }));
         const authorizeDispatch=async()=>{
           await validate();
-          if(knowledge.methods && (methods?.exposedFailed() || !omniWorkerMethodsEnabled(methodScope)))
+          if((knowledge.methods || (allowMethods && asksForMethods(turn.message))) &&
+              (methods?.exposedFailed() || !await omniReaderReady(methodScope)))
             throw new ApiException(409,methodUnavailable);
         };
         const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,reservation.reserved,abort.signal,textModel,referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,authorizeDispatch,reservation.pass),!!returnedRequests?.length,

@@ -14,6 +14,7 @@ import { readStudioGeneration } from "./studio-generation";
 import { enqueueStudioConversation } from "./studio-conversation-queue";
 import { freezeStudioConversationCanvas } from "./studio-conversation-snapshot";
 import { intentFromConversationOption } from "./studio-conversation-choices";
+import { originalTextCreation } from "./studio-conversation-intent";
 import { freezeStudioProjectContext } from "./studio-project-context";
 import { readConversationProjectContext, withStudioProjectContext, studioProjectContextPrompt } from "./studio-project-context-conversation";
 import type { StudioProjectContextSnapshot } from "@brandai/contracts";
@@ -123,10 +124,8 @@ export async function submitStudioConversation(workspaceId: string, userId: stri
           const stable = (value: StudioConversationInput) => { const { mutationId: _m, documentRevision: _d, workflowRevision: _w, decision: _c,
             selectedReferenceIds: _s, homeStart: _h, ...rest } = value; return hashStudioPayload(rest); };
           if (stable(sourceInput) !== stable(input)) throw new ApiException(409, "选项对应的原始需求已变化，请重新发送需求。");
-          if (sourceIntent.modelStatus === "UNKNOWN") throw new ApiException(409, "原模型调用结果尚未确认，不能通过选项重新调用。");
-          const options = input.decision.kind === "clarification" ? sourceIntent.options : sourceIntent.correctionOptions;
-          const option = options?.find(value => value.id === input.decision!.optionId);
-          if (!option) throw new ApiException(422, "这个选项已失效，请读取最新对话。");
+          const direct = input.decision.kind === "direct";
+          if (!direct && sourceIntent.modelStatus === "UNKNOWN") throw new ApiException(409, "原模型调用结果尚未确认，不能通过选项重新调用。");
           const existingChoice = await tx.studioConversationMessage.findFirst({ where: { conversationId: conversation.id,
             input: { path: ["decision", "sourceMessageId"], equals: sourceId } }, include: { conversation: true } });
           if (existingChoice) {
@@ -135,7 +134,7 @@ export async function submitStudioConversation(workspaceId: string, userId: stri
               throw new ApiException(409, "这条消息已经选择了其他操作，请查看原任务结果。");
             return existingChoice;
           }
-          if (input.decision.kind === "clarification") {
+          if (direct || input.decision.kind === "clarification") {
             if (source.status !== "CLARIFICATION" || source.generationRequestId || sourceIntent.action !== "clarify") throw new ApiException(409, "原消息已开始生成，不能再次选择。");
           } else {
             if (!source.generationRequestId || sourceIntent.action === "clarify") throw new ApiException(409, "请等待原生成完成后再纠正。");
@@ -144,7 +143,29 @@ export async function submitStudioConversation(workspaceId: string, userId: stri
             const unfinished = await tx.studioGeneratedMaterial.count({ where: { requestId: source.generationRequestId, workspaceId, projectId, status: { not: "SUCCEEDED" } } });
             if (!completed || !ready || unfinished) throw new ApiException(409, "请等待原生成和图片保存完成后再纠正。");
           }
-          chosenIntent = intentFromConversationOption(withStudioProjectContext(input, chosenContext), option);
+          if (direct) {
+            // The linked receipt may be absent after an intake crash. Both
+            // generation and modification use the same scoped request table.
+            const accepted = await tx.studioGenerationRequest.findUnique({ where: { workspaceId_userId_projectId_mutationId:
+              { workspaceId, userId, projectId, mutationId: source.mutationId } }, select: { id: true } });
+            if (accepted || !source.intentModelStartedAt || sourceInput.mutationId !== source.mutationId || source.text !== sourceInput.text)
+              throw new ApiException(409, "无法确认原消息是否已经生成，请先核对任务记录。");
+            // A new image requires current project data and current access.
+            // A stale or missing snapshot cannot silently change the brief.
+            if (sourceInput.projectContextRevision !== undefined) {
+              const current = await freezeStudioProjectContext(tx, workspaceId, projectId, sourceInput.projectContextRevision);
+              if (!chosenContext || hashStudioPayload(current) !== hashStudioPayload(chosenContext))
+                throw new ApiException(409, "项目资料已变化，请重新编辑需求。");
+            }
+            const original = originalTextCreation(withStudioProjectContext(sourceInput, chosenContext), sourceIntent);
+            if (!original) throw new ApiException(409, "请先核对原需求、图片和尺寸，再重新编辑。");
+            chosenIntent = original;
+          } else {
+            const options = input.decision.kind === "clarification" ? sourceIntent.options : sourceIntent.correctionOptions;
+            const option = options?.find(value => value.id === input.decision!.optionId);
+            if (!option) throw new ApiException(422, "这个选项已失效，请读取最新对话。");
+            chosenIntent = intentFromConversationOption(withStudioProjectContext(input, chosenContext), option);
+          }
           if (chosenIntent.action === "clarify") throw new ApiException(422, chosenIntent.clarification ?? "当前画布不满足该选项要求。");
         }
         const [document, workflow] = await Promise.all([tx.editorDocument.findUnique({ where: { projectId } }), tx.workbenchProjectState.findUnique({ where: { projectId } })]);
@@ -168,7 +189,7 @@ export async function submitStudioConversation(workspaceId: string, userId: stri
       // failure as Prisma's raw-query code. Retry only the rolled-back DB work.
       if (attempt < 2 && error instanceof Prisma.PrismaClientKnownRequestError &&
           (["P2002", "P2034"].includes(error.code) ||
-            (input.homeStart && error.code === "P2010" && error.meta?.code === "40001"))) continue;
+            ((input.homeStart || input.decision) && error.code === "P2010" && error.meta?.code === "40001"))) continue;
       throw error;
     }
   }

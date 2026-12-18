@@ -25,10 +25,22 @@ it("limits history, tolerates malformed old records, and reports compaction or r
   const view=project([...Array(99).fill(read),null,{kind:"context_compaction",phase:"completed",seq:2},
     {kind:"repair_outcome",dispatchRecorded:true,result:"invalid"},{kind:"tool_start",tool:"observe_canvas",seq:3}])!;
   expect(view).toMatchObject({partial:true,current:"observe_canvas"});
-  expect(view.recent).toHaveLength(8);
+  expect(view.recent).toHaveLength(3);
+  expect(view.recent[0]).toMatchObject({action:"query_objects",result:"confirmed",count:92});
   expect(view.recent.slice(-2)).toEqual([{action:"summary",result:"confirmed"},{action:"repair",result:"failed"}]);
   expect(project([null,{kind:"unknown"}])).toBeUndefined();
-  expect(SolWorkActivity.safeParse({...view,recent:[...view.recent,read]}).success).toBe(false);
+  expect(SolWorkActivity.safeParse({...view,recent:Array(9).fill(view.recent[0])}).success).toBe(false);
+});
+it("shows completed queries separately from an in-flight lookup at process exit",()=>{
+  const failure={kind:"runtime_exit",reason:"process",exitCode:1,signal:null,lastTool:"query_objects",lastToolEvent:"tool_start"};
+  const view=project([...Array(18).fill(read),{kind:"tool_start",tool:"query_objects",seq:67},failure],"FAILED");
+  expect(view).toEqual({partial:false,current:null,recent:[
+    {action:"query_objects",result:"confirmed",count:18},
+    {action:"query_objects",result:"interrupted"},
+  ]});
+  expect(SolWorkActivity.parse(view)).toEqual(view);
+  expect(project([read,{...failure,lastToolEvent:"tool_result"}],"FAILED")?.recent).toHaveLength(1);
+  expect(project([read,{...read,tool:"preview_objects"},read])?.recent).toHaveLength(3);
 });
 it("binds queue cancellation to the original id and mutation without granting any other action",()=>{
   const request={action:"cancel-queued-objects",id:"sco_"+"a".repeat(64),mutationId:crypto.randomUUID()};

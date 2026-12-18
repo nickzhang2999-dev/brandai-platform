@@ -15,6 +15,25 @@ def test_input_matches_optional_defaults_and_trim():
     assert value.quickEditTargetId is None
     assert "revision" not in value.model_dump(exclude_none=True)
 
+
+def test_direct_creation_is_a_new_text_only_decision_with_an_allowlisted_failure():
+    from app.studio_conversation_schemas import StudioConversationIntent
+    direct = {"sourceMessageId": "m1", "kind": "direct", "optionId": "original-text"}
+    value = {**body(), "decision": direct, "psdLayerMode": "AUTO"}
+    assert StudioConversationInput.model_validate(value).decision.kind == "direct"
+    for change in ({"references": [reference()]}, {"outputFrameId": "shape:frame"}, {"homeStart": True},
+                   {"decision": {**direct, "optionId": "edit"}}):
+        with pytest.raises(ValidationError):
+            StudioConversationInput.model_validate({**value, **change})
+    intent = {"action":"clarify", "targetReferenceId":None, "referenceIds":[], "prompt":"生成海报", "clarification":"识别超时",
+              "sizeSelection":value["sizeSelection"], "sizeSource":"control", "requestedSize":None,
+              "parser":"structured-model-v2", "modelStatus":"UNKNOWN"}
+    failure = {"code":"PROVIDER_TIMEOUT", "stage":"provider", "upstreamStatus":None}
+    assert StudioConversationIntent.model_validate({**intent,"modelFailure":failure}).modelFailure.code == failure["code"]
+    for invalid in (None, {**failure,"raw":"unsafe"}, {**failure,"upstreamStatus":"504"}, {"code":"PROVIDER_TIMEOUT","stage":"provider"}):
+        with pytest.raises(ValidationError):
+            StudioConversationIntent.model_validate({**intent,"modelFailure":invalid})
+
 @pytest.mark.parametrize("extra", [{"workspaceId": "foreign"}, {"userId": "foreign"}, {"requestedSize": None}, {"outputFrameId": None}, {"revision": 0}, {"text": "  "}, {"documentRevision": 0.5}])
 def test_invalid_requests_rejected(extra):
     with pytest.raises(ValidationError):

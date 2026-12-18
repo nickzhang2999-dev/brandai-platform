@@ -3,6 +3,7 @@ import { NativeProjectQueryInput } from "./native-project";
 import { StudioGenerationSizeSelection, StudioGenerationView } from "./studio-generation";
 import { StudioWorkflowTarget } from "./studio-workflow";
 import { StudioConversationOption, StudioConversationModelUsage } from "./studio-conversation-model";
+import { AiFailureResponse } from "./ai-failure";
 
 export const STUDIO_CONVERSATION_TTL_MS = 6 * 60_000;
 export const StudioConversationPixels = z.object({ width: z.number().int().min(32).max(8192), height: z.number().int().min(32).max(8192) }).strict()
@@ -30,9 +31,11 @@ export const StudioConversationInput = draftFields.extend({ mutationId: z.string
   requestedSize: StudioConversationPixels.optional(), outputFrameId: StudioWorkflowTarget.shape.shapeId.optional(), homeStart: z.literal(true).optional(),
   selectedReferenceIds: z.array(z.string().min(1).max(200)).max(8).optional(),
   projectContextRevision: z.number().int().min(0).max(2147483646).optional(),
-  decision: z.object({ sourceMessageId: id, optionId: z.string().min(1).max(80), kind: z.enum(["clarification", "correction"]) }).strict().optional(),
+  decision: z.object({ sourceMessageId: id, optionId: z.string().min(1).max(80), kind: z.enum(["clarification", "correction", "direct"]) }).strict().optional(),
 }).superRefine((value, context) => {
   validateDraft(value, context);
+  if (value.decision?.kind === "direct" && (value.decision.optionId !== "original-text" || value.homeStart || value.references.length || value.outputFrameId))
+    context.addIssue({ code: "custom", path: ["decision"], message: "按原文生成仅限没有图片或画框的独立新需求" });
   if (value.selectedReferenceIds && (new Set(value.selectedReferenceIds).size !== value.selectedReferenceIds.length || value.selectedReferenceIds.some(id => !value.references.some(ref => ref.referenceId === id))))
     context.addIssue({ code: "custom", path: ["selectedReferenceIds"], message: "选中的对象必须属于本次引用且不能重复" });
 });
@@ -42,6 +45,7 @@ export const StudioConversationIntent = z.object({
   requestedSize: StudioConversationPixels.nullable(), sizeSource: z.enum(["dialog-pixels", "dialog-ratio", "control", "target", "default"]),
   sizeSelection: StudioGenerationSizeSelection, parser: z.enum(["safe-rules-v1", "structured-model-v1", "structured-model-v2"]),
   modelStatus: z.enum(["UNAVAILABLE", "SUCCEEDED", "UNKNOWN"]).optional(),
+  modelFailure: AiFailureResponse.shape.error.optional(),
   imagePrompt: z.string().trim().min(1).max(4000).optional(), options: z.array(StudioConversationOption).max(3).optional(),
   correctionOptions: z.array(StudioConversationOption).max(3).optional(), modelUsage: StudioConversationModelUsage.optional(),
 }).strict();

@@ -5,6 +5,7 @@ from pydantic import Field, field_validator, model_validator
 from .studio_workflow_schemas import StrictModel, ProjectId, Sha256, ShapeId
 from .studio_generation_schemas import MutationId, StudioGenerationSizeSelection, StudioGenerationView
 from .studio_conversation_model import ConversationOption, ConversationModelUsage
+from .ai_failure import AiFailureInfo
 
 class StudioConversationPixels(StrictModel):
     width: int = Field(ge=32, le=8192, strict=True)
@@ -73,7 +74,7 @@ class StudioConversationDraftInput(StudioConversationFields):
 class StudioConversationDecision(StrictModel):
     sourceMessageId: ProjectId
     optionId: str = Field(min_length=1, max_length=80)
-    kind: Literal["clarification", "correction"]
+    kind: Literal["clarification", "correction", "direct"]
 
 class StudioConversationInput(StudioConversationFields):
     mutationId: MutationId
@@ -100,6 +101,10 @@ class StudioConversationInput(StudioConversationFields):
     def valid_selection(self):
         ids = {ref.referenceId for ref in self.references}
         selected = self.selectedReferenceIds or []
+        if self.decision and self.decision.kind == "direct" and (
+            self.decision.optionId != "original-text" or self.homeStart or self.references or self.outputFrameId
+        ):
+            raise ValueError("direct creation requires a new text-only task")
         if len(set(selected)) != len(selected) or any(ref not in ids for ref in selected):
             raise ValueError("selected references must be unique frozen references")
         return self
@@ -108,6 +113,9 @@ class StudioConversationInput(StudioConversationFields):
     @classmethod
     def trim_text(cls, value):
         return value.strip() if isinstance(value, str) else value
+
+class StudioIntentFailure(AiFailureInfo):
+    upstreamStatus: int | None = Field(ge=400, le=599, strict=True)
 
 class StudioConversationIntent(StrictModel):
     action: Literal["generate", "modify", "clarify"]
@@ -120,6 +128,7 @@ class StudioConversationIntent(StrictModel):
     sizeSelection: StudioGenerationSizeSelection
     parser: Literal["safe-rules-v1", "structured-model-v1", "structured-model-v2"]
     modelStatus: Literal["UNAVAILABLE", "SUCCEEDED", "UNKNOWN"] | None = None
+    modelFailure: StudioIntentFailure | None = None
     imagePrompt: str | None = Field(default=None, min_length=1, max_length=4000)
     options: list[ConversationOption] | None = Field(default=None, max_length=3)
     correctionOptions: list[ConversationOption] | None = Field(default=None, max_length=3)
@@ -128,7 +137,7 @@ class StudioConversationIntent(StrictModel):
     @model_validator(mode="before")
     @classmethod
     def no_null_model_status(cls, value):
-        if isinstance(value, dict) and any(key in value and value[key] is None for key in ("modelStatus", "imagePrompt", "options", "correctionOptions", "modelUsage")):
+        if isinstance(value, dict) and any(key in value and value[key] is None for key in ("modelStatus", "modelFailure", "imagePrompt", "options", "correctionOptions", "modelUsage")):
             raise ValueError("optional model fields must be omitted")
         return value
 

@@ -117,7 +117,8 @@ export function rasterSize(bytes: Uint8Array, mime: string): { w: number; h: num
   return null;
 }
 
-async function embeddedImage(url: string, options: OwnedExportOptions, budget: number): Promise<{ data: string; bytes: number; w: number; h: number }> {
+async function embeddedImage(url: string, options: OwnedExportOptions, budget: number,
+    inspect?: (bitmap: ImageBitmap, bytes: Uint8Array<ArrayBuffer>) => Promise<void>): Promise<{ data: string; bytes: number; w: number; h: number }> {
   const base = options.origin ?? (typeof location === "undefined" ? undefined : location.origin);
   if (!base) throw new Error("导出图片需要同源浏览器环境。");
   const origin = new URL(base).origin, resolved = new URL(url, origin);
@@ -153,7 +154,10 @@ async function embeddedImage(url: string, options: OwnedExportOptions, budget: n
     if (typeof createImageBitmap !== "function") throw new Error("当前浏览器无法校验图片导出，请使用支持图像解码的浏览器。");
     // A matching MIME/header alone cannot prove the compressed pixels decode.
     const bitmap = await createImageBitmap(new Blob([bytes], { type: mime! }));
-    try { if (bitmap.width !== size.w || bitmap.height !== size.h) throw new Error("图片解码尺寸与文件声明不符，导出已取消。"); }
+    try {
+      if (bitmap.width !== size.w || bitmap.height !== size.h) throw new Error("图片解码尺寸与文件声明不符，导出已取消。");
+      await inspect?.(bitmap, bytes);
+    }
     finally { bitmap.close(); }
     let binary = "";
     for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
@@ -199,7 +203,8 @@ type LoadedExportImage = { data: string; bytes: number; w: number; h: number };
 
 /** One sequential download only. Never share these private bytes between exports.
  * Keep validated sources, not decoded canvases or per-frame transforms. */
-export function createOwnedExportImages(options: OwnedExportOptions = {}, check?: () => void) {
+export function createOwnedExportImages(options: OwnedExportOptions = {}, check?: () => void,
+    inspect?: (item: OwnedCanvasItem, bitmap: ImageBitmap, bytes: Uint8Array<ArrayBuffer>) => Promise<void>) {
   let remaining = MAX_EXPORT_BYTES;
   const loaded = new Map<string, LoadedExportImage>();
   return {
@@ -220,7 +225,9 @@ export function createOwnedExportImages(options: OwnedExportOptions = {}, check?
         if (cached.bytes > budget) throw exportTooLarge();
         return cached;
       }
-      const image = await embeddedImage(url, options, Math.min(budget, remaining));
+      // Inspect the exact decoded bytes once, before any frame renders or caches them.
+      const image = await embeddedImage(url, options, Math.min(budget, remaining),
+        inspect ? (bitmap, bytes) => inspect(item, bitmap, bytes) : undefined);
       check?.();
       remaining -= image.bytes;
       loaded.set(url, image);

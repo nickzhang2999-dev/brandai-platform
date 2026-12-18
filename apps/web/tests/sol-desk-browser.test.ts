@@ -196,6 +196,28 @@ test("only a matching preflight refusal unlocks the draft, an ambiguous 503 stay
 const queuedObject={id:"sco_"+"a".repeat(64),mutationId:crypto.randomUUID(),status:"PENDING",message:"只调整第二处标题",revision:7,error:null};
 const activity={current:"model",partial:false,recent:[{action:"query_objects",result:"confirmed"},{action:"preview_objects",result:"blocked"}]};
 
+test("an interrupted lookup keeps one progress list and restores only the question without resending",async()=>{
+  const failed={...queuedObject,message:"这张图片哪里能优化？",status:"FAILED",error:"会话进程未正常结束",
+    activity:{current:null,partial:false,recent:[
+      {action:"query_objects",result:"confirmed",count:18},{action:"query_objects",result:"interrupted"}]}};
+  await require("./sol-panel-browser.cjs")({...config,objectPanel:true,objectDesk:true,scope:{selectedIds:[],revision:7},
+    handler:async()=>Response.json(failed),
+    exercise:async(page:Page,requests:unknown[])=>{
+      await page.getByText(/查找画布对象时中断了/).waitFor();
+      const header=page.getByText("工作记录",{exact:true});
+      expect(await header.count()).toBe(1);
+      const steps=page.getByRole("list",{name:"本轮已记录的操作"});
+      if(!await steps.isVisible())await header.click();
+      await steps.getByText("已查询 18 次").waitFor();
+      await steps.getByText("未收到结果").waitFor();
+      expect(await steps.getByRole("listitem").count()).toBe(2);
+      await page.getByRole("button",{name:"重新编辑原要求"}).click();
+      expect(await page.getByLabel("画布设计要求").inputValue()).toBe(failed.message);
+      expect(await page.getByRole("button",{name:"重新编辑原要求"}).count()).toBe(0);
+      expect(requests).toHaveLength(0);
+    }});
+},20000);
+
 test("withdraws only a pending entry and restores only text on demand, never overwriting the next draft",async()=>{
   let cancelled=false;
   await require("./sol-panel-browser.cjs")({...config,objectPanel:true,objectDesk:true,scope:{selectedIds:[],revision:7},

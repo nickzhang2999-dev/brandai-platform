@@ -11,10 +11,10 @@ const label:Record<NonNullable<SolWorkActivity["current"]>,string>={
   search_omni_methods:"查找 Omni 设计方法", read_omni_method:"核对方法与适用条件",
   search_design_memory:"检索设计经验", get_brand_context:"核对品牌规范",
   get_project_context:"读取项目资料",get_selected_product:"读取所选商品",
-  observe_canvas:"查看画布",inspect_visual:"检查视觉资料",read_work_result:"核对作品记录",
+  observe_canvas:"查看画布",inspect_visual:"读取审稿证据",read_work_result:"核对作品记录",
   prepare_generation:"准备生成参数",prepare_edit:"准备改图参数",
 };
-const outcome={confirmed:"已完成",returned:"有返回",empty:"未找到",blocked:"未执行",failed:"未成功"};
+const outcome={confirmed:"已完成",returned:"有返回",empty:"未找到",blocked:"未执行",failed:"未成功",interrupted:"未收到结果"};
 
 export function SolWorkProgress({activity,running,expanded,reduce}:{
   activity:SolWorkActivity;running:boolean;expanded:boolean;reduce:boolean;
@@ -34,11 +34,12 @@ export function SolWorkProgress({activity,running,expanded,reduce}:{
       <ChevronDown size={13} aria-hidden className={open?"rotate-180":""}/>
     </summary>
     <ol aria-label="本轮已记录的操作" className="space-y-1 border-l border-border pl-3">
-      {recent.map(({action,result},i)=>{
-        const Icon=result==="confirmed" ? Check : result==="blocked" || result==="failed" ? CircleAlert : CornerDownRight;
+      {recent.map(({action,result,count},i)=>{
+        const Icon=result==="confirmed" ? Check : result==="blocked" || result==="failed" || result==="interrupted" ? CircleAlert : CornerDownRight;
         return <li key={i} className="flex items-center gap-1.5">
           <Icon aria-hidden size={13} className="shrink-0"/><span>{label[action]}</span>
-          <span className="ml-auto shrink-0">{outcome[result]}</span>
+          <span className="ml-auto shrink-0">{result==="confirmed" && action==="query_objects"
+            ? (count ? "已查询 "+count+" 次" : "已查询") : outcome[result]}</span>
         </li>;
       })}
     </ol>

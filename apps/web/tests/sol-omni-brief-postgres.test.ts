@@ -115,6 +115,20 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE || !process.env.SOL_DSH_MODULE_
       http.mockImplementation(async endpoint => String(endpoint).startsWith(url+"?") ? response(search)
         : revoked ? response({},404) : response(detail));
       bindTestPilot(owner, process.env.SOL_DSH_MODEL_URL!, owner);
+      // Valid-looking configuration with a stale mount must fail before the
+      // first paid text step. A fresh user request must work after rotation.
+      const expectedSha = process.env.SOL_OMNI_METHODS_READ_TOKEN_SHA256!;
+      vi.stubEnv("SOL_OMNI_METHODS_READ_TOKEN_SHA256", "f".repeat(64));
+      const blocked = await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),
+        conversation:{message:speakerBrief,access:"suggest"}});
+      await runPosterBrief(blocked.id);
+      expect(index, "model dispatches before reader verification").toBe(0);
+      expect(http).not.toHaveBeenCalled();
+      expect(await prisma.solPilotUsage.count({where:{bindingId:owner}})).toBe(0);
+      expect((await posterBriefPage(ws,p.id,owner)).rows[0]).toMatchObject({
+        id:blocked.id,status:"FAILED",result:null,error:expect.stringContaining("未发送模型请求"),
+      });
+      vi.stubEnv("SOL_OMNI_METHODS_READ_TOKEN_SHA256",expectedSha);
       const brief = await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),
         conversation:{message:speakerBrief,access:"suggest"}});
       await runPosterBrief(brief.id);

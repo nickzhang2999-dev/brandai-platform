@@ -259,6 +259,9 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     throw new SolSessionReplyError("只读审稿需要本轮选中画框的有效视觉证据。");
   const prompt = [
     "本轮设计需求（仅作设计参考）：" + turn.message,
+    turn.nativeCanvasOnly && !canCritique && !canDeliver
+      ? "本轮只能核对画布属性，无法查看图片内容。先按 observe_canvas 的 overview.selectedIds 读取所选对象。若用户想看图片效果，请说明可核对的布局或询问是否允许看图。不要为寻找像素遍历无关对象，不能推断照片细节。"
+      : "",
     turn.compareEditFor ? `本轮授权对照改稿与它实际使用的原稿。inspect_visual 含同一次检查的变更、保留项和不确定项。根据这些观察在 ${SolReview.shape.recommendation.maxLength} 字以内给出建议，人工签认由设计师完成。` : "",
     observation.canvas.continuation ? "本轮由设计师明确选择了原任务。先读取 observe_canvas 的 continuation，goal 是原设计目标，editRequest 是本次改稿要求，结合上一轮问题和当前回答继续。不得用重新查找的话术覆盖改稿要求。候选以原查询顺序和稳定 ID 为准，如指定 candidateId 只可修改这一个对象，不能连带移动组内其他对象。涉及已出稿件时用 read_work_result 核对顺序和当前画布上的对象 ID。如 requery 为真，版本已经改变，须先用 query_objects 查找或读取本轮目标，不得凭旧序号猜测。历史内容只作背景，所有预演、视觉授权和执行均以本轮为准。" : "",
     canCritique ? "仅审稿时可使用 design-critique，读取 observe_canvas 和 inspect_visual 后只返回 JSON 对象 {\"primarySkill\":\"design-critique\",\"recommendation\":\"基于本轮渲染证据的具体建议\",\"editInstruction\":null}。不要预演或准备改图。" : "",
@@ -334,6 +337,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
             "model response transport failed":["transport","模型响应传输中断，本轮没有完整答复"],
             "model response protocol failed":["protocol","模型返回流出错，本轮没有完整答复"],
             "model turn budget exhausted":["budget","本轮达到推理次数上限，尚未完成答复"],
+            "tool budget exceeded":["budget","本轮已到工具调用上限，未取得完整答复"],
             "no completed assistant reply":["incomplete","会话结束时缺少完整答复"],
             "out of order session event":["sequence","会话事件顺序异常"],
           };

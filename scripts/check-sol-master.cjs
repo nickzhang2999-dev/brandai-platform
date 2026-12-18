@@ -7,7 +7,7 @@ const {readVariantZip} = require('./read-variant-zip.cjs');
 const sizes=[['square','方图',1080,1080],['portrait','竖版',1080,1440],['landscape','横幅',1920,1080]];
 const approvedText=['SANO','风起山野','一路轻行'];
 
-async function checkDelivery(download,includeMaster=false) {
+async function checkDelivery(download,includeMaster=false,independent=false) {
   const modules=path.resolve(__dirname,'../apps/web/node_modules');
   const sharp=require(path.join(modules,'sharp'));
   const {initializeCanvas,readPsd}=require(path.join(modules,'ag-psd'));
@@ -26,6 +26,17 @@ async function checkDelivery(download,includeMaster=false) {
     const psd=readPsd(files.get(info.psd),{useImageData:true,skipThumbnail:true,totalMemoryLimit:64*1024*1024});
     assert.deepEqual([psd.width,psd.height],[w,h]);
     assert.deepEqual(psd.children.filter(l=>l.text).map(l=>l.text.text),approvedText);
+    if(independent) {
+      const [frame,plate,product]=psd.children;
+      assert.match(frame.name,/画框/);
+      assert.match(plate.name,/形状/);
+      assert.match(product.name,/图片/);
+      assert.equal(plate.imageData.width,plate.imageData.height);
+      assert.ok(plate.imageData.width>=744);
+      const rgba=Buffer.from(plate.imageData.data);
+      assert.ok(rgba.equals(Buffer.alloc(rgba.length,Buffer.from([230,223,206,255]))),'Entire plate must be solid after hiding the cutout');
+      assert.ok(product.imageData.data.some((a,i)=>i%4===3 && !a),'The editable product needs transparent pixels');
+    }
     const png=await sharp(files.get(info.png)).ensureAlpha().raw().toBuffer({resolveWithObject:true});
     assert.deepEqual([png.info.width,png.info.height],[w,h]);
     assert.ok(png.data.equals(Buffer.from(psd.imageData.data)), 'Merged PSD preview must match PNG');
@@ -42,6 +53,84 @@ exports.run = async ({ page, product, check, requests, saved, read, screenshot, 
   };
   await open();
   const modal = page.getByTestId('owned-master');
+  if(process.env.NOVART_OWNED_PRODUCT_MASTER==='1') {
+    const button=name=>modal.getByRole('button',{name,exact:true});
+    const apply=button('新建母稿与三种尺寸');
+    const initialState=state();
+    await modal.getByPlaceholder('输入设计标题').fill(approvedText[1]);
+    await modal.getByPlaceholder('品牌或系列名（可选）').fill(approvedText[0]);
+    await modal.getByPlaceholder('卖点或活动信息（可选）').fill(approvedText[2]);
+    await modal.getByLabel(/同时创建方图/).check();
+    await modal.getByText(/2 个图片层/).waitFor();
+    assert.equal(await button('完整图片组').getAttribute('aria-pressed'),'true');
+    await button('独立商品').click();
+    assert.ok(await apply.isDisabled());
+    const pick=modal.getByLabel('商品前景'), inspected=modal.getByLabel(/已检查商品完整性/);
+    await pick.selectOption('shape:photo-plate');
+    await modal.getByRole('alert').filter({hasText:/背景仍有/}).waitFor();
+    assert.ok(await apply.isDisabled());
+    await button('完整图片组').click();
+    await modal.getByText(/2 个图片层/).waitFor();
+    await button('独立商品').click();
+    const other=await page.evaluate(()=>{
+      const c=document.createElement('canvas');c.width=c.height=20;return c.toDataURL().split(',')[1];
+    });
+    await page.route(url=>url.pathname===selected.url,route=>route.fulfill({contentType:'image/png',body:Buffer.from(other,'base64')}),{times:1});
+    await pick.selectOption(product);
+    await modal.getByRole('alert').filter({hasText:/与归档版本不一致/}).waitFor();
+    assert.ok(await apply.isDisabled());
+    assert.deepEqual(state(),initialState);
+    check('master-opaque-and-stale-foreground-rejected-full-stack-recoverable');
+    await pick.selectOption('');
+    await pick.selectOption(product);
+    await inspected.check();
+    assert.ok(await apply.isEnabled());
+    await button('墨绿').click();
+    assert.ok(await apply.isDisabled());
+    assert.equal(await inspected.isChecked(),false);
+    const pixel=alt=>modal.getByAltText(alt).evaluate(async img=>{
+      await img.decode();const c=document.createElement('canvas');c.width=c.height=1;
+      const g=c.getContext('2d');g.drawImage(img,-1072,-512);
+      return Array.from(g.getImageData(0,0,1,1).data);
+    });
+    const visible=await pixel('母稿预览');
+    assert.notDeepEqual(visible,[230,223,206,255]);
+    await button('隐藏商品查底板').click();
+    assert.deepEqual(await pixel('母稿底板预览'),[230,223,206,255]);
+    assert.ok(await inspected.isDisabled());
+    await button('显示商品').click();
+    assert.deepEqual(await pixel('母稿预览'),visible);
+    await inspected.check();
+    await screenshot('independent-product-preview');
+    assert.deepEqual(state(),initialState);
+    check('master-hide-show-before-create-no-write-and-recheck-after-style-switch');
+    await apply.click();
+    await modal.waitFor({state:'detached'});await saved();
+    const after=await read(), created=after.items.slice(initial.items.length);
+    assert.deepEqual(after.items.slice(0,initial.items.length),initial.items);
+    assert.equal(state().writes,initialState.writes+1);
+    const frames=created.filter(i=>i.kind==='frame');
+    assert.equal(frames.length,4);
+    for(const frame of frames) {
+      const images=created.filter(i=>i.kind==='image'&&i.frameId===frame.id);
+      assert.deepEqual(images.map(i=>[i.sourceShapeId,i.assetSha256,i.groupId]),[[product,selected.assetSha256,undefined]]);
+    }
+    await page.reload();
+    await page.locator('[data-owned-id="'+frames[0].id+'"]').waitFor({state:'attached'});
+    await page.locator('details.sol-export summary').click();
+    await page.getByTestId('owned-variants-open').click();
+    const dialog=page.getByRole('dialog',{name:'多尺寸交付'});
+    await dialog.locator('select').selectOption(frames[0].id);
+    for(const name of [...sizes.map(s=>s[1]),'同时打包可编辑 PSD','同时打包母稿'])
+      await dialog.getByLabel(name,{exact:true}).check();
+    const [download]=await Promise.all([page.waitForEvent('download',{timeout:45000}),
+      dialog.getByTestId('owned-variants-download').click()]);
+    await checkDelivery(download,true,true);
+    assert.deepEqual((await read()).items,after.items);
+    assert.equal(requests.length,0);
+    check('master-after-reopen-four-movable-psds-solid-plates-native-text-matching-png-no-model');
+    return;
+  }
   await modal.getByPlaceholder('输入设计标题').fill('风从山谷来');
   await modal.getByPlaceholder('品牌或系列名（可选）').fill('SANO');
   await modal.getByPlaceholder('卖点或活动信息（可选）').fill('轻装出发');

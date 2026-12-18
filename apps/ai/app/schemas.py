@@ -788,7 +788,15 @@ SolActivityAction = Literal[
 class SolActivityItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: SolActivityAction
-    result: Literal["returned", "empty", "blocked", "failed", "confirmed"]
+    result: Literal["returned", "empty", "blocked", "failed", "confirmed", "interrupted"]
+    count: int | None = Field(default=None, strict=True, ge=2, le=96, exclude_if=lambda value: value is None)
+
+    @field_validator("count", mode="before")
+    @classmethod
+    def require_explicit_count(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("omit count for a single action")
+        return value
 
 
 class SolWorkActivity(BaseModel):

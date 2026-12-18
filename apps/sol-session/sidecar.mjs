@@ -50,7 +50,7 @@ const transportFetch = globalThis.fetch;
 const limit=Number(process.env.SOL_DSH_CALL_BUDGET ?? 8);
 if(!Number.isInteger(limit) || limit<1 || limit>8)throw new Error("Invalid inference budget");
 let remaining = limit;
-let researchNeedsFinalOutput = false;
+let toolsFinished = false;
 let stalledFinalOutput = false;
 let budgetDenied = false;
 const model = process.env.SOL_DSH_MODEL;
@@ -91,26 +91,44 @@ function knownRejection(name, data) {
   return false;
 }
 let attempts = 0, failures = [], previousFailures = [], repeats = 0;
+let queries = [], previousQueries = [], repeatedLookups = 0;
+function signature(value) {
+  const encoded = JSON.stringify(value, (_key,v) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])) : v);
+  return createHash("sha256").update(encoded).digest("hex");
+}
 function toolReply(name, args, data) {
+  if (name === "query_objects" && data?.status === "ok") {
+    // A new page, target, revision, or changed result is progress. Store only
+    // digests, never object text. Ignore the host's shrinking budget reminder.
+    const {next, ...result} = data;
+    const key = signature([args,result]);
+    queries.push(key);
+    return previousQueries.includes(key)
+      ? {...data, repeatAdvice:"此查询与上一轮结果相同。请利用已有对象信息作答，缺少像素证据时询问是否看图。"}
+      : data;
+  }
   if (!knownRejection(name, data)) return data;
   // Keep operation order and all offsets, ignoring JSON field order. Do not
   // retain raw arguments, user copy or error details in the loop detector.
-  const encoded = JSON.stringify([name,args,data], (_key,v) =>
-    v && typeof v === "object" && !Array.isArray(v)
-      ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])) : v);
-  const key = createHash("sha256").update(encoded).digest("hex");
+  const key = signature([name,args,data]);
   failures.push(key);
   if (!previousFailures.includes(key)) return data;
   return {...data, repeatAdvice:"相同请求已被拒绝。请按本轮权限补齐前提或更正参数，不要原样重试。仍无法推进时按技能要求说明阻塞或提问，不得声称已执行。"};
 }
 function finishToolStep() {
+  const lookups = attempts && attempts === queries.length ? queries : [];
+  repeatedLookups = lookups.length && lookups.every(key=>previousQueries.includes(key)) ? repeatedLookups + 1 : 0;
+  previousQueries = lookups;
+  queries = [];
   const batch = attempts && attempts === failures.length ? failures.sort() : [];
   const same = batch.length === previousFailures.length && batch.every((key,i)=>key === previousFailures[i]);
   repeats = !batch.length ? 0 : same ? repeats + 1 : 1;
   previousFailures = batch;
   attempts = 0;
   failures = [];
-  return repeats >= 3;
+  return repeats >= 3 || repeatedLookups >= 2;
 }
 globalThis.fetch = async (input, init) => {
   const target = new URL(input instanceof Request ? input.url : input);
@@ -126,8 +144,8 @@ globalThis.fetch = async (input, init) => {
   // Keep the DSH history and tool schemas, including the provider's tool-history
   // validation. The last prepaid inference can only complete the current turn.
   const chat = !summarizing && outbound.method === "POST" && target.pathname.endsWith("/chat/completions");
-  if (chat && !repairOnly) stalledFinalOutput = finishToolStep();
-  const finalOutput = chat && (stalledFinalOutput || researchNeedsFinalOutput || remaining === 0);
+  if (chat && !repairOnly) stalledFinalOutput = finishToolStep() || toolsFinished;
+  const finalOutput = chat && (stalledFinalOutput || remaining === 0);
   if (finalOutput) {
     const body = await outbound.clone().json();
     if (body.tools?.length) {
@@ -217,7 +235,7 @@ const tools = {
   search_references: "Search authorized design references. Load design-research first. For a plain Omni fuzzy text topic choose researchDepth fast for keywords or deep for a reusable background evidence search. A finishTurn receipt means report its status immediately; resume that topic on a later turn. Use exact with the original title. Keep keywords supplied by the designer in query. Use fuzzy to explore style, composition or use. Use structured to browse authorized brand history if there is no search term, or to use literal keywords and filters. When seeking an Omni photo with specific required visible details, put up to three short literal phrases for those details in requiredPhotoDetails. They must all be recorded for one photo. Read the observations to check what they actually say. If photo_details_unproven, explain what you could not verify and label any returned cases as leads. For a known reference image, pass imageRef and imageId together with kind inspiration and mode fuzzy. Use imageUse appearance (the default) when the designer wants similar colors and coarse lightness across the frame. Combine it with requiredPhotoDetails when the same candidate photo must also show specific details. Use imageUse reference_only when borrowing composition, rhythm or storytelling, or when replacing colors. These results are ranked by text. An alternative result is only a candidate for the designer to choose.",
   prepare_edit: "Inspect whether the designer authorizes preparing an edit of the selected work; execution requires a separate confirmation.",
   prepare_generation: "Inspect whether a design generation proposal is allowed. Final approval and billing occur only in Studio.",
-  query_objects: process.env.SOL_DSH_QUERY_DENIED || "Query the saved revision. Use overview, paginated find by kind/parentId/text, or read one id with optional textOffset. Read, preview and readback use absolute angles in degrees.",
+  query_objects: process.env.SOL_DSH_QUERY_DENIED || "Geometry and text only. Start with selectedIds from observe_canvas, read one relevant id, never scan unrelated objects for pixels. Use overview, paginated find by kind/parentId/text, or read one id with optional textOffset. Angles are absolute degrees.",
   preview_objects: process.env.SOL_DSH_PREVIEW_DENIED || "Dry-run a change to existing objects on the saved revision with targeted-revision. Check before/after against the goal. On goal_mismatch or no_change, retry only with a justified correction. If blocked, ask a question explaining the issue. Return a previewId for designer approval only if the last preview succeeded. Never claim a preview was saved.",
   observe_canvas: "Read the saved canvas selection and revision.",
   read_skill_reference:"Read a named scenario from an already loaded design skill. Use exact skill and scene names.",
@@ -262,14 +280,16 @@ for (const [name, description] of Object.entries(tools)) {
     output: { schema: {type:"string"}, render: (_args, text)=>[{type:"text",text}] },
     async execute(args, exec) {
       const data = await peer.request("sol/read", { name, args, sessionId:String(exec.agent.session.id) });
-      if(name==="search_references" && data?.status==="research_paused" && data.finishTurn===true)researchNeedsFinalOutput=true;
+      if(data?.finishTurn===true && (data.status==="limit" ||
+          (name==="query_objects" && data.status==="ok") ||
+          (name==="search_references" && data.status==="research_paused"))) toolsFinished=true;
       return JSON.stringify(toolReply(name, args, data));
     }
   }));
 }
 ctx.tools.guard(() => {
   if (repairOnly) return "Output correction cannot execute tools";
-  if (researchNeedsFinalOutput || stalledFinalOutput || remaining === 0) return "Final response cannot execute tools";
+  if (toolsFinished || stalledFinalOutput || remaining === 0) return "Final response cannot execute tools";
   attempts++;
 });
 const schemas = ctx.tools.schemas().map(s=>s.name).sort();

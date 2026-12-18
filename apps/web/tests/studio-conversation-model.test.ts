@@ -7,6 +7,7 @@ vi.mock("../src/lib/ai", () => ({ ai: { studioConversationIntent: f.model } }));
 vi.mock("../src/lib/ai-service", () => ({ resolveAiService: vi.fn(async () => ({ studioConversationIntentRevision: "structured-conversation-intent-r1" })) }));
 import { studioConversationModelAvailable, resolveStudioConversationModel, unknownStudioConversationIntent } from "../src/lib/studio-conversation-model";
 import { parseStudioConversationIntent } from "../src/lib/studio-conversation-intent";
+import { AiServiceFailure } from "../src/lib/ai-failure";
 import { conversationChoiceOptions, intentFromConversationOption, withConversationChoices } from "../src/lib/studio-conversation-choices";
 const ref = { referenceId: "shape:one", shapeId: "shape:one", name: "图片1", assetId: "a1", assetSha256: "a".repeat(64), width: 1080, height: 1920 };
 const two = { ...ref, referenceId: "shape:two", shapeId: "shape:two", name: "图片2", assetId: "a2" };
@@ -162,6 +163,19 @@ describe("formal structured model adapter without any real provider calls", () =
   });
   it("marks unknown response as no-generation clarification, never a rules guess", () => {
     const result = unknownStudioConversationIntent(input()); expect(result.action).toBe("clarify"); expect(result.modelStatus).toBe("UNKNOWN"); expect(result.targetReferenceId).toBeNull();
+  });
+  it("correlates the planner with the durable message and retains only safe failure evidence", async () => {
+    const messageId = "scm_" + "a".repeat(32);
+    const failure = new AiServiceFailure({ code: "PROVIDER_RATE_LIMITED", stage: "provider", upstreamStatus: 429 });
+    f.model.mockRejectedValueOnce(failure);
+    const error = await resolveStudioConversationModel(input(), undefined, AbortSignal.timeout(1000), undefined, undefined, messageId).catch(value => value);
+    expect(f.model).toHaveBeenCalledOnce();
+    expect(f.model.mock.calls[0][1].requestId).toBe(messageId);
+    const intent = unknownStudioConversationIntent(input(), error);
+    expect(intent).toMatchObject({ modelStatus: "UNKNOWN", action: "clarify", options: [], modelFailure: failure.info });
+    expect(intent.clarification).toContain("限流");
+    expect(unknownStudioConversationIntent(input(), new DOMException("secret", "TimeoutError")).clarification).toContain("超时");
+    expect(JSON.stringify(unknownStudioConversationIntent(input(), new Error("secret")))).not.toContain("secret");
   });
   it("lets the model resolve context instead of applying a second semantic regex veto", async () => {
     const current = input({ text: "继续修改上一张的背景" });

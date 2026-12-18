@@ -2,6 +2,17 @@ import { randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { SolCanvasTaskRecovery, SolCanvasTaskApproval, SolCanvasTaskRequest, SolCanvasTaskView } from "@brandai/contracts";
+import { asksForPhotoFeedback } from "../src/components/owned-canvas/SolObjectPanel";
+
+it("offers inspection for feedback only and leaves scope changes or edit requests alone",()=>{
+  for(const text of ["你觉得有优化的地方吗","请点评一下构图","这张照片有什么不足？","帮我看看这幅作品怎么样",
+    "你看哪里还可以改进","给我优化建议","有没有提升空间？","这张图如何？"])
+    expect(asksForPhotoFeedback(text),text).toBe(true);
+  for(const text of ["优化一下照片","直接把背景换成白色","帮我调整构图","你觉得这张图如何？顺便把商品放大",
+    "能否帮我优化并保存","给第二张一些建议","只看布局，哪里可以改进？","不要看图，给点建议",
+    "整张画布有什么问题","预演调整后的排版","这张图有优化的地方吗？换掉标题","已经有优化思路"])
+    expect(asksForPhotoFeedback(text),text).toBe(false);
+});
 
 const workspaceId = "fixture-brand", projectId = "fixture-complex-canvas", userId = "fixture-designer";
 const endpoint = "/api/workspaces/" + workspaceId + "/projects/" + projectId + "/sol-poster-brief";
@@ -63,6 +74,37 @@ type ObjectFixture = Window & {
   refreshedFixture?: number;
   savedRevision?: number;
 };
+
+it.skipIf(!process.env.TEST_CHROME)("compares the reviewed and saved layout of one frame locally without submitting another inspection",async()=>{
+  const {emptyOwnedDocument}=await import("../src/lib/owned-canvas-model");
+  const {measureFrameRows}=await import("../src/lib/sol-frame-review");
+  const {selectOwnedExportScene}=await import("../src/lib/owned-canvas-export");
+  const frame={id:scope.frameId,kind:"frame" as const,x:0,y:0,w:800,h:400,rotation:0,opacity:1};
+  const text={...frame,id:heading.id,frameId:frame.id,kind:"text" as const,text:"晨光",x:100,y:40,w:220,h:40};
+  const rule={...text,id:"shape:line",kind:"shape" as const,text:undefined,shape:"rect" as const,x:20,y:60,w:60,h:2,stroke:"none"};
+  const savedDocument={...emptyOwnedDocument(),items:[frame,{...text,x:20},rule]};
+  const before=measureFrameRows(selectOwnedExportScene({...savedDocument,items:[frame,text,rule]},{frameId:frame.id}));
+  const renderSha256="4".repeat(64),requestId="svi_"+"5".repeat(32);
+  const row=SolCanvasTaskView.parse({...task,status:"SUCCEEDED",recommendation:"先核对装饰线。",
+    visual:{scope:"rendered_frame",frameId:frame.id,revision:7,width:800,height:400,renderSha256,evidence:["左侧有横线。",...before]},
+    visualReceipt:{requestId,inputSha256:renderSha256,scope:"rendered_frame",state:"valid",serviceDispatch:"attempted",
+      provider:{requestId,dispatch:"attempted"},localReservation:"reserved",settlement:"pending",updatedAt:new Date().toISOString()}});
+  await require("./sol-panel-browser.cjs")({
+    workspaceId,projectId,userId,scope:{...scope,revision:8},endpoint,objectPanel:true,objectDesk:true,savedDocument,
+    handler:async(request:Request)=>{expect(request.method).toBe("GET");return Response.json(row);},
+    exercise:async(page:Page,requests:unknown[])=>{
+      await page.getByText(/历史审稿意见/).waitFor();
+      await page.getByText("对照修改前后的文字与横线").click();
+      await page.getByText("审稿时 · 版本 7").waitFor();
+      await page.getByText(/间距 20 px/).waitFor();
+      await page.getByText("当前 · 版本 8").waitFor();
+      await page.getByText(/横线与文字框相交/).waitFor();
+      await page.getByText("视觉审稿 · 版本 7").click();
+      await page.getByText("左侧有横线。").waitFor();
+      expect(requests).toHaveLength(0);
+    },
+  });
+});
 
 it.skipIf(!process.env.TEST_CHROME)("binds one visual consent to the selection and revision, recovers lost replies and rereads an approved batch", async () => {
   let mutationId: string | undefined, saved = false, approvals = 0;

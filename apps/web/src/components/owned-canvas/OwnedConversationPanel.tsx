@@ -7,7 +7,7 @@ import { NovartApiError } from "../../lib/novart-api-client";
 import { createOwnedConversationApi } from "./owned-conversation-api";
 import { chooseOwnedConversationTarget, mergeOwnedConversationReferences, ownedConversationDraftEqual, ownedConversationSizePreview, requireOwnedConversationTargetEditable } from "./owned-conversation-references";
 import { ownedConversationActive as active, ownedConversationDeadline as deadline, ownedConversationGeneration } from "./owned-conversation-state";
-import { ownedConversationChoices, ownedConversationDecisionInput, ownedConversationAcknowledges, type ConversationDecisionKind } from "./owned-conversation-decisions";
+import { ownedConversationChoices, ownedConversationDecisionInput, ownedConversationAcknowledges, ownedOriginalCreation } from "./owned-conversation-decisions";
 import { BrandRuleStatus } from "./BrandRuleStatus";
 import type { ReworkAction } from "./OwnedEditReview";
 import { OwnedGenerationCard } from "./OwnedGenerationCard";
@@ -45,6 +45,8 @@ const explain = (error: unknown) => error instanceof Error ? error.message : "�
 export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>(function OwnedConversationPanel(props, ref) {
   const [composerCollapsed, setComposerCollapsed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [directSource, setDirectSource] = useState<string | null>(null);
+  const [pollFailures, setPollFailures] = useState(0);
   const settingsPanelId = useId();
   const [writingPrompt, setWritingPrompt] = useState<string | null>(null);
   const [writingHandoffError, setWritingHandoffError] = useState("");
@@ -99,9 +101,10 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
         confirmedDraft.current = restored; updateDraft(restored); readyRef.current = true; setReady(true);
         if (!page.messages.length) latest.current.onHistoryReady?.(!!pending.current);
       }
-      if (pending.current && (latest.current.desk || pending.current.homeStart) && !sendBusy.current) {
+      if (pending.current && (latest.current.desk || pending.current.homeStart || pending.current.decision?.kind === "direct") && !sendBusy.current) {
         const operation = pending.current;
-        const found = page.messages.find(message => message.mutationId === operation.mutationId);
+        const found = page.messages.find(message => message.mutationId === operation.mutationId ||
+          operation.decision?.kind === "direct" && ownedConversationAcknowledges(operation, message));
         if (found && ownedConversationAcknowledges(operation, found)) {
           localStorage.removeItem(keyRef.current); pending.current = null; setUnknown(false);
           if (!operation.decision && draftRef.current.text.trim() === operation.text.trim()
@@ -118,7 +121,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
           localStorage.removeItem(keyRef.current); pending.current = null; setUnknown(false);
         } else if (readyRef.current) throw new Error("还没有对应的回执，保留原编号，稍后再查询。");
       }
-      if (order >= cursorOrder.current) { cursorOrder.current = order; setNextCursor(page.nextCursor); }
+      if (order >= cursorOrder.current) { cursorOrder.current = order; setNextCursor(page.nextCursor); setPollFailures(0); }
       setError("");
     } catch (failure) { if (mounted.current && api.current === context) setError(explain(failure)); }
     finally { if (api.current === context) pollBusy.current = false; }
@@ -159,8 +162,9 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
   const sendEpoch = useRef(0);
   useLayoutEffect(() => {
     sendEpoch.current++;
-  }, [props.desk?.active, props.desk?.reset, props.readOnly, props.projectContext?.enabled]);
-  const send = useCallback(async (home?: { mutationId: string }, decision?: { messageId: string; optionId: string; kind: ConversationDecisionKind }) => {
+    setDirectSource(null);
+  }, [props.desk?.active, props.desk?.reset, props.readOnly, props.projectContext?.enabled, props.projectId, props.workspaceId, props.userId]);
+  const send = useCallback(async (home?: { mutationId: string }, decision?: { messageId: string; optionId: string; kind: NonNullable<Input["decision"]>["kind"] }) => {
     const context = api.current;
     if (!context || !readyRef.current || latest.current.readOnly || composing.current || sendBusy.current) return;
     if (latest.current.imageNotice) {
@@ -171,7 +175,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
     const epoch = !home && latest.current.desk?.active ? sendEpoch.current : undefined;
     sendBusy.current = true; setSending(true);
     try {
-      if (decision && pending.current) throw new Error("请先检查上次提交，再选择这条需求的处理方式。");
+      if (pending.current && (decision || pending.current.decision?.kind === "direct")) throw new Error("请先检查上次提交，再选择这条需求的处理方式。");
       let operation = pending.current;
       if (!operation) {
         await flush();
@@ -293,7 +297,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
     mounted.current = true; const controller = new AbortController(); const context = createOwnedConversationApi(props.workspaceId, props.projectId, props.userId, controller.signal); api.current = context;
     readyRef.current = false; setReady(false); confirmedDraft.current = null; revision.current = 0; pending.current = null; ownedTargetId.current = null; saveSnapshot.current = null; messagesRef.current = []; setMessages([]); setUnknown(false); setError("");
     setWritingPrompt(null); setWritingHandoffError(""); setComposerCollapsed(false); updateDraft(empty()); setNextCursor(null); acceptedOrder.current.clear(); requestOrder.current = 0; cursorOrder.current = 0;
-    saveBusy.current = false; sendBusy.current = false; pollBusy.current = false; composing.current = false; setSaving(false); setSending(false); setPaused(false);
+    saveBusy.current = false; sendBusy.current = false; pollBusy.current = false; composing.current = false; setSaving(false); setSending(false); setPaused(false); setPollFailures(0);
     try { const stored = localStorage.getItem(journalKey); if (stored) { pending.current = StudioConversationInput.parse(JSON.parse(stored)); setUnknown(true); } }
     catch { setError("上一份请求记录暂不可读，请先查看服务器任务；不会自动再次发送。"); setUnknown(true); }
     void read();
@@ -302,11 +306,11 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
   useEffect(() => { if (!ready || props.readOnly || error || composing.current || same(draft, confirmedDraft.current!)) return; if (timer.current) clearTimeout(timer.current); timer.current = setTimeout(() => { void flush().catch(() => undefined); }, 700); return () => { if (timer.current) clearTimeout(timer.current); }; }, [draft, ready, props.readOnly, error, flush, saving]);
   useEffect(() => { const refresh = () => { if (document.visibilityState !== "hidden") void read(); }; window.addEventListener("focus", refresh); document.addEventListener("visibilitychange", refresh); return () => { window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); }; }, [read]);
   useEffect(() => {
-    if (!ready || !messages.some(active)) return;
+    if (!ready || !messages.some(active) || pollFailures >= 3) return;
     const pending = messages.filter(value => active(value) && Date.now() < deadline(value));
     if (!pending.length) { if (!paused) setPaused(true); return; }
     if (paused) setPaused(false);
-    const delay = Math.min(3500, Math.max(1, Math.min(...pending.map(deadline)) - Date.now() + 1));
+    const delay = Math.min(3500 * (1 + pollFailures), Math.max(1, Math.min(...pending.map(deadline)) - Date.now() + 1));
     const interval = setTimeout(() => { void (async () => {
       const context = api.current; if (!context) return;
       if (messagesRef.current.some(active) && !messagesRef.current.some(value => active(value) && Date.now() < deadline(value))) { setPaused(true); return; }
@@ -316,10 +320,16 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
           const order = ++requestOrder.current, receipt = await context.read(message.messageId);
           if (mounted.current && api.current === context) accept(receipt, order);
         }
-      } catch (failure) { if (mounted.current && api.current === context) setError(explain(failure)); }
+        if (mounted.current && api.current === context) setPollFailures(0);
+      } catch (failure) {
+        // Only the read can be retried. A read hiccup must not freeze draft
+        // autosave or quietly leave the panel in a permanent loading state.
+        if (mounted.current && api.current === context) setPollFailures(previous =>
+          failure instanceof NovartApiError && [401, 403, 404].includes(failure.status ?? 0) ? 3 : previous + 1);
+      }
     })(); }, delay);
     return () => clearTimeout(interval);
-  }, [messages, ready, paused, accept]);
+  }, [messages, ready, paused, accept, pollFailures]);
   useEffect(() => { if (follow.current) history.current?.scrollTo({ top: history.current.scrollHeight, behavior: "auto" }); }, [messages, props.desk?.active]);
   useEffect(() => {
     const saveOnLeave = () => {
@@ -360,7 +370,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
     // the matching receipt's editable fields, never its mutation or decision.
     const original = message.originalInput?.mutationId === message.mutationId
       && same(message.originalInput.references, message.references) ? message.originalInput : undefined;
-    const targetId = message.intent ? (message.intent.action === "modify" ? message.intent.targetReferenceId : null)
+    const targetId = message.intent && message.intent.modelStatus !== "UNKNOWN" ? (message.intent.action === "modify" ? message.intent.targetReferenceId : null)
       : original?.quickEditTargetId;
     const target = message.references.find(value => value.shapeId && value.referenceId === targetId);
     const current = draftRef.current;
@@ -375,7 +385,34 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
       sizeSelection: message.intent?.sizeSelection ?? original?.sizeSelection ?? current.sizeSelection,
       ...(psd?.psdLayerMode ? { psdLayerMode: psd.psdLayerMode,
         ...(psd.psdLayerMode === "MANUAL" && psd.psdLayerCount ? { psdLayerCount: psd.psdLayerCount } : {}) } : {}) });
-    props.onNotice("需求已放回输入框，请确认图片和内容后点击发送。"); input.current?.focus();
+    props.onNotice(message.intent?.modelStatus === "UNKNOWN"
+      ? "原要求已放回输入框。重新发送会启动新任务，请先核对内容和图片。"
+      : "需求已放回输入框，请确认图片和内容后点击发送。"); input.current?.focus();
+  }
+  function recoveryActions(message: Message) {
+    if (message.status !== "CLARIFICATION" || message.intent?.modelStatus !== "UNKNOWN" || message.generation) return null;
+    if (messages.some(child => child.originalInput?.decision?.sourceMessageId === message.messageId))
+      return <p className="text-xs text-muted-foreground">已按原文另建任务，请查看下方进度。</p>;
+    const direct = ownedOriginalCreation(message);
+    if (direct && directSource === message.messageId) {
+      return <div className="space-y-2 rounded-xl bg-accent-soft p-3 text-xs leading-5" role="group" aria-label="确认另建生图任务">
+        <p>按上方原文另建任务，跳过需求识别，生成 {direct.requestedSize?.width} × {direct.requestedSize?.height} 新图。
+          {message.originalInput?.projectContextRevision !== undefined && "将沿用原项目资料。"}
+          {message.originalInput?.psdLayerMode ? "将使用生图和 PSD 分层额度。" : "将使用生图额度。"}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={button} disabled={sendBlocked} onClick={() => {
+            setDirectSource(null);
+            void send(undefined, { messageId: message.messageId, kind: "direct", optionId: "original-text" }).catch(() => undefined);
+          }}>确认生成新图</button>
+          <button type="button" className={button} onClick={() => setDirectSource(null)}>取消</button>
+        </div>
+      </div>;
+    }
+    return <div className="flex flex-wrap gap-2">
+      {direct && <button type="button" className={button} disabled={sendBlocked} onClick={() => setDirectSource(message.messageId)}>按原文生成新图</button>}
+      <button type="button" className={button} disabled={locked} onClick={() => reedit(message)}>重新编辑</button>
+    </div>;
   }
   const rules = <>
       <details className="text-[11px] text-muted-foreground" data-testid="conversation-brand-rules"><summary className="cursor-pointer">品牌规范</summary><div className="pt-1"><BrandRuleStatus workspaceId={props.workspaceId} userId={props.userId} /></div></details>
@@ -435,7 +472,9 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
         <span role="status" className="min-w-0 truncate text-[11px] text-muted-foreground" data-testid="conversation-draft-status" data-saved={ready && !saving && same(draft, confirmedDraft.current!)}>{!ready ? "恢复中…" : saving || !same(draft, confirmedDraft.current!) ? "保存中…" : ""}</span>
   </>;
   return <section className={desk?"sol-channel":"flex h-full min-h-0 flex-col"} data-testid="owned-conversation" data-conversation-ready={ready}>
-    {(error || paused) && <div className="flex shrink-0 justify-end px-3.5 pt-2"><button className="rounded-full px-2 py-1 text-xs text-muted-foreground disabled:opacity-40" disabled={sending || saving} onClick={() => { setPaused(false); void read(); }}>检查任务状态</button></div>}
+    {pollFailures > 0 && <p role="status" className="mx-3.5 mt-2 text-xs text-muted-foreground">{pollFailures >= 3 || paused
+      ? "暂时无法读取进度，已暂停查询。请检查原任务，未重新提交。" : "暂时读不到进度，正在重新查询原任务。"}</p>}
+    {(error || paused || pollFailures >= 3) && <div className="flex shrink-0 justify-end px-3.5 pt-2"><button className="rounded-full px-2 py-1 text-xs text-muted-foreground disabled:opacity-40" disabled={sending || saving} onClick={() => { setPaused(false); setPollFailures(0); void read(); }}>检查任务状态</button></div>}
     <div ref={history} className={desk?"sol-thread":"min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-3.5 pb-3 pt-4"} onScroll={event => { const node = event.currentTarget; follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80; }} aria-label="项目对话记录">
       {nextCursor && <button className={button + " w-full"} onClick={() => { const context = api.current, order = ++requestOrder.current; if (context) void context.list(nextCursor).then(page => { if (!mounted.current || api.current !== context) return; page.messages.forEach(message => accept(message, order)); if (order >= cursorOrder.current) { cursorOrder.current = order; setNextCursor(page.nextCursor); } }).catch(failure => { if (mounted.current && api.current === context) setError(explain(failure)); }); }}>读取更早对话</button>}
       {/* Empty state: one short line. The long explanation wrapped mid-phrase in a
@@ -457,13 +496,15 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
             {message.clarification && <p className="rounded-xl border border-border p-3 text-xs leading-6">{message.clarification}</p>}
             {ownedConversationChoices(message, "clarification").length > 0 && <div className="space-y-2" data-testid="conversation-clarification-options"><p className="text-xs text-muted-foreground">选择后会开始创作并消耗额度。</p><div className="flex flex-wrap gap-2">{ownedConversationChoices(message, "clarification").map(option => <button key={option.id} type="button" className={button} disabled={sendBlocked} onClick={() => void send(undefined, { messageId: message.messageId, optionId: option.id, kind: "clarification" }).catch(() => undefined)}>{option.label}</button>)}</div></div>}
             {message.status === "CLARIFICATION" && message.intent?.modelStatus !== "UNKNOWN" && !message.intent?.options?.length && <div className="flex flex-wrap gap-2"><button className={button} disabled={locked} onClick={() => clarify(message)}>参考生成新图</button>{message.references.filter(value => value.shapeId).map(value => <button key={value.referenceId} className={button} disabled={locked} onClick={() => clarify(message, value.referenceId)}>修改{value.name}</button>)}</div>}
-            {message.intent?.modelStatus === "UNKNOWN" && <p className="text-xs leading-6 text-muted-foreground">这次判断结果尚未确认，请检查任务状态；不会再次调用模型。</p>}
+            {recoveryActions(message)}
             {!!message.intent?.options?.length && !message.originalInput && message.intent.modelStatus !== "UNKNOWN" && <p className="text-xs text-muted-foreground">这条历史需求缺少原始设置，请重新选择图片并确认尺寸后提交。</p>}
             {message.intent?.imagePrompt && <details className="rounded-xl border border-border p-3 text-xs" data-testid="conversation-image-prompt"><summary className="cursor-pointer">实际生成描述</summary><p className="mt-2 text-muted-foreground">生成使用此需求描述，并应用当前品牌和尺寸规则。</p><p className="mt-2 whitespace-pre-wrap break-words leading-6">{message.intent.imagePrompt}</p></details>}
             {message.error && !message.generation && <p role="alert" className="p-2 text-xs leading-6">{message.error}</p>}
             {message.status === "FAILED" && !message.generation && <button type="button" className={button}
               disabled={locked} onClick={() => reedit(message)}>重新编辑</button>}
-            {active(message) && !message.generation && <p className="p-2 text-xs text-muted-foreground">{Date.now() >= deadline(message) ? "等待较久，请读取任务确认；不会重复调用模型。" : "需求已提交，正在核对图片和尺寸…"}</p>}
+            {active(message) && !message.generation && !pollFailures && <p role="status" className="p-2 text-xs text-muted-foreground">{Date.now() >= deadline(message) ? "等待较久，请检查原任务，不会重复调用模型。"
+              : message.intent?.action === "generate" || message.intent?.action === "modify" ? "需求已确认，正在准备图片…"
+              : Date.now() - Date.parse(message.createdAt) > 12_000 ? "仍在确认需求，原文已保存。可以先离开，稍后回来查看。" : "需求已提交，正在核对图片和尺寸…"}</p>}
             {message.generation && <OwnedGenerationCard onContinueEdit={props.resultReference ? continueEdit : undefined} onRework={props.onRework} compact editInstruction={message.text} isImagePlaced={props.isImagePlaced} activityNotice={active(message) && Date.now() >= deadline(message) ? "等待较久，请读取任务确认；不会重复调用模型。" : undefined} task={message.generation} api={props.api} canEdit={!props.readOnly} recoveryDisabled={locked} onReedit={() => reedit(message)} onTask={task => acceptGeneration(message.messageId, task)} onNotice={props.onNotice} onInsert={image => props.onInsert(image, message.intent?.action === "modify" ? message.references.find(ref => ref.referenceId === message.intent?.targetReferenceId)?.shapeId : undefined)} onInsertLayers={props.onInsertLayers} />}
             {ownedConversationChoices(message, "correction").length > 0 && <details className="rounded-xl border border-border p-3 text-xs" data-testid="conversation-correction-options"><summary className="cursor-pointer">判断错了</summary><p className="my-2 leading-6 text-muted-foreground">选择下面的处理方式会重新生成并消耗额度，原图和当前输入都会保留。</p><div className="flex flex-wrap gap-2">{ownedConversationChoices(message, "correction").map(option => <button key={option.id} type="button" className={button} disabled={sendBlocked} onClick={() => void send(undefined, { messageId: message.messageId, optionId: option.id, kind: "correction" }).catch(() => undefined)}>{option.label}</button>)}</div></details>}
           </div>
@@ -472,7 +513,7 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
       {props.activity}
     </div>
     {error && <div role="alert" className="mx-3.5 mb-2 rounded-xl bg-accent-soft p-3 text-xs leading-6">{error}{ready && !unknown && <button className="ml-2 underline" onClick={() => { setError(""); void flush().catch(() => undefined); }}>确认草稿</button>}</div>}
-    {unknown && <div className="mx-3.5 mb-2 space-y-2 rounded-xl border border-border p-3"><p className="text-xs leading-6">{pending.current?.homeStart ? "需求和引用已保留。检查只读取原任务，不会发起生成。" : "上次提交的结果还没确认，需求和引用先保留不动。"}</p><button className={button} disabled={sending || !pending.current || props.readOnly} onClick={() => desk || pending.current?.homeStart ? void read() : void send().catch(() => undefined)}>检查上次提交</button></div>}
+    {unknown && <div className="mx-3.5 mb-2 space-y-2 rounded-xl border border-border p-3"><p className="text-xs leading-6">{pending.current?.homeStart || pending.current?.decision?.kind === "direct" ? "需求和引用已保留。检查只读取原任务，不会发起生成。" : "上次提交的结果还没确认，需求和引用先保留不动。"}</p><button className={button} disabled={sending || !pending.current || props.readOnly} onClick={() => desk || pending.current?.homeStart || pending.current?.decision?.kind === "direct" ? void read() : void send().catch(() => undefined)}>检查上次提交</button></div>}
     {props.imageNotice && <p role="status" className="mx-3.5 mb-2 rounded-xl bg-accent-soft px-3 py-2 text-xs leading-5">
       {props.imageNotice}可以先编辑草稿，服务开通后刷新页面。
     </p>}

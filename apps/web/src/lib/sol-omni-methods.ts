@@ -90,6 +90,21 @@ async function readSecret({ file, sha }: { file: string; sha: string }) {
   } finally { await handle.close(); }
 }
 
+// Check the mounted reader before reserving text for a method request. No
+// network probe, no secret in the result, and no cached grant for later GETs.
+export async function omniReaderReady(scope: OmniScope): Promise<boolean> {
+  const expected = binding(scope);
+  const reader = workerReader();
+  if (!expected || !reader) return false;
+  try {
+    if (!await readSecret(reader)) return false;
+    const current = workerReader();
+    return current?.file === reader.file && current.sha === reader.sha && binding(scope) === expected;
+  } catch {
+    return false;
+  }
+}
+
 type Failure = "disabled" | "denied" | "unavailable" | "stale" | "limit" | "invalid_request" | "invalid_query";
 type ResponseData = { ok: false; status: Failure } | { ok: true; data: unknown };
 const remaining = (o: Options) => (o.signal?.aborted ? 0 : (o.deadline ?? Infinity) - Date.now());
@@ -106,7 +121,10 @@ async function get(scope: OmniScope, expected: string, path: string, options: Op
     const token = await readSecret(reader);
     if (!token) return { ok: false, status: "disabled" };
     signal.throwIfAborted();
-    const valid = () => workerReader()?.sha === reader.sha && binding(scope) === expected;
+    const valid = () => {
+      const current = workerReader();
+      return current?.file === reader.file && current.sha === reader.sha && binding(scope) === expected;
+    };
     if (!valid()) return { ok: false, status: "disabled" };
     const res = await fetch(process.env.SOL_OMNI_METHODS_ORIGIN + "/knowledge/emergence/v1/methods" + path, {
       method: "GET", redirect: "error", cache: "no-store", credentials: "omit", signal,

@@ -32,7 +32,10 @@ const solNote="rounded-xl border border-primary/15 bg-accent-soft px-3 py-2 text
 
 type ArchivedTarget=SolPosterInput["target"] & {requestId:string;assetId:string;versionId:string};
 type CompareTarget=ArchivedTarget & {briefId:string};
+export type SolPhotoQuestion = { shapeId:string; assetId:string; hash:string; revision:number; message:string };
 type Props = {
+  photoQuestion?:SolPhotoQuestion;
+  onEndPhotoQuestion?:(sent:boolean)=>void;
   inspirationId?: string;
   desk?: SolDesk;
   workspaceId: string; projectId: string; userId: string; readOnly: boolean;
@@ -275,7 +278,7 @@ export function SolPosterBriefPanel(input: Props) {
     if(props.activePanel!==false && desk?.active!==false)return;
     selectingEdit.current++;
     setInspectImage(false);setLocateEditRegion(false);setReturnFor(null);setIteration(null);setCompareTarget(null);setResolvingEdit(false);
-  },[props.activePanel,props.readOnly,props.selectionId,props.selectionHash,desk?.active,desk?.mode,desk?.reset,desk?.stale]);
+  },[props.activePanel,input.readOnly,props.readOnly,props.selectionId,props.selectionHash,props.photoQuestion,desk?.active,desk?.mode,desk?.reset,desk?.stale]);
   useLayoutEffect(()=>{
     if (!deskEnabled) return;
     setInspectImage(false);setLocateEditRegion(false);setReturnFor(null);setIteration(null);setCompareTarget(null);
@@ -483,7 +486,12 @@ export function SolPosterBriefPanel(input: Props) {
   const channelBlocked=!!desk && (!desk.active || props.activePanel===false ||
     (discuss && (!sessionMode || !agentMode || !!props.layerSelection || !!pending)));
   const deskBlocked=channelBlocked || !!(desk?.stale && !comparisonReady && !reworkSelected);
-  async function sendPreparedRequest(request:SolPosterInput, scope:AbortController,epoch:number) {
+  const photo=discuss ? props.photoQuestion : undefined;
+  const photoMatches=!!photo && !desk?.stale && !props.layerSelection && photo.shapeId===props.selectionId &&
+    photo.hash===props.selectionHash && photo.assetId===props.selectionAssetId && photo.revision===props.canvasRevision;
+  const canReviewPhoto=photoMatches && ready && !input.readOnly && !busy && !deskBlocked && canInspect && pilotReady &&
+    !pending && !rows.some(active) && !props.rework && !resolvingEdit && !unresolvedSelection;
+  async function sendPreparedRequest(request:SolPosterInput, scope:AbortController,epoch:number,photoOnly=false) {
     if(epoch!==panelEpoch.current || (request.conversation?.detailSelection ? channelBlocked : deskBlocked) || (discuss && request.conversation?.access!=="review"))
       throw new Error("会话或选区已切换，请核对当前需求后再发送。");
     localStorage.setItem(journal,JSON.stringify(request)); setPending(request);
@@ -498,7 +506,9 @@ export function SolPosterBriefPanel(input: Props) {
     const row = SolPosterReceipt.parse(data);
     revision.current++; setRows(old=>[row,...old.filter(r=>r.id!==row.id)]);setInspectImage(false);
     localStorage.removeItem(journal); setPending(null);setCompareTarget(null);setEditTarget(null);setRefresh(v=>v+1);
-    if (request.reworkReview) props.onCloseRework?.();
+    if (photoOnly) {
+      if (epoch===panelEpoch.current) props.onEndPhotoQuestion?.(true);
+    } else if (request.reworkReview) props.onCloseRework?.();
     else if (!request.conversation?.compareEditFor && !request.conversation?.detailSelection) {
       if(!desk || (epoch===panelEpoch.current && !pending && latestDraft.current===message))setMessage("");
       if(!desk || epoch===panelEpoch.current){
@@ -506,12 +516,27 @@ export function SolPosterBriefPanel(input: Props) {
       }
     }
   }
-  async function submit() {
+  async function submit(confirmPhoto=false) {
     const epoch=panelEpoch.current;
     const scope = lifetime.current;
+    if (confirmPhoto ? !canReviewPhoto : !!photo) return;
     if (!scope || scope.signal.aborted || locked.current || input.readOnly || !ready || resolvingEdit || unresolvedSelection || deskBlocked) return;
     locked.current = true; setBusy(true); setError("");
     try {
+      if (confirmPhoto && photo) {
+        const prepared=await props.prepare();
+        if(scope.signal.aborted)return;
+        if(epoch!==panelEpoch.current || prepared.documentRevision!==photo.revision ||
+          prepared.target.shapeId!==photo.shapeId || prepared.target.assetSha256!==photo.hash)
+          throw new Error("选区或图片版本已变化，请回到画布重新确认。");
+        if(localStorage.getItem(journal))throw new Error("还有待确认的请求，请先读取原记录。");
+        // No history, edit instructions, style, inherited target or generation grant.
+        await sendPreparedRequest(SolPosterInput.parse({
+          target:prepared.target,documentRevision:prepared.documentRevision,contextRevision:prepared.contextRevision,
+          mutationId:crypto.randomUUID(),conversation:{access:"review",inspectImage:true,message:photo.message.trim()},
+        }),scope,epoch,true);
+        return;
+      }
       if (rework && !pending) {
         if (!reworkReady) throw new Error("请核对原稿、会话和试点能力后再准备返工。");
         requireWholeImageEdit();
@@ -1176,7 +1201,22 @@ export function SolPosterBriefPanel(input: Props) {
           <p className="text-sm">对话尚未启用，可以根据所选素材和已保存的资料规划三张海报。本次不会发送输入框中的文字。</p>}
         {!discuss && explicitAction && (!pending || readyToRetry) && confirm}
       </div>
-      <SolComposer desk={comparisonReady && compareTarget ? {...desk, stale:false, ids:[compareTarget.shapeId]} : desk} label="设计需求" placeholder={placeholder} maxLength={SOL_REQUEST_MAX_LENGTH}
+      {photo ? <section aria-label="确认照片审阅" className="mx-3 mb-4 grid gap-2 rounded-2xl border border-border bg-card p-3 text-xs leading-5">
+        <strong className="text-sm">{photoMatches ? "只看所选照片 · "+props.name : "照片或版本已变化"}</strong>
+        <p className="max-h-24 overflow-auto whitespace-pre-wrap break-words">{photo.message}</p>
+        <p role="status" className="text-muted-foreground">
+          {!photoMatches ? "请回画布重新选择，原问题已保留。" : !ready ? "正在核对照片与审阅权限…" :
+            pending || rows.some(active) ? "请先核对上一项任务的结果。" :
+            !canReviewPhoto && !busy ? "当前暂时无法看图，请检查审阅权限与可用额度。" :
+            "使用文字模型和一次视觉检查。只审阅所选原图，不发送整张画布，不改图或生图。"}
+        </p>
+        <div className="flex gap-2">
+          <button type="button" className="sd-link shrink-0 px-2" disabled={busy} onClick={()=>props.onEndPhotoQuestion?.(false)}>返回画布</button>
+          <button type="button" className={solAction} disabled={!canReviewPhoto} onClick={()=>void submit(true)}>
+            {busy ? "正在提交…" : "确认审阅这张照片"}
+          </button>
+        </div>
+      </section> : <SolComposer desk={comparisonReady && compareTarget ? {...desk, stale:false, ids:[compareTarget.shapeId]} : desk} label="设计需求" placeholder={placeholder} maxLength={SOL_REQUEST_MAX_LENGTH}
         value={message} onChange={setMessage} onSend={()=>void submit()} action={discuss?"只讨论作品":action}
         disabled={blocked || explicitAction || (!message.trim() && !sourceChoice && !audience.trim())}
         busy={busy || rows.some(active)} locked={input.readOnly}
@@ -1187,7 +1227,7 @@ export function SolPosterBriefPanel(input: Props) {
         settings={<div className="space-y-3 text-xs leading-5 [overflow-wrap:anywhere]">
           {!rework && !props.layerSelection && sessionMode && options}
           {quotas}
-        </div>}/>
+        </div>}/>}
     </section>;
   }
   return <details ref={disclosure} data-sol-brief-panel="" className="group/brief min-w-0 shrink-0 overflow-auto overscroll-contain rounded-2xl border border-border bg-card text-xs leading-5 [overflow-wrap:anywhere] [&_summary]:cursor-pointer [&_input]:accent-primary [&_.underline]:underline-offset-2 [&_button:disabled]:cursor-not-allowed [&_button:disabled]:opacity-50"

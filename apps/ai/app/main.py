@@ -1079,16 +1079,22 @@ async def studio_layer_plan(req: LayerPlanRequest, vlm: VLMProvider = Depends(re
 
 
 @app.post("/v1/studio/conversation-intent", response_model=ConversationModelResponse)
-async def studio_conversation_intent(req: ConversationModelRequest, vlm: VLMProvider = Depends(resolve_vlm_provider)):
+async def studio_conversation_intent(req: ConversationModelRequest, request: Request, vlm: VLMProvider = Depends(resolve_vlm_provider)):
     from .providers.http_providers import HttpVLMProvider
     if type(vlm) is not HttpVLMProvider or not vlm.api_key.strip():
         raise HTTPException(status_code=503, detail="Real structured conversation planner unavailable")
+    request_id = request.headers.get("X-Novart-Request-Id")
     try:
-        return await run_conversation_model(req, vlm)
-    except Exception:
-        # Avoid leaking keys, prompts or provider response bodies. The durable
-        # web worker considers ANY unknown result non-retryable.
-        raise HTTPException(status_code=502, detail="Structured conversation result not confirmed; do not replay provider request") from None
+        return await run_conversation_model(req, vlm, request_id=request_id)
+    except Exception as exc:
+        # Preserve the non-retryable 502 contract while forwarding only the
+        # allowlisted reason. An asyncio deadline has no upstream HTTP status.
+        if isinstance(exc, TimeoutError):
+            from .ai_failure import AiFailureInfo, AiFailureResponse
+            body = AiFailureResponse(error=AiFailureInfo(code="PROVIDER_TIMEOUT", stage="provider")).model_dump()
+        else:
+            _, body = failure_response(exc, request_id)
+        return JSONResponse(status_code=502, content=body)
 
 
 @app.post(

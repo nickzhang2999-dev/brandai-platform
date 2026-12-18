@@ -116,3 +116,15 @@ export function parseStudioConversationIntent(input: StudioConversationInput, pr
     referenceIds: refs.filter(ref => ref.referenceId !== target?.referenceId).map(ref => ref.referenceId), prompt: text, clarification: null,
     requestedSize, sizeSource, sizeSelection, parser: "safe-rules-v1" });
 }
+
+/** Only an independent, text-only brief can become a new image job after an
+ * unresolved planner attempt. Never use a model rewrite or a guessed target. */
+export function originalTextCreation(input: StudioConversationInput, intent: StudioConversationIntent) {
+  if (intent.modelStatus !== "UNKNOWN" || intent.action !== "clarify" || intent.targetReferenceId ||
+      intent.referenceIds.length || intent.options?.length || intent.correctionOptions?.length || intent.imagePrompt ||
+      input.decision || input.quickEditTargetId || input.references.length || input.outputFrameId ||
+      intent.prompt !== input.text || intent.parser !== "structured-model-v2") return null;
+  if (intent.modelFailure && !["PROVIDER_TIMEOUT", "PROVIDER_NETWORK", "PROVIDER_UNAVAILABLE"].includes(intent.modelFailure.code)) return null;
+  const original = parseStudioConversationIntent(input);
+  return original.action === "generate" ? original : null;
+}

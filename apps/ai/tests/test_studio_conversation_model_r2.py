@@ -63,8 +63,8 @@ def configure(result=None, *, status=200, finish="stop", usage=None, raw=None):
     return calls
 
 
-def post(payload=None):
-    return TestClient(app).post("/v1/studio/conversation-intent", json=body() if payload is None else payload)
+def post(payload=None, **options):
+    return TestClient(app).post("/v1/studio/conversation-intent", json=body() if payload is None else payload, **options)
 
 
 def test_r2_image_parts_history_selection_and_usage_have_distinct_wire_fields(caplog):
@@ -177,13 +177,30 @@ def test_unknown_or_failed_paid_call_is_not_replayed_and_logs_only_safe_summary(
             raise httpx.ReadTimeout("private upstream URL", request=request)
         provider = HttpVLMProvider("https://fixture.invalid/v1", "fixture-key", transport=httpx.MockTransport(handler))
         app.dependency_overrides[resolve_vlm_provider] = lambda: provider
+    message_id = "scm_" + "a" * 32
     with caplog.at_level(logging.INFO, logger="brandai.ai.intent"):
-        response = post()
+        response = post(headers={"X-Novart-Request-Id": message_id})
     assert response.status_code == 502 and len(calls) == 1
+    code = {"status": "PROVIDER_UNAVAILABLE", "timeout": "PROVIDER_TIMEOUT"}.get(failure, "PROVIDER_INVALID_RESPONSE")
+    assert response.json()["error"]["code"] == code and "private" not in response.text
+    assert message_id in caplog.text
     assert '"status":"UNKNOWN"' in caplog.text
     assert "private" not in caplog.text and "fixture-key" not in caplog.text and "夏日" not in caplog.text
     if failure == "length":
         assert '"finishReason":"length"' in caplog.text and '"outputTokens":2400' in caplog.text
+
+
+def test_server_deadline_does_not_invent_an_upstream_status_or_echo_untrusted_headers(monkeypatch, caplog):
+    calls = configure()
+    async def expires(awaitable, *, timeout):
+        await awaitable
+        raise TimeoutError("private deadline")
+    monkeypatch.setattr("app.studio_conversation_model.asyncio.wait_for", expires)
+    with caplog.at_level(logging.INFO, logger="brandai.ai.intent"):
+        response = post(headers={"X-Novart-Request-Id": "unsafe-key"})
+    assert response.status_code == 502 and len(calls) == 1
+    assert response.json()["error"] == {"code":"PROVIDER_TIMEOUT","stage":"provider","upstreamStatus":None}
+    assert "unsafe-key" not in caplog.text and "private" not in response.text
 
 
 @pytest.mark.asyncio

@@ -35,7 +35,7 @@ import { OwnedBrandMaterialsDrawer } from "./OwnedBrandMaterialsDrawer";
 import { detailPartId, checkSolDetailPage, placeSolDesign, solDetailFrameId, solDetailPageIssueText } from "./sol-design-placement";
 import { measureMemoryLayout } from "../../lib/sol-memory-layout";
 import { SolObjectPanel } from "./SolObjectPanel";
-import { SolPosterBriefPanel } from "./SolPosterBriefPanel";
+import { SolPosterBriefPanel, type SolPhotoQuestion } from "./SolPosterBriefPanel";
 import { locateArchivedWork } from "./sol-poster-work";
 import { isSolImageLayer, matchesSolImageLayer, solLayerArchive } from "./sol-layer-edit";
 import { OwnedProjectSidebar } from "./OwnedProjectSidebar";
@@ -86,6 +86,7 @@ export function OwnedEditorClient({ inspirationId, imageNotice, workspaceId, pro
   const [studioMode,setStudioMode] = useState<StudioMode>("canvas");
   const [proofId,setProofId] = useState<string>();
   const [reviewEntry,setReviewEntry]=useState<{scope:string; revision:number; id:string; label:string}>();
+  const [photoQuestion,setPhotoQuestion]=useState<SolPhotoQuestion & {scope:string}>();
   const [master, setMaster] = useState<{ source: OwnedCanvasDocument; id: string; scope: string; proposal?: SolCanvasDelivery; verify?:()=>Promise<void>; revision?: number }>();
   const [prepared, setPrepared] = useState<{id:string; scope:string}>();
   const [proofFocus,setProofFocus] = useState<{id:string;request:number}>();
@@ -576,7 +577,7 @@ export function OwnedEditorClient({ inspirationId, imageNotice, workspaceId, pro
     } });
     projectContextRef.current = contextSession; const stopContext = contextSession.subscribe(setProjectContextState); setUseProjectContext(null);
     setStudioMode("canvas"); setProofId(undefined); setProofFocus(undefined); setMaster(undefined); setPrepared(undefined); setReviewEntry(undefined);
-    setCarry(undefined);setHandoff(undefined); setObjectsOpened(solBriefEnabled);
+    setCarry(undefined);setHandoff(undefined);setPhotoQuestion(undefined); setObjectsOpened(solBriefEnabled);
     const choice = solBriefEnabled && inspirationId ? "plan" : solBriefEnabled ? readDeskChoice(solScope, {workspaceId, projectId, userId}) : "image";
     const startMode = choice ?? "objects";
     const startPanel = startMode === "objects" ? "objects" : "generate";
@@ -1399,6 +1400,21 @@ export function OwnedEditorClient({ inspirationId, imageNotice, workspaceId, pro
   }
   const objectDesk = channel("objects");
   const planDesk = channel(mode==="discuss" ? "discuss" : "plan");
+  // A card can carry the user's question, never permission to inspect or an
+  // inherited edit. Leave both channels' existing text untouched on cancel.
+  const photo = photoQuestion?.scope===solScope && mode==="discuss" && planDesk.active ? photoQuestion : undefined;
+  useEffect(()=>{ if(!photo && photoQuestion)setPhotoQuestion(undefined); },[photo,photoQuestion]);
+  const photoEligible=briefImage && !briefImage.frameId && !briefImage.groupId && !solLayerSelected &&
+    !!briefImage.opacity && publicItems.includes(briefImage) && !rework && !maskingImage && canEdit;
+  const askPhoto=photoEligible ? (id:string,message:string)=>{
+    if (!briefImage?.assetId || !briefImage.assetSha256 || id!==briefImage.id || message!==objectDraft.draft ||
+        !objectDesk.active || objectDesk.stale || saveState!=="saved" || !view || docRef.current!==document ||
+        viewRef.current?.revision!==view.revision || saveBlocked.current) {
+      setNotice("请等照片保存后，重新核对选中的图片。"); return;
+    }
+    setPhotoQuestion({scope:solScope,revision:view.revision,shapeId:id,assetId:briefImage.assetId,hash:briefImage.assetSha256,message});
+    switchMode("discuss");
+  } : undefined;
   const imageDesk = channel("image");
   const desk = mode==="objects" ? objectDesk : mode==="image" ? imageDesk : planDesk;
   const inspectSet = studio && saveState==="saved" && !!document && view?.revision!==undefined
@@ -1427,7 +1443,7 @@ export function OwnedEditorClient({ inspirationId, imageNotice, workspaceId, pro
     const key = next==="objects" ? "objects" : "plan";
     const draft = next==="objects" ? objectDraft : planDraft;
     if (draft.draft && draft.previous && !window.confirm("新对话会保留当前草稿，替换上一次暂存的草稿。确定继续？")) return;
-    setReviewEntry(undefined);setCarry(undefined);draft.newChat();
+    setReviewEntry(undefined);setPhotoQuestion(undefined);setCarry(undefined);draft.newChat();
     setHandoff(undefined);
     setReset(prev=>({...prev,[key]:prev[key]+1}));
     switchMode(next);
@@ -1548,6 +1564,7 @@ export function OwnedEditorClient({ inspirationId, imageNotice, workspaceId, pro
           {/* Tab and focus changes must keep the draft, selection and pending request in this document. */}
           {solBriefEnabled && objectsOpened && <div className={panel === "objects" ? "contents" : "hidden"}>
           <SolObjectPanel key={solScope} desk={objectDesk} activePanel={objectDesk.active}
+            onPhotoQuestion={askPhoto}
             reviewEntry={reviewEntry?.scope===solScope ? reviewEntry : undefined}
             dismissReview={()=>setReviewEntry(undefined)} onReviewFrame={inspectSet}
             onDelivery={studio ? (proposal,revision,verify) => {
@@ -1578,7 +1595,14 @@ export function OwnedEditorClient({ inspirationId, imageNotice, workspaceId, pro
           </div>}
           <div className={panel === "objects" ? "hidden" : "contents"}>
           {solBriefEnabled && <div className={panel === "tasks" || mode==="image" ? "hidden" : "contents"}>
-          <SolPosterBriefPanel key={solScope} inspirationId={inspirationId} desk={planDesk} activePanel={planDesk.active}
+          <SolPosterBriefPanel key={solScope} inspirationId={inspirationId} activePanel={planDesk.active}
+            desk={photo ? {...planDesk,ids:[photo.shapeId],stale:!photoEligible || saveState!=="saved" ||
+              objectDesk.stale || objectDraft.draft!==photo.message} : planDesk}
+            photoQuestion={photo} onEndPhotoQuestion={sent=>{
+              setPhotoQuestion(undefined);
+              if (!sent) switchMode("objects");
+              else if (photo && objectDraft.draft===photo.message) objectDraft.setDraft("");
+            }}
             focusBrief={focusBrief} onContinueCanvas={(briefId, goal, revision) => {
               setHandoff({ scope: solScope, canvasSource: { briefId, goal, revision }, focusBrief });
               showCanvasDesign();

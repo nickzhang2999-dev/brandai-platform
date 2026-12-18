@@ -9,6 +9,9 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MODEL_OUTPUT_TOKENS: usize = 3072;
 const FLASH_OUTPUT_TOKENS: usize = 16_384;
+// Includes the three initial snapshot reads. Further requests must not reach
+// the host, but the current turn can still return its answer or clarification.
+const READ_BUDGET: usize = 24;
 const TOOLS: [&str; 15] = [
     "get_brand_context",
     "get_project_context",
@@ -217,8 +220,9 @@ impl Runtime {
     }
     fn read_tool(&mut self, p: &Value) -> Result<Value> {
         if self.repair { return Err("tools disabled during output repair".into()); }
-        if self.read_attempts >= 24 {
-            return Err("tool budget exceeded".into());
+        if self.read_attempts >= READ_BUDGET {
+            return Ok(json!({"status":"limit", "finishTurn":true,
+                "next":"本轮读取已结束。只根据已有证据给出答复，资料不足时提问。不要声称未执行的修改已完成。"}));
         }
         self.read_attempts += 1;
         let name = p["name"].as_str().unwrap_or("");
@@ -379,7 +383,16 @@ impl Runtime {
                     if !matches!(method, "session/prompt" | "session/wait") {
                         return Err("read outside the admitted snapshot".into());
                     }
-                    let result = self.read_tool(&v["params"])?;
+                    let mut result = self.read_tool(&v["params"])?;
+                    if v["params"]["name"] == "query_objects" && result["status"] == "ok" {
+                        let left = READ_BUDGET.saturating_sub(self.read_attempts);
+                        if left == 0 {
+                            result["finishTurn"] = json!(true);
+                            result["next"] = json!("已到本轮读取上限。仅按已有证据答复或提问。");
+                        } else if left <= 4 {
+                            result["next"] = json!(format!("本轮剩余 {left} 次工具调用。优先回答所选对象的问题，避免遍历其他图层。"));
+                        }
+                    }
                     self.send(&json!({"jsonrpc":"2.0","id":v["id"],"result":result}))?;
                 }
                 Some("session.event") => self.event(&v["params"])?,

@@ -87,7 +87,8 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   await input().fill('测试夹具：保留草稿，不调用模型');await saved();
   setStage('sol-canvas-focus-and-selection');
   const findCanvas=url=>url.pathname.endsWith('/sol-poster-brief') && url.searchParams.has('canvasTask');
-  await page.route(findCanvas,route=>route.fulfill({body:'null',contentType:'application/json'}));
+  let priorFailure=null;
+  await page.route(findCanvas,route=>route.fulfill({body:JSON.stringify(priorFailure),contentType:'application/json'}));
   const openCanvasChat=()=>tool(page,'画布设计');
   const instructions=page.getByRole('textbox',{name:'画布设计要求',exact:true});
   const allowReview=page.getByRole('checkbox',{name:/允许一次.*视觉审稿/});
@@ -109,8 +110,58 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   await tool(page,'对话改图');
   assert.equal(await input().inputValue(),'测试夹具：保留草稿，不调用模型');
   assert.equal(state().conversationDraft.quickEditTargetId,'shape:target-b','Design selection cannot retarget the hidden image composer');
+  const question='你觉得有优化的地方吗？';
+  priorFailure={id:'sco_'+'a'.repeat(64),revision:state().revision,status:'FAILED',message:question,error:'会话进程未正常结束',
+    activity:{current:null,partial:false,recent:[{action:'query_objects',result:'interrupted'}]}};
   await openCanvasChat();assert.equal(await instructions.inputValue(),'选中两张图，先调整间距');
   assert.equal(state().conversationPosts.length,0);
+  setStage('single-photo-review-permission');
+  {
+    let available=false;
+    const posts=[],reviews=[],before=state().writes;
+    await page.route('**/sol-poster-brief',route=>{
+      if(route.request().method()==='GET'){
+        const budget=Object.fromEntries(['text','vision','generate','edit'].map(k=>[k,
+          {limit:8,used:0,state:k==='vision'&&!available?'disabled':'available'}]));
+        return route.fulfill({headers:{'X-Sol-Conversation':'1','X-Sol-Pilot':'1','X-Sol-Agent':'1',
+          'X-Sol-Pilot-Budget':JSON.stringify(budget)},json:reviews});
+      }
+      const req=route.request().postDataJSON();posts.push(req);
+      const row={...req,conversation:undefined,id:'photo-review',status:'SUCCEEDED',product:'独立照片',brand:'品牌',
+        createdAt:new Date().toISOString(),error:null,result:null,review:{versionId:null,checkedHash:req.target?.assetSha256,
+          evidence:['右上角偏亮'],recommendation:'建议检查右上角反光。',editInstruction:null}};
+      reviews.push(row);return route.fulfill({json:row});
+    });
+    const choose=page.getByRole('button',{name:'选择照片审阅范围',exact:true});
+    const confirm=page.getByRole('button',{name:'确认审阅这张照片',exact:true});
+    const back=page.getByRole('button',{name:'返回画布',exact:true});
+    await instructions.fill(question);
+    assert.equal(await choose.count(),0,'Multiple images must not grant single-photo review');
+    await instructions.fill('');await image('b').click({modifiers:['Shift']});
+    await page.getByRole('button',{name:'重新编辑原要求',exact:true}).click();
+    assert.equal(await instructions.inputValue(),question);
+    await choose.click();
+    await page.getByText(/当前暂时无法看图/).waitFor();
+    assert.equal(await confirm.isDisabled(),true);
+    await back.click();assert.equal(await instructions.inputValue(),question);
+    assert.equal(posts.length,0);
+    available=true;
+    await instructions.press('Enter');await confirm.waitFor();
+    await image('b').click();await page.getByText('照片或版本已变化',{exact:true}).waitFor();
+    assert.equal(await confirm.isDisabled(),true);
+    await back.click();await image('a').click();assert.equal(await instructions.inputValue(),question);
+    await choose.click();await confirm.waitFor();
+    assert.equal(posts.length,0,'Selection and Enter only open a review card');
+    await confirm.click();await page.getByText(/建议检查右上角反光/).waitFor();
+    assert.equal(posts.length,1);
+    assert.deepEqual(posts[0].conversation,{message:question,access:'review',inspectImage:true});
+    assert.equal(posts[0].target.shapeId,'shape:target-a');
+    assert.equal(posts[0].documentRevision,state().revision);
+    assert.equal(posts[0].action,undefined);
+    assert.equal(state().writes,before);
+    await page.unroute('**/sol-poster-brief');
+    check('photo-review-one-opt-in-no-generation-no-mutation-retains-draft-on-cancel-and-invalidation');
+  }
   await tool(page,'对话改图');
   await page.unroute(findCanvas);
   check('sol-canvas-select-collapse-restore-clears-visual-consent-and-preserves-both-composers');

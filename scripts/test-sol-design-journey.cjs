@@ -317,7 +317,17 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
   };
   const contents=await artwork(page);
   for(const f of [...frames,{id:'bottle',w:720,h:1380}])publish(f.id,Buffer.from(contents[f.id],'base64'),f.w,f.h);
-  const doc=scene(contracts,assets);
+  let doc=scene(contracts,assets);
+  if (!preview && process.env.NOVART_OWNED_MASTER==='1' && process.env.NOVART_OWNED_PRODUCT_MASTER==='1') {
+    // A saved aligned stack. The lower layer is opaque, the upper layer is
+    // the transparent cup cutout. Both go through the normal raw-asset route.
+    const index=doc.items.findIndex(i=>i.id===productId(frames[1])), cup=doc.items[index];
+    const plate=assets.get('wide');
+    cup.groupId='group:journey-stack';
+    doc.items.splice(index,0,{...cup,id:'shape:photo-plate',url:plate.url,assetId:plate.assetId,
+      assetSha256:plate.assetSha256,imageNumber:undefined});
+    doc=contracts.assignOwnedImageNames(doc);
+  }
   if(preview)await preview.setup(page,doc);
   await seed(doc,[...assets.values()]);
   const start=await read();
@@ -366,15 +376,19 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
       assert.equal(req.inspect.scope,'rendered_frame');
       assert.deepEqual(req.selectedIds,[req.inspect.frameId]);
       assert(!req.parentTaskId && !req.constraints && !req.candidateId);
-      const frame=(await read()).items.find(i=>i.id===req.inspect.frameId);
+      const saved=await read();
+      const frame=saved.items.find(i=>i.id===req.inspect.frameId);
       assert.equal(frame.kind,'frame');
       const requestId='svi_'+hash(req.mutationId).slice(0,32);
+      // The UI fixture binds the simulated review and its receipt to one
+      // snapshot. sol-frame-review.test.ts checks the actual rendered bytes.
+      const renderSha256=hash(JSON.stringify([saved,req.revision,frame.id]));
       return contracts.SolCanvasTaskView.parse({
         id:'sco_'+hash(req.mutationId),mutationId:req.mutationId,revision:req.revision,status:'SUCCEEDED',error:null,
         recommendation:'试着缩短副标题和主标题的距离。',message:req.message,
-        visual:{...req.inspect,revision:req.revision,renderSha256:hash(frame.id),width:frame.w,height:frame.h,evidence:['固定观察']},
-        visualReceipt:{requestId,scope:req.inspect.scope,state:'valid',serviceDispatch:'attempted',localReservation:'reserved',
-          settlement:'provider_usage_reported',updatedAt:new Date().toISOString()},
+        visual:{...req.inspect,revision:req.revision,renderSha256,width:frame.w,height:frame.h,evidence:['固定观察']},
+        visualReceipt:{requestId,inputSha256:renderSha256,scope:req.inspect.scope,state:'valid',serviceDispatch:'attempted',
+          provider:{requestId,dispatch:'attempted'},localReservation:'reserved',settlement:'pending',updatedAt:new Date().toISOString()},
       });
     }
     assert.equal(req.inspect,undefined);

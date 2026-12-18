@@ -11,12 +11,16 @@ export const layouts = {
 // Artwork colours, independent of the editor theme. Saved as ordinary editable
 // fills, strokes and type attributes so existing documents need no migration.
 export const masterStyles = {
-  paper: { label: "纸感", paper: "#f8f6ee", ink: "#233b32", accent: "#826441", title: "serif" },
-  forest: { label: "墨绿", paper: "#153931", ink: "#fffaf0", accent: "#e1c38e", title: "serif" },
-  minimal: { label: "极简", paper: "#ffffff", ink: "#191a1d", accent: "#53555c", title: "sans" },
+  paper: { label: "纸感", paper: "#f8f6ee", plate: "#ebd8c2", ink: "#233b32", accent: "#826441", title: "serif" },
+  forest: { label: "墨绿", paper: "#153931", plate: "#e6dfce", ink: "#fffaf0", accent: "#e1c38e", title: "serif" },
+  minimal: { label: "极简", paper: "#ffffff", plate: "#f1f2f3", ink: "#191a1d", accent: "#53555c", title: "sans" },
 } as const;
 export type MasterLayout = keyof typeof layouts;
-export type MasterCopy = { title: string; subtitle: string; kicker: string; style?: keyof typeof masterStyles };
+export type MasterCopy = {
+  title: string; subtitle: string; kicker: string; style?: keyof typeof masterStyles;
+  /** Explicit selection in the local preview only. The default keeps the full stack. */
+  foregroundId?: string;
+};
 
 export function masterSources(doc: Doc, id: string, workspace: string) {
   assertOwnedDocumentWritable(doc);
@@ -40,10 +44,16 @@ export function masterSources(doc: Doc, id: string, workspace: string) {
 
 export type MasterMeasure = (value: string, size: number, face: string) => number;
 export function composeMaster(doc: Doc, sourceId: string, key: MasterLayout, copy: MasterCopy, workspace: string, measure: MasterMeasure, wide = false) {
-  const sources = masterSources(doc, sourceId, workspace), original = sources[0]!;
+  // Validate the complete selected stack before narrowing. A missing layer,
+  // protected group or stale selection must never fall back to a different image.
+  const stack = masterSources(doc, sourceId, workspace);
+  const sources = copy.foregroundId === undefined ? stack : stack.filter(i => i.id === copy.foregroundId);
+  if (copy.foregroundId !== undefined && (stack.length < 2 || sources.length !== 1 || sources[0]!.opacity !== 1))
+    throw new Error("请从当前图片组中选择一层不透明度为 100% 的商品前景。");
+  const original = sources[0]!;
   const area = bounds(doc.items)!;
   const x = Math.ceil(area.x + area.w) + 96, y = Math.round(original.y);
-  const { paper, ink, accent, title: face } = masterStyles[copy.style ?? "paper"];
+  const { paper, plate, ink, accent, title: face } = masterStyles[copy.style ?? "paper"];
   const { width: w, height: h, image: [ix, iy, iw, ih] } = wide && key === "editorial"
     ? { ...layouts.editorial, width: 1920, height: 1080, image: [840, 0, 1080, 1080] as const }
     : layouts[key];
@@ -54,6 +64,11 @@ export function composeMaster(doc: Doc, sourceId: string, key: MasterLayout, cop
   const width = original.w * factor, height = original.h * factor;
   const groupId = sources.length > 1 ? "group:" + crypto.randomUUID() : undefined;
   const items: Item[] = [...doc.items, frame];
+  if (copy.foregroundId) items.push({
+    kind: "shape", shape: "rect", id: uid(), parentId: doc.pageId, frameId: frame.id,
+    x: x + ix, y: y + iy, w: iw, h: ih, rotation: 0, opacity: 1,
+    fill: plate, stroke: "none", strokeWidth: 0,
+  });
   for (const source of sources) {
     const fresh = { ...source, id: uid(), groupId, parentId: doc.pageId, frameId: frame.id,
       sourceShapeId: source.id, x: x + ix + (iw - width) / 2, y: y + iy + (ih - height) / 2, w: width, h: height };

@@ -20,7 +20,7 @@ const report = {isolated: true, realBackend: false, realProvider: false, realAut
 let browser, server, contracts, page, stage = 'compile', reject = false, loseResponse = false, delayPut = 0;
 let draft = null, postInputs = [], putInputs = [], messages = [], receipts = new Map(), decisions = new Map();
 let archiveRetries = [], generationPosts = 0, retryRelease = null, delayRetry = false;
-let delayedMessageRead = null, messageReadRelease = null;
+let delayedMessageRead = null, messageReadRelease = null, transientReadFailure = null;
 const messageReads = new Map();
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf6EAAAAASUVORK5CYII=', 'base64');
 const references = [1, 2].map(number => ({referenceId: `shape:image${number}`, shapeId: `shape:image${number}`, name: `图片${number}`, assetId: `asset${number}`,
@@ -57,6 +57,7 @@ async function handle(req, res) {
     if (url.pathname.includes('/projects/fixture-other-project/')) {assert.equal(req.method,'GET');await new Promise(resolve=>setTimeout(resolve,600));return json(res,{messages:[],nextCursor:null,draft:null});}
     if (req.method === 'GET') {
       const id = url.searchParams.get('messageId'); if (id) messageReads.set(id, (messageReads.get(id) ?? 0) + 1);
+      if (id && id === transientReadFailure) {transientReadFailure = null; return json(res, {error: '读取进度时连接中断'}, 503);}
       const snapshot = structuredClone(id ? messages.find(row => row.messageId === id) : {messages: [...messages].reverse(), nextCursor: null, draft});
       if (id && id === delayedMessageRead) {delayedMessageRead = null; await new Promise(resolve => {messageReadRelease = resolve;});}
       return json(res, snapshot);
@@ -82,9 +83,13 @@ async function handle(req, res) {
         return json(res,existing.row,202);
       }
       const source=messages.find(message=>message.messageId===choiceKey); assert.ok(source?.originalInput);
-      const option=(input.decision.kind==='clarification'?source.intent.options:source.intent.correctionOptions).find(option=>option.id===input.decision.optionId);assert.ok(option);
       for(const key of ['text','references','sizeSelection','quickEditTargetId','psdLayerMode','psdLayerCount','requestedSize'])assert.deepEqual(input[key],source.originalInput[key]);
-      intent={...source.intent,action:option.action,targetReferenceId:option.targetReferenceId,referenceIds:option.referenceIds,imagePrompt:option.imagePrompt,clarification:null,options:[],correctionOptions:[]};
+      if (input.decision.kind==='direct') {
+        assert.equal(source.generation,null);assert.equal(source.intent.modelStatus,'UNKNOWN');assert.equal(intent.action,'generate');
+      } else {
+        const option=(input.decision.kind==='clarification'?source.intent.options:source.intent.correctionOptions).find(option=>option.id===input.decision.optionId);assert.ok(option);
+        intent={...source.intent,action:option.action,targetReferenceId:option.targetReferenceId,referenceIds:option.referenceIds,imagePrompt:option.imagePrompt,clarification:null,options:[],correctionOptions:[]};
+      }
     }
     const row = {messageId: 'scm_' + crypto.randomBytes(10).toString('hex'), mutationId: input.mutationId, projectId: fixture.projectId,
       text: input.text, references: input.references, originalInput:input, status: intent.action === 'clarify' ? 'CLARIFICATION' : 'SUCCEEDED', intent, generation: null, error: null,
@@ -526,6 +531,40 @@ createRoot(document.getElementById('root')!).render(<Fixture/>);`);
   assert.equal(unknownChoice.decision.sourceMessageId,'lost-choice-message');assert.equal(await button('用两张图创作海报').isDisabled(),true);
   await button('检查上次提交').click();await button('检查上次提交').waitFor({state:'hidden'});assert.equal(postInputs.length,choiceUnknownPosts+2);assert.equal(postInputs.at(-1).mutationId,unknownChoice.mutationId);assert.equal(messages.length,choiceAcceptedCount);assert.equal(await input().inputValue(),'选择丢回复也保留当前草稿');
   check('lost-structured-choice-replays-exact-mutation-on-explicit-check-without-erasing-composer');
+
+  stage='intent-recovery';
+  const originalText=contracts.StudioConversationInput.parse({mutationId:crypto.randomUUID(),text:'胡桃木音箱摄影，暖白色书房，自然光',
+    references:[],sizeSelection:{ratioKey:'1:1',resolutionTier:'1K'},psdLayerMode:'AUTO',documentRevision:1,workflowRevision:0});
+  const interrupted=row(null,{messageId:'missed-intent',mutationId:originalText.mutationId,text:originalText.text,
+    originalInput:originalText,status:'CLARIFICATION',clarification:'等待需求识别超时。已保留原要求，未启动生图，也不会自动重试。',
+    intent:{...modelIntent,prompt:originalText.text,referenceIds:[],options:[],modelStatus:'UNKNOWN',modelFailure:{code:'PROVIDER_TIMEOUT',stage:'provider',upstreamStatus:null}}});
+  const initialPosts=postInputs.length;
+  transientReadFailure=interrupted.messageId;
+  await show([{...interrupted,status:'RUNNING',intent:null,clarification:null,createdAt:new Date(Date.now()-14500).toISOString()}]);
+  await page.getByText(/仍在确认需求/).waitFor();
+  await page.getByText(/正在重新查询原任务/).waitFor();
+  messages=[interrupted];
+  await input().fill('保留我正在编辑的下一单');await saved();
+  await button('按原文生成新图').waitFor({timeout:12000});
+  assert.equal(pollCount(interrupted.messageId),2);
+  await button('按原文生成新图').click();await page.getByText(/将使用生图和 PSD 分层额度/).waitFor();
+  await page.getByRole('group',{name:'确认另建生图任务'}).getByRole('button',{name:'取消'}).click();
+  assert.equal(postInputs.length,initialPosts);assert.equal(draft.text,'保留我正在编辑的下一单');
+  check('transient-read-recovers-and-cancel-keeps-intent-and-next-draft-without-post');
+  await button('按原文生成新图').click();
+  loseResponse=true;await button('确认生成新图').click();await button('检查上次提交').waitFor();
+  await button('检查上次提交').click();await button('检查上次提交').waitFor({state:'hidden'});
+  assert.equal(postInputs.length,initialPosts+1);assert.equal(messages.length,2);
+  assert.equal(await button('按原文生成新图').count(),0);assert.equal(await input().inputValue(),draft.text);
+  assert.deepEqual(postInputs.at(-1).decision,{kind:'direct',optionId:'original-text',sourceMessageId:interrupted.messageId});
+  assert.notEqual(postInputs.at(-1).mutationId,originalText.mutationId);assert.equal(messages[0].intent.modelStatus,'UNKNOWN');
+  check('direct-creation-needs-confirmation-and-lost-receipt-is-read-only');
+  const pinned={...frozenInput,quickEditTargetId:references[0].referenceId};
+  await show([{...interrupted,mutationId:pinned.mutationId,text:pinned.text,originalInput:pinned,references}]);
+  assert.equal(await button('按原文生成新图').count(),0);await button('重新编辑').click();await saved();
+  assert.equal(draft.quickEditTargetId,pinned.quickEditTargetId);assert.deepEqual(draft.references,references);
+  assert.equal(postInputs.length,initialPosts+1);
+  check('unknown-intent-with-images-restores-only-the-pinned-draft');
 
   stage='responsive-composer';await show([recoverRow]);await button('重新编辑').click();await saved();
   for (const viewport of [{width:1100,height:900},{width:390,height:740},{width:1100,height:600}]) {

@@ -1,10 +1,12 @@
-import { StudioConversationIntent, StudioConversationModelRequest, StudioConversationModelResponse, type StudioConversationInput, type StudioConversationReference } from "@brandai/contracts";
+import { StudioConversationIntent, StudioConversationModelRequest, StudioConversationModelResponse, type StudioConversationInput, type StudioConversationReference, type AiFailureInfo } from "@brandai/contracts";
 import { parseStudioConversationIntent, studioConversationNonActionable } from "./studio-conversation-intent";
 import { studioConversationFeedback } from "./studio-conversation-feedback";
 import { intentFromConversationOption, requireExactConversationReferences, validateConversationRewrite, withConversationChoices } from "./studio-conversation-choices";
 import type { ConversationVisualContext } from "./studio-conversation-context";
 import { getEffectiveAiSettings } from "./settings";
 import { ai } from "./ai";
+import { AiServiceFailure } from "./ai-failure";
+import { UnreadableAiResponse } from "./ai-response";
 import { resolveAiService } from "./ai-service";
 import { allowedOnPreview, type StudioActor as ConversationActor } from "./studio-preview-access";
 
@@ -15,12 +17,33 @@ export async function studioConversationModelAvailable(actor?: ConversationActor
   try { await resolveAiService({ requireStudioConversationIntent: true }); return true; }
   catch { return false; }
 }
-export function unknownStudioConversationIntent(input: StudioConversationInput) {
-  const base = parseStudioConversationIntent(input);
-  return StudioConversationIntent.parse({ ...base, action: "clarify", targetReferenceId: null, referenceIds: input.references.map(ref => ref.referenceId),
-    clarification: "上一份模型意图请求的结果尚未确认，系统不会自动重试或开始生图。请先检查原消息状态。", parser: "structured-model-v2", modelStatus: "UNKNOWN", options: [], correctionOptions: [] });
+const failureText: Record<AiFailureInfo["code"], string> = {
+  SOURCE_UNAVAILABLE: "参考图片暂时读不到",
+  PROVIDER_RATE_LIMITED: "需求识别服务触发了限流",
+  PROVIDER_QUOTA_EXHAUSTED: "需求识别服务额度不足",
+  PROVIDER_AUTH: "需求识别服务授权失败",
+  PROVIDER_REQUEST_REJECTED: "服务未接受这次需求识别",
+  PROVIDER_UNAVAILABLE: "需求识别服务暂时不可用",
+  PROVIDER_TIMEOUT: "等待需求识别超时",
+  PROVIDER_NETWORK: "需求识别时连接中断",
+  PROVIDER_INVALID_RESPONSE: "识别结果不完整或与原要求冲突",
+  AI_REQUEST_FAILED: "这次需求识别结果尚未确认",
+};
+function intentFailure(error: unknown): AiFailureInfo {
+  if (error instanceof AiServiceFailure) return error.info;
+  const code = error instanceof Error && error.name === "TimeoutError" ? "PROVIDER_TIMEOUT"
+    : error instanceof UnreadableAiResponse ? error.phase === "parse" ? "PROVIDER_INVALID_RESPONSE" : "PROVIDER_NETWORK"
+    : "AI_REQUEST_FAILED";
+  return { code, stage: "unknown", upstreamStatus: null };
 }
-export async function resolveStudioConversationModel(input: StudioConversationInput, previous: StudioConversationReference | undefined, signal: AbortSignal, context?: ConversationVisualContext, actor?: ConversationActor) {
+export function unknownStudioConversationIntent(input: StudioConversationInput, error?: unknown) {
+  const base = parseStudioConversationIntent(input);
+  const modelFailure = intentFailure(error);
+  return StudioConversationIntent.parse({ ...base, action: "clarify", targetReferenceId: null, referenceIds: input.references.map(ref => ref.referenceId),
+    clarification: failureText[modelFailure.code] + "。已保留原要求，未启动生图，也不会自动重试。", parser: "structured-model-v2",
+    modelStatus: "UNKNOWN", modelFailure, options: [], correctionOptions: [] });
+}
+export async function resolveStudioConversationModel(input: StudioConversationInput, previous: StudioConversationReference | undefined, signal: AbortSignal, context?: ConversationVisualContext, actor?: ConversationActor, messageId?: string) {
   if (studioConversationNonActionable(input) || studioConversationFeedback(input)) return parseStudioConversationIntent(input, previous);
   if (!allowedOnPreview("STUDIO_CONVERSATION_INTENT_ENABLED", actor)) throw new Error("Conversation planner access changed");
   const request = StudioConversationModelRequest.parse({ schemaVersion: 2, text: input.text,
@@ -29,7 +52,7 @@ export async function resolveStudioConversationModel(input: StudioConversationIn
     ...(context?.lastResultImage ? { lastResultImage: context.lastResultImage } : {}),
     ...(context?.projectContext ? { projectContext: context.projectContext } : {}),
     quickEditTargetId: input.quickEditTargetId, previousResultReferenceId: previous?.referenceId ?? null, providerRetryPolicy: "never" });
-  const response = StudioConversationModelResponse.parse(await ai.studioConversationIntent(request, { signal, maxResponseBytes: 96 * 1024 }));
+  const response = StudioConversationModelResponse.parse(await ai.studioConversationIntent(request, { signal, requestId: messageId, maxResponseBytes: 96 * 1024 }));
   if (response.revision !== "structured-conversation-intent-r2") throw new Error("Planner revision mismatch");
   const decision = response.decision, allowed = new Set(input.references.map(ref => ref.referenceId));
   if (decision.action !== "clarify") requireExactConversationReferences(input, decision.targetReferenceId, decision.referenceIds);

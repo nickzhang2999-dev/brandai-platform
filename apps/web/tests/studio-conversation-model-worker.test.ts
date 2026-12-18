@@ -148,6 +148,31 @@ describe("durable structured intent claim, no real model or image calls", () => 
     f.resolve.mockRejectedValue(new Error("provider result unknown")); await runStudioConversationJob({ data: { messageId: "m" } } as any);
     expect(f.resolve).toHaveBeenCalledOnce(); expect(f.submit).not.toHaveBeenCalled(); expect(f.row.status).toBe("CLARIFICATION");
   });
+  it("uses a separate planner deadline, carries the message id, and refuses to start near expiry", async () => {
+    await runStudioConversationJob({ data: { messageId: "m" } } as any);
+    expect(f.resolve.mock.calls[0][5]).toBe("m");
+    expect(f.resolve.mock.calls[0][2]).not.toBe(f.context.mock.calls[0][5]);
+    f.row = { ...f.row, id: "new", generationRequestId: null, intentModelStartedAt: null, intent: null,
+      expiresAt: new Date(Date.now() + 2_000), status: "PENDING" };
+    await runStudioConversationJob({ data: { messageId: "new" } } as any);
+    expect(f.row).toMatchObject({ status: "FAILED", intentModelStartedAt: null });
+    expect(f.resolve).toHaveBeenCalledOnce(); expect(f.submit).toHaveBeenCalledOnce();
+  });
+  it("an explicitly confirmed direct child never calls the planner and submits only its new generation", async () => {
+    f.row.input = { ...input, decision: { kind: "direct", sourceMessageId: "previous", optionId: "original-text" } };
+    f.row.intent = parseStudioConversationIntent(input);
+    await runStudioConversationJob({ data: { messageId: "m" } } as any);
+    await runStudioConversationJob({ data: { messageId: "m" } } as any);
+    expect(f.resolve).not.toHaveBeenCalled(); expect(f.available).not.toHaveBeenCalled();
+    expect(f.submit).toHaveBeenCalledOnce(); expect(f.submit.mock.calls[0][2].prompt).toBe(input.text);
+    expect(f.gate).toHaveBeenCalledOnce();
+  });
+  it("missing confirmation for a direct child never falls through to another paid planner", async () => {
+    f.row.input = { ...input, decision: { kind: "direct", sourceMessageId: "previous", optionId: "original-text" } };
+    await runStudioConversationJob({ data: { messageId: "m" } } as any);
+    expect(f.row.status).toBe("FAILED"); expect(f.available).not.toHaveBeenCalled();
+    expect(f.resolve).not.toHaveBeenCalled(); expect(f.submit).not.toHaveBeenCalled();
+  });
   it.each(["user", "project", "reference"])("rechecks %s access after image preparation before a paid attempt", async revoked => {
     f.context.mockImplementationOnce(async () => {
       if (revoked === "user") f.db.user.findUnique = async () => ({ isActive: false });

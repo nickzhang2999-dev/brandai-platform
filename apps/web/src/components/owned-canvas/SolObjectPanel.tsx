@@ -11,6 +11,7 @@ import { compareSolProofs } from "./sol-proof-scenes";
 import { SolCompareButton } from "./SolProofDesk";
 import { SolCanvasDeliveries } from "./SolCanvasDeliveries";
 import { SolVisualReceiptDetails } from "./SolVisualReceiptDetails";
+import { frameReviewForDisplay, SolFrameReview } from "./SolFrameReview";
 import { SolComposer, type SolDesk } from "./SolDesk";
 import { SolWorkProgress } from "./SolWorkProgress";
 import { SolMark } from "./SolPersonalization";
@@ -21,6 +22,7 @@ type Props={
   reviewEntry?:{id:string;revision:number;label:string};
   dismissReview?:()=>void;
   onReviewFrame?:(id:string)=>void;
+  onPhotoQuestion?:(id:string,question:string)=>void;
   workspaceId:string;projectId:string;userId:string;readOnly:boolean;revision?:number;
   selectedIds:string[];frameId?:string;
   savedDocument?:OwnedCanvasDocument|null;
@@ -44,6 +46,19 @@ const starters=[
   ["查找标题","找出画布中所有主标题并列出它们的位置，先不修改。"],
 ] as const;
 const messageOf=(error:unknown)=>error instanceof Error?error.message:"无法读取画布任务。";
+
+// This only offers a choice. A question never grants a model permission to
+// inspect, generate or edit. Leave mixed requests and explicit edits alone.
+export function asksForPhotoFeedback(value:string){
+  const text=value.replace(/\s+/gu,"");
+  const otherScope=/画布|画框|整套|其他(?:图|照片)|多张|批量|[两三四]张|第.{1,3}[张稿幅]|[只仅]看(?:布局|位置|排版)|不调用|(?:不[要用]?|别)(?:看图|读图|审图)/u;
+  const edit=/改(?:图|成|为|一下)|修改|调成|换成|换掉|移[动至到]|挪[动至到]|向[左右上下]|放大|缩小|删除|去掉|裁[切剪]|替换|加上|新增|添加|生成|生图|重做|重绘|预演|执行|保存|导出|抠图|调色/u;
+  const command=/(?:优化|调整|改进)(?:一下|下|它|这张)|(?:帮我|请你?|直接|能不能|能否|给我|顺便|然后|再)(?:把.{0,12})?(?:优化|调整|改|修|处理)(?!建议|意见)/u;
+  if(otherScope.test(text) || edit.test(text) || command.test(text))return false;
+  return /(?:觉得|认为|感觉|哪[些里儿]|什么|有无|有没|怎么|如何|怎样).{0,28}(?:优化|改进|改善|提升|不足|问题|建议|更好|可改)/u.test(text) ||
+    /(?:优化|改进|提升|调整).{0,8}(?:建议|意见|空间|地方|余地)|评价|点评|评估|审阅|审稿|给.{0,5}建议/u.test(text) ||
+    /(?:图片?|照片|作品|设计|构图|画面|效果|觉得|感觉).{0,12}(?:怎么样|如何|好看吗|合适吗|有问题吗)/u.test(text);
+}
 const position=(n:number)=>Math.round(n*10)/10;
 type ObjectReadback=NonNullable<SolCanvasTaskView["execution"]>["objects"][number];
 
@@ -84,7 +99,7 @@ async function canvasRequest(endpoint:string,userId:string,body?:object,signal?:
   return SolCanvasTaskView.nullable().parse(result);
 }
 
-export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,savedDocument,onDelivery,reviewEntry,dismissReview,onReviewFrame,selectedIds,frameId,prepare,refresh,source,activePanel=true,onOpenBrief,generations,onOpenTask,onCanvasEmpty,hasImageHistory,desk}:Props){
+export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,savedDocument,onDelivery,reviewEntry,dismissReview,onReviewFrame,onPhotoQuestion,selectedIds,frameId,prepare,refresh,source,activePanel=true,onOpenBrief,generations,onOpenTask,onCanvasEmpty,hasImageHistory,desk}:Props){
   const base="/api/workspaces/"+encodeURIComponent(workspaceId)+"/projects/"+encodeURIComponent(projectId)+"/sol-poster-brief";
   const [row,setRow]=useState<SolCanvasTaskView|null>(null);
   const [localMessage,setLocalMessage]=useState("");
@@ -279,8 +294,17 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     desk.selected?.length===1 && desk.selected[0]===frameId && selectedIds.length===1 && selectedIds[0]===frameId &&
     !parentTaskId && !message.trim() && !constraints && !visual &&
     !(row && !row.execution && (row.recoverablePreviewId || (row.preview && kept!==row.preview.previewId)));
-  async function submit(critique=false){
+  const photoQuestion=onPhotoQuestion && !blocked && !sourceStale && !visual && !constraints && !frameId && !goals &&
+    !reviewEntry && !parentTaskId && !candidateId && !pending.current &&
+    (!row || row.status==="FAILED" && !row.preview && !row.recoverablePreviewId && !row.parentTaskId && !row.visualReceipt && !row.execution) &&
+    selectedIds.length===1 && desk?.selected?.length===1 && desk.selected[0]===selectedIds[0] &&
+    asksForPhotoFeedback(message);
+  async function submit(critique=false,layoutOnly=false){
     if((critique ? !canCritique : blocked) || action.current || unresolved.current)return;
+    if(!critique && !layoutOnly && photoQuestion){
+      onPhotoQuestion?.(selectedIds[0]!,message);
+      return;
+    }
     dismissReview?.();
     atEnd.current=true;
     action.current=true;setBusy(true);setError("");
@@ -417,7 +441,12 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         <Eye aria-hidden size={15} className="ml-auto shrink-0 text-muted-foreground"/>
       </label>
   </>;
-  const turnText=desk && (row?.recommendation || row?.question);
+  const frameReview=useMemo(()=>sourceStale && row?.visual?.scope==="rendered_frame" ? {state:"unverified" as const}
+    :frameReviewForDisplay(row,desk?.stale || error ? null : savedDocument,revision),
+    [row,sourceStale,desk?.stale,error,savedDocument,revision]);
+  const recommendation=frameReview?.state==="unverified" && !row?.preview && row?.visualReceipt?.state==="valid"
+    ? undefined : row?.recommendation;
+  const turnText=desk && (recommendation || row?.question);
   const withheld=!!row?.preview && kept===row.preview.previewId;
   const continueSummary=<>
     <p className="break-words">{row?.goal??linked?.goal??row?.message}</p>
@@ -462,7 +491,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     {desk && (error || unresolved.current && !busy) && refreshButton}
     {withdrawal && withdrawal.id===row?.id && active(row) && !error && <p role="status" className="text-xs text-muted-foreground">{withdrawal.note}</p>}
     {desk && row?.activity && !sourceStale && !error
-      ? <SolWorkProgress key={row.id} activity={row.activity} running={active(row)} expanded={desk.prefs.expanded} reduce={desk.prefs.reduce}/>
+      ? <SolWorkProgress key={"progress-"+row.id} activity={row.activity} running={active(row)} expanded={desk.prefs.expanded} reduce={desk.prefs.reduce}/>
       : active(row) && !error && <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
       <LoaderCircle aria-hidden size={14} className={desk?.prefs.reduce?"":"motion-safe:animate-spin"}/>
       {row?.status==="PENDING"?"画布任务已提交，正在排队…":(desk?.prefs.name??"Sol")+" 正在检查画布…"}
@@ -473,7 +502,17 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
       <p role="status">已撤回排队任务，尚未开始执行。</p>
       {!readOnly && row.message && !message.trim() && <button className="sd-link min-h-8" type="button" disabled={frozen}
         onClick={()=>{setMessage(row.message!);setVisual(false);setConstraints(undefined);}}>重新编辑原要求</button>}
-    </div> : row?.error && <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-xs text-destructive">{row.recoveredFrom?"原会话中断 · ":""}{row.error}</p>}
+    </div> : row?.error && <div className="space-y-1 text-xs leading-5">
+      <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-destructive">{row.recoveredFrom?"原会话中断 · ":""}{
+        row.error==="会话进程未正常结束" && row.activity?.recent.at(-1)?.action==="query_objects" &&
+        row.activity.recent.at(-1)?.result==="interrupted" && !row.execution && !row.visualReceipt && !row.visual
+          ? "查找画布对象时中断了。这次没有读取图片内容，也没有保存修改。可以重新编辑原问题，确认看图范围后再发送。"
+          : row.error}</p>
+      {row.status==="FAILED" && !readOnly && row.message && !row.recoverablePreviewId && !row.visualReceipt &&
+        !row.parentTaskId && !parentTaskId && !message.trim() && !sourceStale && !row.execution &&
+        <button type="button" className="sd-link min-h-8" disabled={frozen}
+          onClick={()=>{setVisual(false);setConstraints(undefined);setMessage(row.message!);composer.current?.focus();}}>重新编辑原要求</button>}
+    </div>}
     {!desk && empty && !readOnly && <div className="space-y-1 pt-3">
       <p className="text-base font-semibold">想先调整哪里？</p>
       <p className="text-xs leading-5 text-muted-foreground">直接描述目标，或在画布上选中对象。Sol 会先展示改动，等你确认后再保存。</p>
@@ -523,7 +562,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     </section>}
     {row?.recoveredFrom && !row.execution && <p role="status">已重新核对工具预演。请检查下面的实际改动，确认后才会保存。</p>}
     {!desk && row?.message && !parentTaskId && <p className="break-words text-xs text-muted-foreground">上次需求 · {row.message}</p>}
-    {!desk && row?.recommendation && <p className="whitespace-pre-wrap text-[13px] leading-6">{row.recommendation}</p>}
+    {!desk && recommendation && <p className="whitespace-pre-wrap text-[13px] leading-6">{recommendation}</p>}
     {row?.status==="SUCCEEDED" && row.delivery && onDelivery && <section aria-label="多尺寸排版建议"
       className="space-y-2.5 rounded-2xl border border-border bg-card p-3 text-xs leading-5">
       <h3 className="break-words text-sm font-semibold">{row.delivery.title}</h3>
@@ -586,21 +625,17 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
       <p>已检索到的确认经验 · {row.memoryCount??0} 条</p>
       <p className="text-muted-foreground">技能库版本 {row.trace.libraryRevision.slice(0,12)} · 是否采用以实际保存结果为准</p>
     </details>}
-    {row?.visual && row.visualReceipt?.state==="valid" && row.status==="FAILED" &&
+    {row?.visual && frameReview?.state!=="unverified" && row.visualReceipt?.state==="valid" && row.status==="FAILED" &&
       <p className="text-xs leading-5">视觉审稿已完成，后续答复未完成。下方保留了原审稿结果，无需重复看图。</p>}
-    {row?.visual && <details open={row.status==="FAILED" || desk?.prefs.expanded} className="space-y-1 text-xs"><summary>视觉审稿 · 版本 {row.visual.revision}</summary>
+    {frameReview ? <SolFrameReview review={frameReview} expanded={row?.status==="FAILED" || !!desk?.prefs.expanded}
+      onOpen={desk && row?.status==="SUCCEEDED" ? onReviewFrame : undefined}/> :
+      row?.visual && <details open={row.status==="FAILED" || desk?.prefs.expanded} className="space-y-1 text-xs"><summary>视觉审稿 · 版本 {row.visual.revision}</summary>
       <ul className="space-y-1">{row.visual.evidence.map((value,index)=><li key={index}>{value}</li>)}</ul></details>}
     {row?.visualReceipt && <SolVisualReceiptDetails receipt={row.visualReceipt}/>}
-    {desk && row?.visual?.scope==="rendered_frame" && row.visual.frameId && row.visualReceipt?.state==="valid" &&
-      row.status==="SUCCEEDED" && onReviewFrame && <div className="flex flex-wrap items-center gap-2 text-xs">
-      {row.revision===revision && savedDocument?.items.some(i=>i.id===row.visual?.frameId && i.kind==="frame") ? <>
-        <button type="button" className={button} onClick={()=>onReviewFrame(row.visual!.frameId!)}>对照审稿原画框</button>
-      </> : <span>当前画布已变更，以上为历史审稿意见。</span>}
-    </div>}
     </div>
     {desk?<SolComposer desk={desk} value={message} onChange={setMessage} maxLength={SOL_REQUEST_MAX_LENGTH}
       label="画布设计要求" placeholder={working?"先写下一条，完成后再发送":row || parentTaskId?"继续说说你的想法…":onDelivery && selectedIds.length?"试试「标题用春日，做一套主图、竖版海报和横幅」":"描述想调整的画面或文字…"}
-      onSend={()=>void submit()} disabled={blocked} locked={readOnly} action="准备画布操作" busy={working}
+      onSend={()=>void submit()} disabled={blocked} locked={readOnly} action={photoQuestion?"选择照片审阅范围":"准备画布操作"} busy={working}
       settings={<div className="space-y-3">
         {settings}
         {!error && !unresolved.current && <div className="flex items-center justify-between">
@@ -612,13 +647,15 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
           ? <button type="button" className="sd-link underline" onClick={()=>desk.switchMode("image")}>查看原图对话</button>
           : "可在本轮设置中重新读取。"}</span>
         :reviewEntry?<div className="grid gap-2" data-testid="sol-frame-consent">
-          <span>{canCritique ? reviewEntry.label+" · 版本 "+reviewEntry.revision+"。仅发送这一幅的渲染图，核对商品、文字和构图。会使用视觉与文字模型，不改画布。"
+          <span>{canCritique ? reviewEntry.label+" · 版本 "+reviewEntry.revision+"。仅发送这一幅的渲染图与框内排版测量，核对商品、文字和构图。会使用视觉与文字模型，不改画布。"
             : !loaded || working ? "正在核对画框与任务状态…" : "请核对当前选区、保存状态和待处理的任务，或返回审稿重新选取画框。"}</span>
           <div className="flex flex-wrap gap-2">
             <button type="button" className={primary} disabled={!canCritique} onClick={()=>void submit(true)}>确认审稿一次</button>
             <button type="button" className={button} disabled={busy} onClick={dismissReview}>取消</button>
           </div>
         </div>
+        :photoQuestion?<span>发送后先确认是否看这张照片。<button type="button" className="sd-link underline"
+          onClick={()=>void submit(false,true)}>仅问布局（只用文字模型）</button></span>
         :visual?<span>已允许一次{frameId?"所选画框":"整张画布"}视觉审稿</span>
         :working && message.trim()?<span>保留补充内容，完成后由你发送。</span>:undefined}
       empty={empty && !readOnly}/> :

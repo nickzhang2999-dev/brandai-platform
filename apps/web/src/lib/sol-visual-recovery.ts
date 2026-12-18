@@ -8,6 +8,7 @@ import { pilotAccount, type PilotScope } from "./sol-pilot-binding";
 import type { SolVisualExecution } from "./sol-visual-receipt";
 import { requireArtifactWrite } from "./studio-generation-artifacts";
 import { reviewFidelity } from "./studio-visual-fidelity-review";
+import { canvasReviewFinding } from "./sol-frame-review";
 
 const operations = {
   canvas: {kind:"SOL_CANVAS_OBJECTS_V1",slot:"visualReceipt"},
@@ -84,7 +85,8 @@ function recoveredReceipt(ticket:Ticket, original:SolVisualExecutionReceipt, raw
   if(plan){
     const review=reviewFidelity({revision:plan.revision,inputSha256:plan.inputSha256,plan,
       unavailableReason:null,editSource:null,imageTool:false,referenceImages:[]},ticket.inputSha256,visualFidelityReport,true);
-    valid=valid && !!review?.checkPerformed && review.overall!=="unknown" &&
+    valid=valid && (ticket.operation!=="canvas" || !!canvasReviewFinding(review)) &&
+      !!review?.checkPerformed && review.overall!=="unknown" &&
       review.checks.length===visualFidelityReport?.checks.length && review.checks.length>0 &&
       review.checks.every(check=>check.status!=="unknown" && (check.id!=="preserve" || check.status==="pass"));
   }

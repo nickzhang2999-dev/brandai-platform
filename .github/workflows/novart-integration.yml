@@ -156,6 +156,7 @@ jobs:
                   'engine-export-includes-offscreen-images-from-the-full-document',
                   'gzip-save-reopen-retains-all-226-records-camera-stacking-text-and-brush'} <= set(engine['checks'])
           target_checks = {
+              'photo-review-one-opt-in-no-generation-no-mutation-retains-draft-on-cancel-and-invalidation',
               'switching-to-discussion-cancels-unsubmitted-direct-image-and-keeps-draft',
               'explicit-image-click-locks-composer-during-material-lookup',
               'rapid-a-to-b-selection-ignores-late-a-response-without-submitting',
@@ -290,6 +291,9 @@ jobs:
           assert report['passed'] is True and report['isolated'] is True
           assert report['realBackend'] is False and report['realProvider'] is False and report['realAuthentication'] is False
           assert report['providerCalls'] == 0 and len(report['checks']) >= 40
+          assert {'transient-read-recovers-and-cancel-keeps-intent-and-next-draft-without-post',
+                  'direct-creation-needs-confirmation-and-lost-receipt-is-read-only',
+                  'unknown-intent-with-images-restores-only-the-pinned-draft'} <= set(report['checks'])
           assert {'explicit-composer-target-restores-from-server-draft-after-refresh',
                   'natural-language-with-explicit-target-modifies-one-image-and-retains-other-references',
                   'removing-the-selected-reference-clears-the-persisted-edit-target',
@@ -385,8 +389,11 @@ jobs:
             tests/sol-object-panel-browser.test.ts tests/sol-design-canvas-browser.test.ts \
             tests/sol-desk-browser.test.ts tests/sol-personal-browser.test.ts tests/sol-proof-inspection.test.ts
           node -e 'const r = require(process.argv[1])
-            if (!r.success || r.numPassedTests < 44 || r.numPassedTests !== r.numTotalTests)
+            if (!r.success || r.numPassedTests < 52 || r.numPassedTests !== r.numTotalTests)
               throw Error("Incomplete Sol browser suite")' "$RUNNER_TEMP/sol-browser.json"
+          export NOVART_CHROMIUM_EXECUTABLE="$TEST_CHROME"
+          NOVART_OWNED_PRODUCT_MASTER=1 node scripts/check-sol-master.cjs
+          NOVART_OWNED_SET_REVIEW=1 node scripts/check-sol-master.cjs
       - name: Verify complete project delivery ZIPs against PostgreSQL
         run: SOL_AGENT_TEST_DB="$DATABASE_URL" pnpm -F web exec vitest run tests/project-delivery-integrity-postgres.test.ts
       - name: Compare both archived edits through PostgreSQL and the Python visual adapter
@@ -586,15 +593,16 @@ jobs:
           export SOL_AGENT_TEST_DB="$DATABASE_URL"
           pnpm -F @brandai/db exec prisma migrate deploy
           pnpm -F web exec vitest run tests/sol-pilot-budget-postgres.test.ts tests/sol-continuous-pilot-postgres.test.ts tests/sol-object-product-postgres.test.ts
-          # Use the image's own DSH runtime. Model and Omni endpoints are isolated fixtures.
+          # Use the image's own DSH runtime. All providers are isolated fixtures.
           docker run --rm -i --network host --entrypoint sh --workdir /app/apps/web \
             -e DATABASE_URL -e SOL_AGENT_TEST_DB -e AUTH_SECRET "$WEB_IMAGE" -eu <<'SH'
           node node_modules/vitest/vitest.mjs run --no-file-parallelism --reporter=default --reporter=json \
             --outputFile=/tmp/sol-methods.json tests/sol-omni-verification-postgres.test.ts \
-            tests/sol-omni-brief-postgres.test.ts tests/sol-omni-dsh.integration.test.ts
+            tests/sol-omni-brief-postgres.test.ts tests/sol-omni-dsh.integration.test.ts \
+            tests/sol-canvas-budget.integration.test.ts tests/studio-conversation-direct-postgres.test.ts
           node -e 'const r = require("/tmp/sol-methods.json")
-            if (!r.success || r.numPassedTests < 18 || r.numPassedTests !== r.numTotalTests)
-              throw Error("Incomplete Sol method verification suite")'
+            if (!r.success || r.numPassedTests < 22 || r.numPassedTests !== r.numTotalTests)
+              throw Error("Incomplete Sol method and conversation recovery suite")'
           SH
           # The normal Web job has no database and skips these cases.
           pnpm -F web exec vitest run tests/sol-text-reservation-postgres.test.ts \

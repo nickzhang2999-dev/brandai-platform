@@ -19,6 +19,7 @@ import { readConversationProjectContext, withStudioProjectContext, studioProject
 const CLAIM_MS = 60_000;
 export async function runStudioConversationJob(job: Job<{ messageId: string }>) {
   const token = randomUUID();
+  const leaseDeadline = Date.now() + CLAIM_MS - 5_000;
   const row = await prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT "id" FROM "StudioConversationMessage" WHERE "id" = ${job.data.messageId} FOR UPDATE`;
     const found = await tx.studioConversationMessage.findUnique({ where: { id: job.data.messageId }, include: { conversation: true } });
@@ -41,6 +42,14 @@ export async function runStudioConversationJob(job: Job<{ messageId: string }>) 
       await validateConversationReferences(tx, workspaceId, projectId, input.references, row.acceptedCanvas);
     };
     await prisma.$transaction(authorize);
+    if (input.decision?.kind === "direct") {
+      // Missing or altered confirmation must fail closed, never fall back to
+      // a second planner request or a guessed modification after recovery.
+      const frozen = StudioConversationIntent.safeParse(row.intent);
+      if (row.intentModelStartedAt || !frozen.success || frozen.data.action !== "generate" || frozen.data.prompt !== input.text ||
+          frozen.data.parser !== "safe-rules-v1" || frozen.data.imagePrompt || frozen.data.targetReferenceId || frozen.data.referenceIds.length)
+        throw new ApiException(409, "原文生图确认信息不完整，未调用模型。请检查原任务。");
+    }
     let previous: StudioConversationReference | undefined;
     // A result is a unique continuation target only when it is also explicitly
     // in this message's references; previous history never invents a target ID.
@@ -62,7 +71,11 @@ export async function runStudioConversationJob(job: Job<{ messageId: string }>) 
     else if (row.intent) intent = StudioConversationIntent.parse(row.intent);
     else if (row.intentModelStartedAt) intent = unknownStudioConversationIntent(input);
     else if (await studioConversationModelAvailable(actor)) {
-      const signal = AbortSignal.timeout(Math.max(1, Math.min(30_000, row.expiresAt.getTime() - Date.now())));
+      // Do not charge image preparation time against the planner's 25s.
+      // Leave room for service discovery, response parsing and persistence.
+      const deadline = Math.min(leaseDeadline, row.expiresAt.getTime());
+      if (deadline - Date.now() < 30_000) throw new ApiException(409, "等待队列超时，未发起需求识别或生图，请重新编辑。");
+      const signal = AbortSignal.timeout(Math.max(1, Math.min(20_000, deadline - Date.now() - 30_000)));
       // Preparation can fail without a paid call. Claim only after authorized
       // image reads and resizing succeed; never label that failure as UNKNOWN.
       const context = await loadStudioConversationContext(workspaceId, projectId, row.conversationId, row.createdAt, input, signal);
@@ -73,15 +86,18 @@ export async function runStudioConversationJob(job: Job<{ messageId: string }>) 
       const claimed = await prisma.$transaction(async tx => {
         await authorize(tx);
         signal.throwIfAborted();
+        if (deadline - Date.now() < 30_000) throw new ApiException(409, "准备参考资料超时，未发起需求识别或生图，请重新编辑。");
         return tx.studioConversationMessage.updateMany({ where: { id: row.id, attemptToken: token, status: "RUNNING", intentModelStartedAt: null, intent: { equals: Prisma.DbNull }, expiresAt: { gt: new Date() } },
           data: { intentModelStartedAt: new Date() } });
       });
       if (!claimed.count) intent = unknownStudioConversationIntent(input);
       else {
         const started = Date.now();
-        try { intent = await resolveStudioConversationModel(input, previous, signal, context, actor); }
-        catch { intent = unknownStudioConversationIntent(input); }
-        console.info("[studio-intent]", JSON.stringify({ revision: "r2", status: intent.modelStatus, elapsedMs: Date.now() - started,
+        const decisionSignal = AbortSignal.timeout(Math.max(1, Math.min(30_000, deadline - started)));
+        try { intent = await resolveStudioConversationModel(input, previous, decisionSignal, context, actor, row.id); }
+        catch (error) { intent = unknownStudioConversationIntent(input, error); }
+        console.info("[studio-intent]", JSON.stringify({ revision: "r2", messageId: row.id, status: intent.modelStatus, elapsedMs: Date.now() - started,
+          ...(intent.modelFailure ? { failure: intent.modelFailure } : {}),
           ...(intent.modelUsage ? { usage: intent.modelUsage } : {}) }));
       }
     } else intent = StudioConversationIntent.parse({ ...parseStudioConversationIntent(input, previous),

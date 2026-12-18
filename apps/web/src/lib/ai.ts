@@ -168,7 +168,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
   const init: RequestInit = {
     method: "POST",
     headers: { "content-type": "application/json", ...headers,
-      ...(requestId && /^s(?:gr|dr|vi)_[a-f0-9]{32}$/.test(requestId) ? { "X-Novart-Request-Id": requestId } : {}),
+      ...(requestId && (/^s(?:gr|dr|vi)_[a-f0-9]{32}$/.test(requestId) || requireConversationIntent && /^scm_[a-f0-9]{32}$/.test(requestId)) ? { "X-Novart-Request-Id": requestId } : {}),
       ...recovery,
       ...(studioImage && Number.isSafeInteger(options?.deadlineAt) ? { "X-Novart-Worker-Deadline": String(options?.deadlineAt) } : {}),
     },
@@ -176,7 +176,7 @@ async function call<TReq, TRes>(path: string, body: TReq, options?: AiCallOption
     // the paid POST. Enforce this also for its optional text precheck.
     body: JSON.stringify(requireSingleAttempt && !requireStudioEdit ? { ...body, providerRetryPolicy: "never" } : body),
     cache: "no-store",
-    ...(recovery || options?.solPilot ? { redirect: "error" } : {}),
+    ...(recovery || options?.solPilot || requireConversationIntent ? { redirect: "error" } : {}),
     signal,
   };
   const verifyCanvas = requireVisualCheck ? options?.verifyVisualPost : undefined;

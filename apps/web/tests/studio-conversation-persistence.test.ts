@@ -208,6 +208,57 @@ async function decisionSource(kind: "clarification" | "correction" = "clarificat
 }
 
 describe("r2 structured choices use server-owned source and one durable choice (DB adapter tests, not real SQL concurrency)", () => {
+  async function interrupted(overrides: Record<string, unknown> = {}) {
+    const { row, input } = await decisionSource("clarification", { text: "胡桃木音箱产品摄影，清晨的窗边", references: [], psdLayerMode: "AUTO", ...overrides });
+    row.intentModelStartedAt = new Date();
+    row.intent = { ...row.intent, referenceIds: [], modelStatus: "UNKNOWN", options: [],
+      modelFailure: { code: "PROVIDER_TIMEOUT", stage: "provider", upstreamStatus: null } };
+    const direct = () => ({ ...input, mutationId: randomUUID(), decision: { sourceMessageId: row.id, kind: "direct", optionId: "original-text" } });
+    return { row, direct };
+  }
+  it("keeps an unresolved planner record and accepts at most one new image child with unchanged original parameters", async () => {
+    const { row, direct } = await interrupted({ requestedSize: { width: 1080, height: 1080 } });
+    const original = structuredClone(row);
+    const child = await submitStudioConversation("w", "u", "p", direct());
+    expect(child.mutationId).not.toBe(row.mutationId);
+    expect(child.intent).toMatchObject({ action: "generate", parser: "safe-rules-v1", prompt: original.text, requestedSize: { width: 1080, height: 1080 } });
+    expect(child.intent?.imagePrompt).toBeUndefined();
+    expect(child.originalInput?.psdLayerMode).toBe("AUTO");
+    expect(row).toEqual(original);
+    const again = await submitStudioConversation("w", "u", "p", direct());
+    expect(again.messageId).toBe(child.messageId); expect(messages).toHaveLength(2);
+    expect(f.db.studioGenerationRequest.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { workspaceId_userId_projectId_mutationId:
+      { workspaceId:"w", userId:"u", projectId:"p", mutationId:row.mutationId } } }));
+    expect(new Set(f.enqueue.mock.calls.map(call => call[0]))).toEqual(new Set([child.messageId]));
+  });
+  it.each(["unlinked-generation", "linked-generation", "not-claimed", "already-running", "policy", "edit", "advice", "inconsistent-size", "unauthorized", "changed", "expired-data"])(
+    "blocks unconfirmed creation when the original message cannot safely become a new task: %s", async reason => {
+      const facts = { goal: "海报", audience: "", approvedCopy: "", visualRequirements: "" };
+      const context = { projectId: "p", revision: 1, facts, materials: [], master: null, updatedAt: null };
+      if (reason === "expired-data") f.db.workbenchProjectState.findUnique = async () => ({ workspaceId:"w", workflowRevision:0, contextRevision:1, contextJson:context });
+      const { row, direct } = await interrupted(reason === "edit" ? { text:"修改上一张图片的背景" } :
+        reason === "advice" ? { text:"仅点评构图" } : reason === "inconsistent-size" ? { text:"生成一张 1920×1080 比例1:1 的海报" } :
+        reason === "expired-data" ? { projectContextRevision:1 } : {});
+      if (reason === "unlinked-generation") f.db.studioGenerationRequest.findUnique.mockResolvedValueOnce({ id:"lost-ack" });
+      if (reason === "linked-generation") row.generationRequestId = "existing-image";
+      if (reason === "not-claimed") row.intentModelStartedAt = null;
+      if (reason === "already-running") row.status = "RUNNING";
+      if (reason === "policy") row.intent.modelFailure.code = "PROVIDER_REQUEST_REJECTED";
+      if (reason === "expired-data") f.db.workbenchProjectState.findUnique = async () => ({ workspaceId:"w", workflowRevision:0, contextRevision:2, contextJson:{...context,revision:2} });
+      if (reason === "unauthorized") f.gate.mockRejectedValueOnce(Object.assign(new Error("revoked"), { status:403 }));
+      const operation = direct();
+      if (reason === "changed") operation.text = "加入广告语";
+      await expect(submitStudioConversation("w", "u", "p", operation)).rejects.toMatchObject({status:reason === "unauthorized" ? 403 : 409});
+      expect(messages).toHaveLength(1); expect(f.enqueue).not.toHaveBeenCalled();
+    });
+  it("rejects a forged image reference, frame or option before looking up a direct request", async () => {
+    const { direct } = await interrupted();
+    const request = direct();
+    for (const overrides of [{references:[reference]}, {outputFrameId:"shape:poster"}, {homeStart:true}, {decision:{...request.decision,optionId:"new-image"}}]) {
+      await expect(submitStudioConversation("w","u","p",{...request,...overrides})).rejects.toMatchObject({name:"ZodError"});
+    }
+    expect(f.enqueue).not.toHaveBeenCalled();
+  });
   it("locks the scoped source row, freezes its chosen intent, and uses the server image prompt", async () => {
     const source = await decisionSource();
     const accepted = await submitStudioConversation("w", "u", "p", source.choice());
