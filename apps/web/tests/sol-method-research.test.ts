@@ -26,6 +26,7 @@ describe("Omni method intake",()=>{
     expect(methodResearchTurn({message,access:"prepare-edit"})).toBe(false);
     expect(methodResearchTurn({message,inspectImage:true})).toBe(false);
     expect(methodResearchTurn({message,reference:"current-only"})).toBe(false);
+    expect(methodResearchTurn({message,inspiration:[{libraryId:"team",caseId:"item",revision:1,aspect:"风格"}]})).toBe(false);
   });
   it("keeps the dark-product experiment on the draft it actually influenced, text only",()=>{
     const design=SolDesignPlan.parse(bindOmniProposals({design:{items:[

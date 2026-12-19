@@ -67,48 +67,132 @@ export function catalogSearchText(record:{title:string;summary_zh:string;brand_o
   return [record.title,record.summary_zh,record.brand_or_team,...tagTerms,...record.claims.map(claim=>claim.text)].join(' ').toLocaleLowerCase();
 }
 
-/**
- * Relevance score for a keyword query, or 0 for "does not match".
- *
- * Chinese has no spaces, so a multi-character query is also tried as bigrams.
- * A bigram alone is far too weak an anchor: "不存在的词" contains the bigram
- * "存在", which matches almost any prose and produced a false hit. Bigrams
- * therefore only count toward the score of a card the whole word already
- * matched, or where several distinct bigrams match together; a lone bigram hit
- * never qualifies as a result.
- */
-export function catalogKeywordScore(card: InspirationCaseCard, query: string) {
-  const tagTerms = Object.entries(card.tags).flatMap(([group, values]) => values.flatMap(value => [value, tagLabel(group, value), ...(aliases[value] ?? [])]));
-  const text = [card.title, card.summary, card.brandOrTeam, ...tagTerms, ...card.claims.map(claim => claim.text)].join(' ').toLocaleLowerCase();
-  return scoreSearchText(text, query);
+// Treat presentation and style as ranking hints when a subject is specified.
+// These are query words only. We neither append inferred tags to a record nor
+// change searchText on existing signed snapshots.
+const formats = new Set([
+  '海报','招贴','包装','画册','封面','插画','网页','界面','摄影','广告','主视觉','主图','详情页','宣传册',
+  'poster','packaging','campaign','logo','banner','kv','photography',
+]);
+const modifiers = new Set([
+  '风格','样式','风格化','创意','模板','品牌','视觉','产品','商品','系列','设计','宣传','展示','静物','背景','场景',
+  '排版','构图','版式','配色','字体','光影','色块','留白','边光','逆光','侧光','质感','材质','层次','层级',
+  '暗色','深色','浅色','冷色','暖色','黑白','黑底','白底','极简','简约','简洁','复古','高级感','高级','干净',
+  '大面积','色彩','色调','颜色','对比','饱和度','低饱和','高饱和','主体','版面','画面','光线','效果','细节',
+  '电商','渐变','边缘光','轮廓光','微距','无衬线','衬线','陈列','照明','布光','俯拍','特写','摆放',
+  '清新','自然','现代','简约风','国潮','小众','时尚','科技感','氛围感','平面','创作','元素','印刷',
+  'minimal','minimalist','design','creative','product','brand','visual','style','layout','background',
+]);
+const filler = new Set([
+  '帮忙','麻烦','帮我','给我','推荐','我想','想要','想看','看看','寻找','找找','查找','搜索','有没有','有什么',
+  '怎样','怎么','如何','适合','一些','一点','一下','几个','几种','一张','一组','一款','一套','这样','那种',
+  '需要','做个','来点','可以','能否','关于','有关','相关','类似','使用','用于','作为','借鉴','参考','灵感',
+  '案例','例子','作品','图片','方案','方向','感觉','比较','好看','比较好','突出','体现','看起来','带点',
+  '最近','特别','最好','带有','偏向','就行','希望','这样的','适用','能不能','想看看','新款',
+  '呈现','处理','值得','参照','拍摄','照片','方式','方法','表现','这类','这种','哪种','哪些',
+  'a','an','the','and','of','in','for','with','show','me','please','find','some','ideas','references',
+]);
+const chinese = /^[\u3400-\u9fff]+$/u;
+const separators = new RegExp('(' + [
+  ...[...formats, ...modifiers, ...filler].filter(term => chinese.test(term)).sort((a,b) => b.length - a.length),
+  '[黑白红橙黄绿蓝紫灰粉棕金银]色', '[边外内底画]框', '[一二三几多][张套组款个种幅]',
+].join('|') + ')', 'gu');
+const particles = new Set('请想找看给我做些能否在把的用来和与或要让帮点吗呢吧了个求拍搜查有谁是得');
+const words = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh', { granularity: 'word' }) : null;
+export const EXACT_TITLE_SCORE = 1024;
+const MAX_TERMS = 16;
+
+// A single leading verb may be attached to an unfamiliar subject. Only split
+// when it is a standalone word, preserving nouns such as 日用品 and 羽毛球拍.
+function keywordParts(part: string) {
+  if (!chinese.test(part)) return [part];
+  return part.split(separators).flatMap((term, i) => {
+    if (!words || i % 2 || term.length < 2 || !Array.from(term).some(ch => particles.has(ch))) return [term];
+    const parts: string[] = [];
+    let phrase = '';
+    for (const {segment} of words.segment(term)) {
+      if (Array.from(segment).every(ch => particles.has(ch))) { if (phrase) parts.push(phrase); phrase = ''; }
+      else phrase += segment;
+    }
+    if (phrase) parts.push(phrase);
+    return parts;
+  });
 }
 
-export function scoreSearchText(value:string, query:string) {
-  const text = value.toLocaleLowerCase();
-  const words = query.toLocaleLowerCase().match(/[a-z0-9]+|[\u3400-\u9fff]+/gu) ?? [];
-  let score = 0;
-  for (const word of words) {
-    const isCjk = /[\u3400-\u9fff]/u.test(word);
-    if (text.includes(word)) { score += word.length * 2; continue; }
-    if (!isCjk || word.length <= 2) continue;
-    // Whole word missed: require at least two distinct bigrams before the card
-    // counts as a match at all, then score the supporting bigrams only.
-    const bigrams = [...new Set(Array.from({ length: word.length - 1 }, (_, index) => word.slice(index, index + 2)))];
-    const hits = bigrams.filter(bigram => text.includes(bigram));
-    if (hits.length >= 2) score += hits.reduce((sum, bigram) => sum + bigram.length, 0);
+export function catalogQuery(query: string) {
+  const exact = query.slice(0, 500).trim().normalize('NFKC').toLowerCase().replaceAll('\0','').slice(0, 500);
+  const subjects = new Set<string>(), media = new Set<string>(), styles = new Set<string>();
+  for (const part of exact.match(/[a-z0-9]+|[\u3400-\u9fff]+/gu) ?? []) {
+    for (const term of keywordParts(part)) {
+      if (term.length < 2 || filler.has(term)) continue;
+      if (formats.has(term)) media.add(term);
+      else if (modifiers.has(term) || /^[黑白红橙黄绿蓝紫灰粉棕金银]色$|^[边外内底画]框$/u.test(term)) styles.add(term);
+      else if (!/^[一二三几多][张套组款个种幅]$/u.test(term)) {
+        subjects.add(term);
+        // Preserve short compound names intact. For a longer uninterrupted
+        // phrase, use dictionary words instead of every overlapping bigram.
+        if (term.length > 4 && chinese.test(term) && words) {
+          for (const {segment} of words.segment(term)) {
+            if (segment.length > 1 && !filler.has(segment)) subjects.add(segment);
+            if (subjects.size >= MAX_TERMS) break;
+          }
+        }
+      }
+    }
   }
+  if (/^[a-z0-9\u3400-\u9fff]$/u.test(exact) || (!subjects.size && !media.size && !styles.size && chinese.test(exact))) subjects.add(exact);
+  const primary = subjects.size ? subjects : media.size ? media : styles;
+  const terms = [...subjects, ...media, ...styles].slice(0, MAX_TERMS).map(term => ({
+    term, anchor: primary.has(term), weight: subjects.has(term) ? 24 : media.has(term) ? 8 : 6,
+    // Protocol IDs and English titles should not match substrings of other words.
+    pattern: /^[a-z0-9]+$/.test(term) ? new RegExp('(^|[^a-z0-9])' + term + '([^a-z0-9]|$)') : null,
+  }));
+  return {exact, terms, hasSubject: subjects.size > 0};
+}
+type CatalogQuery = ReturnType<typeof catalogQuery>;
+
+function scoreText(text: string, title: string, plan: CatalogQuery, observation = false) {
+  if (!plan.exact) return 0;
+  if (title === plan.exact) return EXACT_TITLE_SCORE;
+  let anchored = false, score = 0;
+  for (const {term, anchor, weight, pattern} of plan.terms) {
+    if (pattern ? !pattern.test(text) : !text.includes(term)) continue;
+    anchored ||= anchor;
+    score += weight + (title.includes(term) ? 4 : 0);
+  }
+  // One observation can contribute a style clue to a larger design search.
+  // It does not by itself establish that a catalog entry has the requested medium.
+  if (!anchored && !(observation && !plan.hasSubject)) return 0;
   return score;
 }
 
+function scoreCard(card: InspirationCaseCard, plan: CatalogQuery) {
+  if (!plan.exact) return 0;
+  const text = catalogSearchText({
+    title: card.title, summary_zh: card.summary, brand_or_team: card.brandOrTeam,
+    tags: card.tags, claims: card.claims,
+  });
+  return scoreText(text, card.title.toLowerCase(), plan);
+}
+
+export function catalogKeywordScore(card: InspirationCaseCard, query: string) {
+  return scoreCard(card, catalogQuery(query));
+}
+
+export function scoreSearchText(value: string, query: string) {
+  return scoreText(value.toLowerCase(), '', catalogQuery(query), true);
+}
+
 export function filterCatalog(cards: InspirationCaseCard[], filters: CatalogFilters = {}) {
-  const query = filters.q?.trim() ?? '';
+  const plan = catalogQuery(filters.q ?? '');
   return cards.filter(card => (!filters.kind || (card.contentType ?? 'unknown') === filters.kind)
     && (!filters.industry || card.tags.industry?.includes(filters.industry))
     && (!filters.medium || card.tags.medium?.includes(filters.medium))
     && (!filters.task || card.tags.task?.includes(filters.task)))
-    .map(card => ({ card, score: catalogKeywordScore(card, query) }))
-    .filter(row => !query || row.score > 0)
-    .sort((a, b) => b.score - a.score || a.card.caseId.localeCompare(b.card.caseId))
+    .map(card => ({ card, score: scoreCard(card, plan) }))
+    .filter(row => !filters.q?.trim() || row.score > 0)
+    // Case IDs are ASCII. Match PostgreSQL COLLATE "C", including case and punctuation.
+    .sort((a, b) => b.score - a.score || (a.card.caseId < b.card.caseId ? -1 : a.card.caseId > b.card.caseId ? 1 : 0))
     .map(row => row.card);
 }
 

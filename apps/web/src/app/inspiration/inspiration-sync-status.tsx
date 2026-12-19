@@ -8,15 +8,16 @@ function time(value: string | null) { return value ? new Date(value).toLocaleStr
 
 export default function InspirationSyncStatus({ data }: { data: InspirationListResponse }) {
   const status = data.syncStatus;
+  const archive = status?.source === 'archive';
   if (!status) return <p className="mb-4 text-xs text-muted-foreground" role="status">
     {data.error ? '更新暂未完成，已有案例仍可浏览。' : '当前服务暂未提供独立同步检查记录。'}
   </p>;
   return <section aria-label="灵感库更新状态" className="mb-5 rounded-2xl border border-border bg-card px-4 py-3">
     <div className="flex flex-wrap gap-x-8 gap-y-3">
-      <ChannelStatus title="内容更新" channel={status.content} />
-      <ChannelStatus title="撤回检查" channel={status.withdrawals} />
+      <ChannelStatus title={archive ? '归档版本核对' : '内容更新'} channel={status.content} />
+      <ChannelStatus title={archive ? '归档内撤回检查' : '撤回检查'} channel={status.withdrawals} />
     </div>
-    {(status.content.state === 'error' || status.content.state === 'stale') && <p role="status" className="mt-3 text-xs leading-5 text-muted-foreground">{data.activeRelease ? '正在展示上次同步成功的案例，新内容可能尚未更新。' : '尚无可用案例，请等待同步完成。'}</p>}
+    {(status.content.state === 'error' || status.content.state === 'stale') && <p role="status" className="mt-3 text-xs leading-5 text-muted-foreground">{data.activeRelease ? '当前仍展示上次接收成功的案例。' : '尚无可用版本，请查看接收状态。'}</p>}
     {(status.withdrawals.state === 'error' || status.withdrawals.state === 'stale') && <p role="status" className="mt-2 text-xs leading-5 text-destructive">最近的撤回检查未能确认。已知撤回仍生效，新的撤回可能尚未收到，请联系管理员检查连接。</p>}
     <details className="mt-3 border-t border-border pt-2 text-xs text-muted-foreground">
       <summary className="cursor-pointer text-primary">查看更新详情</summary>

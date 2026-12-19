@@ -219,16 +219,20 @@ export async function syncSnapshotTick(library:LibraryScope,options:SnapshotTick
   }catch(error){
     if(error instanceof SnapshotLeaseLost)throw error;
     const permanent=error instanceof InvalidSnapshot||(error instanceof Error&&['snapshot_inventory_mismatch','snapshot_part_identity_conflict','snapshot_recipient_changed','snapshot_library_scope_changed','Case revision conflict','Release rollback','snapshot_progress_conflict'].includes(error.message));
-    const status=error instanceof CapacityLimit?'WAITING_CAPACITY':error instanceof DailyReceiptLimit?'WAITING_DAILY_QUOTA':permanent?'FAILED_VALIDATION':'DOWNLOADING';
+    const oversize=error instanceof DailyReceiptLimit&&error.exceedsDay;
+    const status=oversize?'BLOCKED_DAILY_CAPACITY':error instanceof CapacityLimit?'WAITING_CAPACITY':error instanceof DailyReceiptLimit?'WAITING_DAILY_QUOTA':permanent?'FAILED_VALIDATION':'DOWNLOADING';
     // Operational/network interruption is resumable. No error body or remote URL is persisted.
     await prisma.$transaction(async tx=>{await fenced(tx,lease);await tx.inspirationSnapshotImport.update({where:{id:lease.id},data:{status,lastError:error instanceof CapacityLimit?'capacity':error instanceof DailyReceiptLimit?'daily_quota':permanent?'validation_failed':'interrupted',leaseOwner:null,leaseUntil:null}});});
+    // A fresh day cannot admit this signed release. Propagate the same terminal
+    // failure as v2, without activating any staged records or splitting a grant.
+    if(oversize)throw error;
     if(error instanceof CapacityLimit||error instanceof DailyReceiptLimit)return result(status);throw error;
   }
 }
 
-export async function readSnapshotCatalog(libraryId:string,releaseId:string,options:{caseIds?:string[];afterCaseId?:string;take?:number;excludedCaseIds?:string[]}={}){
+export async function readSnapshotCatalog(libraryId:string,releaseId:string,options:{caseIds?:string[];afterCaseId?:string;take?:number;excludedCaseIds?:string[]}={},db:Tx=prisma){
   const take=bound(options.take,500,100000);
-  return prisma.inspirationRecord.findMany({where:{libraryId,deleted:false,
+  return db.inspirationRecord.findMany({where:{libraryId,deleted:false,
     ...(options.caseIds?{caseId:{in:options.caseIds,...(options.afterCaseId?{gt:options.afterCaseId}:{})}}:options.afterCaseId?{caseId:{gt:options.afterCaseId}}:{}),
     ...(options.excludedCaseIds?.length?{NOT:{caseId:{in:options.excludedCaseIds}}}:{}),
     catalogEntries:{some:{part:{releases:{some:{libraryId,releaseId}}}}}},orderBy:{caseId:'asc'},take});

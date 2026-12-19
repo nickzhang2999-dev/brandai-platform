@@ -2,7 +2,7 @@
 
 import { useId, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, Bookmark, ChevronLeft, ChevronRight, ImageOff, Images, X } from "lucide-react";
+import { ArrowUpRight, Bookmark, ChevronLeft, ChevronRight, ImageOff, Images, Layers, Plus, X } from "lucide-react";
 import type { InspirationCaseCard, InspirationBookmark, InspirationFeedbackList } from "@brandai/contracts";
 import { Button } from "@brandai/ui";
 import { apiFetch } from "@/lib/client";
@@ -34,13 +34,16 @@ function CaseImage({ url, title, cover = false, detail = false }: { url?: string
       </span>;
 }
 
-export function CaseTile({ item, saved, onOpen }: { item: InspirationCaseCard; saved: boolean; onOpen: () => void }) {
+export function CaseTile({ item, saved, onOpen, onAdd }: {
+  item: InspirationCaseCard; saved: boolean; onOpen: () => void; onAdd?: () => void;
+}) {
   const id = useId();
-  return <button type="button" onClick={onOpen} data-testid="inspiration-case" aria-labelledby={id}
-    className="group min-w-0 self-start rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4">
-    <span className="relative block aspect-[5/4] w-full overflow-hidden rounded-lg bg-muted transition-shadow group-hover:shadow-md sm:rounded-xl">
+  return <article className="group relative min-w-0 self-start">
+    <button type="button" onClick={onOpen} data-testid="inspiration-case" aria-labelledby={id}
+    className="block w-full min-w-0 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4">
+    <span className="relative block aspect-[5/4] w-full overflow-hidden rounded-xl bg-muted transition-shadow group-hover:shadow-md sm:rounded-2xl">
       <CaseImage url={item.images[0]?.url} title={item.title} />
-      {item.images.length > 1 && <span className="absolute right-3 top-3 flex items-center gap-1 rounded-full bg-card/95 px-2 py-1 text-xs shadow-sm">
+      {item.images.length > 1 && <span className="absolute bottom-3 right-3 flex items-center gap-1 rounded-full bg-card/95 px-2 py-1 text-xs shadow-sm">
         <Images className="size-3.5" aria-hidden />{item.images.length}
       </span>}
       {saved && <span className="absolute left-3 top-3 rounded-full bg-card/95 p-2 text-accent-deep shadow-sm" title="已收藏">
@@ -51,7 +54,12 @@ export function CaseTile({ item, saved, onOpen }: { item: InspirationCaseCard; s
       <span id={id} role="heading" aria-level={3} className="line-clamp-2 break-words text-sm font-semibold leading-5 tracking-tight group-hover:text-accent-deep sm:text-base sm:leading-6">{item.title}</span>
       <CaseLabels item={item} compact />
     </span>
-  </button>;
+    </button>
+    {onAdd && <button type="button" onClick={onAdd} aria-label={"加入灵感板 · " + item.title} title="加入灵感板"
+      className="absolute right-2 top-2 flex min-h-9 min-w-9 items-center justify-center rounded-full bg-card/95 px-2.5 text-sm font-medium shadow-sm hover:bg-accent-soft hover:text-accent-deep focus-visible:ring-2 focus-visible:ring-ring sm:right-3 sm:top-3">
+      <Plus aria-hidden className="size-4" /><span className="hidden pl-1 text-xs sm:group-hover:inline sm:group-focus-within:inline">灵感板</span>
+    </button>}
+  </article>;
 }
 
 function CaseGallery({ item, canEdit, selectedImages, onImages, current, setCurrent }: {
@@ -111,15 +119,16 @@ function CaseGallery({ item, canEdit, selectedImages, onImages, current, setCurr
   </div>;
 }
 
-export function CaseDetail({ base, wsId, userId, workspaceName, canEdit, item, onSaved, selectedImages, onImages }: {
+export function CaseDetail({ base, wsId, userId, workspaceName, canEdit, item, current, setCurrent, onSaved, selectedImages, onImages, onAdd }: {
   base: string; wsId: string; userId?: string; workspaceName: string; canEdit: boolean; item: InspirationCaseCard;
   onSaved: () => void; selectedImages: SelectedImage[]; onImages: (images: SelectedImage[]) => void;
+  onAdd?: (imageId?: string) => void;
+  current: number; setCurrent: (index: number) => void;
 }) {
   const [note, setNote] = useState("");
   const [projectId, setProjectId] = useState("");
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
-  const [current, setCurrent] = useState(0);
   const projects = useInspirationProjects(wsId, userId, canEdit);
   const panel = useRef<HTMLDivElement>(null);
   const noteField = useRef<HTMLTextAreaElement>(null);
@@ -147,8 +156,11 @@ export function CaseDetail({ base, wsId, userId, workspaceName, canEdit, item, o
       <CaseGallery item={item} canEdit={canEdit} current={current} setCurrent={setCurrent} selectedImages={selectedImages} onImages={onImages} />
     </div>
     <div className="min-w-0 p-5 [overflow-wrap:anywhere] sm:p-6 lg:max-h-[calc(93dvh-3.5rem)] lg:overflow-y-auto lg:overscroll-contain">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-sm text-muted-foreground">{item.brandOrTeam} · 修订 {item.revision}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="mr-auto text-sm text-muted-foreground">{item.brandOrTeam} · 修订 {item.revision}</p>
+        {onAdd && <Button type="button" size="sm" variant="outline" className="rounded-full" onClick={() => onAdd(item.images[current]?.imageId)}>
+          <Layers className="size-3.5" aria-hidden />{item.images.length > 1 && "图 " + (current + 1) + " · "}加入灵感板
+        </Button>}
         {canEdit && <Button type="button" size="sm" variant="outline" className="shrink-0 rounded-full" onClick={() => noteField.current?.focus()}><Bookmark className="size-3.5" aria-hidden />收藏</Button>}
       </div>
       <h2 className="mt-3 text-xl font-semibold tracking-tight sm:text-2xl">{item.title}</h2>

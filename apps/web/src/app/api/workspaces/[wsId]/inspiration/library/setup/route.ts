@@ -1,5 +1,6 @@
 import { InspirationLibraryCreateResult } from '@brandai/contracts';
-import { ApiException, handleError, ok, requireUser } from '@/lib/api';
+import { ApiException, handleError, ok } from '@/lib/api';
+import { requireInspirationUser } from '@/lib/inspiration/request-user';
 import { requireWorkspaceRole } from '@/lib/workspace';
 import { requireEnabled } from '@/lib/inspiration/service';
 import { initializeSharedLibrary, ownerSharedLibrarySetup } from '@/lib/inspiration/library-setup';
@@ -7,7 +8,7 @@ import { initializeSharedLibrary, ownerSharedLibrarySetup } from '@/lib/inspirat
 /** Only the deployment-selected company owner may prepare the configured library. */
 export async function POST(request: Request, { params }: { params: Promise<{ wsId: string }> }) {
   try {
-    const user = await requireUser(), { wsId } = await params;
+    const user = await requireInspirationUser(request,'write'), { wsId } = await params;
     const { workspace } = await requireWorkspaceRole(wsId, user.id, 'OWNER');
     // An OWNER membership does not transfer the workspace's billing/tenant ownership.
     if (workspace.ownerId !== user.id) throw new ApiException(403, '只有品牌实际所有者可以初始化公司灵感库。');

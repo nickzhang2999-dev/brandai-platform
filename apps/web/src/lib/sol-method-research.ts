@@ -9,7 +9,7 @@ const decline=/((?:不(?:要|用|必)?|别|禁止|无需)\s*(?:再|去)?(?:用|�
 
 export function methodResearchTurn(turn:Turn) {
   return (turn.access ?? "suggest")==="suggest" && !turn.inspectImage && !turn.nativeCanvasOnly &&
-    !turn.compareEditFor && !turn.locateEditRegion && !turn.detailSelection && !turn.reference && !decline.test(turn.message);
+    !turn.compareEditFor && !turn.locateEditRegion && !turn.detailSelection && !turn.reference && !turn.inspiration && !decline.test(turn.message);
 }
 
 export function asksForMethods(message:string) {

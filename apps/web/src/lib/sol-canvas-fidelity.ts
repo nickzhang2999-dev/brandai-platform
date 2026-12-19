@@ -95,8 +95,11 @@ export function canvasReviewEvidence(report:VisualFidelityReport|null, layout:st
 /** Only server-authored row prefixes are used to surface a contradiction.
  * Never promote the model's free-form interpretation into a sign-off. */
 export function guardCanvasRecommendation(advice:string, evidence:readonly string[]):string {
-  const mismatch=evidence.find(line=>line.startsWith(difference));
-  if (mismatch) return mismatch+" 请先核对该处部件和连接关系，修正后再复审。";
+  const differences=evidence.filter(line=>line.startsWith(difference));
+  if (differences.length) {
+    const pending=evidence.filter(line=>line.startsWith(uncertain)).length;
+    return differences.join("\n")+"\n"+(pending ? "另有 "+pending+" 处结构待核对。" : "")+"请先核对部件和连接关系，修正后再复审。";
+  }
   const pending=evidence.find(line=>line.startsWith(uncertain));
   const blanketMatch=/(?:商品|产品|主体|结构|部件|两稿|各稿)(?:外观|结构|数量|细节)?(?:完全|都|均|基本|保持)?(?:一致|相符|相同|无差异|无问题)/u;
   if (!verdict(advice) && !sourceClaim(advice) && !blanketMatch.test(advice)) return advice;

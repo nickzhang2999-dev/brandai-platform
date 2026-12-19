@@ -179,6 +179,12 @@ it("retains both drafts and prioritizes a visible structural contradiction over 
   expect(evidence.join("")).not.toMatch(/\bpass\b|通过|可直接交付/iu);
   const advice=guardCanvasRecommendation("已对照原件，整套通过，可直接交付。",evidence);
   expect(advice).toContain("中间横稿");
+  const multiple=guardCanvasRecommendation("可直接交付。",[
+    ...evidence, "可见结构有差异 · 图区 3 · 封口多出一条线", "结构待核对 · 图区 4 · 遮挡",
+  ]);
+  expect(multiple).toContain("中间横稿");
+  expect(multiple).toContain("封口多出一条线");
+  expect(multiple).toContain("另有 1 处结构待核对");
   expect(advice).not.toMatch(/通过|可直接交付|已对照原件/u);
   expect(SolReview.shape.evidence.safeParse(evidence).success).toBe(true);
 });

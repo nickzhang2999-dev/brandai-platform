@@ -1,17 +1,20 @@
 import { prisma, type Prisma } from "@brandai/db";
-import { SolMemoryProduct,SolPosterReceipt,SolReferenceKey } from "@brandai/contracts";
+import { SolInspirationReferences,SolResearchId,SolMemoryProduct,SolPosterReceipt,SolReferenceKey } from "@brandai/contracts";
 import { z } from "zod";
 import { ApiException } from "./api-exception";
 import { designMemoryScopeVersion, requireBriefMemoryScope, searchConfirmedDesignMemories } from "./sol-memory";
 import { liveSourceCards, sameSource } from "./sol-poster-references";
 import { OmniMethodKey, omniMethodKeysBound, recheckOmniMethods } from "./sol-omni-methods";
 import { SolDecompositionTarget } from "./sol-decomposition-identity";
+import { currentInspiration, inspirationUnavailable } from "./sol-inspiration-context";
 
 export const sessionKnowledge=z.object({
   memoryProduct:SolMemoryProduct.optional(),
   memoryScopeVersion:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   memoryEvidence:SolPosterReceipt.shape.memoryEvidence,
   seenMethods:z.array(OmniMethodKey).min(1).max(24).optional(),
+  seenInspiration:SolInspirationReferences.optional(),
+  seenResearchId:SolResearchId.optional(),
   seenReferences:z.array(SolReferenceKey).max(160).optional(),
   seenLayers:z.array(SolDecompositionTarget).max(8).optional(),
 });
@@ -30,6 +33,7 @@ export async function sessionLayerSourcesCurrent(db:Prisma.TransactionClient,wor
 }
 
 export async function sessionKnowledgeCurrent(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,state:Knowledge) {
+  if(state.seenInspiration && !await currentInspiration(workspaceId,userId,state.seenInspiration,state.seenResearchId))return false;
   if(state.seenMethods && !omniMethodKeysBound({workspaceId,projectId,userId},state.seenMethods))return false;
   if(state.memoryScopeVersion && state.memoryScopeVersion!==await designMemoryScopeVersion(db,workspaceId,projectId,userId,state.memoryProduct))return false;
   return await sessionLayerSourcesCurrent(db,workspaceId,projectId,userId,state.seenLayers) && await referencesCurrent(db,workspaceId,projectId,state.seenReferences);
@@ -42,7 +46,9 @@ export async function referencesCurrent(db:Prisma.TransactionClient,workspaceId:
 export async function requireSessionKnowledge(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,raw:unknown, checkComparisonHistory = true) {
   // The preview reader is licensed for text only. Every execution path (including
   // canvas continuations and old approval commands) fails closed on this context.
-  if (sessionKnowledge.parse(raw).seenMethods)
+  const state=sessionKnowledge.parse(raw);
+  if (state.seenInspiration) throw new ApiException(409,inspirationUnavailable);
+  if (state.seenMethods)
     throw new ApiException(409,"本轮 Omni 方法仅供文字研究，请另开新需求准备作品。");
   await requireTextKnowledge(db,workspaceId,projectId,userId,raw,checkComparisonHistory);
 }
@@ -64,6 +70,11 @@ export async function requireTextKnowledge(db:Prisma.TransactionClient,workspace
     const {requireStoredComparisonHistory} = await import("./sol-comparison-receipt");
     await requireStoredComparisonHistory(db, workspaceId, projectId, userId, raw);
   }
+  if(state.seenInspiration){
+    const checked=await currentInspiration(workspaceId,userId,state.seenInspiration,state.seenResearchId,db);
+    if(!checked)throw new ApiException(409,inspirationUnavailable);
+    return checked;
+  }
 }
 
 /** Save the scope the model saw, without copying notes or case bodies into the task log. */
@@ -79,7 +90,7 @@ export function sessionKnowledgeTools(taskId:string,workspaceId:string,projectId
   }
   return {
     async check() {
-      await requireTextKnowledge(prisma,workspaceId,projectId,userId,state);
+      return requireTextKnowledge(prisma,workspaceId,projectId,userId,state);
     },
     get methods(){return state.seenMethods;},
     async verifyMethods(signal:AbortSignal,deadline:number) {

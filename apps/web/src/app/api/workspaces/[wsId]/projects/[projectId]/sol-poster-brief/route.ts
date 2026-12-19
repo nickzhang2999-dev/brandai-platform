@@ -1,4 +1,5 @@
 import { ApiException, requireUser } from "@/lib/api";
+import { latestPhotoReviewRevision } from "@/lib/sol-poster-brief";
 import { cancelQueuedSolObjects, approveSolObjects, recoverSolObjects, readSolObjects, submitSolObjects, CanvasSubmissionClosed, canvasSubmissionReady } from "@/lib/sol-object-task";
 import { isWorkbenchSameOrigin } from "@/lib/workbench-origin";
 import { readWorkbenchJson } from "@/lib/workbench-request";
@@ -8,7 +9,7 @@ import { ZodError } from "zod";
 import { nativeDispatchEnabled, posterPlanner } from "@/lib/deepflare-v2/feature";
 import { pilotAccount, pilotScope, PilotBindingUnavailable } from "@/lib/sol-pilot-binding";
 import { readPilotBudget } from "@/lib/sol-pilot-budget";
-import { SolMethodCheck, STUDIO_IMAGE_TOOL_MASK_MAX_BYTES } from "@brandai/contracts";
+import { SolMethodCheck, SolPosterInput, STUDIO_IMAGE_TOOL_MASK_MAX_BYTES } from "@brandai/contracts";
 import { solMaskedEditAvailable } from "@/lib/studio-image-tools";
 type Context = { params: Promise<{ wsId: string; projectId: string }> };
 async function handle(req: Request, ctx: Context) {
@@ -23,7 +24,10 @@ async function handle(req: Request, ctx: Context) {
       const canvas=params.get("canvasTask");
       if(canvas!==null){
         const task=await readSolObjects(wsId,projectId,user.id,canvas || undefined,params.get("canvasBrief")??undefined,params.get("canvasMutation")??undefined);
-        return Response.json(task,{headers:{"Cache-Control":"no-store","X-Sol-Canvas-Submit":canvasSubmissionReady(wsId,user.id)?"ready":"paused"}});
+        const revision=!task && !canvas && !params.has("canvasBrief") && !params.has("canvasMutation")
+          ? await latestPhotoReviewRevision(wsId,projectId,user.id).catch(()=>undefined) : undefined;
+        return Response.json(task,{headers:{"Cache-Control":"no-store","X-Sol-Canvas-Submit":canvasSubmissionReady(wsId,user.id)?"ready":"paused",
+          ...(revision!==undefined && {"X-Sol-Photo-Review":String(revision)})}});
       }
       const {rows,canArrangeDetail}=await posterBriefPage(wsId, projectId, user.id, new URL(req.url).searchParams.get("before"));
       let budget;
@@ -59,6 +63,15 @@ async function handle(req: Request, ctx: Context) {
       return Response.json(result,{status:"ticket" in result?202:200,headers:{"Cache-Control":"no-store"}});
     }
     const masked = req.headers.get("X-Sol-Masked-Edit") === "1";
+    if (!masked && req.headers.get("X-Sol-Inspiration")==="1") {
+      pilotScope(wsId,user.id);
+      // Allow a UTF-8 research summary and up to four annotated references.
+      // Never extend this allowance to object actions, image grants or masks.
+      const brief=SolPosterInput.parse(await readWorkbenchJson(req,40*1024));
+      if(!brief.conversation?.inspiration || brief.styleAssetId || brief.reworkReview)
+        throw new ApiException(422,"请单独提交指定灵感参考和设计问题。");
+      return Response.json(await createPosterBrief(wsId,projectId,user.id,brief),{status:202});
+    }
     if (masked) pilotScope(wsId,user.id);
     const input = await readWorkbenchJson(req, masked ? Math.ceil(STUDIO_IMAGE_TOOL_MASK_MAX_BYTES/3)*4 + 8192 : 8192);
     if (masked && (!input || typeof input !== "object" || !("action" in input) || input.action !== "confirm-edit" || !("mask" in input)))

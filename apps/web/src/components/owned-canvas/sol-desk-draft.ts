@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { SOL_REQUEST_MAX_LENGTH, SolObjectSelection } from "@brandai/contracts";
+import { SOL_REQUEST_MAX_LENGTH, SolInspirationReferences, SolObjectSelection, SolResearchId, type InspirationBoardReference } from "@brandai/contracts";
 import type { OwnedCanvasItem } from "../../lib/owned-canvas-model";
 import { ownedImageName } from "../../lib/owned-canvas-model";
 import { canvasReceiptJournal } from "./sol-object-chat";
@@ -21,7 +21,7 @@ export function rememberDeskChoice(scope: string, choice: DeskMode) {
 }
 
 type Pin = { ids: string[]; revision: number };
-type Draft = { text: string; pin?: Pin };
+type Draft = { text: string; pin?: Pin; inspiration?:InspirationBoardReference[]; researchId?:string };
 type Slot = { current: Draft; previous?: Draft };
 const blank = (): Slot => ({ current: { text: "" } });
 
@@ -35,7 +35,9 @@ export function parseSlot(raw: string | null): Slot {
     }
     const { revision, ids } = draft.pin;
     if (!Number.isSafeInteger(revision)) throw Error();
-    return { text: draft.text, pin: { revision, ids: SolObjectSelection.parse(ids) } };
+    return { text: draft.text, pin: { revision, ids: SolObjectSelection.parse(ids) },
+      ...(draft.text && draft.inspiration!==undefined && {inspiration:SolInspirationReferences.parse(draft.inspiration),
+        researchId:SolResearchId.optional().parse(draft.researchId)}) };
   };
   try {
     const value = JSON.parse(raw);
@@ -78,8 +80,12 @@ export function useSolDraft(scope: string, kind: "objects" | "plan", selected: s
     ids, invalid, pinned: !!current.pin,
     stale: invalid || !!current.pin && current.pin.revision !== revision,
     storageError: state.lost, draft: current.text, previous: previous?.text,
-    setDraft(value: string) {
-      save(slot => ({ ...slot, current: { text: value, pin: value ? slot.current.pin ?? pin(selected) : undefined } }));
+    inspiration:kind==="plan" ? current.inspiration : undefined,
+    researchId:kind==="plan" ? current.researchId : undefined,
+    setDraft(value: string, references?:InspirationBoardReference[] | null, researchId?:string) {
+      save(slot => ({ ...slot, current: { text: value, pin: value ? slot.current.pin ?? pin(selected) : undefined,
+        researchId:kind==="plan" && value ? (references===undefined ? slot.current.researchId : references ? researchId : undefined) : undefined,
+        inspiration:kind==="plan" && value ? (references===undefined ? slot.current.inspiration : references??undefined) : undefined } }));
     },
     bind(value: string[]) { save(slot => ({...slot, current: { ...slot.current, pin: pin(value) } })); },
     newChat() {

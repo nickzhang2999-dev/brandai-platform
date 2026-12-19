@@ -111,6 +111,7 @@ enum ReviewStatus {
 }
 
 model User {
+  inspirationBoards InspirationBoard[]
   solCaseResearch SolCaseResearch[]
   solDesignMemories SolDesignMemory[]
   solSessionCheckpoints SolSessionCheckpoint[]
@@ -199,6 +200,7 @@ model Membership {
 }
 
 model BrandWorkspace {
+  inspirationBoards InspirationBoard[]
   solCaseResearch SolCaseResearch[]
   solDesignMemories SolDesignMemory[]
   solSessionCheckpoints SolSessionCheckpoint[]
@@ -471,6 +473,7 @@ model ComplianceTerm {
 // Project = BrandAI **Campaign** 的物理底座（保留表名以零成本复用迁移过来的
 // 路由/worker/lib）。下列 BrandAI 业务字段 frozen-additive。
 model Project {
+  inspirationBoards InspirationBoard[]
   solCaseResearch SolCaseResearch[]
   solDesignMemories SolDesignMemory[]
   solSessionCheckpoints SolSessionCheckpoint[]
@@ -1502,6 +1505,9 @@ model InspirationSnapshotReleasePart {
 }
 
 model InspirationChat {
+  // Full set of case revisions used in a new answer, including history.
+  // Older rows only have the provider's explicit citations.
+  evidenceScope Json?
   libraryId String
   library InspirationLibrary @relation(fields: [libraryId], references: [id], onDelete: Cascade)
   selectedImages Json @default("[]")
@@ -1529,6 +1535,26 @@ model InspirationChat {
   @@index([workspaceId, userId, conversationId, createdAt], map: "InspirationLibraryChat_conversation_idx")
   @@index([status, expiresAt], map: "InspirationLibraryChat_status_idx")
   @@map("InspirationLibraryChat")
+}
+
+// Personal research selections. Items contain revision-pinned IDs and notes,
+// never copies of images, supplier text, or grants.
+model InspirationBoard {
+  id          String   @id @default(cuid())
+  workspaceId String
+  workspace   BrandWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectId   String?
+  project     Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  name        String
+  items       Json
+  revision    Int      @default(1)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([workspaceId, userId, updatedAt])
+  @@index([projectId])
 }
 
 model InspirationBookmark {

@@ -2,7 +2,7 @@ import {readPublisherPath} from './publisher-fetch';
 import { Prisma, prisma } from '@brandai/db';
 import { Manifest, Withdrawal, canonical, checkedPackageSize, sha256, validatePackage, validatePackageMetadata, verifySigned, type PublishedCase } from './protocol';
 import { boundedBody, receiverOrigin, syncConfig, syncSizeLimits } from './config';
-import { CONTENT_SYNC_ERROR, WITHDRAWAL_SYNC_ERROR, DAILY_IMAGE_LIMIT_CODE } from './sync-status';
+import { CONTENT_SYNC_ERROR, WITHDRAWAL_SYNC_ERROR, DAILY_IMAGE_LIMIT_CODE, IMAGE_BATCH_LIMIT_CODE } from './sync-status';
 import { assertEnvelopeScope, assertPublicationScope } from './publication-scope';
 import { libraryScope, type LibraryInput, type LibraryScope } from './library-scope';
 import { beginDailyReceipt, dailyReceiptsEnabled, recordDailyReceipt, DailyReceiptLimit } from './daily-receipts';
@@ -26,12 +26,12 @@ async function beginCheck(libraryId: string, channel: SyncChannel) {
     return startedAt;
   });
 }
-async function finishCheck(libraryId: string, channel: SyncChannel, startedAt: Date, succeeded: boolean, dailyLimit=false) {
+async function finishCheck(libraryId: string, channel: SyncChannel, startedAt: Date, succeeded: boolean, errorCode=CONTENT_SYNC_ERROR) {
   const finishedAt = new Date();
   // A slow older check must not erase a newer attempt's failure or success.
   const where = channel === 'content' ? {libraryId, lastSyncAttemptAt: startedAt} : {libraryId, lastWithdrawalAttemptAt: startedAt};
   const data = channel === 'content'
-    ? succeeded ? {lastSyncAt: finishedAt, syncError: null, lastError: null} : {lastSyncFailedAt: finishedAt, syncError: dailyLimit?DAILY_IMAGE_LIMIT_CODE:CONTENT_SYNC_ERROR}
+    ? succeeded ? {lastSyncAt: finishedAt, syncError: null, lastError: null} : {lastSyncFailedAt: finishedAt, syncError: errorCode}
     : succeeded ? {lastWithdrawalAt: finishedAt, withdrawalError: null} : {lastWithdrawalFailedAt: finishedAt, withdrawalError: WITHDRAWAL_SYNC_ERROR};
   await prisma.inspirationState.updateMany({where, data});
 }
@@ -130,11 +130,15 @@ export async function syncReplica(input: LibraryInput, signal: AbortSignal,befor
     await beforeImport?.();
     const result=await syncReplicaContent(library, signal,beforeImport,continuation);
     signal.throwIfAborted();
-    if(result&&!result.complete)return result;
+    if(result&&!result.complete){
+      if(result.status==='WAITING_DAILY_QUOTA') await finishCheck(libraryId,'content',startedAt,false,DAILY_IMAGE_LIMIT_CODE);
+      return result;
+    }
     await finishCheck(libraryId, 'content', startedAt, true);
     return result;
   } catch (error) {
-    await finishCheck(libraryId, 'content', startedAt, false,error instanceof DailyReceiptLimit);
+    const code=error instanceof DailyReceiptLimit ? error.exceedsDay ? IMAGE_BATCH_LIMIT_CODE : DAILY_IMAGE_LIMIT_CODE : CONTENT_SYNC_ERROR;
+    await finishCheck(libraryId, 'content', startedAt, false,code);
     throw error;
   }
 }
@@ -223,19 +227,19 @@ export async function syncWithdrawals(input:LibraryInput,signal:AbortSignal) {
     throw error;
   }
 }
-export async function activeRecords(input:LibraryInput,options:{caseIds?:readonly string[];skipSnapshotRecords?:boolean;take?:number}={}) {
+export async function activeRecords(input:LibraryInput,options:{caseIds?:readonly string[];skipSnapshotRecords?:boolean;take?:number}={},db:Tx=prisma) {
   const library=libraryScope(input),libraryId=library.id;
-  const state=await prisma.inspirationState.findUnique({where:{libraryId}});
-  const release=state?.activeRelease ? await prisma.inspirationRelease.findUnique({where:{libraryId_releaseId:{libraryId,releaseId:state.activeRelease}}}) : null;
+  const state=await db.inspirationState.findUnique({where:{libraryId}});
+  const release=state?.activeRelease ? await db.inspirationRelease.findUnique({where:{libraryId_releaseId:{libraryId,releaseId:state.activeRelease}}}) : null;
   if(isSnapshotRelease(release)) {
     assertSnapshotReadScope(release!,library);
     const {readSnapshotCatalog}=await import('./snapshot-import');
-    const records=options.skipSnapshotRecords||options.caseIds?.length===0?[]:await readSnapshotCatalog(libraryId,release!.releaseId,{caseIds:options.caseIds?[...options.caseIds]:undefined,take:options.take??Math.max(500,options.caseIds?.length??0),excludedCaseIds:strings(state?.withdrawn)});
+    const records=options.skipSnapshotRecords||options.caseIds?.length===0?[]:await readSnapshotCatalog(libraryId,release!.releaseId,{caseIds:options.caseIds?[...options.caseIds]:undefined,take:options.take??Math.max(500,options.caseIds?.length??0),excludedCaseIds:strings(state?.withdrawn)},db);
     return {state,release,records:records.filter(row=>{try{const body=row.body as unknown as PublishedCase;assertPublicationScope(body,library,receiverOrigin());return body.display_permission==='allowed';}catch{return false;}})};
   }
   const withdrawn=new Set(strings(state?.withdrawn)); const snapshot=(release?.snapshot ?? {}) as Record<string,string>;
   const ids=Object.entries(snapshot).filter(([id])=>!withdrawn.has(id)).map(([,id])=>id);
-  const records=await prisma.inspirationRecord.findMany({where:{libraryId,id:{in:ids},deleted:false,...(options.caseIds?{caseId:{in:[...options.caseIds]}}:{})}});
+  const records=await db.inspirationRecord.findMany({where:{libraryId,id:{in:ids},deleted:false,...(options.caseIds?{caseId:{in:[...options.caseIds]}}:{})}});
   return {state,release,records:records.filter(r=>{
     const body=r.body as unknown as PublishedCase;
     if(body.display_permission!=='allowed')return false;

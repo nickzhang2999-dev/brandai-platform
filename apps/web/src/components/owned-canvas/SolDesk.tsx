@@ -8,7 +8,7 @@ import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, Files, Folder, Frame, H
 import { SolMark, solThemeInk, type SolPreferences } from "./SolPersonalization";
 import { objectName, type DeskMode } from "./sol-desk-draft";
 import type { OwnedCanvasItem } from "../../lib/owned-canvas-model";
-import type { StudioConversationReference } from "@brandai/contracts";
+import type { InspirationBoardReference, StudioConversationReference } from "@brandai/contracts";
 import { solDeskWidth } from "./sol-personal";
 import "./sol-desk.css";
 
@@ -18,7 +18,9 @@ export type SolDesk = {
   active: boolean;
   mode: DeskMode;
   draft: string;
-  setDraft(value: string): void;
+  inspiration?:InspirationBoardReference[];
+  researchId?:string;
+  setDraft(value: string, references?:InspirationBoardReference[] | null, researchId?:string): void;
   items: OwnedCanvasItem[];
   ids: string[];
   stale: boolean;

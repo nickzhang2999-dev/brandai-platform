@@ -22,6 +22,14 @@ describe('successful image receipt accounting',()=>{
     expect(chinaDay(new Date('2026-11-05T16:00:00Z'))).toBe('2026-11-06');
     expect(validDay('2026-02-30')).toBe(false);expect(validDay('2026-02-28')).toBe(true);
   });
+  it('distinguishes a shortage today from an indivisible package too large for a whole day, after deduplication',async()=>{
+    db.inspirationImageReceipt.findMany.mockResolvedValue([{sha256:a}]);db.inspirationImageReceipt.count.mockResolvedValue(1);
+    const hashes=Array.from({length:100},(_,i)=>String(i).padStart(64,'0'));
+    const input={ownerId:'owner',libraryId:'library',releaseId:'new',hashes:[a,...hashes,...hashes],target:100};
+    await expect(recordDailyReceipt(tx,input)).rejects.toMatchObject({needed:100,remaining:99,exceedsDay:false});
+    await expect(recordDailyReceipt(tx,{...input,hashes:[...input.hashes,b]})).rejects.toMatchObject({needed:101,remaining:99,exceedsDay:true});
+    expect(db.inspirationImageReceipt.createMany).not.toHaveBeenCalled();
+  });
   it('counts a repeated hash once and excludes hashes already received on any day/source/library',async()=>{
     db.inspirationImageReceipt.findMany.mockResolvedValue([{sha256:a}]);db.inspirationImageReceipt.count.mockResolvedValue(99);
     const receipt=await recordDailyReceipt(tx,{ownerId:'owner',libraryId:'library2',releaseId:'new',hashes:[a,b,b],target:100},new Date('2026-11-05T16:00:00Z'));

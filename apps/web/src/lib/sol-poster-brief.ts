@@ -4,6 +4,7 @@ import { taskExecutionJournal } from "./sol-execution-journal";
 import { newSolVisualExecution, visualReceiptUpdate } from "./sol-visual-receipt";
 import { completeDelivery, requestedQuantity, directionSelection, reviseDirections, singleDirectionRevision } from "./sol-delivery-goal";
 import { agentCaseResearch } from "./sol-case-research";
+import { currentInspiration, inspirationContext, inspirationTextTurn, inspirationUnavailable } from "./sol-inspiration-context";
 import { createReferenceTool, userReferenceIntent } from "./sol-reference-tool";
 import { referenceLookupNotice } from "./sol-reference-notice";
 import { readDesignMemoryScope } from "./sol-memory";
@@ -339,7 +340,18 @@ type ReadMemoryScope = (product?: SolMemoryProduct) => ReturnType<typeof readDes
 async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:string,readScope?:ReadMemoryScope,
   methodProof?:string){
   const r=receipt(row), sources=savedSources(row), stored=Stored.parse(row.inputJson);
-  const {memoryScopeVersion,seenReferences,seenMethods}=stored;
+  const {memoryScopeVersion,seenReferences,seenMethods,seenInspiration}=stored;
+  if(seenInspiration){
+    const access=await requireStudioMaterialProject(workspaceId,userId,projectId);
+    const checked=access.canWrite && !r.withdrawnAt ? await currentInspiration(workspaceId,userId,seenInspiration,stored.seenResearchId) : null;
+    // The user message may contain a selected research excerpt. Do not echo
+    // the message, draft, reference labels or answer after loss of access.
+    if(!checked)return SolPosterReceipt.parse({id:r.id,mutationId:r.mutationId,createdAt:r.createdAt,status:r.status,
+      product:r.product,brand:r.brand,target:r.target,contextRevision:r.contextRevision,documentRevision:r.documentRevision,
+      result:null,error:null,withdrawnAt:r.withdrawnAt,sessionStopped:r.sessionStopped,inspirationStale:true,goalStatus:"waiting_user"});
+    r.inspiration=seenInspiration.map((ref,i)=>({...ref,title:checked.cards[i]!.title}));
+    if(checked.researchExcerpt)r.researchIncluded=true;
+  }
   if(seenMethods && row.status==="SUCCEEDED"){
     const available=!r.withdrawnAt && !r.sessionStopped && !!r.review &&
       omniMethodKeysBound({workspaceId,projectId,userId},seenMethods);
@@ -377,7 +389,7 @@ async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:st
   const memoryStale=!!memoryScopeVersion && memoryScopeVersion!==scope?.version;
   const sourceStale=references?.stale || !await referencesCurrent(prisma,workspaceId,projectId,seenReferences);
   if(!memoryStale && !sourceStale)return {...r,references,...await archivedEditAssessment(r,workspaceId,projectId,userId,row,stored.pilotBindingId)};
-  const advice=!seenMethods && memoryStale && !sourceStale && !r.withdrawnAt && row.status==="SUCCEEDED" && scope &&
+  const advice=!seenMethods && !seenInspiration && memoryStale && !sourceStale && !r.withdrawnAt && row.status==="SUCCEEDED" && scope &&
     scope.matchesEarlierVersion(memoryScopeVersion,stored.brandRulesHash===hashBrandRules(scope.rules)) ? historicalAdvice(r) : [];
   return {...r,references:references && {...references,stale:sourceStale,selected:null,research:undefined},memoryStale,
     ...(advice.length ? {memoryHistory:advice} : {}),
@@ -465,6 +477,26 @@ export async function readMethodBrief(workspaceId:string,projectId:string,userId
 
 export async function listPosterBriefs(workspaceId: string, projectId: string, userId: string, before?: string | null) {
   return (await posterBriefPage(workspaceId,projectId,userId,before)).rows;
+}
+
+/** A navigation hint only. Do not replay a visual grant or return the question
+ * in a header. Newer, withdrawn or stale briefs suppress the old shortcut. */
+export async function latestPhotoReviewRevision(workspaceId:string,projectId:string,userId:string) {
+  permit(workspaceId, false);
+  await requireStudioMaterialProject(workspaceId,userId,projectId);
+  const row=await prisma.asyncTask.findFirst({where:{workspaceId,refId:projectId,kind,...ownedBriefFilter(userId)},
+    orderBy:[{createdAt:"desc"},{id:"desc"}]});
+  if(!row || row.status!=="SUCCEEDED")return;
+  const stored=Stored.safeParse(row.inputJson);
+  if(!stored.success || stored.data.withdrawnAt || stored.data.sessionStopped)return;
+  const turn=stored.data.input.conversation;
+  if(!turn?.inspectImage || turn.access!=="review" || turn.compareEditFor || stored.data.layerTarget)return;
+  const view=await liveReceipt(row,workspaceId,projectId,userId);
+  if(!view.review || view.memoryStale || view.references?.stale)return;
+  const evidence=view.visualReceipts?.some(r=>r.scope==="source_asset" && r.state==="valid" &&
+    r.inputSha256===view.target.assetSha256 && r.serviceDispatch==="attempted" &&
+    r.provider?.requestId===r.requestId && r.provider.dispatch==="attempted");
+  if(evidence)return view.documentRevision;
 }
 
 export async function posterBriefPage(workspaceId: string, projectId: string, userId: string, before?: string | null) {
@@ -729,6 +761,17 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
         await requireComparisonHistory(tx, workspaceId, projectId, userId, inheritedComparisons);
       }
       if(resume && previous)memory=sessionKnowledge.parse(previous);
+      // Never detach a failed or resumed discussion from its exact dependencies.
+      // A different task or a different grant requires a fresh conversation.
+      if(latest?.seenInspiration && (!resume || !memory.seenInspiration)) throw new ApiException(409,inspirationUnavailable);
+      if(input.conversation.inspiration) {
+        if(!await currentInspiration(workspaceId,userId,input.conversation.inspiration,input.conversation.researchId,tx))
+          throw new ApiException(409,inspirationUnavailable);
+        memory.seenInspiration=input.conversation.inspiration;
+        memory.seenResearchId=input.conversation.researchId;
+      }
+      if(memory.seenInspiration && (planner!=="dsh" || !inspirationTextTurn(input.conversation) || input.styleAssetId ||
+          requiredSession || input.reworkReview || layerTarget))throw new ApiException(409,inspirationUnavailable);
       if(requiredSession && (!resume || previousSession?.id!==requiredSession || planner!=="dsh"))throw new ApiException(409,"原任务会话或资料已经变化。");
       if(input.conversation.inspectImage && resume && chain!.rows.filter(item=>Stored.parse(item.inputJson).input.conversation?.inspectImage).length>=2)
         throw new ApiException(429,"本任务的两次视觉检查额度已用完。");
@@ -1413,7 +1456,8 @@ export async function dispatchPosterBriefs() {
   await Promise.all(pending.map(row => enqueueStudioCopywriting(row.id, "sol-poster-brief")));
 }
 
-async function restorePosterSession(scope:SolCheckpointScope,parentId:string|undefined,expectedMethods:z.infer<typeof sessionKnowledge>["seenMethods"]) {
+async function restorePosterSession(scope:SolCheckpointScope,parentId:string|undefined,expectedMethods:z.infer<typeof sessionKnowledge>["seenMethods"],
+  expectedInspiration:z.infer<typeof sessionKnowledge>["seenInspiration"],expectedResearchId?:string) {
   if(!parentId)throw new SolSessionReplyError(unavailableSession);
   const {workspaceId,projectId,userId,sessionId,bindingId}=scope;
   const parent=await prisma.asyncTask.findFirst({where:{id:parentId,kind,workspaceId,refId:projectId,status:"SUCCEEDED",
@@ -1424,6 +1468,8 @@ async function restorePosterSession(scope:SolCheckpointScope,parentId:string|und
     throw new SolSessionReplyError(unavailableSession);
   if(hashStudioPayload(stored.seenMethods??[])!==hashStudioPayload(expectedMethods??[]))
     throw new ApiException(409,methodUnavailable);
+  if(stored.seenResearchId!==expectedResearchId || hashStudioPayload(stored.seenInspiration??[])!==hashStudioPayload(expectedInspiration??[]))
+    throw new ApiException(409,inspirationUnavailable);
   await requireTextKnowledge(prisma,workspaceId,projectId,userId,parent.inputJson);
   const checkpoint=await prisma.solSessionCheckpoint.findUnique({
     where:{sessionId,taskId:parentId,workspaceId,projectId,userId,bindingId},select:{ciphertext:true}});
@@ -1433,8 +1479,11 @@ async function restorePosterSession(scope:SolCheckpointScope,parentId:string|und
   }
   // A failed child can leave a newer file than the last accepted checkpoint.
   // Never restore an unbound local log if any turn in this session saw Omni text.
-  if(expectedMethods || z.object({nativeCheckpoint:z.literal(true)}).safeParse(parent.resultJson).success ||
-    (await sessionWork(prisma,workspaceId,projectId,userId,sessionId)).rows.some(item=>sessionKnowledge.parse(item.inputJson).seenMethods))
+  if(expectedMethods || expectedInspiration || z.object({nativeCheckpoint:z.literal(true)}).safeParse(parent.resultJson).success ||
+    (await sessionWork(prisma,workspaceId,projectId,userId,sessionId)).rows.some(item=>{
+      const state=sessionKnowledge.parse(item.inputJson);
+      return state.seenMethods || state.seenInspiration;
+    }))
     throw new SolSessionReplyError(unavailableSession);
 }
 
@@ -1449,7 +1498,13 @@ export async function runPosterBrief(id: string) {
   let releaseBeforeText:(()=>Promise<void>)|undefined;
   let closeInvalidOutput:((message:string)=>Promise<void>)|undefined;
   try {
-    const { userId, pilotBindingId, input, facts, assetId, session, sessionParentId, directionScope, resumedDirection, layerTarget, layoutArchives, planner = "dsh", styleHash, inheritedSources, comparisonParents:parentPairs, returnedRequests, iterationOrigin:origin } = Stored.parse(row.inputJson);
+    const { userId, pilotBindingId, input, facts, assetId, session, sessionParentId, directionScope, resumedDirection, layerTarget, layoutArchives, planner = "dsh", styleHash, inheritedSources, seenInspiration, seenResearchId, comparisonParents:parentPairs, returnedRequests, iterationOrigin:origin } = Stored.parse(row.inputJson);
+    if(seenResearchId && !seenInspiration || input.conversation?.inspiration &&
+      (input.conversation.researchId!==seenResearchId || JSON.stringify(input.conversation.inspiration)!==JSON.stringify(seenInspiration)))
+      throw new ApiException(409,inspirationUnavailable);
+    if(seenInspiration && (!session || planner!=="dsh" || !input.conversation || !inspirationTextTurn(input.conversation) ||
+      input.styleAssetId || layerTarget || input.reworkReview || returnedRequests || inheritedSources))throw new ApiException(409,inspirationUnavailable);
+    let inspiration:ReturnType<typeof inspirationContext>|undefined;
     const pilot={...pilotScope(row.workspaceId,userId),projectId};
     if(pilot.bindingId!==pilotBindingId) throw new ApiException(503,"原简报的试点模型绑定不可用。");
     const checkpointScope:SolCheckpointScope|undefined=session && planner==="dsh"
@@ -1481,7 +1536,11 @@ export async function runPosterBrief(id: string) {
         throw new ApiException(403, "账号已停用。");
       await requireStudioMaterialProject(row.workspaceId, userId, projectId, true);
       if (input.reworkReview) await prisma.$transaction(tx => requireCurrentRework(tx, { workspaceId: row.workspaceId, projectId, userId }, input, assetId, session?.id));
-      await knowledge.check();
+      const checked=await knowledge.check();
+      if(seenInspiration){
+        if(!checked)throw new ApiException(409,inspirationUnavailable);
+        inspiration??=inspirationContext(seenInspiration,checked.cards,checked.researchExcerpt);
+      }
       if(!layerTarget) await requireTrustedStudioBrandProjectMaterial(prisma, row.workspaceId, projectId, assetId, input.target.assetSha256);
       if (parentPairs?.length || observedPair) await prisma.$transaction(async tx => {
         await requireComparisonHistory(tx, row.workspaceId, projectId, userId, parentPairs);
@@ -1531,7 +1590,7 @@ export async function runPosterBrief(id: string) {
       if(view.stale || view.candidates.length!==found.candidates.length)throw new ApiException(409,"参考已变更");
       await knowledge.rememberReferences(found.candidates);
       return {sources:found,cards:view.candidates};
-    },input.conversation?.message,{previous:inheritedSources,background:async query=>{
+    },seenInspiration ? "" : input.conversation?.message,{previous:inheritedSources,background:async query=>{
       const job=await agentCaseResearch({workspaceId:row!.workspaceId,projectId,authorId:userId},query);
       if(job.state==="complete")await knowledge.rememberReferences(job.sources.candidates);
       return job;
@@ -1571,6 +1630,12 @@ export async function runPosterBrief(id: string) {
           const completing=chain.rows.find(item=>item.id===id);
           if(!completing || hashStudioPayload(sessionKnowledge.parse(completing.inputJson).seenMethods??[])!==hashStudioPayload(knowledge.methods??[]))
             throw new ApiException(409,methodUnavailable);
+          // Serialize with both v2 and v3 publication/withdrawal. Use a stable
+          // lock order and keep the final grant check and checkpoint in this transaction.
+          if(seenInspiration){
+            const {lockBoardLibraries}=await import("./inspiration/boards");
+            await lockBoardLibraries(tx,seenInspiration);
+          }
           await requireTextKnowledge(tx,checkpointScope.workspaceId,projectId,userId,completing.inputJson);
           if(sources?.selected)await requireSelectedSource(tx,checkpointScope.workspaceId,projectId,sources);
         }
@@ -1595,7 +1660,7 @@ export async function runPosterBrief(id: string) {
       if (posterPlanner(row.workspaceId) !== planner) throw new ApiException(503,"简报模型配置已变更，请重新核对。");
       const textModel=pilotModel(pilot,"text");
       const turn=sessionParentId ? {...input.conversation,parentId:sessionParentId} : input.conversation;
-      const allowMethods=planner==="dsh" && methodResearchTurn(turn) && !inheritedSources?.currentOnly &&
+      const allowMethods=!seenInspiration && planner==="dsh" && methodResearchTurn(turn) && !inheritedSources?.currentOnly &&
         !layerTarget && !returnedRequests?.length && !input.reworkReview && !referenceTool.hasTarget;
       const readerReady=allowMethods && await omniReaderReady(methodScope);
       if (allowMethods && asksForMethods(turn.message) && !readerReady)
@@ -1608,7 +1673,7 @@ export async function runPosterBrief(id: string) {
               layerTarget || returnedRequests?.length || input.reworkReview))
             throw new ApiException(409,methodUnavailable);
           await knowledge.verifyMethods(signal,+expiresAt);
-          await restorePosterSession(checkpointScope,turn.parentId,knowledge.methods);
+          await restorePosterSession(checkpointScope,turn.parentId,knowledge.methods,seenInspiration,seenResearchId);
           await requireSolSessionLog(session);
         }
       }
@@ -1638,7 +1703,7 @@ export async function runPosterBrief(id: string) {
       // contains only the current actor's confirmed session work and published files.
       const reviewEvidence=()=>planner==="dsh" && protectedReviewText(pilot) && observation ? reviewBudgetEvidence({
         reviewRequested:turn.access==="review" || !!origin,
-        researchRequested:!!referenceTool.hasTarget || (!!turn.reference && turn.reference!=="current-only"),
+        researchRequested:!!seenInspiration || !!referenceTool.hasTarget || (!!turn.reference && turn.reference!=="current-only"),
         selectedLayerVersion:layerTarget?.fileVersion,iterationVersion:origin?.versionId,
         returnedRequests,work:observation.work,selectedVersion:observation.vision.versionId,targetSha256:input.target.assetSha256,
       }) : undefined;
@@ -1707,7 +1772,7 @@ export async function runPosterBrief(id: string) {
       const designNotes=session.designNotes ?? turn.message;
       const {copy:approvedCopy,excluded}=posterCopyPolicy(designNotes,facts.approvedCopy);
       async function plan(referenceStyle:string[]|undefined, referencePlanning:boolean, resume = session!.resume) {
-        if(reviewBudget || turn.detailSelection)referencePlanning=false;
+        if(reviewBudget || turn.detailSelection || seenInspiration)referencePlanning=false;
         const request=SolPosterModelInput.parse({...facts,approvedCopy,audience:session!.audience,designNotes,
           referencePlanning,referenceDate:row!.createdAt.toISOString().slice(0,10),referenceStyle});
         if(planner==="company"){
@@ -1753,7 +1818,7 @@ export async function runPosterBrief(id: string) {
             throw new ApiException(409,methodUnavailable);
         };
         const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,reservation.reserved,abort.signal,textModel,referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,authorizeDispatch,reservation.pass),!!returnedRequests?.length,
-          {omniMethods:referencePlanning?methods:undefined,readReference:referencePlanning?referenceTool.read:undefined,searchMemory:reviewBudget || turn.detailSelection ? undefined : knowledge.recall,previousTextSkill,directionGoal:goal})
+          {inspiration,omniMethods:referencePlanning?methods:undefined,readReference:referencePlanning?referenceTool.read:undefined,searchMemory:reviewBudget || turn.detailSelection || seenInspiration ? undefined : knowledge.recall,previousTextSkill,directionGoal:goal})
           .finally(()=>clearInterval(monitor));
         closeInvalidOutput=undefined;
         const tools=dsh.audit.reads.filter(read=>read.source==="agent").map(read=>read.name);
@@ -1764,7 +1829,7 @@ export async function runPosterBrief(id: string) {
         }));
         if(methods?.exposedFailed())throw new ApiException(409,methodUnavailable);
         if(dsh.kind==="review")return {review:dsh.review,model:dsh.model,audit:dsh.audit,search:dsh.search};
-        if(knowledge.methods || (methods && tools.includes("search_omni_methods")) || (allowMethods && asksForMethods(turn.message)))
+        if(seenInspiration || knowledge.methods || (methods && tools.includes("search_omni_methods")) || (allowMethods && asksForMethods(turn.message)))
           return {review:methodDraftsAsText(dsh),model:dsh.model,audit:dsh.audit,search:dsh.search};
         if(directionScope || resumedDirection)throw new SolSessionReplyError("本次只修改文字方向，请保留原组并返回指定项");
         if(dsh.kind==="design")return {reply:{design:dsh.design,model:dsh.model,search:dsh.search,totalTokens:undefined},audit:dsh.audit};
@@ -1816,7 +1881,7 @@ export async function runPosterBrief(id: string) {
         await saveResult({review,model:pass.model,audit:pass.audit,...(sources && {sources})} as Prisma.InputJsonObject);
       }
       if(referenceTool.sources)sources=referenceTool.sources;
-      const modelSearch=!referenceTool.sources && !chosen && !sources?.currentOnly ? (pass.review?pass.search:pass.reply.search) : null;
+      const modelSearch=!seenInspiration && !referenceTool.sources && !chosen && !sources?.currentOnly ? (pass.review?pass.search:pass.reply.search) : null;
       if(modelSearch){
         await referenceTool.search(modelSearch);
         sources=referenceTool.sources??{search:modelSearch,candidates:[],selected:null,currentOnly:false};

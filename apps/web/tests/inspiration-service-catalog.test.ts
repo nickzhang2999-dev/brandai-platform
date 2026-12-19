@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InspirationListResponse } from '@brandai/contracts';
-const mocks = vi.hoisted(() => ({ records: vi.fn(), enabled: vi.fn(), settings: vi.fn(), resolve: vi.fn() }));
-vi.mock('@brandai/db', () => ({ prisma: {}, Prisma: {} }));
+const mocks = vi.hoisted(() => ({ records: vi.fn(), enabled: vi.fn(), settings: vi.fn(), resolve: vi.fn(), chat:vi.fn() }));
+vi.mock('@brandai/db', () => ({ prisma: {inspirationChat:{findFirst:mocks.chat}}, Prisma: {} }));
 vi.mock('@/lib/api', () => ({ ApiException: class extends Error {} }));
 vi.mock('@/lib/inspiration/replica', () => ({ activeRecords: mocks.records }));
-vi.mock('@/lib/inspiration/config', () => ({ inspirationEnabled: mocks.enabled, syncConfigured: () => true, contentSyncMode: () => 'automatic' }));
+vi.mock('@/lib/inspiration/config', () => ({ inspirationEnabled: mocks.enabled, receiveSource: () => 'publisher', contentSyncMode: () => 'automatic' }));
 vi.mock('@/lib/settings', () => ({ getEffectiveAiSettings: mocks.settings }));
 vi.mock('@/lib/studio-copywriting-provider', () => ({ copywritingConfig: () => ({}), copywritingEndpoint: () => '' }));
 vi.mock('@/lib/inspiration/library', () => ({ resolveLibrary: mocks.resolve, sourceLibrary: (library: {id:string;kind:string}) => ({id:library.id,kind:library.kind}) }));
-import { getCase, listCases, currentCases } from '@/lib/inspiration/service';
+import { getCase, listCases, currentCases, getChat, NO_MATCH_ANSWER } from '@/lib/inspiration/service';
 import { answerEvidence } from '@/lib/inspiration/provider';
 
 function record() {
@@ -29,6 +29,47 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe('catalog service visibility and model evidence', () => {
+  it('does not treat an empty result or unverified history as a cited answer',async()=>{
+    const row={id:'turn',libraryId:'workspace',conversationId:'thread',status:'SUCCEEDED',question:'test',answer:NO_MATCH_ANSWER,createdAt:new Date(),citations:[]};
+    mocks.records.mockResolvedValue({records:[]});
+    mocks.chat.mockResolvedValueOnce(row).mockResolvedValueOnce({...row,answer:'unverified private history'});
+    expect(await getChat('workspace','user','turn')).toMatchObject({outcome:'no_match',citations:[]});
+    const unknown=await getChat('workspace','user','turn');
+    expect(unknown.outcome).toBe('unknown');expect(unknown.answer).not.toContain('private');
+    expect(mocks.chat).toHaveBeenCalledWith({where:{workspaceId:'workspace',userId:'user',id:'turn'}});
+  });
+  it('suppresses a formerly answered turn when citations are withdrawn, revised or denied analysis',async()=>{
+    const ref={caseId:'legacy-case',revision:1},body=record();
+    mocks.chat.mockResolvedValue({id:'turn',libraryId:'workspace',conversationId:'thread',status:'SUCCEEDED',question:'test',answer:'private answer',createdAt:new Date(),citations:[ref]});
+    mocks.records.mockResolvedValueOnce({records:[{...ref,body}]}).mockResolvedValueOnce({records:[]})
+      .mockResolvedValueOnce({records:[{...ref,revision:2,body}]})
+      .mockResolvedValueOnce({records:[{...ref,body:{...body,permissions:{...body.permissions,analysis:'denied'}}}]});
+    expect(await getChat('workspace','user','turn')).toMatchObject({outcome:'answered',answer:'private answer'});
+    for (let i=0;i<3;i++){
+      const turn=await getChat('workspace','user','turn');
+      expect(turn).toMatchObject({outcome:'unavailable',citations:[]});expect(turn.answer).not.toContain('private');
+    }
+  });
+  it('shows only cited cards and hides the answer when an uncited dependency is no longer authorized',async()=>{
+    const ref={caseId:'legacy-case',revision:1},extra={caseId:'inherited',revision:1};
+    const row={id:'turn',libraryId:'workspace',conversationId:'thread',status:'SUCCEEDED',question:'test',answer:'private answer',createdAt:new Date(),citations:[ref],evidenceScope:[ref,extra]};
+    const cited={...ref,body:record()},dependency={...extra,body:{...record(),case_id:extra.caseId}};
+    mocks.chat.mockResolvedValue(row);
+    mocks.records.mockResolvedValueOnce({records:[cited,dependency]}).mockResolvedValueOnce({records:[cited]})
+      .mockResolvedValueOnce({records:[cited,{...dependency,revision:2}]})
+      .mockResolvedValueOnce({records:[cited,{...dependency,body:{...dependency.body,permissions:{...dependency.body.permissions,analysis:'denied'}}}]});
+    const visible=await getChat('workspace','user','turn');
+    expect(visible.outcome).toBe('answered');expect(visible.citations.map(c=>c.caseId)).toEqual([ref.caseId]);
+    expect(visible).not.toHaveProperty('evidenceScope');
+    for(let i=0;i<3;i++){
+      const hidden=await getChat('workspace','user','turn');
+      expect(hidden).toMatchObject({outcome:'unavailable',citations:[]});expect(hidden.answer).not.toContain('private');
+    }
+    mocks.records.mockResolvedValue({records:[cited]});
+    mocks.chat.mockResolvedValueOnce({...row,evidenceScope:[]}).mockResolvedValueOnce({...row,evidenceScope:null});
+    expect((await getChat('workspace','user','turn')).outcome).toBe('unavailable');
+    expect((await getChat('workspace','user','turn')).outcome).toBe('answered');
+  });
   it('keeps internal evidence beyond pages 1 and 4, while UI remains paginated and disabled reads stay closed', async () => {
     const records=Array.from({length:201},(_,index)=>({caseId:`case-${String(index).padStart(3,'0')}`,revision:1,body:{...record(),case_id:`case-${String(index).padStart(3,'0')}`}}));
     mocks.records.mockResolvedValue({state:null,release:null,records});

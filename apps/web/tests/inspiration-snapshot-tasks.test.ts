@@ -7,6 +7,7 @@ vi.mock('@brandai/db', () => ({Prisma:{AnyNull:'synthetic-json-null'},prisma: {
 }}));
 vi.mock('../src/lib/inspiration/config', () => ({contentSyncMode: () => 'manual', inspirationEnabled: () => true, syncConfigured: () => true}));
 vi.mock('../src/lib/inspiration/service', () => ({currentCases: vi.fn()}));
+vi.mock('../src/lib/inspiration/snapshot-receipt', () => ({startReceipt: async()=>null,finishReceipt:vi.fn()}));
 vi.mock('../src/lib/inspiration/provider', () => ({answerEvidence: vi.fn()}));
 vi.mock('../src/lib/inspiration/selected-images', () => ({loadSelectedImages: vi.fn()}));
 vi.mock('../src/lib/inspiration/access', () => ({requireLibraryReceiver: f.receiver, requireActiveEditor: vi.fn(), requireCurrentEvidence: vi.fn()}));
@@ -62,7 +63,7 @@ describe('fixed-root bounded worker continuation', () => {
     vi.stubEnv('INSPIRATION_SNAPSHOT_V3_ENABLED', 'false');f.taskFind.mockResolvedValueOnce(task());f.sync.mockResolvedValue(undefined);
     worker = createInspirationWorker();await vi.advanceTimersByTimeAsync(1);
     expect(f.taskMany).not.toHaveBeenCalled();
-    expect(f.taskUpdate).toHaveBeenCalledWith(expect.objectContaining({data: {status: 'SUCCEEDED', progress: 100, error: null, resultJson: {libraryId: 'synthetic-library'}}}));
+    expect(f.taskUpdate).toHaveBeenCalledWith(expect.objectContaining({data: {status: 'SUCCEEDED', progress: 100, error: null, resultJson: {libraryId: 'synthetic-library',receipt:null}}}));
   });
   it('does not start remote work when the pending task changed before the claim CAS',async()=>{
     const pending={...task(),updatedAt:now};f.taskFind.mockResolvedValueOnce(pending);

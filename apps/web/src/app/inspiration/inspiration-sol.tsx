@@ -6,9 +6,25 @@ import { ArrowUpRight, Check, ChevronDown, FolderOpen, Sparkles, X } from "lucid
 import { Button } from "@brandai/ui";
 import { apiFetch } from "@/lib/client";
 import { openSolInspiration } from "@/lib/sol-inspiration-handoff";
-import type { InspirationCaseCard } from "@brandai/contracts";
+import { InspirationFacets, SOL_REQUEST_MAX_LENGTH, type InspirationCaseCard, type InspirationChatState } from "@brandai/contracts";
+import { researchExcerpt } from "@/lib/inspiration/research-excerpt";
+import { boardItem, referenceOnly, type BoardItem } from "./inspiration-ui";
 
 type Project = { id: string; name: string };
+
+export function useInspirationFacets(wsId: string, userId: string | undefined, enabled: boolean, epoch: string | null, projectId?: string) {
+  return useQuery({
+    queryKey: ["inspiration-facets", wsId, userId, epoch, projectId],
+    enabled: enabled && !!userId,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const query = projectId ? "?" + new URLSearchParams({ projectId }) : "";
+      return InspirationFacets.parse(await apiFetch(`/api/workspaces/${encodeURIComponent(wsId)}/inspiration/facets${query}`, {
+        headers: { "X-Novart-User": userId! }, cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+      }));
+    },
+  });
+}
 
 export function useInspirationProjects(wsId: string, userId: string | undefined, enabled: boolean) {
   return useQuery({
@@ -77,8 +93,26 @@ export type InspirationDestination = {
 
 export type HandoffDraft = {
   question: string;
-  item?: Pick<InspirationCaseCard, "caseId" | "libraryId" | "revision" | "title" | "analysisAllowed">;
+  item?: InspirationCaseCard;
+  references?: BoardItem[];
+  projectId?: string | null;
+  research?: { id: string; preview: string; truncated: boolean };
 };
+
+export function researchDraft(item: InspirationChatState): HandoffDraft | null {
+  if (item.status !== "SUCCEEDED" || item.outcome !== "answered" || !item.answer?.trim() || !item.citations.length) return null;
+  const references: BoardItem[] = [];
+  for (const card of item.citations) {
+    const entry = boardItem(card);
+    if (!entry) return null;
+    if (!references.some(r => r.libraryId === entry.libraryId && r.caseId === entry.caseId)) references.push(entry);
+  }
+  if (references.length > 4) return null;
+  return {
+    references, question:item.question,
+    research: {id:item.id, ...researchExcerpt(item.answer, item.citations)},
+  };
+}
 
 export function SolDraftDialog({ destination, draft, onDismiss }: {
   destination: InspirationDestination;
@@ -86,16 +120,21 @@ export function SolDraftDialog({ destination, draft, onDismiss }: {
   onDismiss: () => void;
 }) {
   const { wsId, userId, workspaceName } = destination;
-  const { item } = draft;
+  const { item, references } = draft;
+  const maxLength = references ? SOL_REQUEST_MAX_LENGTH : 600;
   const dialog = useRef<HTMLDialogElement>(null);
   const [question, setQuestion] = useState(draft.question);
-  const [projectId, setProjectId] = useState("");
+  const [confirmedResearch,setConfirmedResearch]=useState(false);
+  const [projectId, setProjectId] = useState(draft.projectId ?? "");
   const [notice, setNotice] = useState("");
   const [leaving, setLeaving] = useState(false);
   const projects = useInspirationProjects(wsId, userId, true);
   const options = !projects.isError && Array.isArray(projects.data) ? projects.data : [];
   const project = options.find(p => p.id === projectId);
-  const ready = project && question.trim() && question.length <= 600 && !leaving && !projects.isFetching && (!item || item.analysisAllowed);
+  const methods = useInspirationFacets(wsId, userId, Boolean(project && !references && !item), null, project?.id);
+  const ready = project && question.trim() && question.length <= maxLength && !leaving && !projects.isFetching
+    && (!draft.research || confirmedResearch)
+    && (!item || item.analysisAllowed) && (!references || references.every(ref => ref.card?.analysisAllowed));
 
   useEffect(() => {
     const element = dialog.current!;
@@ -103,6 +142,7 @@ export function SolDraftDialog({ destination, draft, onDismiss }: {
     const returned = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
       setLeaving(false);
+      setConfirmedResearch(false);
       setProjectId("");
     };
     window.addEventListener("pageshow", returned);
@@ -119,7 +159,9 @@ export function SolDraftDialog({ destination, draft, onDismiss }: {
     try {
       openSolInspiration({
         workspaceId: wsId, userId, projectId: project.id, question: question.trim(),
-        ...(item ? { source: { caseId: item.caseId, libraryId: item.libraryId, revision: item.revision } } : {}),
+        ...(draft.research && confirmedResearch && {researchId:draft.research.id}),
+        ...(references ? { references: references.map(referenceOnly) }
+          : item ? { source: { caseId: item.caseId, libraryId: item.libraryId, revision: item.revision } } : {}),
       });
     } catch (error) {
       setLeaving(false);
@@ -132,20 +174,32 @@ export function SolDraftDialog({ destination, draft, onDismiss }: {
     <form className="space-y-5 p-5 sm:p-7" onSubmit={e => { e.preventDefault(); go(); }}>
       <div className="flex items-center justify-between gap-3">
         <h2 id="sol-draft-title" className="flex items-center gap-2 text-xl font-semibold">
-          <Sparkles className="size-5 text-primary" aria-hidden />{item ? "带到 Sol" : "找设计方法"}
+          <Sparkles className="size-5 text-primary" aria-hidden />{item || references ? "带到 Sol" : "找设计方法"}
         </h2>
         <Button type="button" aria-label="关闭项目选择" variant="ghost" size="icon" onClick={onDismiss}><X className="size-5" aria-hidden /></Button>
       </div>
-      {item ? <div className="rounded-lg bg-muted p-3 text-sm">
+      {references ? <div className="space-y-2 rounded-xl bg-muted p-3 text-sm">
+        {references.map(({card, revision, imageId, aspect, note, avoid}, i) => <div key={i} className="break-words">
+          <p className="font-medium">{i + 1}. {card?.title}{imageId && card && " · 图 " + (card.images.findIndex(image => image.imageId === imageId) + 1)}</p>
+          <p className="text-xs leading-5 text-muted-foreground">引用第 {revision} 版 · {aspect}{note && " · " + note}{avoid && " · 避开 " + avoid}</p>
+        </div>)}
+        <p className="text-xs leading-5 text-muted-foreground">打开项目后重新核对引用，不复制原图。</p>
+        {draft.research && <>
+          <p className="font-medium">研究摘要{draft.research.truncated && "（节选）"}</p>
+          <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{draft.research.preview}{draft.research.truncated && "…"}</p>
+          <label className="flex items-start gap-2"><input type="checkbox" className="mt-1 accent-primary" checked={confirmedResearch}
+            onChange={event=>setConfirmedResearch(event.target.checked)}/>确认附上这份摘要，仅用于文字讨论。移除引用时会一并移除摘要。</label>
+        </>}
+      </div> : item ? <div className="rounded-lg bg-muted p-3 text-sm">
         <p className="line-clamp-2 break-all font-medium">{item.title}</p>
         <p className="mt-1 text-xs leading-5 text-muted-foreground">引用第 {item.revision} 版，打开项目后重新核对访问权限，不复制原图。</p>
       </div> : <section>
-        <p className="mb-2 text-sm text-muted-foreground">选一个起点，或直接写下你的设计问题。</p>
+        <p className="mb-2 text-sm text-muted-foreground">先写设计问题，选择项目后再核对 Omni 方法检索是否可用。</p>
         <DesignQuestions choose={setQuestion} value={question} />
       </section>}
       <label className="block text-sm font-medium">
-        <span className="flex justify-between pb-2">设计问题<span aria-hidden className="text-xs font-normal tabular-nums text-muted-foreground">{question.length} / 600</span></span>
-        <textarea value={question} maxLength={600} rows={3} required aria-label="设计问题"
+        <span className="flex justify-between pb-2">设计问题<span aria-hidden className="text-xs font-normal tabular-nums text-muted-foreground">{question.length} / {maxLength}</span></span>
+        <textarea value={question} maxLength={maxLength} rows={draft.research ? 7 : 3} required aria-label="设计问题"
           placeholder="希望解决什么问题？有哪些必须保留的细节？"
           onChange={e => setQuestion(e.target.value)}
           className="block w-full resize-y rounded-lg border border-border bg-background px-3 py-2.5 text-sm font-normal leading-6 outline-none focus:ring-2 focus:ring-ring" />
@@ -164,13 +218,19 @@ export function SolDraftDialog({ destination, draft, onDismiss }: {
             <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" aria-hidden />
           </span>
         </label>
+        {project && !item && !references && <p role="status" className="mt-2 text-xs leading-5 text-muted-foreground">
+          {methods.isFetching ? "正在核对项目的检索权限…" : methods.isSuccess && methods.data.methodsReady
+            ? "此项目已开放 Omni 方法检索，发送后再查找。"
+            : methods.isError ? "暂时无法确认 Omni 方法检索状态，仍可带入问题。"
+            : "此项目暂不支持 Omni 方法检索，只带入设计问题。"}
+        </p>}
         {projects.isError && <p role="alert" className="mt-2 text-xs text-muted-foreground">未能读取项目，请确认项目权限。<button className="ml-2 text-accent-deep underline" type="button" onClick={() => void projects.refetch()}>重新读取</button></p>}
         {!projects.isPending && !projects.isError && !options.length && <p role="status" className="mt-2 text-xs text-muted-foreground">请先<a className="mx-1 text-accent-deep underline" href={"/studio?" + new URLSearchParams({ workspaceId: wsId })}>回工作台创建项目</a>，再选择灵感。</p>}
       </div>
       {notice && <p role="alert" className="text-sm text-destructive">{notice}</p>}
       <div>
         <Button className="h-11 w-full rounded-full" disabled={!ready} type="submit">{leaving ? "正在打开项目…" : "打开项目，带到 Sol"}<ArrowUpRight className="size-4" aria-hidden /></Button>
-        <p className="mt-2 text-center text-xs leading-5 text-muted-foreground">只带入文字草稿。核对后再发送，不会自动发起任务。</p>
+        <p className="mt-2 text-center text-xs leading-5 text-muted-foreground">{references ? "带入参考和文字草稿。" : "带入文字草稿。"}核对后再发送，不会自动发起任务。</p>
       </div>
     </form>
   </dialog>;

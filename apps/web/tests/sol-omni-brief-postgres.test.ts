@@ -1,13 +1,11 @@
 // Dedicated loopback PostgreSQL and real DSH. No external providers or Redis.
 import { randomBytes, randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { mkdtemp, rm, open } from "node:fs/promises";
+import { mkdtemp, open } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
-import { gzipSync } from "node:zlib";
+import { cleanupBriefFixture, prepareBriefFixture, streamBriefStep } from "./sol-brief-postgres-fixture";
 import { prisma } from "@brandai/db";
 import { bindTestPilot } from "./sol-pilot-fixture";
 import { createPosterBrief, runPosterBrief, posterBriefPage, readMethodBrief } from "@/lib/sol-poster-brief";
@@ -66,45 +64,14 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE || !process.env.SOL_DSH_MODULE_
         const items=round===0 ? [first,second].map(item=>({...item,methodUses:[{methodRef,...use}]})) :
           [{title:"越界替换第一稿",idea:"不应被保留。"}, {...revised,methodUses:[{methodRef,...variation}]}];
         const answer = {primarySkill:skill, recommendation, directions:{items}};
-        const delta = tool ? {role:"assistant",tool_calls:[{id:"call_" + index,index:0,type:"function",
-          function:{name:tool,arguments:JSON.stringify(args)}}]} : {role:"assistant",content:JSON.stringify(answer)};
-        res.writeHead(200, {"Content-Type":"text/event-stream"});
-        for (const choice of [{delta, finish_reason:null}, {delta:{}, finish_reason:tool ? "tool_calls" : "stop"}]) {
-          res.write("data: " + JSON.stringify({id:"test",object:"chat.completion.chunk",created:1,
-            model:"protocol",choices:[{index:0,...choice}]}) + "\n\n");
-        }
-        res.end("data: [DONE]\n\n");
+        streamBriefStep(res,index,tool,args,answer);
       } catch (error) {
         gatewayError = error;
         res.writeHead(500).end();
       }
     });
     try {
-      server.listen(0, "127.0.0.1");
-      await once(server, "listening");
-      const addr = server.address();
-      if (!addr || typeof addr === "string") throw Error("loopback fixture unavailable");
-      vi.stubEnv("SOL_DSH_HOME", home);
-      vi.stubEnv("SOL_DSH_NODE", process.env.SOL_DSH_NODE || process.execPath);
-      vi.stubEnv("SOL_DSH_SIDECAR", process.env.SOL_DSH_SIDECAR || fileURLToPath(new URL("../../sol-session/sidecar.mjs", import.meta.url)));
-      vi.stubEnv("SOL_DSH_MODEL", "protocol");
-      vi.stubEnv("SOL_DSH_MODEL_URL", "http://127.0.0.1:" + addr.port + "/v1");
-      vi.stubEnv("SETTINGS_ENC_KEY", "sol-session-postgres-fixture-only");
-      vi.stubEnv("DEEPFLARE_V2_NATIVE_DISPATCH", "1");
-      await prisma.user.create({data:{id:owner,email:owner+"@example.invalid"}});
-      await prisma.brandWorkspace.create({data:{id:ws,ownerId:owner,name:"音箱离线验证"}});
-      const expiresAt = new Date(Date.now() + 300000);
-      const p=await prisma.project.create({data:{id:id(),workspaceId:ws,name:"DSH简报联调"}});
-      const assetId=id(), assetSha256="a".repeat(64), shapeId="shape:speaker", raw="/api/workspaces/"+ws+"/assets/"+assetId+"/raw";
-      await prisma.asset.create({data:{id:assetId,workspaceId:ws,category:"PRODUCT",fileName:"音箱.png",url:raw,
-        mimeType:"image/png",storageKey:assetId,sizeBytes:100,projectLinks:{create:{projectId:p.id}}}});
-      const upload=await prisma.asyncTask.create({data:{workspaceId:ws,kind:"STUDIO_UPLOAD",status:"SUCCEEDED"}});
-      await prisma.studioMaterialUpload.create({data:{workspaceId:ws,projectId:p.id,userId:owner,taskId:upload.id,mutationId:randomUUID(),
-        assetId,sha256:assetSha256,width:100,height:100,fileName:"音箱.png",mimeType:"image/png",sizeBytes:100,objectKey:assetId,expiresAt}});
-      const store={"page:main":{id:"page:main",typeName:"page"},[shapeId]:{id:shapeId,parentId:"page:main",index:"a1",x:0,y:0,rotation:0,type:"c-image",typeName:"shape",props:{url:raw,w:100,h:100}}};
-      const canvas="SHAKKERDATA://"+gzipSync(JSON.stringify({tldrawSnapshot:{document:{schema:{},store}}})).toString("base64");
-      await prisma.editorDocument.create({data:{workspaceId:ws,projectId:p.id,canvas,checksum:id(),mutationId:randomUUID(),updatedById:owner}});
-      const scope={target:{shapeId,assetSha256},documentRevision:1,contextRevision:0};
+      const {p,scope}=await prepareBriefFixture(server,home,owner,ws);
       const http = stubReader({workspaceId:ws,userId:owner,projectId:p.id},owner);
       // Only virtualize the mounted reader. Session checkpoints use real files.
       const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
@@ -181,13 +148,6 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE || !process.env.SOL_DSH_MODULE_
       await expect(read()).rejects.toMatchObject({status:409});
       expect(index).toBe(8);
     } finally {
-      server.close();
-      server.closeAllConnections();
-      await rm(home,{recursive:true,force:true,maxRetries:3});
-      await prisma.solSessionCheckpoint.deleteMany({where:{workspaceId:ws}});
-      await prisma.asyncTask.deleteMany({where:{workspaceId:ws}});
-      await prisma.solPilotUsage.deleteMany({where:{bindingId:owner}});
-      await prisma.brandWorkspace.deleteMany({where:{id:ws}});
-      await prisma.user.deleteMany({where:{id:owner}});
+      await cleanupBriefFixture(server,home,owner,ws);
     }
   }, 30000);

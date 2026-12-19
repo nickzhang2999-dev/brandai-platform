@@ -34,7 +34,7 @@ async function start(){
  const esbuild=require(path.join(repo,'node_modules/.pnpm',pkg,'node_modules/esbuild'));
  const nav=path.join(directory,'navigation.ts'),entry=path.join(directory,'entry.tsx');
  fs.writeFileSync(nav,"export function useSearchParams(){return new URLSearchParams(location.search);}");
- fs.writeFileSync(entry,`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import {QueryClient,QueryClientProvider} from '@tanstack/react-query';import InspirationClient from ${JSON.stringify(path.join(repo,'apps/web/src/app/inspiration/inspiration-client').replaceAll('\\','/'))};const cache=new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false}}});function App(){const [ws,setWs]=useState('receive-a');return <QueryClientProvider client={cache}><button data-testid="switch-workspace" onClick={()=>setWs('receive-b')}>隔离测试切换品牌</button><main className="mx-auto max-w-7xl px-5 py-6 sm:px-8"><InspirationClient wsId={ws}/></main></QueryClientProvider>}createRoot(document.getElementById('root')!).render(<App/>);`);
+ fs.writeFileSync(entry,`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import {QueryClient,QueryClientProvider} from '@tanstack/react-query';import InspirationClient from ${JSON.stringify(path.join(repo,'apps/web/src/app/inspiration/inspiration-client').replaceAll('\\','/'))};const cache=new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false}}});function App(){const [ws,setWs]=useState('receive-a');return <QueryClientProvider client={cache}><button data-testid="switch-workspace" onClick={()=>setWs('receive-b')}>隔离测试切换品牌</button><main className="mx-auto max-w-7xl px-5 py-6 sm:px-8"><InspirationClient wsId={ws} userId="fixture-user"/></main></QueryClientProvider>}createRoot(document.getElementById('root')!).render(<App/>);`);
  await esbuild.build({entryPoints:[entry],outfile:path.join(directory,'app.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',tsconfig:path.join(repo,'apps/web/tsconfig.json'),nodePaths:[path.join(repo,'apps/web/node_modules')],define:{'process.env.NODE_ENV':'"development"','process.env':'{}'},logLevel:'silent',plugins:[{name:'local-nav',setup(build){build.onResolve({filter:/^next\/navigation$/},()=>({path:nav}));}}]});
  const css=spawnSync(process.execPath,[path.join(repo,'apps/web/node_modules/tailwindcss/lib/cli.js'),'-i',path.join(repo,'packages/ui/src/styles.css'),'-o',path.join(directory,'tokens.css'),'-c',path.join(repo,'apps/web/tailwind.config.ts'),'--content',['apps/web/src/app/inspiration/*.tsx','apps/web/src/app/(brandai)/_ui.tsx','packages/ui/src/**/*.{ts,tsx}'].map(value=>path.join(repo,value)).join(',')],{cwd:repo,encoding:'utf8',timeout:60000});assert.equal(css.status,0,css.stderr);
  server=http.createServer((req,res)=>{
@@ -46,6 +46,10 @@ async function start(){
   const match=url.pathname.match(/^\/api\/workspaces\/(receive-[ab])\/inspiration(.*)$/);
   if(!match){report.unexpectedRequests.push(url.pathname);return json(res,{error:'Unknown isolated route'},404);}
   const s=state(match[1]),suffix=match[2];
+  if(['/sync','/library/setup'].includes(suffix)&&req.headers['x-novart-user']!=='fixture-user'){
+   report.unexpectedRequests.push('missing page identity');return json(res,{error:'missing page identity'},409);
+  }
+  if(s.switched&&suffix==='/sync')return json(res,{error:'登录账号已变化或页面已过期，请刷新页面后再操作。'},409);
   if(suffix==='/library/setup'&&req.method==='POST'){
    s.setupPosts++;
    if(!s.ownerCanInitialize)return json(res,{error:'Outside test owner scope'},403);
@@ -64,10 +68,11 @@ async function start(){
    if(s.needsSetup)return s.ownerCanInitialize
     ? json(res,{enabled:true,configured:true,mode:s.mode,canReceive:false,canInitializeSharedLibrary:true,sourceLibrary:null,task:null})
     : json(res,{error:'Company library needs initialization'},503);
-   return json(res,{enabled:true,configured:s.configured,mode:s.mode,canReceive:s.allowed&&s.configured,canReceiveReason:s.reason,sourceLibrary:{id:'shared-fixture',kind:s.libraryKind},task:s.task});
+   return json(res,{enabled:true,configured:s.configured,mode:s.mode,source:s.source,canReceive:s.allowed&&s.configured,canReceiveReason:s.reason,sourceLibrary:{id:'shared-fixture',kind:s.libraryKind},task:s.task});
   }
   if(req.method!=='GET'){report.unexpectedRequests.push(req.method+':'+url.pathname);return json(res,{error:'Forbidden isolated write'},405);}
   if(suffix==='/bookmarks')return json(res,{items:[]});
+  if(suffix==='/facets')return json(res,{kind:{},industry:{},medium:{},task:{},methodsReady:false,searchMode:'keyword-tags'});
   if(suffix===''&&s.needsSetup)return json(res,{error:'Company library needs initialization'},503);
   if(suffix==='')return json(res,{enabled:true,sourceLibrary:{id:'shared-fixture',kind:s.libraryKind},syncConfigured:true,activeRelease:{id:'isolated-'+s.count,sequence:s.count,createdAt:new Date().toISOString()},caseCount:s.count,withdrawalSequence:0,lastSyncAt:null,error:null,searchMode:'keyword-tags',cases:Array.from({length:s.count},(_,i)=>({caseId:match[1]+'-case-'+i,revision:1,title:'隔离案例 '+i,summary:'只验证交互的合成记录',brandOrTeam:'测试',analysisAllowed:false,tags:{},images:[],sources:[],claims:[]}))});
   report.unexpectedRequests.push(url.pathname);return json(res,{error:'Unknown isolated route'},404);
@@ -94,6 +99,16 @@ async function enabled(locator){await locator.waitFor();await locator.page().wai
   await page.reload();await openLibrary(page);await page.getByRole('button',{name:'接收排队中…'}).waitFor();assert.equal(s.posts,1);check(spec.name+': refresh restores durable pending task');
   s.task={...s.task,status:'RUNNING'};await refresh(page);await page.getByRole('button',{name:'正在接收…'}).waitFor();check(spec.name+': running is server state');
   s.task={...s.task,status:'SUCCEEDED'};s.count=2;await refresh(page);await page.getByText('库内 2 个案例',{exact:true}).waitFor();await enabled(receive());check(spec.name+': completion refreshes catalog');
+  await page.getByText(/本次没有可核实的变更统计/).waitFor();
+  s.source='archive';s.task.receipt={source:'archive',fromReleaseId:'fixture-a',toReleaseId:'fixture-a',added:0,updated:0,removed:0,unchanged:2,newImages:0,initializedImages:0};
+  await refresh(page);await enabled(page.getByRole('button',{name:'核对固定归档',exact:true}));
+  await page.getByText(/重复核对不会拉取 Omni 的新案例/).waitFor();await page.getByText(/可见案例没有变化/).waitFor();
+  assert.equal(await receive().count(),0);assert.equal(s.posts,1);check(spec.name+': fixed archive clearly labeled, replay and legacy unknown are distinct');
+  s.source='publisher';s.task.receipt={...s.task.receipt,source:'publisher',toReleaseId:'fixture-b',added:1,updated:1,removed:1,unchanged:0,newImages:2};
+  await refresh(page);await enabled(receive());await page.getByText('新增 1 个 · 更新 1 个 · 移除 1 个 · 未变 0 个',{exact:true}).waitFor();
+  await page.getByText(/首次计入日额度的图片 2 张/).waitFor();check(spec.name+': case changes and image receipts are displayed independently');
+  s.switched=true;await receive().click();await page.getByText(/登录账号已变化/).waitFor();await page.getByRole('button',{name:'重新读取接收状态'}).waitFor();
+  await disabled(receive());assert.equal(s.posts,1);s.switched=false;check(spec.name+': switched account blocks stale receipt without retry');
   s.task=task('FAILED');await refresh(page);await page.getByRole('alert').filter({hasText:'知识包校验未通过'}).waitFor();await enabled(receive());assert.equal(await page.getByTestId('inspiration-case').count(),2);assert.equal(await page.getByText(/已提交接收请求|接收请求暂未确认/).count(),0);check(spec.name+': failed receipt preserves prior cases and has no stale submit notice');
   s.allowed=false;await refresh(page);await page.getByText('当前账号不能接收新灵感，请联系公司灵感库管理员；已有案例仍可浏览。',{exact:true}).waitFor();await disabled(receive());check(spec.name+': member cannot receive');
   s.reason='此账号不在公司灵感库接收范围内。';await refresh(page);await page.getByText(s.reason,{exact:true}).waitFor();await disabled(receive());assert.equal(s.posts,1);check(spec.name+': receive scope is explained before any submission');s.reason=null;s.allowed=true;s.configured=false;await refresh(page);await page.getByText('接收连接尚未配置，请联系管理员。',{exact:true}).waitFor();await disabled(receive());check(spec.name+': unconfigured receive disabled');

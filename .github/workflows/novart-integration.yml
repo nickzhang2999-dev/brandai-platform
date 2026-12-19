@@ -108,9 +108,9 @@ jobs:
           NOVART_IMAGE_CONTEXT_REPORT=apps/web/.novart-ui-artifacts/image-context-fixture.json node scripts/test-novart-image-context-browser.cjs
           NOVART_CONVERSATION_REPORT=apps/web/.novart-ui-artifacts/conversation-fixture.json node scripts/test-novart-conversation-browser.cjs
           NOVART_INSPIRATION_RECEIVE_REPORT=apps/web/.novart-ui-artifacts/inspiration-receive-fixture.json node scripts/test-inspiration-receive-browser.cjs
-          node scripts/test-inspiration-library-browser.cjs
-          node scripts/test-inspiration-catalog-browser.cjs
-          node scripts/test-inspiration-paging-browser.cjs
+          NOVART_INSPIRATION_LIBRARY_REPORT=apps/web/.novart-ui-artifacts/inspiration-library-fixture.json node scripts/test-inspiration-library-browser.cjs
+          NOVART_INSPIRATION_CATALOG_REPORT=apps/web/.novart-ui-artifacts/inspiration-catalog-fixture.json node scripts/test-inspiration-catalog-browser.cjs
+          NOVART_INSPIRATION_PAGING_REPORT=apps/web/.novart-ui-artifacts/inspiration-paging-fixture.json node scripts/test-inspiration-paging-browser.cjs
           node scripts/test-sol-inspiration-browser.cjs
           NOVART_INSPIRATION_ADMIN_REPORT=apps/web/.novart-ui-artifacts/inspiration-admin-fixture.json node scripts/test-inspiration-admin-browser.cjs
           node tests/interaction/visual-fidelity-fixture.mjs
@@ -125,9 +125,25 @@ jobs:
           from pathlib import Path
           root = Path('apps/web/.novart-ui-artifacts')
           inspiration_checks = {
-              'inspiration-receive-fixture.json': (32, {
+              'inspiration-receive-fixture.json': (38, {
+                  'desktop: fixed archive clearly labeled, replay and legacy unknown are distinct',
+                  'mobile: case changes and image receipts are displayed independently',
+                  'mobile: switched account blocks stale receipt without retry',
                   'first initialization confirms a lost reply from the authoritative status and leaves reception to the next click',
                   'an ordinary user with an uninitialized-company error never sees the owner action',
+              }),
+              'inspiration-library-fixture.json': (46, {
+                  '390: board opens the pinned image and preserves it through reload',
+                  '390: copies and removes a reference, cancel preserves board, revision checked on delete and stale writes rejected',
+                  '390: editable cited research handoff, no-match/unknown/unavailable excluded, exhausted quota disables send',
+              }),
+              'inspiration-catalog-fixture.json': (28, {
+                  'desktop-1440: authorized counts only, zero-count media hidden, stale deep links clearable and legacy defaults excluded',
+                  'mobile-390: disabling hides an open detail, historical answer and case data, then stops content reads',
+              }),
+              'inspiration-paging-fixture.json': (5, {
+                  'Pagination 403 clears protected cards and stops additional reads',
+                  'pending-withdrawal: new withdrawal/release epoch drops old pages and pending responses',
               }),
               'inspiration-admin-fixture.json': (7, {
                   'authorization rejection never reports success',
@@ -142,6 +158,8 @@ jobs:
               assert report['providerCalls'] == 0 and len(report['checks']) == expected, filename
               assert not report['externalRequests'] and not report['unexpectedRequests'] and not report['errors'], filename
               assert required <= set(report['checks']), (filename, required - set(report['checks']))
+              if filename in ('inspiration-catalog-fixture.json', 'inspiration-paging-fixture.json'):
+                  assert report['writeRequests'] == 0, filename
           for filename, minimum in [('project-context-fixture.json', 14), ('layer-repair-fixture.json', 4)]:
               report = json.loads((root / filename).read_text())
               assert report['passed'] and report['isolated'] and len(report['checks']) >= minimum
@@ -389,7 +407,7 @@ jobs:
             tests/sol-object-panel-browser.test.ts tests/sol-design-canvas-browser.test.ts \
             tests/sol-desk-browser.test.ts tests/sol-personal-browser.test.ts tests/sol-proof-inspection.test.ts
           node -e 'const r = require(process.argv[1])
-            if (!r.success || r.numPassedTests < 52 || r.numPassedTests !== r.numTotalTests)
+            if (!r.success || r.numPassedTests < 54 || r.numPassedTests !== r.numTotalTests)
               throw Error("Incomplete Sol browser suite")' "$RUNNER_TEMP/sol-browser.json"
           export NOVART_CHROMIUM_EXECUTABLE="$TEST_CHROME"
           NOVART_OWNED_PRODUCT_MASTER=1 node scripts/check-sol-master.cjs
@@ -598,10 +616,13 @@ jobs:
             -e DATABASE_URL -e SOL_AGENT_TEST_DB -e AUTH_SECRET "$WEB_IMAGE" -eu <<'SH'
           node node_modules/vitest/vitest.mjs run --no-file-parallelism --reporter=default --reporter=json \
             --outputFile=/tmp/sol-methods.json tests/sol-omni-verification-postgres.test.ts \
-            tests/sol-omni-brief-postgres.test.ts tests/sol-omni-dsh.integration.test.ts \
+            tests/sol-omni-brief-postgres.test.ts tests/sol-inspiration-brief-postgres.test.ts \
+            tests/sol-omni-dsh.integration.test.ts \
             tests/sol-canvas-budget.integration.test.ts tests/studio-conversation-direct-postgres.test.ts
           node -e 'const r = require("/tmp/sol-methods.json")
-            if (!r.success || r.numPassedTests < 22 || r.numPassedTests !== r.numTotalTests)
+            if (!r.success || r.numPassedTests < 23 || r.numPassedTests !== r.numTotalTests ||
+                !r.testResults.some(t => t.name.endsWith("/sol-inspiration-brief-postgres.test.ts") &&
+                  t.assertionResults.some(a => a.status === "passed")))
               throw Error("Incomplete Sol method and conversation recovery suite")'
           SH
           # The normal Web job has no database and skips these cases.

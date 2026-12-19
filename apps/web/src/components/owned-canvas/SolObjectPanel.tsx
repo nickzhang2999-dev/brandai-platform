@@ -79,13 +79,48 @@ function changes(before:ObjectReadback,after:ObjectReadback){
 
 class CanvasRejection extends Error {}
 
-async function canvasRequest(endpoint:string,userId:string,body?:object,signal?:AbortSignal,onAvailability?:(paused:boolean)=>void){
+/** Display the stored observation only for the render it belongs to. Neither
+ * an old raster nor a per-region observation means the current work passed. */
+function verifiedCanvasReview(row:SolCanvasTaskView) {
+  const {visual,visualReceipt:r}=row;
+  return visual?.scope==="rendered_canvas" && visual.revision===row.revision &&
+    r?.state==="valid" && r.scope===visual.scope && r.inputSha256===visual.renderSha256 &&
+    r.serviceDispatch==="attempted" && r.provider?.requestId===r.requestId && r.provider.dispatch==="attempted";
+}
+
+function CanvasFindings({row,revision,expanded}:{row:SolCanvasTaskView;revision?:number;expanded:boolean}) {
+  const {visual}=row;
+  if(!visual || !verifiedCanvasReview(row))return <p className="text-xs" role="status">整图审稿依据未核实，请查看本轮回执。</p>;
+  const isRegion=(text:string)=>/^(?:可见结构有差异|结构待核对|同图结构观察) · 图区 \d+ · /u.test(text);
+  const areas=visual.evidence.filter(isRegion), other=visual.evidence.filter(line=>!isRegion(line));
+  const current=revision===visual.revision;
+  return <section aria-label="整图审稿" className="space-y-2 text-xs leading-5">
+    {areas.length>0 && <>
+      <strong>{current?"逐稿观察":"历史逐稿观察"} · 版本 {visual.revision}</strong>
+      <ul className="space-y-2">{areas.map((text,i)=><li key={i} className="rounded-lg bg-muted px-3 py-2">
+        <span className={text.startsWith("可见结构有差异")?"font-medium text-destructive":"font-medium"}>
+          {text.split(" · ",2).join(" · ")}
+        </span>
+        <p>{text.split(" · ").slice(2).join(" · ")}</p>
+      </li>)}</ul>
+      <p className="text-muted-foreground">{current?"仅对照同一张渲染图中的可见结构。":"此后画布已变化或当前版本未知，请按新版本复核。"}</p>
+    </>}
+    {!!other.length && <details open={row.status==="FAILED" || expanded} className="space-y-1">
+      <summary>视觉审稿 · 版本 {visual.revision}{!current && " · 历史记录"}</summary>
+      <ul className="space-y-1">{other.map((value,index)=><li key={index}>{value}</li>)}</ul>
+    </details>}
+  </section>;
+}
+
+async function canvasRequest(endpoint:string,userId:string,body?:object,signal?:AbortSignal,onAvailability?:(paused:boolean,photoRevision?:number)=>void){
   const response=await fetch(endpoint,{method:body?"POST":"GET",cache:"no-store",
     headers:{"Content-Type":"application/json","X-Novart-User":userId},
     ...(body && {body:JSON.stringify(body)}),signal:AbortSignal.any([AbortSignal.timeout(15000),...(signal?[signal]:[])])});
   const result=await response.json();
   if(!signal?.aborted && onAvailability){
-    if(response.ok)onAvailability(response.headers.get("X-Sol-Canvas-Submit")==="paused");
+    const photo=response.headers.get("X-Sol-Photo-Review");
+    if(response.ok)onAvailability(response.headers.get("X-Sol-Canvas-Submit")==="paused",
+      photo && /^\d{1,10}$/.test(photo) ? Number(photo) : undefined);
     else if(response.status===403)onAvailability(true);
   }
   if(!response.ok){
@@ -102,6 +137,7 @@ async function canvasRequest(endpoint:string,userId:string,body?:object,signal?:
 export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,savedDocument,onDelivery,reviewEntry,dismissReview,onReviewFrame,onPhotoQuestion,selectedIds,frameId,prepare,refresh,source,activePanel=true,onOpenBrief,generations,onOpenTask,onCanvasEmpty,hasImageHistory,desk}:Props){
   const base="/api/workspaces/"+encodeURIComponent(workspaceId)+"/projects/"+encodeURIComponent(projectId)+"/sol-poster-brief";
   const [row,setRow]=useState<SolCanvasTaskView|null>(null);
+  const [latestPhoto,setLatestPhoto]=useState<number>();
   const [localMessage,setLocalMessage]=useState("");
   const message=desk?.draft??localMessage, setMessage=desk?.setDraft??setLocalMessage;
   const latestDraft=useRef({value:message,set:setMessage});
@@ -258,12 +294,18 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         if(linked)params.set("canvasBrief",linked.briefId);
         const mutationId=unresolved.current??pending.current?.mutationId;
         if(mutationId && !id)params.set("canvasMutation",mutationId);
-        const result=await canvasRequest(base+"?"+params,userId,undefined,controller.signal,setSubmissionPaused);
+        let photoRevision:number|undefined;
+        const result=await canvasRequest(base+"?"+params,userId,undefined,controller.signal,(paused,photo)=>{
+          setSubmissionPaused(paused);photoRevision=photo;
+        });
         if(controller.signal.aborted || generation!==readGeneration.current)return;
         if(!action.current){
           if(mutationId!==(unresolved.current??pending.current?.mutationId))return;
           setLoaded(true);
-          if (!id && !linked) onCanvasEmpty?.(!result && !mutationId);
+          if (!id && !linked) {
+            setLatestPhoto(!result && !mutationId ? photoRevision : undefined);
+            onCanvasEmpty?.(!result && !mutationId);
+          }
           if(!result && mutationId){setError("尚未找到这次提交，请保留原编号核对。");return;}
           if(result && linked && result.sourceBriefId!==linked.briefId)throw new Error("任务归属已变化，请刷新。");
           if(id && result?.id!==id)throw new Error("这项任务已不可用，请刷新。");
@@ -444,7 +486,8 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   const frameReview=useMemo(()=>sourceStale && row?.visual?.scope==="rendered_frame" ? {state:"unverified" as const}
     :frameReviewForDisplay(row,desk?.stale || error ? null : savedDocument,revision),
     [row,sourceStale,desk?.stale,error,savedDocument,revision]);
-  const recommendation=frameReview?.state==="unverified" && !row?.preview && row?.visualReceipt?.state==="valid"
+  const invalidReview=frameReview?.state==="unverified" || (row?.visual?.scope==="rendered_canvas" && !verifiedCanvasReview(row));
+  const recommendation=invalidReview && !row?.preview && row?.visualReceipt?.state==="valid"
     ? undefined : row?.recommendation;
   const turnText=desk && (recommendation || row?.question);
   const withheld=!!row?.preview && kept===row.preview.previewId;
@@ -513,6 +556,9 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         <button type="button" className="sd-link min-h-8" disabled={frozen}
           onClick={()=>{setVisual(false);setConstraints(undefined);setMessage(row.message!);composer.current?.focus();}}>重新编辑原要求</button>}
     </div>}
+    {desk && empty && latestPhoto!==undefined && revision===latestPhoto && savedDocument && !reviewEntry &&
+      <button type="button" className="sd-link text-left text-xs" disabled={busy}
+        onClick={()=>desk.switchMode("discuss")}>查看上次原图审阅 · 版本 {latestPhoto}</button>}
     {!desk && empty && !readOnly && <div className="space-y-1 pt-3">
       <p className="text-base font-semibold">想先调整哪里？</p>
       <p className="text-xs leading-5 text-muted-foreground">直接描述目标，或在画布上选中对象。Sol 会先展示改动，等你确认后再保存。</p>
@@ -625,12 +671,11 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
       <p>已检索到的确认经验 · {row.memoryCount??0} 条</p>
       <p className="text-muted-foreground">技能库版本 {row.trace.libraryRevision.slice(0,12)} · 是否采用以实际保存结果为准</p>
     </details>}
-    {row?.visual && frameReview?.state!=="unverified" && row.visualReceipt?.state==="valid" && row.status==="FAILED" &&
+    {row?.visual && !invalidReview && row.visualReceipt?.state==="valid" && row.status==="FAILED" &&
       <p className="text-xs leading-5">视觉审稿已完成，后续答复未完成。下方保留了原审稿结果，无需重复看图。</p>}
     {frameReview ? <SolFrameReview review={frameReview} expanded={row?.status==="FAILED" || !!desk?.prefs.expanded}
       onOpen={desk && row?.status==="SUCCEEDED" ? onReviewFrame : undefined}/> :
-      row?.visual && <details open={row.status==="FAILED" || desk?.prefs.expanded} className="space-y-1 text-xs"><summary>视觉审稿 · 版本 {row.visual.revision}</summary>
-      <ul className="space-y-1">{row.visual.evidence.map((value,index)=><li key={index}>{value}</li>)}</ul></details>}
+      row?.visual && <CanvasFindings row={row} revision={revision} expanded={!!desk?.prefs.expanded}/>}
     {row?.visualReceipt && <SolVisualReceiptDetails receipt={row.visualReceipt}/>}
     </div>
     {desk?<SolComposer desk={desk} value={message} onChange={setMessage} maxLength={SOL_REQUEST_MAX_LENGTH}

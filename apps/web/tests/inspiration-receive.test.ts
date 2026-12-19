@@ -5,8 +5,9 @@ const mocks=vi.hoisted(()=>({ user:vi.fn(), role:vi.fn(), find:vi.fn(), create:v
 vi.mock('@brandai/db',()=>({prisma:{$transaction:mocks.transaction,inspirationLibraryTask:{findFirst:mocks.find}}}));
 vi.mock('@/lib/api',()=>({ApiException:class extends Error{constructor(public status:number,message:string){super(message);}},requireUser:mocks.user,ok:(data:unknown,init?:ResponseInit)=>Response.json(data,init),handleError:(error:{status?:number;message:string})=>Response.json({error:error.message},{status:error.status??500})}));
 vi.mock('@/lib/workspace',()=>({requireWorkspaceRole:mocks.role}));
-vi.mock('@/lib/inspiration/service',()=>({requireEnabled:()=>{if(!mocks.enabled())throw Object.assign(new Error('disabled'),{status:503});}}));
-vi.mock('@/lib/inspiration/config',()=>({contentSyncMode:()=> 'manual',inspirationEnabled:mocks.enabled,syncConfigured:mocks.configured}));
+vi.mock('@/lib/inspiration/service',()=>({chatQuota:async()=>({tenantLimit:100,tenantRemaining:20,userLimit:10,userRemaining:3,resetAt:'2026-11-03T00:00:00Z'}),requireEnabled:()=>{if(!mocks.enabled())throw Object.assign(new Error('disabled'),{status:503});}}));
+vi.mock('@/lib/inspiration/config',()=>({contentSyncMode:()=> 'manual',inspirationEnabled:mocks.enabled,syncConfigured:mocks.configured,
+  receiveSource:(kind:string)=>!mocks.configured()?'unconfigured':kind==='SHARED'?'archive':'publisher'}));
 vi.mock('@/lib/inspiration/replica',()=>({lockWorkspace:mocks.lock}));
 vi.mock('@/lib/inspiration/library',()=>({resolveLibrary:mocks.resolve,ensureLibrary:vi.fn(),sourceLibrary:(x:{id:string;kind:string})=>({id:x.id,kind:x.kind}),canReceiveLibrary:async(_library:unknown,_user:unknown,role:string)=>role==='OWNER'}));
 vi.mock('@/lib/inspiration/library-setup',()=>({ownerCanInitializeSharedLibrary:mocks.ownerSetupReady}));
@@ -16,7 +17,7 @@ import { GET, POST } from '../src/app/api/workspaces/[wsId]/inspiration/sync/rou
 type Task={id:string;workspaceId:string;inspirationLibraryId:string;status:'PENDING'|'RUNNING'|'SUCCEEDED'|'FAILED';createdAt:Date;updatedAt:Date;expiresAt:Date|null;inputJson:unknown;error?:string};
 let task:Task|null, nextId:number, tail:Promise<unknown>;
 const context=(wsId='workspace-a')=>({params:Promise.resolve({wsId})});
-const req=()=>new Request('https://example.invalid/api/workspaces/workspace-a/inspiration/sync',{method:'POST'});
+const req=(query='')=>new Request('https://example.invalid/api/workspaces/workspace-a/inspiration/sync'+query,{method:'POST',headers:{'X-Novart-User':'user'}});
 const now=()=>new Date('2026-11-02T06:00:00Z');
 beforeEach(()=>{
   vi.resetAllMocks();vi.useFakeTimers();vi.setSystemTime(now());task=null;nextId=0;tail=Promise.resolve();
@@ -32,6 +33,31 @@ beforeEach(()=>{
 afterEach(()=>vi.useRealTimers());
 
 describe('one-click workspace-scoped inspiration reception',()=>{
+  it('rejects a stale tab on read and requires the authenticated page identity before every queue write',async()=>{
+    const url=req().url;
+    for(const headers of [{},{'X-Novart-User':'someone-else'}] as HeadersInit[]) {
+      expect((await POST(new Request(url,{method:'POST',headers}),context())).status).toBe(409);
+    }
+    expect((await GET(new Request(url,{headers:{'X-Novart-User':'someone-else'}}),context())).status).toBe(409);
+    expect(mocks.role).not.toHaveBeenCalled();expect(mocks.transaction).not.toHaveBeenCalled();
+    expect((await GET(new Request(url),context())).status).toBe(200);
+  });
+  it('returns sanitized counts only for a successful matching library, and quota only to editors',async()=>{
+    mocks.resolve.mockResolvedValue({id:'shared-company',kind:'SHARED',ownerId:'user'});
+    await POST(req(),context());
+    const receipt={source:'archive',fromReleaseId:null,toReleaseId:'current',added:1,updated:0,removed:0,unchanged:0,newImages:null,initializedImages:null};
+    const resultJson={libraryId:'shared-company',receipt,diagnostics:'private-secret'};
+    Object.assign(task!,{status:'SUCCEEDED',resultJson});
+    const ok=await (await GET(req(),context())).json();
+    expect(ok).toMatchObject({source:'archive',task:{receipt},chatQuota:{tenantRemaining:20,userRemaining:3}});
+    expect(JSON.stringify(ok)).not.toContain('private-secret');
+    mocks.role.mockResolvedValue({role:'VIEWER'});
+    resultJson.libraryId='foreign';
+    const viewer=await (await GET(req(),context())).json();
+    expect(viewer).not.toHaveProperty('chatQuota');expect(viewer.task.receipt).toBeNull();
+    resultJson.libraryId='shared-company';Object.assign(receipt,{extra:'private-secret'});
+    expect((await (await GET(req(),context())).json()).task.receipt).toBeNull();
+  });
   it('only advertises first-time setup before reception and never reads tasks for a missing library',async()=>{
     mocks.resolve.mockRejectedValueOnce(new InspirationLibraryNotReady());
     mocks.ownerSetupReady.mockResolvedValue(true);
@@ -63,7 +89,7 @@ describe('one-click workspace-scoped inspiration reception',()=>{
   });
   it('receives an explicitly resolved shared library without switching the default',async()=>{
     mocks.resolve.mockResolvedValue({id:'shared-company',kind:'SHARED',ownerId:'user'});
-    const request=()=>new Request(req().url+'?libraryId=shared-company',{method:'POST'});
+    const request=()=>req('?libraryId=shared-company');
     expect((await POST(request(),context())).status).toBe(202);
     expect(task?.inspirationLibraryId).toBe('shared-company');expect(task?.workspaceId).toBe('workspace-a');
     const response=await GET(request(),context());expect((await response.json()).sourceLibrary).toEqual({id:'shared-company',kind:'SHARED'});
@@ -71,17 +97,17 @@ describe('one-click workspace-scoped inspiration reception',()=>{
   });
   it('preserves resolver cross-owner denial before queue/read access',async()=>{
     mocks.resolve.mockRejectedValue(Object.assign(new Error('not accessible'),{status:404}));
-    const request=()=>new Request(req().url+'?libraryId=foreign-library',{method:'POST'});
+    const request=()=>req('?libraryId=foreign-library');
     expect((await POST(request(),context())).status).toBe(404);expect((await GET(request(),context())).status).toBe(404);
     expect(mocks.transaction).not.toHaveBeenCalled();expect(mocks.find).not.toHaveBeenCalled();
   });
   it('does not grant receive capability to a viewer through explicit selection',async()=>{
     mocks.resolve.mockResolvedValue({id:'shared-company',kind:'SHARED',ownerId:'user'});mocks.role.mockResolvedValue({role:'VIEWER'});
-    const request=()=>new Request(req().url+'?libraryId=shared-company',{method:'POST'});
+    const request=()=>req('?libraryId=shared-company');
     expect((await POST(request(),context())).status).toBe(403);expect((await (await GET(request(),context())).json()).canReceive).toBe(false);expect(mocks.create).not.toHaveBeenCalled();
   });
   it.each(['libraryId=','libraryId=..%2Fforeign','libraryId='+ 'x'.repeat(129),'libraryId=same&libraryId=same','libraryId=one&libraryId=two'])('rejects ambiguous or invalid query %s',async query=>{
-    const request=()=>new Request(req().url+'?'+query,{method:'POST'});
+    const request=()=>req('?'+query);
     expect((await POST(request(),context())).status).toBe(422);expect((await GET(request(),context())).status).toBe(422);
     expect(mocks.resolve).not.toHaveBeenCalled();expect(mocks.transaction).not.toHaveBeenCalled();expect(mocks.find).not.toHaveBeenCalled();
   });

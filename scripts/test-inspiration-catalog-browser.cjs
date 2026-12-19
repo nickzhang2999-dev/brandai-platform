@@ -69,7 +69,7 @@ const subscribe=(callback:()=>void)=>{window.addEventListener('popstate',callbac
 export function useSearchParams(){const search=useSyncExternalStore(subscribe,()=>location.search);return useMemo(()=>new URLSearchParams(search),[search]);}
 `);
   fs.writeFileSync(entry, `import React from 'react';import {createRoot} from 'react-dom/client';import {QueryClient,QueryClientProvider} from '@tanstack/react-query';import InspirationClient from ${JSON.stringify(path.join(repo,'apps/web/src/app/inspiration/inspiration-client').replaceAll('\\','/'))};
-const client=new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false}}});createRoot(document.getElementById('root')!).render(<QueryClientProvider client={client}><main className="mx-auto max-w-7xl px-5 py-6 sm:px-8"><InspirationClient wsId=${JSON.stringify(workspace)}/></main></QueryClientProvider>);
+const client=new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false}}});createRoot(document.getElementById('root')!).render(<QueryClientProvider client={client}><main className="mx-auto max-w-7xl px-5 py-6 sm:px-8"><InspirationClient wsId=${JSON.stringify(workspace)} userId="catalog-reader"/></main></QueryClientProvider>);
 `);
   await esbuild.build({
     entryPoints:[entry],outfile:path.join(directory,'app.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',
@@ -116,6 +116,10 @@ const client=new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWind
       if(phase==='disabled') return json(res,{error:{message:'Disabled isolated library'}},503);
     }
     if(url.pathname===base+'/bookmarks')return json(res,{items:[]});
+    if(url.pathname===base+'/facets' && req.headers['x-novart-user']==='catalog-reader')return json(res,{
+      searchMode:'keyword-tags',methodsReady:false,kind:{reference:3,advertisement:1},industry:{'food-beverage':1,technology:1,culture:1},
+      medium:{packaging:1,poster:1,editorial:1,digital:0},task:{series:1,campaign:1},
+    });
     if(url.pathname===base+'/chat')return json(res,{items:[{id:'isolated-chat',conversationId:conversation,status:'SUCCEEDED',question:'隔离测试历史问题',answer:'已缓存的测试回答',citations:[],error:null,createdAt:now}]});
     if(url.pathname===`/api/workspaces/${workspace}/projects`)return json(res,[]);
     if(url.pathname.startsWith(base+'/cases/')){
@@ -196,20 +200,23 @@ async function noOverflow(page) {assert.equal(await page.evaluate(()=>document.d
     await selection(page,'媒介筛选').selectOption('packaging');await page.getByRole('button',{name:'查找',exact:true}).click();await displayed(page,0);
     await page.getByRole('heading',{name:'没有符合这些条件的案例',exact:true}).waitFor();
     await page.getByRole('button',{name:'清除筛选',exact:true}).click();await displayed(page,4);
-    await selection(page,'媒介筛选').selectOption('digital');await page.getByRole('button',{name:'查找',exact:true}).click();await displayed(page,0);
+    assert.equal(await selection(page,'媒介筛选').locator('option[value=digital]').count(),0);
+    assert.equal(await selection(page,'案例类型').locator('option[value=reference]').textContent(),'设计参考 · 3');
+    await page.evaluate(()=>{const url=new URL(location.href);url.searchParams.set('medium','digital');history.replaceState(null,'',url);});
+    await displayed(page,0);
     await page.getByRole('button',{name:'清除筛选',exact:true}).click();await displayed(page,4);
-    check(spec.name+': ads stay distinct from references and legacy defaults never match digital media');
+    check(spec.name+': authorized counts only, zero-count media hidden, stale deep links clearable and legacy defaults excluded');
 
     phase='withdrawal-error';await page.getByRole('button',{name:'刷新状态',exact:true}).click();
     await page.getByText(/新的撤回可能尚未收到/).first().waitFor();
     await openLibrary(page);
     await updates.getByText('撤回检查暂未成功，请稍后重试。',{exact:true}).waitFor();
     assert.equal(await updates.getByText('正常',{exact:true}).count(),1);assert.equal(await updates.getByText('暂未成功',{exact:true}).count(),1);
-    assert.ok(await updates.getByText(/已知撤回仍生效/).isVisible());assert.equal(await updates.getByText(/正在展示上次同步成功/).count(),0);
+    assert.ok(await updates.getByText(/已知撤回仍生效/).isVisible());assert.equal(await updates.getByText(/当前仍展示上次接收成功/).count(),0);
     assert.equal(await page.getByTestId('inspiration-case').count(),4);check(spec.name+': withdrawal failure does not hide successful content or cached cases');
     phase='content-error';await page.getByRole('button',{name:'刷新状态',exact:true}).click();
     await updates.getByText('内容更新暂未成功，请稍后重试。',{exact:true}).waitFor();
-    assert.equal(await updates.getByText('正常',{exact:true}).count(),1);assert.ok(await updates.getByText(/正在展示上次同步成功/).isVisible());
+    assert.equal(await updates.getByText('正常',{exact:true}).count(),1);assert.ok(await updates.getByText(/当前仍展示上次接收成功/).isVisible());
     assert.equal(await updates.getByText(/已知撤回仍生效/).count(),0);check(spec.name+': content failure and recovery keep the other channel independent');
     phase='withdrawal-stale';await page.getByRole('button',{name:'刷新状态',exact:true}).click();await updates.getByText('需要检查',{exact:true}).waitFor();
     assert.ok(await updates.getByText(/已知撤回仍生效/).isVisible());check(spec.name+': stale withdrawal checks are not shown as healthy');

@@ -2,10 +2,13 @@ import { PassThrough, Writable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { planSessionBrief, type SolObservation } from "../src/lib/sol-brief-session";
 import type { ExecutionJournal } from "../src/lib/sol-execution-evidence";
-import { SolCanvasDelivery } from "@brandai/contracts";
+import { SolCanvasDelivery, type InspirationCaseCard } from "@brandai/contracts";
+import { inspirationContext } from "../src/lib/sol-inspiration-context";
 
 const native=vi.hoisted(()=>vi.fn());
 vi.mock("node:child_process",()=>({execFile:native}));
+vi.mock("../src/lib/inspiration/boards",()=>({resolveBoardReferences:vi.fn()}));
+vi.mock("../src/lib/inspiration/service",()=>({getChat:vi.fn()}));
 afterEach(()=>{native.mockReset();vi.unstubAllEnvs();});
 
 const render={scope:"rendered_canvas",revision:5,width:1024,height:512,receiptState:"valid"};
@@ -18,7 +21,7 @@ const offer={primarySkill:"targeted-revision",recommendation:"已批准并导出
 type DeliveryTurn={unbound?:boolean;noGate?:boolean;denied?:boolean;nativeCanvasOnly?:boolean;access?:"review"|"suggest"|"prepare-edit";
   query?:"none"|"snapshot"|"missing-receipt"|"receipt-only"|"find"|"other"|"refused"};
 function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair?:boolean;correction?:unknown;budget?:number;visualSource?:string;
-  message?:string;inspection?:{error:boolean;outcome:string|null};reviewOnly?:true;
+  message?:string;inspection?:{error:boolean;outcome:string|null};reviewOnly?:true;inspiration?:ReturnType<typeof inspirationContext>;
   deliveryTurn?:DeliveryTurn;extraTool?:string;loaded?:string;withoutObjectTools?:boolean;continuation?:boolean;skipCanvas?:boolean}={}){
   vi.stubEnv("SOL_DSH_EXECUTABLE","fixture");
   const record=vi.fn<ExecutionJournal["record"]>().mockResolvedValue(undefined);
@@ -79,12 +82,32 @@ function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair
     {canvas:{name:"画布",revision:5,continuation:options.continuation?{}:undefined},work:[],
       vision:options.vision??(turn?{versionId:null,checkedHash:null,evidence:[]}:vision)},
     options.budget??4,new AbortController().signal,undefined,undefined,{record,claimRepair:async()=>true},false,
-    options.withoutObjectTools?undefined:{reviewOnly:options.reviewOnly,previewObjects,hasPreview:id=>id===previewId,
+    options.withoutObjectTools?undefined:options.inspiration?{inspiration:options.inspiration}:{reviewOnly:options.reviewOnly,previewObjects,hasPreview:id=>id===previewId,
       ...(turn && {queryObjects,deliverySource:turn.unbound?undefined:target.shapeId,acceptDelivery:turn.noGate?undefined:acceptDelivery})});
   return {result,frames,record,previewObjects,queryObjects,acceptDelivery};
 }
 
 const previewId="02b3339d-5a14-410d-a8aa-fb0a5225bfb5";
+it("presents an ordered, text-only evidence set for two same-titled references without exposing image or source URLs",async()=>{
+  const a={libraryId:"internal-a",caseId:"a",revision:1,imageId:"two",aspect:"边光",note:"保留暗部",avoid:"照搬标志"};
+  const b={...a,libraryId:"internal-b",caseId:"b",imageId:"one",aspect:"配色"};
+  const card=(ref:typeof a):InspirationCaseCard=>({
+    libraryId:ref.libraryId,caseId:ref.caseId,revision:1,analysisAllowed:true,title:"同名案例",summary:"设计说明"+ref.caseId,
+    brandOrTeam:"team",tags:{},images:["one","two"].map(imageId=>({imageId,url:"private-url",sourceId:"s"})),
+    sources:[{sourceId:"s",url:"private-source"}],
+    claims:["one","two"].map(imageId=>({kind:"visual_observation",text:ref.caseId+"-观察-"+imageId,claimId:imageId,sourceIds:[],imageIds:[imageId]})),
+  });
+  const inspiration=inspirationContext([a,b],[card(a),card(b)],"历史建议仅供参考");
+  expect(()=>inspirationContext([a,b],[card(b),card(a)])).toThrow();
+  const {frames,result}=replay({message:"参考案例《同名案例》，给我文字建议。",loaded:"design-research",
+    answer:{primarySkill:"design-research",recommendation:"只试验侧光。"},extraTool:"get_project_context",
+    deliveryTurn:{nativeCanvasOnly:false,access:"suggest",query:"none"},inspiration});
+  await expect(result).resolves.toMatchObject({kind:"review",review:{recommendation:"只试验侧光。",editInstruction:null}});
+  const prompt=frames[0]!.prompt;
+  expect(prompt).toContain(JSON.stringify(inspiration));
+  expect(prompt).toMatch(/保留暗部.*照搬标志.*设计说明a.*a-观察-two.*配色.*设计说明b.*b-观察-one/);
+  expect(prompt).not.toMatch(/a-观察-one|b-观察-two|private-url|private-source|internal-a|internal-b|search_references|search_omni_methods/);
+});
 const currentPreview={primarySkill:"targeted-revision",previewId};
 const previewTurn={message:"只移动当前物体",loaded:"targeted-revision",extraTool:"preview_objects",budget:3};
 it.each([undefined,"","设计说明".repeat(250),"已批准并保存。"])("uses the exact live preview without another model call for optional prose %#",async recommendation=>{

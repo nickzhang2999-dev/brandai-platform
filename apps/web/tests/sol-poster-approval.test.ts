@@ -5,18 +5,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
 
 const f = vi.hoisted(() => ({
+  currentCases:vi.fn(), getChat:vi.fn(), workerRow:vi.fn(), workerUpdates:vi.fn(), access:vi.fn(),
   transaction: vi.fn(), sessionRows:vi.fn(), find: vi.fn(), create: vi.fn(), update: vi.fn(), rules: vi.fn(),
   project: vi.fn(), campaigns: vi.fn(), accept: vi.fn(), read: vi.fn(), history:vi.fn(), enqueue: vi.fn(), context: vi.fn(),
 }));
 vi.mock("@brandai/db", async load => ({ ...await load<object>(),
-  prisma: { $transaction: f.transaction, asyncTask: { findFirst: f.find } },
+  prisma: { $transaction: f.transaction, asyncTask: { findFirst: f.find,findUnique:f.workerRow,updateMany:f.workerUpdates,count:async()=>1 },
+    user:{findUnique:async()=>({isActive:true})} },
 }));
+vi.mock("../src/lib/inspiration/service", () => ({currentCases:f.currentCases,requireEnabled:vi.fn(),getChat:f.getChat}));
 vi.mock("../src/lib/api", async () => ({ requireUser:vi.fn(), ApiException:(await import("../src/lib/api-exception")).ApiException }));
 vi.mock("../src/lib/studio-generation", async load => ({ ...await load<object>(),
   acceptStudioGeneration: f.accept, readStudioGeneration: f.read, expireStudioGenerations: vi.fn(),
 }));
 vi.mock("../src/lib/studio-generation-policy", async load => ({ ...await load<object>(), requireStudioGenerationServices: vi.fn() }));
-vi.mock("../src/lib/studio-materials", () => ({ requireStudioMaterialProject: vi.fn() }));
+vi.mock("../src/lib/studio-materials", () => ({ requireStudioMaterialProject: f.access }));
 vi.mock("../src/lib/studio-generation-artifacts", () => ({ requireArtifactWrite: vi.fn() }));
 vi.mock("../src/lib/studio-generation-edit", async load => ({ ...await load<object>(), resolveStudioSelectedMaterial: async () => ({ assetId: "product" }) }));
 vi.mock("../src/lib/studio-brand-materials", () => ({ requireTrustedStudioBrandProjectMaterial: async () => ({ fileName: "shirt", width: 100, height: 100 }) }));
@@ -26,7 +29,7 @@ vi.mock("../src/lib/studio-generation-queue", () => ({ enqueueStudioGeneration: 
 vi.mock("../src/lib/studio-copywriting-queue", () => ({ enqueueStudioCopywriting: vi.fn() }));
 
 import { hashStudioPayload } from "../src/lib/studio-generation-policy";
-import { inspectPosterDrafts, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, createPosterBrief } from "../src/lib/sol-poster-brief";
+import { inspectPosterDrafts, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, createPosterBrief,runPosterBrief,readCanvasBrief } from "../src/lib/sol-poster-brief";
 const input = { mutationId: "11111111-1111-4111-8111-111111111111", documentRevision: 1, contextRevision: 1,
   target: { shapeId: "shape:shirt", assetSha256: "a".repeat(64) }, conversation: { message: "夏季海报" } };
 const rules = [{ id: "logo", strength:"STRONG", summary: "固定品牌标志", evidence: [{ assetId: "logo-v1" }] },
@@ -52,6 +55,105 @@ beforeEach(() => {
   f.accept.mockResolvedValue({ id: imageRequestId, jobData: {} });
 });
 afterEach(() => vi.unstubAllEnvs());
+
+it("rechecks each exact inspiration at intake, before Worker dispatch and on reopen, without title fallback",async()=>{
+  const {requireUser}=await import("../src/lib/api");
+  const {POST}=await import("../src/app/api/workspaces/[wsId]/projects/[projectId]/sol-poster-brief/route");
+  vi.mocked(requireUser).mockResolvedValue({id:"author"} as Awaited<ReturnType<typeof requireUser>>);
+  f.access.mockResolvedValue({canWrite:true});
+  const source={libraryId:"library-a",caseId:"case",revision:3,imageId:"chosen",aspect:"构图",note:"使用留白"};
+  const inspiration=[source,{...source,libraryId:"library-b",aspect:"配色"}];
+  const message="只参考所选案例。研究小结："+"字".repeat(3000);
+  const body={...input,conversation:{message,access:"suggest",inspiration}};
+  const post=(payload:unknown,board=true)=>POST(new Request("http://localhost/api/workspaces/ws/projects/project/sol-poster-brief",{
+    method:"POST",headers:{"X-Novart-User":"author","Content-Type":"application/json",...(board && {"X-Sol-Inspiration":"1"})},
+    body:JSON.stringify(payload),
+  }),{params:Promise.resolve({wsId:"ws",projectId:"project"})});
+  expect((await post(body,false)).status).toBe(413);
+  expect((await post({...body,action:"confirm-appearance"})).status).toBe(422);
+  expect((await post({...body,conversation:{...body.conversation,inspectImage:true}})).status).toBe(422);
+  let revoked=true;
+  f.currentCases.mockImplementation(async(ws,libraryId,caseIds)=>{
+    expect([ws,caseIds]).toEqual(["ws",["case"]]);
+    return {cases:[{libraryId,caseId:"case",title:"同一个标题",revision:3,images:[{imageId:"chosen"}],
+      analysisAllowed:!(revoked && libraryId==="library-b")}]};
+  });
+  expect((await post(body)).status).toBe(409);
+  expect(f.create).not.toHaveBeenCalled();
+  revoked=false;
+  const response=await post(body);
+  expect(response.status).toBe(202);
+  const result=await response.json();
+  expect(result.inspiration.map((r:typeof source)=>r.libraryId)).toEqual(["library-a","library-b"]);
+  const row=await f.create.mock.results[0]!.value;
+  expect(row.inputJson.seenInspiration).toEqual(inspiration);
+  expect(JSON.stringify(row.inputJson)).not.toContain("同一个标题");
+  f.workerRow.mockResolvedValue(row);
+  f.workerUpdates.mockResolvedValue({count:1});
+  revoked=true;
+  f.currentCases.mockClear();
+  await runPosterBrief(row.id);
+  expect(f.currentCases).toHaveBeenCalledTimes(2);
+  expect(f.workerUpdates.mock.lastCall?.[0].data).toMatchObject({status:"FAILED",error:expect.stringContaining("指定案例")});
+  expect(f.enqueue).not.toHaveBeenCalled();
+  row.status="SUCCEEDED";
+  row.resultJson={model:"test",audit:{skill:"design-research/v1"},
+    review:{recommendation:"敏感回复",versionId:null,checkedHash:null,evidence:[],editInstruction:null}};
+  f.find.mockResolvedValue(row);
+  const read=()=>readCanvasBrief("ws","project","author",row.id);
+  const redacted=await read();
+  expect(redacted.inspirationStale).toBe(true);
+  expect(JSON.stringify(redacted)).not.toMatch(/同一个标题|敏感回复|使用留白|研究小结/);
+  f.sessionRows.mockResolvedValue([row]);
+  const follow=(access:string)=>createPosterBrief("ws","project","author",{...input,mutationId:crypto.randomUUID(),
+    conversation:{message:"再说具体一点",parentId:row.id,access}});
+  await expect(follow("suggest")).rejects.toThrow("指定案例");
+  revoked=false;
+  expect((await read()).review?.recommendation).toBe("敏感回复");
+  await expect(follow("prepare-edit")).rejects.toThrow("指定案例");
+  await expect(follow("suggest")).resolves.toMatchObject({conversation:{resumed:true}});
+  expect((await f.create.mock.results.at(-1)!.value).inputJson.seenInspiration).toEqual(inspiration);
+  f.access.mockResolvedValue({canWrite:false});
+  expect((await read()).inspirationStale).toBe(true);
+});
+
+it("uses an owner-scoped research ID only, requiring all original citations at dispatch and again on reopen",async()=>{
+  const {currentInspiration}=await import("../src/lib/sol-inspiration-context");
+  const researchId="cma1234567890123456789012";
+  const inspiration=["one","two"].map(caseId=>({libraryId:"library",caseId,revision:1,aspect:"整体"}));
+  const citations=inspiration.map(ref=>({...ref,title:"同名",analysisAllowed:true}));
+  const answer="原始研究摘要"+"侧光".repeat(500);
+  const chat={id:researchId,status:"SUCCEEDED",outcome:"answered",answer,citations};
+  f.access.mockResolvedValue({canWrite:true});
+  f.currentCases.mockResolvedValue({cases:citations});
+  const submit=()=>createPosterBrief("ws","project","author",{...input,conversation:{
+    message:"保留品牌色",access:"suggest",inspiration,researchId}});
+  for(const changed of [{id:"other"},{outcome:"unavailable"},{status:"FAILED"},{answer:" "},
+    {citations:citations.slice(1)},{citations:[...citations].reverse()},
+    ...[{libraryId:"another"},{revision:2},{analysisAllowed:false}].map(update=>({citations:[citations[0],{...citations[1],...update}]}))]){
+    f.getChat.mockResolvedValue({...chat,...changed});
+    await expect(submit()).rejects.toThrow("指定案例");
+  }
+  expect(f.create).not.toHaveBeenCalled();
+  f.getChat.mockResolvedValue(chat);
+  expect((await currentInspiration("ws","author",inspiration,researchId))?.researchExcerpt).toEqual(answer.slice(0,600));
+  const {researchExcerpt}=await import("../src/lib/inspiration/research-excerpt");
+  expect(researchExcerpt("留白 [a:x,y]，构图 [b:z]",[{caseId:"b"},{caseId:"a"}]).preview)
+    .toBe("留白 〔参考 2〕，构图 〔参考 1〕");
+  const accepted=await submit();
+  expect(f.getChat.mock.lastCall?.slice(0,3)).toEqual(["ws","author",researchId]);
+  const row=await f.create.mock.results[0]!.value;
+  expect(row.inputJson.seenResearchId).toBe(researchId);
+  expect(accepted.researchIncluded).toBe(true);
+  expect(JSON.stringify([row.inputJson,accepted])).not.toContain("原始研究摘要");
+  f.getChat.mockResolvedValue({...chat,outcome:"unavailable",citations:[]});
+  f.workerRow.mockResolvedValue(row);
+  f.workerUpdates.mockResolvedValue({count:1});
+  await runPosterBrief(row.id);
+  expect(f.workerUpdates.mock.lastCall?.[0].data).toMatchObject({status:"FAILED",error:expect.stringContaining("指定案例")});
+  f.find.mockResolvedValue(row);
+  expect((await readCanvasBrief("ws","project","author",row.id)).inspirationStale).toBe(true);
+});
 
 it("checks the authenticated user on direct HTTP requests even with a claimed pilot ID in the payload",async()=>{
   const api=await import("../src/lib/api");
@@ -94,6 +196,30 @@ async function completedBrief(styleAssetId?: string, message = input.conversatio
   const confirmation = { action: "confirm-appearance", briefId: brief.id, target: input.target, contextRevision: 1, documentRevision: 1 };
   return { row, confirm: () => confirmPosterAppearance("ws", "project", "author", confirmation) };
 }
+
+it("offers navigation only for the latest intact original photo receipt belonging to the requesting user",async()=>{
+  const {latestPhotoReviewRevision}=await import("../src/lib/sol-poster-brief");
+  const {row}=await completedBrief();
+  const requestId="svi_"+"4".repeat(32);
+  const inspect=()=>latestPhotoReviewRevision("ws","project","author");
+  row.inputJson.input.conversation={message:"画面有什么可优化的？",access:"review",inspectImage:true};
+  row.resultJson={model:"fixture",audit:{skill:"design-critique/v1"},review:{recommendation:"底部有标尺。",versionId:null,
+    evidence:["底部可见刻度。"],checkedHash:input.target.assetSha256,editInstruction:null}};
+  row.inputJson.visualExecution={requestId,scope:"source_asset",state:"valid",serviceDispatch:"attempted",
+    inputSha256:input.target.assetSha256,provider:{requestId,dispatch:"attempted"},localReservation:"reserved",
+    settlement:"pending",updatedAt:new Date().toISOString()};
+  expect(await inspect()).toBe(1);
+  expect(f.find.mock.lastCall?.[0]).toMatchObject({where:{workspaceId:"ws",refId:"project",
+    inputJson:{path:["userId"],equals:"author"}},orderBy:[{createdAt:"desc"},{id:"desc"}]});
+  row.inputJson.visualExecution.inputSha256="b".repeat(64);
+  expect(await inspect()).toBeUndefined();
+  row.inputJson.visualExecution.inputSha256=input.target.assetSha256;
+  row.inputJson.withdrawnAt=new Date().toISOString();
+  expect(await inspect()).toBeUndefined();
+  delete row.inputJson.withdrawnAt;
+  row.status="FAILED";
+  expect(await inspect()).toBeUndefined();
+});
 
 describe("requirements and execution checkpoints",()=>{
   async function chain(){

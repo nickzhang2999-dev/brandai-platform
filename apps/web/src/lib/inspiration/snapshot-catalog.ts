@@ -2,7 +2,7 @@ import {Prisma,prisma} from '@brandai/db';
 import {receiverOrigin} from './config';
 import type {LibraryScope} from './library-scope';
 import {LibraryRecipient} from './publication-scope';
-import {CATALOG_MAX_PAGE_SIZE,CATALOG_PAGE_SIZE,type CatalogFilters,type CatalogPage} from './catalog';
+import {CATALOG_MAX_PAGE_SIZE,CATALOG_PAGE_SIZE,EXACT_TITLE_SCORE,catalogQuery,type CatalogFilters,type CatalogPage} from './catalog';
 
 export function isSnapshotRelease(release:{manifest:unknown;snapshot?:unknown}|null|undefined) {
   return !!release && typeof release.manifest==='object' && release.manifest!==null
@@ -12,17 +12,24 @@ export function assertSnapshotReadScope(release:{manifest:unknown},library:Libra
   const recipient=LibraryRecipient.parse((release.manifest as {recipient?:unknown}).recipient);
   if(library.kind!=='SHARED'||recipient.library_id!==library.id||recipient.origin!==receiverOrigin())throw new Error('Publication recipient mismatch');
 }
-/** Same whole-word/bigram rule as the legacy scorer, evaluated before SQL paging. */
-export function snapshotScoreSql(query:string):Prisma.Sql {
-  const words=query.trim().toLocaleLowerCase().match(/[a-z0-9]+|[\u3400-\u9fff]+/gu)??[];
-  const scores=words.map(word=>{
-    if(!/[\u3400-\u9fff]/u.test(word)||word.length<=2)return Prisma.sql`CASE WHEN strpos(e."searchText",${word})>0 THEN ${word.length*2} ELSE 0 END`;
-    const bigrams=[...new Set(Array.from({length:word.length-1},(_,i)=>word.slice(i,i+2)))];
-    const hits=bigrams.map(term=>Prisma.sql`CASE WHEN strpos(e."searchText",${term})>0 THEN 1 ELSE 0 END`);
-    const sum=Prisma.join(hits,' + ');
-    return Prisma.sql`CASE WHEN strpos(e."searchText",${word})>0 THEN ${word.length*2} WHEN (${sum})>=2 THEN (${sum})*2 ELSE 0 END`;
-  });
-  return scores.length?Prisma.sql`(${Prisma.join(scores,' + ')})`:Prisma.sql`0`;
+/** Apply the same bounded query before SQL counting, sorting and paging.
+ * English boundary patterns contain normalized alphanumerics only. Never
+ * insert raw input in SQL or interpret a user-supplied regular expression. */
+export function snapshotScoreSql(query: string): Prisma.Sql {
+  const {exact, terms} = catalogQuery(query);
+  if (!exact) return Prisma.sql`0`;
+  const title = Prisma.sql`lower(r.body->>'title')`;
+  const checks = terms.map(({term, pattern, anchor, weight}) => ({
+    term, anchor, weight,
+    hit: pattern ? Prisma.sql`e."searchText" ~ ${pattern.source}` : Prisma.sql`strpos(e."searchText",${term}) > 0`,
+  }));
+  const anchors = checks.filter(check => check.anchor).map(check => check.hit);
+  const scores = checks.map(({hit, term, weight}) => Prisma.sql`
+    CASE WHEN ${hit} THEN ${weight} + CASE WHEN strpos(${title},${term}) > 0 THEN 4 ELSE 0 END ELSE 0 END`);
+  return Prisma.sql`CASE
+    WHEN ${title} = ${exact} THEN ${EXACT_TITLE_SCORE}
+    ${anchors.length ? Prisma.sql`WHEN (${Prisma.join(anchors,' OR ')}) THEN (${Prisma.join(scores,' + ')})` : Prisma.empty}
+    ELSE 0 END`;
 }
 
 // Reuse the exact case, source and image permission predicate for snapshot readers.
@@ -32,6 +39,33 @@ export function snapshotAnalysisAllowedSql() {
       WHERE entity->'permissions'->>'analysis' IS DISTINCT FROM 'allowed')`;
 }
 
+function visibleCatalog(libraryId:string, releaseId:string) {
+  return Prisma.sql`FROM "InspirationSnapshotReleasePart" p
+    JOIN "InspirationSnapshotCatalogEntry" e USING("libraryId","partHash")
+    JOIN "InspirationLibraryRecord" r ON r.id=e."recordId" AND r."libraryId"=e."libraryId"
+    JOIN "InspirationLibraryState" s ON s."libraryId"=p."libraryId"
+    WHERE p."libraryId"=${libraryId} AND p."releaseId"=${releaseId}
+      AND r.deleted=false AND r.body->>'display_permission'='allowed'
+      AND s."activeRelease"=p."releaseId" AND NOT (s.withdrawn ? e."caseId")`;
+}
+
+/** Only count the active visible index. Do not hydrate every record or infer
+ * the available filters from the first page. Count each case once per tag. */
+export function snapshotFacetRows(libraryId:string, releaseId:string) {
+  return prisma.$queryRaw<Array<{groupName:string; tag:string; total:number}>>(Prisma.sql`
+    WITH visible AS (
+      SELECT e."caseId", e."contentType", e.industry, e.medium, e.task
+      ${visibleCatalog(libraryId,releaseId)}
+    )
+    SELECT f."groupName", t.tag, COUNT(DISTINCT v."caseId")::int AS total
+    FROM visible v CROSS JOIN LATERAL (VALUES
+      ('kind', ARRAY[v."contentType"]::text[]), ('industry', v.industry),
+      ('medium', v.medium), ('task', v.task)
+    ) AS f("groupName", tags)
+    CROSS JOIN LATERAL unnest(f.tags) AS t(tag)
+    GROUP BY f."groupName", t.tag`);
+}
+
 /** Only the selected page's record bodies enter JS; all history stays in SQL. */
 export async function snapshotCatalogPage(libraryId:string,releaseId:string,filters:CatalogFilters={},page:CatalogPage={},options:{analysisOnly?:boolean;exactTitle?:string;brand?:string}={}) {
   const rawSize=page.limit??CATALOG_PAGE_SIZE;
@@ -39,13 +73,7 @@ export async function snapshotCatalogPage(libraryId:string,releaseId:string,filt
   const query=filters.q?.trim()??'',cursor=page.cursor?.trim()||null;
   if(query.length>500||cursor&&cursor.length>128)throw new Error('Invalid snapshot catalog query');
   const score=snapshotScoreSql(query);
-  const base=Prisma.sql`FROM "InspirationSnapshotReleasePart" p
-    JOIN "InspirationSnapshotCatalogEntry" e USING("libraryId","partHash")
-    JOIN "InspirationLibraryRecord" r ON r.id=e."recordId" AND r."libraryId"=e."libraryId"
-    JOIN "InspirationLibraryState" s ON s."libraryId"=p."libraryId"
-    WHERE p."libraryId"=${libraryId} AND p."releaseId"=${releaseId}
-      AND r.deleted=false AND r.body->>'display_permission'='allowed'
-      AND NOT (s.withdrawn ? e."caseId")
+  const base=Prisma.sql`${visibleCatalog(libraryId, releaseId)}
       ${options.analysisOnly?Prisma.sql`AND (${snapshotAnalysisAllowedSql()})`:Prisma.empty}`;
   const filtersSql=Prisma.sql`${options.exactTitle?Prisma.sql`AND lower(r.body->>'title')=lower(${options.exactTitle})`:Prisma.empty}
     ${options.brand?Prisma.sql`AND lower(r.body->>'brand_or_team')=lower(${options.brand})`:Prisma.empty}

@@ -89,6 +89,13 @@ export function syncConfig(kind:LibraryKind='WORKSPACE', libraryId?:string):Publ
   return { transport:'http', baseUrl:url.toString().replace(/\/+$/,''), token, keys };
 }
 export function syncConfigured(kind:LibraryKind='WORKSPACE', libraryId?:string) { try { return !!syncConfig(kind,libraryId); } catch { return false; } }
+/** Expose only the verified transport category, never endpoints, pins or keys. */
+export function receiveSource(kind:LibraryKind, libraryId:string) {
+  try {
+    const connection = syncConfig(kind, libraryId);
+    return !connection ? 'unconfigured' as const : connection.transport === 'preview-archive' ? 'archive' as const : 'publisher' as const;
+  } catch { return 'unconfigured' as const; }
+}
 export async function boundedBody(response: Response, max: number, options?:{readErrorBody?:boolean}): Promise<Buffer> {
   if ((!response.ok && !options?.readErrorBody) || !response.body) { await response.body?.cancel(); throw new Error(`Upstream unavailable (${response.status})`); }
   const declared = Number(response.headers.get('content-length') || '0'); if (declared > max) { await response.body.cancel(); throw new Error('Upstream body too large'); }

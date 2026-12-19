@@ -105,13 +105,54 @@ class InspirationSyncChannel(BaseModel):
             datetime.fromisoformat(value.replace('Z', '+00:00'))
         return value
 
+ReceiveSource = Literal['archive', 'publisher', 'unconfigured']
+ReceiptCount = Annotated[int, Field(strict=True, ge=0, le=9007199254740991)]
+
+
+class InspirationReceiveReceipt(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    source: Literal['archive', 'publisher']
+    fromReleaseId: InspirationId | None
+    toReleaseId: InspirationId | None
+    added: ReceiptCount
+    updated: ReceiptCount
+    removed: ReceiptCount
+    unchanged: ReceiptCount
+    newImages: ReceiptCount | None
+    initializedImages: ReceiptCount | None
+
+
+class InspirationChatQuota(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    tenantLimit: int = Field(strict=True, ge=1, le=10000)
+    tenantRemaining: ReceiptCount
+    userLimit: int = Field(strict=True, ge=1, le=10000)
+    userRemaining: ReceiptCount
+    resetAt: str
+
+    @field_validator('resetAt')
+    @classmethod
+    def valid_reset(cls, value):
+        return InspirationSyncChannel.valid_timestamp(value)
+
+
 class InspirationSyncStatus(BaseModel):
+    source: ReceiveSource | None = None
+
+    @field_validator('source')
+    @classmethod
+    def omit_missing_source(cls, value):
+        if value is None:
+            raise ValueError('Omit optional fields instead of null')
+        return value
+
     content: InspirationSyncChannel
     withdrawals: InspirationSyncChannel
     activeManifestHash: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')] | None
     withdrawalHash: Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')] | None
 
 class InspirationReceiveTask(BaseModel):
+    receipt: InspirationReceiveReceipt | None = None
     id: str
     status: Literal['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED']
     error: str | None
@@ -126,6 +167,16 @@ class InspirationReceiveTask(BaseModel):
 
 
 class InspirationReceiveStatus(BaseModel):
+    source: ReceiveSource | None = None
+    chatQuota: InspirationChatQuota | None = None
+
+    @field_validator('source', 'chatQuota')
+    @classmethod
+    def omit_missing_fields(cls, value):
+        if value is None:
+            raise ValueError('Omit optional fields instead of null')
+        return value
+
     enabled: bool
     configured: bool
     mode: Literal['manual', 'automatic']
@@ -202,6 +253,15 @@ class InspirationChatInput(LibraryBound):
         return value
 
 class InspirationChatState(BaseModel):
+    outcome: Literal['answered', 'no_match', 'unavailable', 'unknown'] | None = None
+
+    @field_validator('outcome')
+    @classmethod
+    def omit_missing_outcome(cls, value):
+        if value is None:
+            raise ValueError('Omit optional fields instead of null')
+        return value
+
     sourceLibrary: InspirationSourceLibrary | None = None
     id: str
     conversationId: str

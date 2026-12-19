@@ -40,6 +40,48 @@ const executed = SolCanvasTaskView.parse({
   ...plan, execution: { revision: 8, objects: [revisedHeading, revisedProduct] },
 });
 
+it.skipIf(!process.env.TEST_CHROME)("shows every area before expanding, distinguishes historical and mismatched render receipts",async()=>{
+  const hash="2".repeat(64), requestId="svi_"+"7".repeat(32);
+  const row=SolCanvasTaskView.parse({...task,status:"SUCCEEDED",recommendation:"请核对长带。",
+    visual:{scope:"rendered_canvas",revision:7,width:1600,height:692,renderSha256:hash,evidence:[
+      "可见结构有差异 · 图区 2 · 横稿多出长带","同图结构观察 · 图区 1 · 方稿双提手","画面观察 · 右下有参照区"]},
+    visualReceipt:{requestId,inputSha256:hash,scope:"rendered_canvas",state:"valid",serviceDispatch:"attempted",
+      provider:{requestId,dispatch:"attempted"},localReservation:"reserved",settlement:"pending",updatedAt:new Date().toISOString()}});
+  await require("./sol-panel-browser.cjs")({
+    workspaceId,projectId,userId,scope,endpoint,objectPanel:true,objectDesk:true,
+    handler:async()=>Response.json(row),
+    exercise:async(page:Page,requests:unknown[])=>{
+      const summary=page.getByRole("region",{name:"整图审稿"});
+      await summary.getByText("横稿多出长带").waitFor();
+      await summary.getByText("方稿双提手").waitFor();
+      expect(await summary.getByText(/右下有参照区/).isVisible()).toBe(false);
+      await page.evaluate(()=> (window as unknown as {reviseFixture:(n:number)=>void}).reviseFixture(8));
+      await summary.getByText(/历史逐稿观察/).waitFor();
+      row.visualReceipt!.inputSha256="3".repeat(64);
+      await page.reload();
+      await page.getByText(/整图审稿依据未核实/).waitFor();
+      expect(await summary.count()).toBe(0);
+      expect(await page.getByText("请核对长带。").count()).toBe(0);
+      expect(requests).toHaveLength(0);
+    },
+  });
+});
+
+it.skipIf(!process.env.TEST_CHROME)("opens a saved photo discussion without resending and hides the link when the canvas changes",async()=>{
+  const {emptyOwnedDocument}=await import("../src/lib/owned-canvas-model");
+  await require("./sol-panel-browser.cjs")({
+    workspaceId,projectId,userId,scope,endpoint,objectPanel:true,objectDesk:true,savedDocument:emptyOwnedDocument(),
+    handler:async()=>Response.json(null,{headers:{"X-Sol-Photo-Review":"7"}}),
+    exercise:async(page:Page,requests:unknown[])=>{
+      const link=page.getByRole("button",{name:/查看上次原图审阅/});
+      await link.click();
+      await page.evaluate(()=> (window as unknown as {reviseFixture:(n:number)=>void}).reviseFixture(8));
+      await link.waitFor({state:"hidden"});
+      expect(requests).toHaveLength(0);
+    },
+  });
+});
+
 it.skipIf(!process.env.TEST_CHROME)("blocks approval when a same-version preview differs from the saved canvas",async()=>{
   const { emptyOwnedDocument }=await import("../src/lib/owned-canvas-model");
   const savedDocument={...emptyOwnedDocument(),items:[

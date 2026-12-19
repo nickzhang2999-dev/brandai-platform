@@ -15,15 +15,22 @@ import { requireLibraryReceiver } from '../src/lib/inspiration/access';
 import { POST as initialize } from '../src/app/api/admin/inspiration/libraries/route';
 import { POST as ownerInitialize } from '../src/app/api/workspaces/[wsId]/inspiration/library/setup/route';
 import { GET as receiveStatus,POST as receive } from '../src/app/api/workspaces/[wsId]/inspiration/sync/route';
+import { GET as chatHistory, POST as ask } from '../src/app/api/workspaces/[wsId]/inspiration/chat/route';
+import { GET as chatOne } from '../src/app/api/workspaces/[wsId]/inspiration/chat/[id]/route';
+import { POST as cancelChat } from '../src/app/api/workspaces/[wsId]/inspiration/chat/[id]/cancel/route';
 import { GET as imageRoute } from '../src/app/api/workspaces/[wsId]/inspiration/cases/[caseId]/images/[imageId]/route';
 import { GET as bookmarks,POST as bookmark } from '../src/app/api/workspaces/[wsId]/inspiration/bookmarks/route';
+import { GET as boards, POST as newBoard } from '../src/app/api/workspaces/[wsId]/inspiration/boards/route';
+import { PUT as editBoard, DELETE as removeBoard } from '../src/app/api/workspaces/[wsId]/inspiration/boards/[boardId]/route';
+import { GET as facets } from '../src/app/api/workspaces/[wsId]/inspiration/facets/route';
+import { resolveBoardReferences } from '../src/lib/inspiration/boards';
 
 const isolated=process.env.INSPIRATION_LIBRARY_TEST_DATABASE_URL;
 const suite=isolated?describe:describe.skip;
 const key=generateKeyPairSync('ed25519'),keys={test:key.publicKey.export({type:'spki',format:'pem'}).toString()},origin='https://library.example.invalid';
 const signed=<T extends object>(payload:T)=>{const value={...payload,key_id:'test'};return {...value,signature:sign(null,Buffer.from(canonical(value)),key.privateKey).toString('base64')};};
 const context=(wsId:string)=>({params:Promise.resolve({wsId})});
-const request=(body?:unknown)=>new Request(origin+'/api/test',{method:'POST',...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
+const request=(body?:unknown)=>new Request(origin+'/api/test',{method:'POST',headers:{'Content-Type':'application/json','X-Novart-User':auth.user.id},...(body?{body:JSON.stringify(body)}:{})});
 
 suite('shared inspiration real PostgreSQL boundaries',()=>{
   let owner:string,other:string,member:string,admin:string,a:string,b:string,foreign:string,library:LibraryScope,ids:string[],spaces:string[];
@@ -67,6 +74,48 @@ suite('shared inspiration real PostgreSQL boundaries',()=>{
     const manifest=signed({schema_version:version,...(version===2?{recipient}:{}),release_id:options.release??'r1',sequence:options.sequence??1,kind:options.kind??'full',parent_release_id:options.parent??null,created_at:'2026-11-02T00:00:00Z',taxonomy_version:'nova-1',records_count:1,files:[...files].map(([path,bytes])=>({path,size:bytes.length,sha256:sha256(bytes)}))});
     return {raw:Buffer.from(JSON.stringify(manifest)),files,manifest,value};
   }
+  it('keeps notes personal, guards project scope, and resolves exact approved references after a real signed withdrawal',async()=>{
+    const f=pack(); await installPackage(library,f.raw,f.files,keys);
+    const project=await prisma.project.create({data:{workspaceId:a,name:'陈列研究'}});
+    const ref={libraryId:library.id,caseId:'common-case',revision:1,imageId:'image',aspect:'留白',avoid:'避免复制图案'};
+    const payload={name:'色彩实验',projectId:project.id,items:[ref]};
+    const req=(method:string,userId:string,body?:unknown)=>new Request(origin+'/boards?revision=1',{
+      method,headers:{'X-Novart-User':userId,'content-type':'application/json'},body:JSON.stringify(body),
+    });
+    expect((await newBoard(req('POST',owner,payload),context(b))).status).toBe(404);
+    expect((await newBoard(req('POST',member,payload),context(a))).status).toBe(409);
+    expect((await newBoard(req('POST',owner,payload),context(foreign))).status).toBe(404);
+    expect((await facets(req('GET',owner),context(a))).status).toBe(200);
+    expect(await (await facets(req('GET',owner),context(a))).json()).toMatchObject({
+      kind:{unknown:1},industry:{culture:1},medium:{poster:1},task:{},methodsReady:false,searchMode:'keyword-tags',
+    });
+    for (const bad of [{imageId:'missing'},{revision:2},{caseId:'missing'}])
+      await expect(resolveBoardReferences(a,[{...ref,...bad}])).rejects.toMatchObject({status:409});
+    await expect(resolveBoardReferences(foreign,[ref])).rejects.toMatchObject({status:404});
+    const created=await newBoard(req('POST',owner,payload),context(a));
+    expect(created.status).toBe(201);
+    const {board}=await created.json();
+    expect(board.items[0].card).toMatchObject({caseId:ref.caseId,libraryId:library.id,revision:1});
+    const ctx={params:Promise.resolve({wsId:a,boardId:board.id})};
+    auth.user={id:member,email:member+'@example.invalid'};
+    expect(await (await boards(req('GET',member),context(a))).json()).toEqual({items:[]});
+    expect((await removeBoard(req('DELETE',member),ctx)).status).toBe(409);
+    auth.user={id:owner,email:owner+'@example.invalid'};
+    const edits=await Promise.all(['构图','配色'].map(name=>editBoard(req('PUT',owner,{...payload,name,revision:1}),ctx)));
+    expect(edits.map(e=>e.status).sort()).toEqual([200,409]);
+    expect((await removeBoard(req('DELETE',owner),ctx)).status).toBe(409);
+    const withdrawal={schema_version:2,recipient:{kind:'library',origin,library_id:library.id},sequence:1,
+      created_at:'2026-11-02T00:00:00Z',case_ids:[ref.caseId]};
+    await applyWithdrawal(library,Buffer.from(JSON.stringify(signed(withdrawal))),keys);
+    expect(await (await facets(req('GET',owner),context(a))).json()).toMatchObject({medium:{},industry:{}});
+    const list=await (await boards(req('GET',owner),context(a))).json();
+    expect(list.items[0]).toMatchObject({revision:2,items:[{...ref,card:null}]});
+    expect(JSON.stringify(list)).not.toContain(f.value.title);
+    await expect(resolveBoardReferences(a,[ref])).rejects.toMatchObject({status:409});
+    expect((await editBoard(req('PUT',owner,{...payload,revision:2}),ctx)).status).toBe(409);
+    expect((await editBoard(req('PUT',owner,{...payload,revision:2,items:[]}),ctx)).status).toBe(200);
+    expect((await removeBoard(new Request(origin+'/boards?revision=3',{method:'DELETE',headers:{'X-Novart-User':owner}}),ctx)).status).toBe(200);
+  });
   it('initializes only by an administrator, replays the same owner, and rejects reassignment',async()=>{
     expect((await initialize(request({libraryId:library.id,ownerId:owner}))).status).toBe(403);
     auth.user={id:admin,email:admin+'@example.invalid'};
@@ -110,7 +159,7 @@ suite('shared inspiration real PostgreSQL boundaries',()=>{
     expect(await prisma.inspirationLibraryIdentity.count({where:{id}})).toBe(0);
     expect(await prisma.inspirationDailyPolicy.count({where:{ownerId:owner}})).toBe(0);
     expect(await prisma.inspirationLibraryTask.count({where:{inspirationLibraryId:id}})).toBe(0);
-    expect((await receive(selected,context(a))).status).toBe(404);
+    expect((await receive(new Request(selected.url,{method:'POST',headers:{'X-Novart-User':owner}}),context(a))).status).toBe(404);
 
     auth.user={id:member,email:member+'@example.invalid'};
     expect((await receiveStatus(request(),context(a))).status).toBe(503);
@@ -168,14 +217,17 @@ suite('shared inspiration real PostgreSQL boundaries',()=>{
   });
   it('receives an explicit same-owner shared library while leaving defaults and foreign owners isolated',async()=>{
     vi.stubEnv('INSPIRATION_SHARED_LIBRARY_ID','');
-    const explicit=new Request(origin+'/api/test?libraryId='+library.id,{method:'POST'});
+    const explicit=new Request(origin+'/api/test?libraryId='+library.id,{method:'POST',headers:{'X-Novart-User':owner}});
     expect((await receive(explicit,context(a))).status).toBe(202);
     expect((await (await receiveStatus(explicit,context(b))).json()).sourceLibrary.id).toBe(library.id);
     expect((await (await receiveStatus(request(),context(a))).json()).sourceLibrary.id).toBe(a);
     expect((await resolveLibrary(a)).id).toBe(a);
     auth.user={id:other,email:other+'@example.invalid'};
-    expect((await receive(explicit,context(foreign))).status).toBe(404);
-    expect((await receiveStatus(explicit,context(foreign))).status).toBe(404);
+    expect((await receive(explicit,context(foreign))).status).toBe(409);
+    expect((await receiveStatus(explicit,context(foreign))).status).toBe(409);
+    const switched=new Request(explicit.url,{method:'POST',headers:{'X-Novart-User':other}});
+    expect((await receive(switched,context(foreign))).status).toBe(404);
+    expect((await receiveStatus(switched,context(foreign))).status).toBe(404);
     expect(await prisma.inspirationLibraryTask.count({where:{inspirationLibraryId:library.id}})).toBe(1);
   });
   it('retains permanent recipient ownership after deleting library data and rejects identity updates',async()=>{
@@ -204,6 +256,33 @@ suite('shared inspiration real PostgreSQL boundaries',()=>{
     const legacy=pack({id:a,kind:'WORKSPACE',ownerId:owner,legacyWorkspaceId:a});
     await expect(installPackage(library,legacy.raw,legacy.files,keys)).rejects.toThrow('recipient');
     await expect(installPackage(a,f.raw,f.files,keys)).rejects.toThrow('recipient');
+  });
+  it('rejects a stale tab in a shared brand before spending the switched editor’s quota or queuing work',async()=>{
+    const body={requestId:randomUUID(),question:'仅用于隔离校验的设计问题'};
+    const oldQuestion=request(body),oldReceive=request();
+    await prisma.membership.updateMany({where:{workspaceId:a,userId:member},data:{role:'EDITOR'}});
+    try {
+      auth.user={id:member,email:member+'@example.invalid'};
+      expect((await ask(oldQuestion,context(a))).status).toBe(409);
+      expect((await receive(oldReceive,context(a))).status).toBe(409);
+      expect((await ask(new Request(origin+'/chat',{method:'POST',body:JSON.stringify(body)}),context(a))).status).toBe(409);
+      expect(await prisma.inspirationChat.count({where:{workspaceId:a}})).toBe(0);
+      expect(await prisma.inspirationLibraryTask.count({where:{workspaceId:a}})).toBe(0);
+      const accepted=await ask(request(body),context(a));
+      expect(accepted.status).toBe(202);
+      const {id,conversationId}=await accepted.json();
+      const url=origin+'/chat?conversationId='+conversationId;
+      expect((await chatHistory(new Request(url,{headers:{'X-Novart-User':owner}}),context(a))).status).toBe(409);
+      expect((await (await chatHistory(new Request(url),context(a))).json()).items[0].id).toBe(id);
+      const ctx={params:Promise.resolve({wsId:a,id})};
+      expect((await chatOne(new Request(url,{headers:{'X-Novart-User':owner}}),ctx)).status).toBe(409);
+      expect((await cancelChat(oldReceive,ctx)).status).toBe(409);
+      expect(await prisma.inspirationChat.findUniqueOrThrow({where:{id}})).toMatchObject({userId:member,status:'PENDING'});
+      expect((await cancelChat(request(),ctx)).status).toBe(200);
+      expect(await prisma.inspirationChat.findUniqueOrThrow({where:{id}})).toMatchObject({userId:member,status:'FAILED'});
+    } finally {
+      await prisma.membership.updateMany({where:{workspaceId:a,userId:member},data:{role:'VIEWER'}});
+    }
   });
   it('shares one durable reception job across brands while preserving member permissions and running actor identity',async()=>{
     const replies=await Promise.all([receive(request(),context(a)),receive(request(),context(b))]);expect(replies.map(r=>r.status)).toEqual([202,202]);
@@ -254,6 +333,13 @@ suite('shared inspiration real PostgreSQL boundaries',()=>{
     const chat=await createChat(a,owner,{libraryId:a,requestId:randomUUID(),question:'合成问题',caseIds:['common-case']});expect(chat.libraryId).toBe(a);
     await prisma.inspirationChat.update({where:{id:chat.id},data:{status:'SUCCEEDED',answer:'合成答案',citations:[{caseId:'common-case',revision:1}]}});
     const viewed=await getChat(a,owner,chat.id);expect(viewed.sourceLibrary?.id).toBe(a);expect(viewed.citations[0]!.title).toBe('原私有案例');
+    await prisma.inspirationChat.update({where:{id:chat.id},data:{evidenceScope:[
+      {caseId:'common-case',revision:1},{caseId:'removed-uncited-history',revision:2},
+    ]}});
+    const unavailable=await getChat(a,owner,chat.id);
+    expect(unavailable.outcome).toBe('unavailable');
+    expect(unavailable.citations).toHaveLength(0);
+    expect(unavailable.answer).not.toContain('合成答案');
     await expect(createChat(a,owner,{libraryId:library.id,requestId:randomUUID(),question:'继续',conversationId:chat.conversationId,caseIds:['common-case']})).rejects.toThrow('绑定其他');
     expect((await listCases(a)).cases[0]!.title).toBe('公司共享案例');
   });

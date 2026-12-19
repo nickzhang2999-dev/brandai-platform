@@ -5,14 +5,14 @@ vi.mock('@brandai/db', async importOriginal => ({...await importOriginal<object>
 }}));
 vi.mock('../src/lib/inspiration/replica', () => ({activeRecords: f.active}));
 vi.mock('../src/lib/inspiration/library', () => ({resolveLibrary: f.resolve, ensureLibrary: vi.fn(), sourceLibrary: (value: {id: string; kind: string}) => ({id: value.id, kind: value.kind})}));
-vi.mock('../src/lib/inspiration/config', () => ({inspirationEnabled: () => true, contentSyncMode: () => 'manual', syncConfigured: () => true, receiverOrigin: () => 'https://snapshot.example.invalid'}));
+vi.mock('../src/lib/inspiration/config', () => ({inspirationEnabled: () => true, contentSyncMode: () => 'manual', receiveSource: () => 'archive', syncConfigured: () => true, receiverOrigin: () => 'https://snapshot.example.invalid'}));
 vi.mock('../src/lib/api', () => ({
   ApiException: class extends Error {constructor(public status: number, message: string) {super(message);}},
   requireUser: async () => ({id: 'synthetic-user'}), ok: (value: unknown) => Response.json(value),
   handleError: (error: Error) => Response.json({error: error.message}, {status: 500}), parse: vi.fn(),
 }));
 vi.mock('../src/lib/workspace', () => ({requireWorkspaceRole: async () => ({role: 'OWNER'})}));
-import type { Prisma } from '@brandai/db';
+import { prisma, type Prisma } from '@brandai/db';
 import { InspirationChatInput } from '@brandai/contracts';
 import { currentCases } from '../src/lib/inspiration/service';
 import { snapshotCatalogPage } from '../src/lib/inspiration/snapshot-catalog';
@@ -44,7 +44,7 @@ describe('snapshot catalog pagination and targeted internal reads', () => {
     expect(InspirationChatInput.safeParse({requestId: '00000000-0000-4000-8000-000000000000', question}).success).toBe(true);
     expect((await currentCases('synthetic-workspace', library.id, undefined, {query: question})).cases).toHaveLength(1);
     expect(f.sql.flatMap(sql => sql.values).filter(value => typeof value === 'string').every(value => value.length <= 500)).toBe(true);
-    expect(f.active).toHaveBeenCalledWith(library, {caseIds: undefined, skipSnapshotRecords: true});
+    expect(f.active).toHaveBeenCalledWith(library, {caseIds: undefined, skipSnapshotRecords: true}, prisma);
   });
   it('filters analysis permission before retrieval paging but leaves display-only browsing available', async () => {
     await currentCases('synthetic-workspace', library.id, undefined, {query: '包装'});
@@ -70,7 +70,7 @@ describe('snapshot catalog pagination and targeted internal reads', () => {
     f.bookmarks.mockResolvedValue([{id: 'bookmark', libraryId: library.id, caseId: row.caseId, revision: 1, projectId: null, note: 'synthetic'}]);
     const response = await getBookmarks(new Request('https://example.invalid'), {params: Promise.resolve({wsId: 'synthetic-workspace'})});
     expect(response.status).toBe(200);expect((await response.json()).items[0]).toMatchObject({caseId: row.caseId, unavailable: false});
-    expect(f.active).toHaveBeenCalledWith(library, expect.objectContaining({caseIds: [row.caseId]}));
+    expect(f.active).toHaveBeenCalledWith(library, expect.objectContaining({caseIds: [row.caseId]}), prisma);
   });
   it('resolves feedback cases by IDs instead of marking later catalog entries unavailable', async () => {
     f.feedback.mockResolvedValue([{id: 'feedback', libraryId: library.id, caseId: row.caseId, revision: 1, kind: 'ANALYSIS_ERROR', note: 'synthetic', status: 'OPEN', createdAt: new Date('2026-11-06T00:00:00Z')}]);

@@ -15,7 +15,7 @@ export default async function InspirationPage({ searchParams }: {
 }) {
   const params = await searchParams;
   const query = new URLSearchParams();
-  for (const key of ["workspaceId", "conversationId", "caseId", "libraryId", "revision", "q", "kind", "industry", "medium", "task", "view"]) {
+  for (const key of ["workspaceId", "conversationId", "caseId", "libraryId", "revision", "imageId", "q", "kind", "industry", "medium", "task", "view"]) {
     const value = params[key];
     if (typeof value === "string") query.set(key, value);
   }
@@ -27,6 +27,7 @@ export default async function InspirationPage({ searchParams }: {
     if (Array.isArray(params.caseId)) throw new ApiException(400, "案例标识不能重复，请重新打开引用。");
     if (Array.isArray(params.libraryId)) throw new ApiException(400, "灵感库标识不能重复，请重新打开引用。");
     if (Array.isArray(params.revision)) throw new ApiException(400, "案例版本不能重复，请重新打开引用。");
+    if (Array.isArray(params.imageId)) throw new ApiException(400, "图片标识不能重复，请重新打开引用。");
     const { user, workspaceId, session } = await studioSession(new Request("http://novart.internal" + callback));
     const { workspace, role } = await requireWorkspaceRole(workspaceId, user.id, "VIEWER");
     returnUrl = "/studio?" + new URLSearchParams({ workspaceId });

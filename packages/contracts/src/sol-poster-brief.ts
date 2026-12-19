@@ -8,6 +8,8 @@ import { NativeProjectQueryInput } from "./native-project";
 import { SolMemoryProduct } from "./sol-design-memory";
 import { RuleStrength } from "./enums";
 import { SolEditRegionSummary } from "./sol-edit-region";
+import { InspirationBoardReference, InspirationBoardReferences } from "./inspiration-board";
+import { InspirationId } from "./inspiration";
 
 // These are creative descriptions. The three keys also identify existing canvas works.
 const creativeDirection = z.string().trim().min(1).max(480);
@@ -176,6 +178,9 @@ export const SolReview = z.object({
   comparison: SolEditComparison.optional(),
 }).strict();
 export const SOL_REQUEST_MAX_LENGTH = 4000;
+export const SolInspirationReferences = InspirationBoardReferences.refine(items => items.length > 0);
+export const SOL_RESEARCH_EXCERPT_LENGTH = 600;
+export const SolResearchId = InspirationId;
 const SolSessionTurn = z.object({
   message: z.string().trim().min(1).max(SOL_REQUEST_MAX_LENGTH),
   inspectImage:z.literal(true).optional(),
@@ -187,8 +192,15 @@ const SolSessionTurn = z.object({
   parentId: briefId.optional(),
   direction: SolPosterChoices.optional(),
   reference: z.union([SolReferenceKey,z.literal("current-only")]).optional(),
+  inspiration: SolInspirationReferences.optional(),
+  researchId: SolResearchId.optional(),
   audience: z.string().trim().min(1).max(160).optional(),
-}).strict().refine(turn => !turn.detailSelection || (turn.nativeCanvasOnly && !turn.reference && !turn.parentId && !turn.compareEditFor && !turn.locateEditRegion && !turn.direction),
+}).strict().refine(turn=>!turn.researchId || !!turn.inspiration,
+  {path:["researchId"],message:"研究摘要必须和原引用一起核对。"})
+  .refine(turn => !turn.inspiration || (turn.access==="suggest" && !turn.reference && !turn.parentId &&
+  !turn.inspectImage && !turn.direction && !turn.nativeCanvasOnly && !turn.detailSelection && !turn.locateEditRegion && !turn.compareEditFor),
+  {path:["inspiration"],message:"请用新对话讨论选定案例，仅提供文字建议。"})
+  .refine(turn => !turn.detailSelection || (turn.nativeCanvasOnly && !turn.reference && !turn.parentId && !turn.compareEditFor && !turn.locateEditRegion && !turn.direction),
   {path:["detailSelection"],message:"请选择当前详情页模块并单独准备原生排版。"}).refine(turn => !turn.nativeCanvasOnly || (turn.access==="prepare-edit" && !turn.inspectImage),
   {path:["nativeCanvasOnly"],message:"原生画布操作仅使用已选对象的画布数据。"}).refine(turn => !turn.compareEditFor || (turn.inspectImage === true && turn.access === "review"),
   {path: ["compareEditFor"], message: "两版图片对照需要明确授权一次视觉审阅。"}).refine(turn=>
@@ -284,6 +296,9 @@ export const SolPosterReceipt = z.object({
   review: SolReview.optional(), editRequestId:imageId.optional(), sessionStopped:z.boolean().optional(),
   design:SolDesignPlan.optional(),deliveries:z.array(imageId).min(1).max(3).optional(),
   imageRequestId: imageId.optional(), imageSet: SolImageSet.optional(),
+  inspiration: z.array(InspirationBoardReference.extend({title:z.string()})).min(1).max(4).optional(),
+  inspirationStale:z.literal(true).optional(),
+  researchIncluded:z.literal(true).optional(),
   references: z.object({ search: SolReferenceLookup, candidates: z.array(SolReferenceCard), selected: SolReferenceCard.nullable(), stale: z.boolean(), currentOnly: z.boolean(), lookupIssue:SolReferenceLookupIssue.optional(), research:z.array(SolResearchCase).max(4).optional() }).optional(),
   conversation: z.object({message:z.string(), designNotes:z.string().optional(), audience:z.string(), question:z.string().nullable(),
     questionKind:z.enum(["audience","brief"]).optional(),

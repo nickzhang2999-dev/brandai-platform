@@ -15,7 +15,7 @@ import { POST } from '../src/app/api/workspaces/[wsId]/inspiration/library/setup
 import { ownerCanInitializeSharedLibrary } from '../src/lib/inspiration/library-setup';
 
 const context=()=>({params:Promise.resolve({wsId:'brand'})});
-const request=(body:unknown={})=>new Request('https://test.invalid/api/workspaces/brand/inspiration/library/setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+const request=(body:unknown={},userId='company-owner')=>new Request('https://test.invalid/api/workspaces/brand/inspiration/library/setup',{method:'POST',headers:{'Content-Type':'application/json','X-Novart-User':userId},body:JSON.stringify(body)});
 const denied=(status:number)=>Object.assign(new Error('Denied'),{status});
 beforeEach(()=>{
   vi.resetAllMocks();vi.stubEnv('INSPIRATION_SHARED_SETUP_OWNER_ID','company-owner');
@@ -126,7 +126,11 @@ describe('deployment-selected owner shared library setup',()=>{
   });
   it('rejects a genuine owner from another company before reading any library',async()=>{
     f.user.mockResolvedValue({id:'other-owner'});f.role.mockResolvedValue({workspace:{ownerId:'other-owner'},role:'OWNER'});
-    expect((await POST(request(),context())).status).toBe(403);expect(f.setup).not.toHaveBeenCalled();expect(f.transaction).not.toHaveBeenCalled();
+    expect((await POST(request({},'other-owner'),context())).status).toBe(403);expect(f.setup).not.toHaveBeenCalled();expect(f.transaction).not.toHaveBeenCalled();
+  });
+  it('never uses a switched account to bootstrap a library from a stale page',async()=>{
+    expect((await POST(request({},'previous-user'),context())).status).toBe(409);
+    expect(f.role).not.toHaveBeenCalled();expect(f.transaction).not.toHaveBeenCalled();
   });
   it.each(['','invalid owner','x'.repeat(129)])('fails closed without valid configured owner %s',async owner=>{
     vi.stubEnv('INSPIRATION_SHARED_SETUP_OWNER_ID',owner);expect((await POST(request(),context())).status).toBe(503);expect(f.transaction).not.toHaveBeenCalled();
@@ -139,7 +143,7 @@ describe('deployment-selected owner shared library setup',()=>{
     expect((await POST(request(body),context())).status).toBe(422);expect(f.transaction).not.toHaveBeenCalled();
   });
   it('rejects malformed JSON without creating identities',async()=>{
-    const req=new Request('https://test.invalid',{method:'POST',body:'{'});expect((await POST(req,context())).status).toBe(400);expect(f.transaction).not.toHaveBeenCalled();
+    const req=new Request('https://test.invalid',{method:'POST',headers:{'X-Novart-User':'company-owner'},body:'{'});expect((await POST(req,context())).status).toBe(400);expect(f.transaction).not.toHaveBeenCalled();
   });
   it('creates only configured company identity and takes both existing locks',async()=>{
     const response=await POST(request(),context());expect(response.status).toBe(201);expect(await response.json()).toEqual({sourceLibrary:{id:'configured-library',kind:'SHARED'},created:true});

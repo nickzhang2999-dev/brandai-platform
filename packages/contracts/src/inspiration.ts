@@ -24,17 +24,35 @@ export const InspirationSyncChannel = z.object({
   error: z.string().nullable(),
 });
 export type InspirationSyncChannel = z.infer<typeof InspirationSyncChannel>;
+const InspirationReceiveSource = z.enum(['archive','publisher','unconfigured']);
+const receiptCount = z.number().int().nonnegative().safe();
+export const InspirationReceiveReceipt = z.object({
+  source: z.enum(['archive','publisher']),
+  fromReleaseId: InspirationId.nullable(), toReleaseId: InspirationId.nullable(),
+  added: receiptCount, updated: receiptCount, removed: receiptCount, unchanged: receiptCount,
+  newImages: receiptCount.nullable(), initializedImages: receiptCount.nullable(),
+}).strict();
+export type InspirationReceiveReceipt = z.infer<typeof InspirationReceiveReceipt>;
+export const InspirationChatQuota = z.object({
+  tenantLimit: z.number().int().min(1).max(10000), tenantRemaining: receiptCount,
+  userLimit: z.number().int().min(1).max(10000), userRemaining: receiptCount,
+  resetAt: z.string().datetime(),
+}).strict();
+export type InspirationChatQuota = z.infer<typeof InspirationChatQuota>;
 export const InspirationSyncStatus = z.object({
+  source: InspirationReceiveSource.optional(),
   content: InspirationSyncChannel, withdrawals: InspirationSyncChannel,
   activeManifestHash: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
   withdrawalHash: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
 });
 export type InspirationSyncStatus = z.infer<typeof InspirationSyncStatus>;
 export const InspirationReceiveStatus = z.object({
+  source: InspirationReceiveSource.optional(), chatQuota: InspirationChatQuota.optional(),
   enabled: z.boolean(), configured: z.boolean(), mode: z.enum(['manual', 'automatic']), canReceive: z.boolean(),
   sourceLibrary: InspirationSourceLibrary.nullable().optional(), canReceiveReason: z.string().nullable().optional(),
   canInitializeSharedLibrary: z.boolean().optional(),
   task: z.object({
+    receipt: InspirationReceiveReceipt.nullable().optional(),
     id: z.string(), status: z.enum(['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED']), error: z.string().nullable(),
     createdAt: z.string().datetime(), updatedAt: z.string().datetime(), expiresAt: z.string().datetime().nullable(),
   }).nullable(),
@@ -57,7 +75,13 @@ export type InspirationListResponse = z.infer<typeof InspirationListResponse>;
 export const InspirationSelectedImage = z.object({libraryId:InspirationId.optional(),caseId:InspirationId,imageId:InspirationId,revision:z.number().int().positive()}).strict();
 export const InspirationChatInput = z.object({ libraryId: InspirationId.optional(), requestId: z.string().uuid(), question: z.string().trim().min(1).max(3000), conversationId: z.string().uuid().optional(), caseIds: z.array(InspirationId).max(8).optional(),selectedImages:z.array(InspirationSelectedImage).max(2).optional() }).strict();
 export type InspirationChatInput = z.infer<typeof InspirationChatInput>;
-export const InspirationChatState = z.object({ sourceLibrary: InspirationSourceLibrary.nullable().optional(), id: z.string(), conversationId: z.string(), status: z.enum(['PENDING','RUNNING','SUCCEEDED','FAILED']), question: z.string(), answer: z.string().nullable(), citations: z.array(InspirationCaseCard), error: z.string().nullable(), createdAt: z.string() });
+export const InspirationChatState = z.object({
+  sourceLibrary: InspirationSourceLibrary.nullable().optional(), id: z.string(), conversationId: z.string(),
+  status: z.enum(['PENDING','RUNNING','SUCCEEDED','FAILED']),
+  outcome: z.enum(['answered','no_match','unavailable','unknown']).optional(),
+  question: z.string(), answer: z.string().nullable(), citations: z.array(InspirationCaseCard),
+  error: z.string().nullable(), createdAt: z.string(),
+});
 export type InspirationChatState = z.infer<typeof InspirationChatState>;
 export const InspirationBookmarkInput = z.object({ libraryId: InspirationId.optional(), caseId: InspirationId, revision: z.number().int().positive(), projectId: z.string().min(1).max(128).optional(), note: z.string().trim().max(2000).default('') }).strict();
 export const InspirationBookmark = z.object({ libraryId: InspirationId.optional(), id: z.string(), caseId: InspirationId, revision: z.number().int().positive(), projectId: z.string().nullable(), note: z.string(), case: InspirationCaseCard.nullable(), unavailable: z.boolean() });

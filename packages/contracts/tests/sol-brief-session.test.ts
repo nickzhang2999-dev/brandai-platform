@@ -6,6 +6,21 @@ const request = {mutationId:"11111111-1111-4111-8111-111111111111",contextRevisi
 const direction={appearance:"轮廓留白",scene:"纯色摄影背景",detail:"引线标注"};
 
 describe("poster conversation input",()=>{
+  it("binds up to four explicit case or image revisions to a fresh text-only request",()=>{
+    const first={libraryId:"brand",caseId:"night",revision:2,imageId:"front",aspect:"轮廓",note:"留暗部",avoid:"不要照搬文字"};
+    const inspiration=[first,{...first,imageId:"side"},{...first,libraryId:"team"},{...first,caseId:"another"}];
+    const turn={message:"研究小结：轮廓光如何调整？",access:"suggest",inspiration};
+    const parse=(extra:object)=>SolPosterInput.safeParse({...request,conversation:{...turn,...extra}});
+    expect(SolPosterInput.parse({...request,conversation:turn}).conversation).toEqual(turn);
+    expect(parse({researchId:"cma1234567890123456789012"}).success).toBe(true);
+    expect(parse({researchId:"chat",inspiration:undefined}).success).toBe(false);
+    expect(parse({researchExcerpt:"未经核对的文字"}).success).toBe(false);
+    for(const change of [{inspiration:[]},{inspiration:[...inspiration,{...first,caseId:"fifth"}]},
+      {inspiration:[first,{...first,revision:3}]},{inspiration:[{...first,libraryId:undefined}]},
+      {inspiration:[{...first,url:"external"}]},{inspiration:[{...first,avoid:"a".repeat(201)}]},
+      {parentId:"spb_"+"a".repeat(64)},{reference:"current-only"},{direction},{inspectImage:true},
+      {access:"prepare-edit"},{access:"review"},{access:undefined}]) expect(parse(change).success).toBe(false);
+  });
   it("accepts only a saved brief and the selected canvas version for approval",()=>{
     const confirmation={action:"confirm-appearance",briefId:"spb_"+"a".repeat(64),target:request.target,
       documentRevision:2,contextRevision:0};

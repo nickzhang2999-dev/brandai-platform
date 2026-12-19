@@ -45,9 +45,15 @@ if(location.pathname==='/studio-editor'){
   const match=url.pathname.match(/^\/api\/workspaces\/(brand-[abc])\/(.*)$/);
   if(!match){report.unexpectedRequests.push(url.pathname);return json(res,{error:'Unknown isolated route'},404);}
   const ws=match[1],route=match[2];let body=null;
+  if((route==='inspiration/sync'||route==='inspiration/chat'||route.startsWith('inspiration/chat/'))&&req.headers['x-novart-user']!=='fixture-user'){
+   report.unexpectedRequests.push('missing page identity');return json(res,{error:'missing page identity'},409);
+  }
   if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;body=raw?JSON.parse(raw):{};posts.push({ws,route,body});}
   if(route==='projects'&&mode==='no-projects')return json(res,[]);
   if(route==='projects')return json(res,[{id:'project-'+ws,name:'项目 '+ws}]);
+  if(route==='inspiration/facets'&&req.headers['x-novart-user']==='fixture-user')return json(res,{
+   kind:{reference:1},industry:{},medium:{},task:{},methodsReady:url.searchParams.get('projectId')==='project-'+ws&&mode!=='methods-disabled',searchMode:'keyword-tags',
+  });
   if(route==='inspiration'&&denied)return json(res,{error:'当前账号不再具有此品牌灵感库读取权限。'},403);
   if(route==='inspiration')return json(res,{enabled:true,syncConfigured:true,sourceLibrary:library,activeRelease:{id:'shared-release',sequence:1,createdAt:new Date().toISOString()},caseCount:mode==='empty'?0:1,withdrawalSequence:0,lastSyncAt:null,error:null,searchMode:'keyword-tags',cases:mode==='empty'?[]:[card(ws)]});
   if(route==='inspiration/sync'){
@@ -109,6 +115,7 @@ async function exerciseDraftHandoff(page,origin,width){
  assert.match(await question.inputValue(),/三种颜色/);
  assert.equal(await go.isDisabled(),true);
  await project.selectOption('project-brand-a');
+ await method.getByText(/此项目已开放 Omni 方法检索/).waitFor();
  await question.fill('   ');assert.equal(await go.isDisabled(),true);
  await question.fill('如何统一系列的字体层级？');
  await go.click();
@@ -127,6 +134,10 @@ async function exerciseDraftHandoff(page,origin,width){
  assert.equal(await go.isDisabled(),true);
  await page.keyboard.press('Escape');await method.waitFor({state:'hidden'});
  await find.waitFor();
+ mode='methods-disabled';await enter();await find.click();await project.selectOption('project-brand-a');
+ await method.getByText(/此项目暂不支持 Omni 方法检索/).waitFor();
+ await page.keyboard.press('Escape');
+ check(width+': checks methods per selected project without suggesting an external search already ran');
  mode='no-analysis';await enter();
  let dialog=await openCase(page);
  await dialog.getByText(/尚未授权模型分析/).waitFor();
@@ -169,6 +180,150 @@ async function exerciseDraftHandoff(page,origin,width){
  assert.doesNotMatch(await page.locator('body').innerText(),/公司共享案例/);
  assert.equal(posts.length,before);
  mode='normal';check(width+': opening Sol re-reads the exact case version, drops revoked details, never auto-submits');
+ await exerciseBoardsAndResearch(page,origin,width);
+}
+
+async function exerciseBoardsAndResearch(page,origin,width) {
+ const ws='brand-a',url=origin+'/inspiration?workspaceId='+ws;
+ const button=(name,scope=page)=>scope.getByRole('button',{name,exact:true});
+ const boardDialog=page.getByRole('dialog',{name:/灵感板/});
+ const boardName=boardDialog.getByRole('textbox',{name:'灵感板名称'});
+ const save=()=>button('保存灵感板',boardDialog).click();
+ const target=boardDialog.getByRole('combobox',{name:'选择灵感板'});
+ const records=new Map(), writes=[];
+ let conflict=false,withdrawn=false;
+ const hydrate=row=>({...row,items:row.items.map((ref,i)=>{
+  const current=card(ws);current.images.push({...current.images[0],imageId:'image-2'});
+  return {...ref,card:withdrawn&&!i?null:current};
+ })});
+ await page.route('**/inspiration/boards**',async route=>{
+  const request=route.request(),method=request.method(),path=new URL(request.url());
+  if(request.headers()['x-novart-user']!=='fixture-user')return route.fulfill({status:409,json:{error:'账号已切换'}});
+  if(method==='GET')return route.fulfill({json:{items:[...records.values()].map(hydrate)}});
+  const id=method==='POST'?'board-'+(records.size+1):path.pathname.split('/').at(-1);
+  const body=method==='DELETE'?{revision:Number(path.searchParams.get('revision'))}:request.postDataJSON();
+  writes.push({method,id,body});
+  if(conflict||body.revision!==records.get(id)?.revision)return route.fulfill({status:409,json:{error:'灵感板已在别处更新'}});
+  if(method==='DELETE'){records.delete(id);return route.fulfill({json:{ok:true}});}
+  const result={...body,id,revision:(body.revision??0)+1};
+  records.set(id,result);return route.fulfill({json:{board:hydrate(result)}});
+ });
+ mode='multi';
+ await page.goto(url);
+ await button('加入灵感板 · 公司共享案例').click();
+ assert.equal(await page.getByRole('combobox',{name:'案例类型'}).count(),0);
+ await boardName.fill('用色方案');
+ await boardDialog.getByRole('combobox',{name:'关联项目'}).selectOption('project-brand-a');
+ await boardDialog.getByRole('combobox',{name:'参考方向'}).fill('构图');
+ await boardDialog.getByRole('textbox',{name:'借鉴要点'}).fill('保留斜线');
+ await boardDialog.getByRole('textbox',{name:'需要避开'}).fill('不复制商标');
+ assert.ok(await boardDialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+ await save();await button('继续浏览').click();
+ assert.deepEqual(writes[0].body,{name:'用色方案',projectId:'project-brand-a',items:[
+  {libraryId:library.id,caseId:'same-case',imageId:'image-1',revision:1,aspect:'构图',note:'保留斜线',avoid:'不复制商标'},
+ ]});
+ await button('加入灵感板 · 公司共享案例').click();
+ const duplicate=target.locator('option[value="board-1"]');
+ assert.match(await duplicate.textContent(),/已加入/);
+ assert.equal(await duplicate.evaluate(option=>option.disabled),true);
+ await page.keyboard.press('Escape');
+ const detail=await openCase(page);
+ await button('下一张图片',detail).click();
+ await button('图 2 · 加入灵感板',detail).click();
+ await target.selectOption('board-1');
+ await boardDialog.getByRole('combobox',{name:'参考方向'}).fill('色彩');
+ await save();await button('查看灵感板').click();
+ await page.getByRole('heading',{name:'用色方案'}).waitFor();
+ await page.reload();await button('编辑').click();
+ assert.equal(await boardName.inputValue(),'用色方案');
+ await boardName.fill('秋季上新');
+ await button('上移',boardDialog.getByRole('region',{name:'参考 2'})).click();
+ await save();
+ await page.getByRole('heading',{name:'秋季上新'}).waitFor();
+ assert.deepEqual(writes[2].body.items.map(i=>i.imageId),['image-2','image-1']);
+ assert.deepEqual(writes[2].body.items[1],writes[0].body.items[0]);
+ await page.getByRole('button',{name:/1\. 公司共享案例 · 图 2/}).click();
+ await detail.getByText('2 / 3',{exact:true}).waitFor();
+ assert.equal(new URL(page.url()).searchParams.get('imageId'),'image-2');
+ await page.reload();await detail.getByText('2 / 3',{exact:true}).waitFor();
+ await closeCase(detail);
+ assert.equal(new URL(page.url()).searchParams.has('imageId'),false);
+ check(width+': board opens the pinned image and preserves it through reload');
+ check(width+': creates personal board, rejects duplicates, adds exact gallery image, reopens, renames, preserves annotations and order');
+ await button('复制').click();await boardName.fill('副本');
+ await button('移除参考',boardDialog.getByRole('region',{name:'参考 1'})).click();
+ await save();
+ const copy=page.getByRole('article').filter({has:page.getByRole('heading',{name:'副本',exact:true})});
+ await button('删除',copy).click();await button('取消',boardDialog).click();
+ assert.equal(records.size,2);
+ await button('删除',copy).click();await button('确认删除').click();
+ await copy.waitFor({state:'detached'});
+ assert.equal(records.size,1);
+ conflict=true;
+ await button('编辑').click();await boardName.fill('过期修改');await save();
+ await boardDialog.getByText(/灵感板已在别处更新/).waitFor();
+ await button('关闭并重新读取').click();
+ conflict=false;assert.equal(records.get('board-1').name,'秋季上新');
+ check(width+': copies and removes a reference, cancel preserves board, revision checked on delete and stale writes rejected');
+ await button('带到 Sol').click();
+ const draft=page.getByRole('dialog',{name:'带到 Sol',exact:true});
+ assert.equal(await draft.getByRole('combobox',{name:'目标项目'}).inputValue(),'project-brand-a');
+ await draft.getByText(/不复制商标/).waitFor();
+ await button('打开项目，带到 Sol').click();
+ await page.getByText(/请按顺序比较这些参考/).waitFor();
+ const transfer=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('deepflare:sol-inspiration:v1:'+new URL(location.href).searchParams.get('inspiration'))));
+ assert.deepEqual(transfer.references,records.get('board-1').items);
+ assert.ok(!JSON.stringify(transfer).includes('公司共享案例'));
+ withdrawn=true;
+ await page.goto(url+'&view=boards');
+ await page.getByText(/引用已失效/).waitFor();
+ assert.equal(await button('带到 Sol').isDisabled(),true);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ check(width+': transfers only references to linked project, no stale handoff or horizontal overflow after withdrawal');
+ records.clear();withdrawn=false;
+ await page.goto(origin+'/inspiration?workspaceId=brand-c&view=boards');
+ await button('新建灵感板').click();
+ await boardName.fill('个人参考');
+ await save();
+ await page.getByRole('heading',{name:'个人参考'}).waitFor();
+ assert.deepEqual(writes.at(-1).body,{name:'个人参考',items:[],projectId:null});
+ assert.equal(await button('带到 Sol').count(),0);
+ check(width+': viewer can create an empty private board but has no project task entry');
+ mode='normal';
+ let outcome='answered',quota=1;
+ await page.route('**/inspiration/sync',route=>route.fulfill({json:{enabled:true,configured:true,mode:'manual',canReceive:false,task:null,
+   chatQuota:{userLimit:3,tenantLimit:9,userRemaining:quota,tenantRemaining:4,resetAt:new Date(Date.now()+3600000).toISOString()}}}));
+ await page.route('**/inspiration/chat?**',route=>route.fulfill({json:{items:[{id:'sample',conversationId:uuid,status:'SUCCEEDED',outcome,
+  question:'主图如何突出？',answer:outcome==='answered'?'增强明暗对比。':'未找到可用证据。',citations:[card(ws)]}]}}));
+ await page.goto(url+'&conversationId='+uuid);
+ await page.getByText(/个人 1 \/ 3/).waitFor();
+ const research=button('把研究摘要带到项目');
+ await research.click();
+ const editor=draft.getByRole('textbox',{name:'设计问题'});
+ assert.equal(await editor.inputValue(),'主图如何突出？');
+ await draft.getByText('增强明暗对比。',{exact:true}).waitFor();
+ await editor.fill('请核实明暗对比并保留品牌色。');
+ await draft.getByRole('combobox',{name:'目标项目'}).selectOption('project-brand-a');
+ assert.equal(await button('打开项目，带到 Sol').isDisabled(),true);
+ await draft.getByRole('checkbox',{name:/确认附上这份摘要/}).check();
+ await button('打开项目，带到 Sol').click();
+ await page.getByText(/请核实明暗对比/).waitFor();
+ const researchTransfer=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('deepflare:sol-inspiration:v1:'+new URL(location.href).searchParams.get('inspiration'))));
+ assert.equal(researchTransfer.researchId,'sample');
+ assert.equal(researchTransfer.question,'请核实明暗对比并保留品牌色。');
+ assert.equal(JSON.stringify(researchTransfer).includes('增强明暗对比。'),false);
+ assert.equal(researchTransfer.references[0].caseId,'same-case');
+ quota=0;
+ for(outcome of ['no_match','unavailable','unknown']){
+  await page.goto(url+'&conversationId='+uuid);
+  await page.getByText('未找到可用证据。').waitFor();
+  if(outcome==='no_match')await page.getByText('暂无匹配案例',{exact:true}).waitFor();
+  await page.getByText(/今日额度已用完/).waitFor();
+  assert.equal(await research.count(),0);
+  await page.getByRole('textbox',{name:'向灵感助手提问'}).fill('额度用完');
+  assert.equal(await button('发送').isDisabled(),true);
+ }
+ check(width+': editable cited research handoff, no-match/unknown/unavailable excluded, exhausted quota disables send');
 }
 (async()=>{
  const origin=await start();browser=await chromium.launch({executablePath:process.env.NOVART_CHROMIUM_EXECUTABLE||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined),headless:true,args:['--disable-background-networking','--no-proxy-server']});

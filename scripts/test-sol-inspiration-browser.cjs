@@ -76,6 +76,9 @@ async function bundle() {
 async function run(browser,assets) {
   const ctx = await browser.newContext({viewport:{width:1440,height:940},serviceWorkers:'block'});
   const errors = [], checks = [], caseReads = [], methodCalls = [];
+  const sent=[];
+  const references=[{...source,imageId:'cover',aspect:'光线',note:'保留暗部',avoid:'照搬标志'},
+    {...source,imageId:'detail',aspect:'材质'},{...source,libraryId:'other-library',aspect:'构图'}];
   const page = await ctx.newPage();
   const check = name=>checks.push(name);
   page.setDefaultTimeout(7500);
@@ -115,6 +118,12 @@ async function run(browser,assets) {
       return route.fulfill({json:{...receipt,methodAccess:'verified',review,
         ...(methodMode==='mismatch' && {documentRevision:receipt.documentRevision+1})}});
     }
+    if(key===endpoint && req.method()==='POST' && !url.search){
+      assert.equal(req.headers()['x-novart-user'],owner);
+      assert.equal(req.headers()['x-sol-inspiration'],'1');
+      sent.push(req.postDataJSON());
+      return route.fulfill({status:409,json:{error:'参考案例已撤回，请重新选择。'}});
+    }
     assert.equal(req.method(),'GET','Unexpected write to '+key);
     if(key==='/app.js')return route.fulfill({contentType:'application/javascript',body:assets.js});
     if(key==='/app.css')return route.fulfill({contentType:'text/css',body:assets.css});
@@ -127,12 +136,14 @@ async function run(browser,assets) {
     }
     if(key===workspace+'/inspiration/cases/'+source.caseId){
       assert.equal(req.headers()['x-novart-user'],owner);
-      assert.deepEqual(Object.fromEntries(url.searchParams),{libraryId:source.libraryId,revision:String(source.revision)});
+      const libraryId=url.searchParams.get('libraryId');
+      assert.ok(libraryId===source.libraryId || libraryId==='other-library');
+      assert.deepEqual(Object.fromEntries(url.searchParams),{libraryId,revision:String(source.revision)});
       caseReads.push(cardMode);
       if(caseGate)await caseGate;
       if(cardMode==='denied')return route.fulfill({status:403,json:{error:'权限已撤回'}});
-      return route.fulfill({json:{...source,title:'黑夜中的音箱',summary:'测试资料',brandOrTeam:'测试品牌',
-        analysisAllowed:cardMode!=='revoked',tags:{},images:[],sources:[],claims:[],
+      return route.fulfill({json:{...source,libraryId,title:'黑夜中的音箱',summary:'测试资料',brandOrTeam:'测试品牌',
+        analysisAllowed:cardMode!=='revoked',tags:{},images:(cardMode==='missing'?['cover']:['cover','detail']).map(imageId=>({imageId,url:'/fixture/'+imageId})),sources:[],claims:[],
         ...(cardMode==='changed' && {revision:4})}});
     }
     if(key===material.url)return route.fulfill({contentType:'image/png',body:png});
@@ -156,7 +167,7 @@ async function run(browser,assets) {
   };
   const notes=page.getByRole('region',{name:'Omni 方法研究'});
   const valid=()=>assert.deepEqual(errors,[]);
-  async function enter({useCase=false,expired=false,identity=userId,preserve=false}={}) {
+  async function enter({useCase=false,board=false,researchId,expired=false,identity=userId,preserve=false}={}) {
     await page.goto(origin+'/inspiration');
     owner=identity;
     if(!canvas)canvas=await page.evaluate(input=>window.prepareDocument(input),{material,ids:[target.shapeId,alternate]});
@@ -164,7 +175,8 @@ async function run(browser,assets) {
       if(!preserve){sessionStorage.clear();localStorage.clear();}
       if(expired){const now=Date.now();Date.now=()=>now-31*60000;}
       window.go(input);
-    },{input:{...scope,question,...(useCase&&{source})},expired,preserve});
+    },{input:{...scope,question,...(useCase&&{source}),...(board&&{references}),
+      ...(researchId&&{researchId,references:[{...source,aspect:'整体'}]})},expired,preserve});
     await page.waitForURL(origin+'/studio-editor?**');
     const url=new URL(page.url()),id=url.searchParams.get('inspiration');
     assert.match(id,/^[0-9a-f-]{36}$/);
@@ -260,10 +272,65 @@ async function run(browser,assets) {
     check('案例请求途中开始输入，用户文字优先');
     await button.click();
     await draft.waitFor({state:'detached'});
-    assert.equal(await editor.inputValue(),'参考案例《黑夜中的音箱》，只给文字建议。如有同名案例请先让我选择。\n'+question);
+    assert.equal(await editor.inputValue(),question);
     assert.deepEqual(caseReads,['denied','revoked','changed','live','live','live']);
     assert.equal(methodCalls.length,0);
-    check('按原库、案例和版本复核成功，仅填入消歧提示与设计问题');
+    assert.equal((await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)).current,draftKey)).inspiration[0].caseId,source.caseId);
+    check('旧版单案例草稿升级为精确引用，保留原库、案例和版本');
+    await enter({board:true});
+    await pick();
+    cardMode='missing';
+    await button.click();
+    await draft.getByRole('alert').waitFor();
+    assert.equal(await editor.inputValue(),'');
+    cardMode='live';
+    const reads=caseReads.length;
+    await button.click();
+    await draft.waitFor({state:'detached'});
+    assert.equal(caseReads.length,reads+2);
+    assert.equal(await editor.inputValue(),question);
+    const edited=question+'\n再比较侧光与逆光。';
+    await editor.fill(edited);
+    const readDraft=()=>page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)).current,draftKey);
+    assert.deepEqual((await readDraft()).inspiration,references);
+    await page.reload();
+    await editor.waitFor();
+    await pick();
+    await page.getByText(/保留暗部/).waitFor();
+    assert.equal(await editor.inputValue(),edited);
+    assert.equal(sent.length,0);
+    await page.locator('.sd-send:visible').click();
+    await page.getByText(/参考案例已撤回/).waitFor();
+    assert.equal(sent.length,1);
+    assert.deepEqual(sent[0].conversation,{message:edited,access:'suggest',inspiration:references});
+    assert.deepEqual(sent[0].target,target);
+    assert.deepEqual((await readDraft()).inspiration,references);
+    assert.ok(!await page.evaluate(()=>JSON.stringify(Object.entries(localStorage)).includes('保留暗部')));
+    await page.getByRole('button',{name:'移除本次参考，保留文字'}).click();
+    assert.equal((await readDraft()).inspiration,undefined);
+    assert.equal(await editor.inputValue(),edited);
+    check('同名案例、不同库与逐图要求经刷新仍保持顺序，手动发送仅限文字，撤权不重发并能移除引用');
+    const researchId='cma1234567890123456789012';
+    await enter({researchId});
+    await pick();
+    await button.click();
+    await draft.waitFor({state:'detached'});
+    await editor.fill(edited);
+    await page.reload();
+    await editor.waitFor();
+    await pick();
+    await page.getByText(/附带已选择的研究摘要/).waitFor();
+    assert.equal((await readDraft()).researchId,researchId);
+    assert.equal(sent.length,1);
+    await page.locator('.sd-send:visible').click();
+    await page.getByText(/参考案例已撤回/).waitFor();
+    assert.deepEqual(sent[1].conversation,{message:edited,access:'suggest',inspiration:[{...source,aspect:'整体'}],researchId});
+    await page.getByRole('button',{name:'移除参考和摘要，保留问题'}).click();
+    assert.equal((await readDraft()).inspiration,undefined);
+    assert.equal((await readDraft()).researchId,undefined);
+    assert.equal(await editor.inputValue(),edited);
+    assert.equal(sent.length,2);
+    check('研究摘要只保留回答编号，重开手动发送，拒绝后移除引用同时移除摘要，保留用户问题');
     valid();
 
     rows=[receipt];
@@ -315,6 +382,9 @@ async function run(browser,assets) {
     assert.ok(!(await page.content()).includes(method.application));
     check('轮询票据被替换时拒绝接续，可主动重新核对，收起清除内容');
     valid();
+    assert.ok(new Set(checks).size >= 15, 'Missing Sol inspiration handoff coverage');
+    assert.ok(checks.some(name => name.startsWith('同名案例、不同库与逐图要求')));
+    assert.ok(checks.some(name => name.startsWith('研究摘要只保留回答编号')));
     console.log(JSON.stringify({isolated:true,realBackend:false,providerCalls:0,checks,passed:checks.length},null,2));
   } catch(error) {
     console.error({checks,errors,caseReads,methodCalls,screen:(await page.locator('body').innerText({timeout:1500}).catch(()=>'' )).slice(-1200)});

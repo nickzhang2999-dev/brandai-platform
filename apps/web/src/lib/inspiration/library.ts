@@ -17,13 +17,13 @@ export function sharedLibrarySetupId() {
   return setup||active;
 }
 /** Caller must first check brand membership. Storage ownership never follows a client ID. */
-export async function resolveLibrary(workspaceId:string,requestedId?:string|null):Promise<LibraryScope> {
-  const workspace=await prisma.brandWorkspace.findUnique({where:{id:workspaceId},select:{ownerId:true}});
+export async function resolveLibrary(workspaceId:string,requestedId?:string|null,db:Prisma.TransactionClient=prisma):Promise<LibraryScope> {
+  const workspace=await db.brandWorkspace.findUnique({where:{id:workspaceId},select:{ownerId:true}});
   if(!workspace)throw new ApiException(404,'品牌不存在。');
   const configured=sharedLibraryId(),id=requestedId||configured||workspaceId;
-  const library=await prisma.inspirationLibrary.findUnique({where:{id}});
+  const library=await db.inspirationLibrary.findUnique({where:{id}});
   if(library?.kind==='SHARED'&&library.ownerId===workspace.ownerId){
-    const identity=await prisma.inspirationLibraryIdentity.findUnique({where:{id:library.id}});
+    const identity=await db.inspirationLibraryIdentity.findUnique({where:{id:library.id}});
     if(identity?.ownerId!==library.ownerId)throw new ApiException(503,'公司灵感库的接收身份不一致。');
     return library;
   }
@@ -32,7 +32,7 @@ export async function resolveLibrary(workspaceId:string,requestedId?:string|null
   if(configured&&!library)throw new InspirationLibraryNotReady('公司灵感库尚未由管理员初始化。');
   // A configured company library never grants other owners access. Their
   // existing private workspace libraries retain the original boundary.
-  const own=id===workspaceId?library:await prisma.inspirationLibrary.findUnique({where:{id:workspaceId}});
+  const own=id===workspaceId?library:await db.inspirationLibrary.findUnique({where:{id:workspaceId}});
   if(own&&own.kind==='WORKSPACE'&&own.legacyWorkspaceId===workspaceId&&own.ownerId===workspace.ownerId)return own;
   if(own)throw new ApiException(409,'品牌灵感库身份冲突。');
   return {id:workspaceId,kind:'WORKSPACE',ownerId:workspace.ownerId,legacyWorkspaceId:workspaceId};

@@ -44,6 +44,7 @@ export * from "./studio-copywriting";
 export * from "./studio-writing";
 export * from "./brand-kit-import";
 export * from "./inspiration";
+export * from "./inspiration-board";
 export * from "./omni-analysis";
 export * from "./omni-asset-workflow";
 export * from "./omni-workflow-evidence";

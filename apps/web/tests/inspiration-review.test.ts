@@ -1,12 +1,12 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import sharp from 'sharp';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const db=vi.hoisted(()=>({inspirationChat:{findUnique:vi.fn(),count:vi.fn(),findFirst:vi.fn(),create:vi.fn()},brandWorkspace:{findUniqueOrThrow:vi.fn(),findMany:vi.fn()},$executeRaw:vi.fn(),$transaction:vi.fn()}));
 vi.mock('@brandai/db',()=>({prisma:db,Prisma:{}}));
 vi.mock('@/lib/api',()=>({ApiException:class extends Error{constructor(public status:number,message:string){super(message);}}}));
 vi.mock('@/lib/inspiration/library',()=>({resolveLibrary:async(id:string)=>({id,kind:'WORKSPACE',ownerId:'owner',legacyWorkspaceId:id}),ensureLibrary:vi.fn()}));
 import { canonical, validatePackage } from '@/lib/inspiration/protocol';
-import { createChat } from '@/lib/inspiration/service';
+import { chatQuota, createChat } from '@/lib/inspiration/service';
 const {privateKey,publicKey}=generateKeyPairSync('ed25519');
 const keys={review:publicKey.export({type:'spki',format:'pem'}).toString()};
 const digest=(value:Buffer|string)=>createHash('sha256').update(value).digest('hex');
@@ -35,6 +35,22 @@ describe('independent publisher interoperability review',()=>{
   it('rejects an unapproved case even with a trusted valid signature',async()=>{const p=await packageFor({review_status:'pending'});await expect(validatePackage(p.raw,p.files,keys)).rejects.toThrow();});
 });
 describe('chat request race review',()=>{
+  afterEach(()=>vi.unstubAllEnvs());
+  it.each([[4,2,'个人'],[5,1,'公司']] as const)('blocks at either scoped limit under the original tenant lock (%i/%i)',async(tenantUsed,userUsed,scope)=>{
+    vi.stubEnv('INSPIRATION_DAILY_CHAT_LIMIT','5');vi.stubEnv('INSPIRATION_DAILY_USER_CHAT_LIMIT','2');
+    db.inspirationChat.count.mockResolvedValueOnce(tenantUsed).mockResolvedValueOnce(userUsed);
+    await expect(createChat('ws','user',input)).rejects.toMatchObject({status:429,message:expect.stringContaining(scope+'灵感问答额度已用完')});
+    expect(db.$executeRaw).toHaveBeenCalledWith(expect.anything(),'inspiration-budget:owner');
+    expect(db.inspirationChat.create).not.toHaveBeenCalled();
+  });
+  it('scopes all brands to one owner and the user to that same tenant, preserving UTC midnight',async()=>{
+    vi.stubEnv('INSPIRATION_DAILY_CHAT_LIMIT','10');vi.stubEnv('INSPIRATION_DAILY_USER_CHAT_LIMIT','5');
+    db.inspirationChat.count.mockResolvedValueOnce(8).mockResolvedValueOnce(1);
+    const actual=await chatQuota('company','member',undefined,new Date('2026-11-06T23:59:59Z'));
+    expect(actual).toEqual({tenantLimit:10,tenantRemaining:2,userLimit:5,userRemaining:4,resetAt:'2026-11-07T00:00:00.000Z'});
+    const shared={workspace:{ownerId:'company'},createdAt:{gte:new Date('2026-11-06T00:00:00Z'),lt:new Date(actual.resetAt)}};
+    expect(db.inspirationChat.count.mock.calls).toEqual([[{where:shared}],[{where:{...shared,userId:'member'}}]]);
+  });
   const input={requestId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',question:'同一个问题'};
   beforeEach(()=>{vi.clearAllMocks();db.$transaction.mockImplementation(async(fn:(tx:typeof db)=>unknown)=>fn(db));db.brandWorkspace.findUniqueOrThrow.mockResolvedValue({ownerId:'owner'});db.brandWorkspace.findMany.mockResolvedValue([{id:'ws'}]);db.inspirationChat.count.mockResolvedValue(0);});
   it('rechecks conflicting input after another request wins the transaction lock',async()=>{

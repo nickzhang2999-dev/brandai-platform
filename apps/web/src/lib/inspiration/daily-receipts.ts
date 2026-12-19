@@ -12,7 +12,8 @@ export async function lockReceiptOwner(tx: Tx, ownerId: string) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`inspiration-receipts:${ownerId}`}))`;
 }
 export class DailyReceiptLimit extends Error {
-  constructor(public needed: number, public remaining: number) { super('daily_image_budget_exceeded_package_deferred'); }
+  constructor(public needed: number, public remaining: number, public target?:number) { super('daily_image_budget_exceeded_package_deferred'); }
+  get exceedsDay() { return this.target!==undefined && this.needed>this.target; }
 }
 const RECEIPT_TARGETS = [100, 200, 300, 400, 500] as const;
 type ReceiptInput = {ownerId:string;libraryId:string;releaseId:string;hashes:string[];target:number};
@@ -74,7 +75,7 @@ export async function recordDailyReceipt(tx: Tx, input: ReceiptInput, now = new 
   const day = chinaDay(now), fresh=await freshReceiptHashes(tx,input.ownerId,input.hashes);
   const received = await tx.inspirationImageReceipt.count({where:{ownerId:input.ownerId,receivedDay:day}});
   const remaining=Math.max(0,input.target-received);
-  if(fresh.length>remaining)throw new DailyReceiptLimit(fresh.length,remaining);
+  if(fresh.length>remaining)throw new DailyReceiptLimit(fresh.length,remaining,input.target);
   for(let start=0;start<fresh.length;start+=1000)await tx.inspirationImageReceipt.createMany({data:fresh.slice(start,start+1000).map(sha256=>({ownerId:input.ownerId,sha256,receivedDay:day,receivedAt:now,libraryId:input.libraryId,releaseId:input.releaseId}))});
   return {day, newly_received:fresh.length, received:received+fresh.length, remaining:remaining-fresh.length};
 }

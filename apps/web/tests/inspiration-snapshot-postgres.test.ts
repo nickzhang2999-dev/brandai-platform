@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { beforeAll,beforeEach,afterAll,afterEach,describe,it,expect,vi } from 'vitest';
 import { prisma } from '@brandai/db';
 import sharp from 'sharp';
@@ -6,8 +6,9 @@ import type { LibraryScope } from '../src/lib/inspiration/library-scope';
 import { createSnapshotImport,syncSnapshotTick,readSnapshotCatalog,getSnapshotCatalogCount,getSnapshotObject,SnapshotLeaseLost } from '../src/lib/inspiration/snapshot-import';
 import { chinaDay,initializeDailyPolicy,initializeConfiguredDailyPolicy } from '../src/lib/inspiration/daily-receipts';
 import { canonical,sha256 } from '../src/lib/inspiration/protocol';
-import { activeRecords } from '../src/lib/inspiration/replica';
-import { snapshotCatalogPage } from '../src/lib/inspiration/snapshot-catalog';
+import { activeRecords, installPackage } from '../src/lib/inspiration/replica';
+import { snapshotCatalogPage, snapshotFacetRows } from '../src/lib/inspiration/snapshot-catalog';
+import { startReceipt, finishReceipt } from '../src/lib/inspiration/snapshot-receipt';
 import { readInspirationImage } from '../src/lib/inspiration/image-store';
 import { bytes,fixture,keys,recipient,signed,replaceParts } from './helpers/inspiration-snapshot-fixture';
 
@@ -50,6 +51,51 @@ suite('snapshot v3 isolated PostgreSQL persistence',()=>{
     const options={sessionId:session.id,workerId:'synthetic-worker',fetchPart,fetchObject,beforeActivate};
     return {...f,session,options};
   }
+  function configureReceiptSource(){
+    vi.stubEnv('INSPIRATION_SHARED_PUBLISHER_TRANSPORT','http');
+    vi.stubEnv('INSPIRATION_SHARED_PUBLISHER_URL','https://publisher.example.invalid');
+    vi.stubEnv('INSPIRATION_READ_TOKEN','synthetic');
+    vi.stubEnv('INSPIRATION_TRUSTED_KEYS_JSON',JSON.stringify(keys));
+  }
+  it('compares a v2 full package with its v3 successor without double counting the reused case or image',async()=>{
+    configureReceiptSource();
+    const f=await fixture(2),old=f.parts[0]!.records[0]!;
+    const files=new Map([['records.jsonl',bytes(old)],[f.object.path,f.image]]);
+    const payload={schema_version:2,recipient,release_id:'legacy',sequence:1,kind:'full',parent_release_id:null,
+      created_at:f.manifest.created_at,taxonomy_version:'synthetic',records_count:1,key_id:'local',
+      files:[...files].map(([path,data])=>({path,size:data.length,sha256:sha256(data)}))};
+    const key=generateKeyPairSync('ed25519');
+    const raw=bytes({...payload,signature:sign(null,Buffer.from(canonical(payload)),key.privateKey).toString('base64')});
+    const empty=await startReceipt(library);
+    await installPackage(library,raw,files,{local:key.publicKey.export({format:'pem',type:'spki'}).toString()});
+    expect(await finishReceipt(library,empty)).toMatchObject({added:1,updated:0,removed:0,unchanged:0,newImages:1});
+    const base=await startReceipt(library),next=signed({...f.manifest,sequence:2});
+    const session=await createSnapshotImport(library,bytes(next),keys);
+    await syncSnapshotTick(library,{sessionId:session.id,workerId:'synthetic',
+      fetchPart:async hash=>bytes(f.parts[next.parts.findIndex(p=>p.sha256===hash)]!),fetchObject:async()=>f.image,beforeActivate:async()=>{}});
+    expect(await finishReceipt(library,base)).toMatchObject({added:1,updated:0,removed:0,unchanged:1,newImages:0});
+  });
+  it('reports visible revision changes, cumulative withdrawals, and deduplicated ledger counts across worker chunks',async()=>{
+    configureReceiptSource();
+    const f=await setup(2),empty=await startReceipt(library);
+    expect((await syncSnapshotTick(library,{...f.options,maxObjects:1})).complete).toBe(false);
+    expect((await syncSnapshotTick(library,f.options)).complete).toBe(true);
+    expect(await finishReceipt(library,empty)).toMatchObject({added:2,updated:0,unchanged:0,removed:0,newImages:1,initializedImages:0});
+    expect((await snapshotFacetRows(library.id,f.manifest.release_id)).some(row=>row.groupName==='kind'&&row.total>0)).toBe(true);
+    const base=await startReceipt(library);
+    expect(await finishReceipt(library,base)).toMatchObject({added:0,updated:0,unchanged:2,removed:0,newImages:0});
+    const upgraded=structuredClone(f.parts),record=upgraded[0]!.records[0]!;
+    record.revision=2;record.case.revision=2;
+    (record.case.editorial as {publication_use_basis:{revision:number}}).publication_use_basis.revision=2;
+    record.content_hash=sha256(canonical(record.case));
+    const second=replaceParts(signed({...f.manifest,release_id:'revision-two',sequence:2}),upgraded);
+    const session=await createSnapshotImport(library,bytes(second),keys);
+    await syncSnapshotTick(library,{...f.options,sessionId:session.id,fetchPart:async hash=>bytes(upgraded[second.parts.findIndex(p=>p.sha256===hash)])});
+    expect(await finishReceipt(library,base)).toMatchObject({added:0,updated:1,unchanged:1,removed:0,newImages:0});
+    const beforeWithdrawal=await startReceipt(library);
+    await prisma.inspirationState.update({where:{libraryId:library.id},data:{withdrawn:[record.case_id],withdrawalSequence:1}});
+    expect(await finishReceipt(library,beforeWithdrawal)).toMatchObject({added:0,updated:0,unchanged:1,removed:1,newImages:0});
+  });
   it('pins a root, persists partial progress, resumes and atomically exposes one complete catalog',async()=>{
     const f=await setup();const first=await syncSnapshotTick(library,{...f.options,maxObjects:1});
     expect(first.complete).toBe(false);expect(await prisma.inspirationRelease.count({where:{libraryId:library.id}})).toBe(0);
@@ -225,10 +271,20 @@ suite('snapshot v3 isolated PostgreSQL persistence',()=>{
     const session=await createSnapshotImport(library,bytes(manifest),keys);
     await prisma.inspirationDailyPolicy.update({where:{ownerId:owner},data:{target:500}});
     const options={sessionId:session.id,workerId:'bootstrap-synthetic',maxObjects:64,fetchPart:async(hash:string)=>bytes(f.parts[manifest.parts.findIndex(p=>p.sha256===hash)]!),fetchObject:async(hash:string)=>images.get(hash)!,beforeActivate:async()=>{}};
-    let status='';for(let tick=0;tick<20&&!status.startsWith('WAITING');tick++)status=(await syncSnapshotTick(library,options)).status;
-    expect(status).toBe('WAITING_DAILY_QUOTA');expect(await prisma.inspirationImageReceipt.count({where:{ownerId:owner}})).toBe(0);
+    // This package exceeds an entire day. Waiting for the next reset can
+    // never admit it. The signed root stays staged for an authorized bootstrap.
+    const stage=async()=>{for(let tick=0;tick<20;tick++){
+      const result=await syncSnapshotTick(library,options);
+      if(result.complete || result.status.startsWith('WAITING')) return result;
+    }};
+    const oversized={needed:501,target:500,remaining:500,exceedsDay:true};
+    await expect(stage()).rejects.toMatchObject(oversized);
+    expect((await prisma.inspirationSnapshotImport.findUniqueOrThrow({where:{id:session.id}})).status).toBe('BLOCKED_DAILY_CAPACITY');
+    expect(await prisma.inspirationImageReceipt.count({where:{ownerId:owner}})).toBe(0);
     vi.stubEnv('INSPIRATION_SNAPSHOT_BOOTSTRAP',JSON.stringify({ownerId:owner,libraryId:library.id,releaseId:'wrong-root',maxImages:501}));
-    expect((await syncSnapshotTick(library,options)).status).toBe('WAITING_DAILY_QUOTA');
+    await expect(syncSnapshotTick(library,options)).rejects.toMatchObject(oversized);
+    expect(await prisma.inspirationRelease.count({where:{libraryId:library.id}})).toBe(0);
+    expect(await prisma.inspirationImageReceipt.count({where:{ownerId:owner}})).toBe(0);
     vi.stubEnv('INSPIRATION_SNAPSHOT_BOOTSTRAP',JSON.stringify({ownerId:owner,libraryId:library.id,releaseId:manifest.release_id,maxImages:501}));
     expect((await syncSnapshotTick(library,options)).complete).toBe(true);
     expect(await prisma.inspirationImageReceipt.count({where:{ownerId:owner,initializationId:{not:null}}})).toBe(501);

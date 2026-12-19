@@ -28,6 +28,11 @@ beforeEach(()=>{
 afterEach(()=>{vi.useRealTimers();vi.unstubAllEnvs();vi.unstubAllGlobals();});
 
 describe('replica check channel persistence',()=>{
+  it('stops automatic retries for a whole-day oversized signed release and keeps prior content',async()=>{
+    state.activeRelease='current';state.releaseSequence=1;
+    await expect(syncReplica('ws',new AbortController().signal,async()=>{throw new DailyReceiptLimit(101,100,100);})).rejects.toBeInstanceOf(DailyReceiptLimit);
+    expect(state.syncError).toBe('IMAGE_BATCH_EXCEEDS_DAY');expect(state.activeRelease).toBe('current');
+  });
   it('persists only the safe quota reason and retains the active release when a daily admission is deferred',async()=>{
     state.activeRelease='old-release';state.releaseSequence=1;
     await expect(syncReplica('ws',new AbortController().signal,async()=>{throw new DailyReceiptLimit(25,10);})).rejects.toBeInstanceOf(DailyReceiptLimit);
