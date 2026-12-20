@@ -107,7 +107,7 @@ async function drawLayer(root: Element, context: CanvasRenderingContext2D, signa
 // Use only the native preview already assembled from validated, embedded raster assets.
 // Keep its frame transform, clip, crop and flips. If the exporter changes shape, fail
 // closed instead of attributing another layer's pixels to the selected object.
-export async function measureProofImage(scene: OwnedExportScene, preview: Blob, id: string, signal: AbortSignal) {
+async function proofImageLayer(scene: OwnedExportScene, preview: Blob, id: string, signal: AbortSignal) {
   const items = scene.document.items;
   const index = items.findIndex(item => item.id === id && item.kind === "image");
   const item = items[index];
@@ -122,6 +122,44 @@ export async function measureProofImage(scene: OwnedExportScene, preview: Blob, 
       layers.some(layer => layer.parentElement !== parent) || !target.querySelector("#owned-image-" + index) ||
       !target.querySelector("image")) throw new Error("Unexpected proof layout");
 
+  for (const layer of layers) if (layer !== target) layer.remove();
+  return { item, index, root, target, parent, layers };
+}
+
+// Opt-in only. A full-frame image can expose the backing even when its object box
+// fits and its flattened PNG is opaque. Read the isolated layer at 1× before any
+// foreground occlusion. Check complete outer lines, never infer missing subjects.
+export async function inspectProofEdges(scene: OwnedExportScene, preview: Blob, id: string, signal: AbortSignal) {
+  if (!scene.frame) throw new Error("Missing proof frame");
+  const { root } = await proofImageLayer(scene, preview, id, signal);
+  const { w, h } = scene.bounds;
+  if (Number(root.getAttribute("width")) !== w || Number(root.getAttribute("height")) !== h)
+    throw new Error("Unexpected proof resolution");
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  try {
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) throw new Error("Canvas unavailable");
+    await drawLayer(root, context, signal);
+    const clear = (x: number, y: number, width: number, height: number) => {
+      const { data } = context.getImageData(x, y, width, height);
+      for (let i = 3; i < data.length; i += 4) if (data[i]) return false;
+      return true;
+    };
+    return [
+      clear(0, 0, 1, h) && "左侧整列（" + h + " px）",
+      clear(w - 1, 0, 1, h) && "右侧整列（" + h + " px）",
+      clear(0, 0, w, 1) && "顶部整行（" + w + " px）",
+      clear(0, h - 1, w, 1) && "底部整行（" + w + " px）",
+    ].filter((edge): edge is string => !!edge);
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
+export async function measureProofImage(scene: OwnedExportScene, preview: Blob, id: string, signal: AbortSignal) {
+  const { item, index, root, target, parent, layers } = await proofImageLayer(scene, preview, id, signal);
   const { w, h } = scene.bounds;
   const scale = Math.min(1, 1600 / Math.max(w, h));
   const canvas = document.createElement("canvas");
@@ -132,9 +170,8 @@ export async function measureProofImage(scene: OwnedExportScene, preview: Blob, 
   const context = canvas.getContext("2d");
   if (!context) throw new Error("Canvas unavailable");
 
-  for (const layer of layers) if (layer !== target) layer.remove();
   await drawLayer(root, context, signal);
-  if (index < items.length - 1) {
+  if (index < layers.length - 1) {
     target.remove();
     for (const layer of layers.slice(index + 1)) parent.appendChild(layer);
     context.globalCompositeOperation = "destination-out";

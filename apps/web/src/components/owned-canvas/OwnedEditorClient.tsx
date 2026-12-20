@@ -1266,11 +1266,17 @@ export function OwnedEditorClient({ inspirationId, imageNotice, workspaceId, pro
     if (psd && exportingPsd.current) throw new Error("正在准备 PSD，请稍候。");
     if (psd) { exportingPsd.current = true; setNotice("正在按画布对象准备 PSD…"); }
     try {
-      const blob = psd ? await (await import("../../lib/owned-canvas-psd")).exportOwnedPsd(current, scope)
+      let rasterized = 0;
+      const blob = psd ? await (await import("../../lib/owned-canvas-psd")).exportOwnedPsd(current, scope, undefined,
+        report => { rasterized = report.rasterizedTextLayers; })
         : format === "png" ? await exportOwnedPng(current, { ...scope, pngResolution }) : format === "svg" ? new Blob([await exportOwnedSvg(current, scope)], { type: "image/svg+xml" }) : new Blob([JSON.stringify(serializeOwnedDocument(current), null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob), link = window.document.createElement("a");
       link.href = url; link.download = "DeepFlare-" + projectId + (fileSuffix ?? (scope.frameId ? "-frame" : scope.itemIds ? "-selection" : "")) + "." + format; link.click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
-      setNotice(psd ? "已开始下载 PSD。画布文字可编辑，图片内文字保留为像素。缺少字体时可能发生替换。" : scope.frameId ? "已导出选中画框。" : scope.itemIds ? "已导出选中内容。" : "已导出当前画布。");
+      if (psd) {
+        setNotice(rasterized
+          ? "已开始下载 PSD。" + rasterized + " 个文字层只保留可见像素。要继续改字，请回到原画布。"
+          : "已开始下载 PSD。图片内文字仍是像素，缺少字体时可能发生替换。");
+      } else setNotice(scope.frameId ? "已导出选中画框。" : scope.itemIds ? "已导出选中内容。" : "已导出当前画布。");
     } catch (error) { setNotice(messageOf(error)); throw error; }
     finally { if (psd) exportingPsd.current = false; }
   }

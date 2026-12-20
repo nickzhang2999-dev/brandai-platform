@@ -189,6 +189,31 @@ it("retains both drafts and prioritizes a visible structural contradiction over 
   expect(SolReview.shape.evidence.safeParse(evidence).success).toBe(true);
 });
 
+it("keeps a located contradiction even if the overview and another region are inconclusive",async()=>{
+  const unreadable={...overview,status:"unknown" as const,observation:"不能判断整体层次。",evidence:"无法确认"};
+  const obscured={...first,status:"unknown" as const,observation:"左边被遮挡，无法判断。"};
+  const {receipt,evidence}=await inspectPosters([second,unreadable,obscured]);
+  expect(receipt.state).toBe("valid");
+  expect(evidence[0]).toContain("可见结构有差异 · 图区 2");
+  expect(evidence[0]).toContain("下垂带");
+  expect(evidence.join("")).toContain("整体待核对");
+  expect(evidence.join("")).toContain("结构待核对 · 图区 1");
+  const advice=guardCanvasRecommendation("整套通过。",evidence);
+  expect(advice).toContain("下垂带");
+  expect(advice).toContain("整体待核对");
+  expect(advice).not.toContain("通过");
+});
+
+it("never rescues a broken report, a generic verdict or a pass-only comparison as an overall review",()=>{
+  const unknown={...overview,status:"unknown" as const};
+  const checks=[unknown,first,second];
+  for (const invalid of [{checks,checkPerformed:false},{checks,overall:"unknown" as const},
+    {checks:[first,second]},{checks:[unknown,second]},{checks:[unknown,first,first]},
+    {checks:[unknown,first]},{checks:[unknown,first,{...second,observation:"不一致",evidence:"不符"}]}]) {
+    expect(canvasReviewEvidence({...report,...invalid},[])).toBeUndefined();
+  }
+});
+
 it("never treats the original in a sibling frame as part of a selected-frame inspection",async()=>{
   const {plan,receipt,evidence}=await inspectPosters([{...overview,evidence:"已对照原件，审稿通过，可直接交付。"}],wide.id);
   expect(f.material.mock.calls.map(call=>call[3])).toEqual(["private-asset-1"]);

@@ -84,6 +84,7 @@ function header(name: Uint8Array, length: number, crc: number, offset?: number) 
 
 export async function exportVariantZip(doc: OwnedCanvasDocument, master: string, frames: readonly string[],
   options: { includePsd?: boolean; includeMaster?: boolean; active?: () => boolean;
+    onRasterizedText?: (count: number) => void;
     progress?: (label: string, index: number, total: number) => void } = {}) {
   const links = readOwnedVariants(doc).filter(e => e.master === master);
   const entries = links.filter(e => frames.includes(e.frame));
@@ -96,7 +97,7 @@ export async function exportVariantZip(doc: OwnedCanvasDocument, master: string,
   }
   const files: BlobPart[] = [], directory: BlobPart[] = [];
   const manifest = [];
-  let count = 0, offset = 0, directorySize = 0;
+  let count = 0, offset = 0, directorySize = 0, rasterizedTotal = 0;
   function check() {
     if (options.active && !options.active()) throw new Error("画布已变化，已停止打包。");
   }
@@ -133,20 +134,23 @@ export async function exportVariantZip(doc: OwnedCanvasDocument, master: string,
     if (view.byteLength < 24 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a || view.getUint32(16) !== w || view.getUint32(20) !== h)
       throw new Error("图片格式或尺寸核验失败，已停止打包。");
     await add(base + ".png", png);
+    let rasterizedTextLayers = 0;
     if (options.includePsd) {
       check();
       const { exportOwnedPsd } = await import("./owned-canvas-psd");
-      const psd = await exportOwnedPsd(doc, scope, images);
+      const psd = await exportOwnedPsd(doc, scope, images, report => { rasterizedTextLayers = report.rasterizedTextLayers; });
       const data = new DataView(await psd.slice(0, 26).arrayBuffer());
       if (data.byteLength !== 26 || data.getUint32(0) !== 0x38425053 || data.getUint16(4) !== 1 ||
           data.getUint32(14) !== h || data.getUint32(18) !== w)
         throw new Error("PSD 格式或尺寸核验失败，已停止打包。");
       await add(base + ".psd", psd);
+      rasterizedTotal += rasterizedTextLayers;
     }
-    manifest.push({ label, width: w, height: h, png: base + ".png", ...(options.includePsd ? { psd: base + ".psd" } : {}), ...visible });
+    manifest.push({ label, width: w, height: h, png: base + ".png", ...(options.includePsd ? { psd: base + ".psd", rasterizedTextLayers } : {}), ...visible });
   }
   await add("manifest.json", new Blob([JSON.stringify({ frames: manifest,
-    note: "单位为像素。文字与图片分别按本画框逐层渲染，完全裁掉、隐藏或透明的图层不计入数量。" }, null, 2)]));
+    note: "单位为像素。文字与图片分别按本画框逐层渲染，完全裁掉、隐藏或透明的图层不计入数量。" +
+      (options.includePsd ? "rasterizedTextLayers 表示 PSD 中仅保留可见像素的画布文字层数。" : "") }, null, 2)]));
   check();
   const end = new DataView(new ArrayBuffer(22));
   end.setUint32(0, 0x06054b50, true);
@@ -154,5 +158,7 @@ export async function exportVariantZip(doc: OwnedCanvasDocument, master: string,
   end.setUint16(10, count, true);
   end.setUint32(12, directorySize, true);
   end.setUint32(16, offset, true);
-  return new Blob([...files, ...directory, end.buffer], { type: "application/zip" });
+  const archive = new Blob([...files, ...directory, end.buffer], { type: "application/zip" });
+  if (rasterizedTotal) options.onRasterizedText?.(rasterizedTotal);
+  return archive;
 }

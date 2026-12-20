@@ -5,7 +5,9 @@ const {chromium}=require('playwright-core');
 const repo=path.resolve(__dirname,'..');
 const esbuildName=fs.readdirSync(path.join(repo,'node_modules/.pnpm')).find(name=>name.startsWith('esbuild@0.28.'));
 const esbuild=require(path.join(repo,'node_modules/.pnpm',esbuildName,'node_modules/esbuild'));
-const directory=fs.mkdtempSync(path.join(repo,'.novart-build/temporary/export-pixels-'));
+const temporaryRoot=path.join(repo,'.novart-build/temporary');
+fs.mkdirSync(temporaryRoot,{recursive:true});
+const directory=fs.mkdtempSync(path.join(temporaryRoot,'export-pixels-'));
 let browser,server;
 (async()=>{
   const entry=path.join(directory,'entry.ts');
@@ -83,6 +85,47 @@ let browser,server;
   assert.deepEqual(layers.transform, [1, 0, 0, 1, 60, 28]);
   assert.equal(layers.reads, 2); assert.equal(layers.unchanged, true); assert.equal(layers.errors.length, 4);
   assert.match(layers.errors[1], /本站/); assert.match(layers.errors[2], /过多/);
+  const clipped = await page.evaluate(async () => {
+    const frame = { id:'shape:frame', kind:'frame', x:0, y:0, w:360, h:228, rotation:0, opacity:1, fill:'#fff', strokeWidth:0 };
+    const label = { id:'shape:visible', kind:'text', frameId:frame.id, x:180, y:12, w:360, h:45, text:'MINT',
+      fill:'#163030', fontSize:24, lineHeight:1.5, rotation:0, opacity:1 };
+    const suffix = 'HIDDEN_NOTE';
+    const row = 'MINT\n' + suffix;
+    const tail = 'MINT                  ' + suffix;
+    const doc = { ...window.emptyOwnedDocument(), items: [
+      frame, label, // The box crosses the frame, but the actual letters fit.
+      { ...label, id:'shape:box', text:row, x:15, h:35 },
+      { ...label, id:'shape:boxWidth', text:tail, y:65, x:15, w:99 },
+      { ...label, id:'shape:frameWidth', text:tail, y:112, x:250, w:580 },
+      { ...label, id:'shape:frameHeight', text:row, y:195, x:15, h:90 },
+      { ...label, id:'shape:nearZero', text:suffix, y:145, opacity:.001 },
+      { ...label, id:'shape:empty', text:suffix, y:145, fill:'transparent' },
+    ] };
+    const reports = [], report = value => reports.push(value);
+    const before = JSON.stringify(doc);
+    const scope = {frameId:frame.id};
+    const blob = await window.exportOwnedPsd(doc, scope, undefined, report);
+    const bytes = await blob.arrayBuffer();
+    const psd = window.readPsd(bytes, { useImageData:true });
+    const children = psd.children;
+    const image = await createImageBitmap(await window.exportOwnedPng(doc, scope));
+    const canvas = document.createElement('canvas'); canvas.width=image.width; canvas.height=image.height;
+    const ctx = canvas.getContext('2d'); ctx.drawImage(image,0,0); image.close();
+    const rgba = ctx.getImageData(0,0,canvas.width,canvas.height).data;
+    const payload = new TextDecoder('latin1').decode(bytes);
+    const leaked = [suffix, [...suffix].map(ch=>'\x00'+ch).join(''), [...suffix].map(ch=>ch+'\x00').join('')].some(s=>payload.includes(s));
+    const selected = await window.exportOwnedPsd(doc,{itemIds:[label.id]},undefined,report);
+    const selectedText = window.readPsd(await selected.arrayBuffer(), {useImageData:true}).children[0].text?.text;
+    let failed = false;
+    try { await window.exportOwnedPsd(doc,{itemIds:['shape:nearZero']},undefined,report); } catch { failed=true; }
+    return { reports, leaked, failed, unchanged:before===JSON.stringify(doc), selectedText,
+      count:children.length, types:children.flatMap(l=>l.text ? [l.text.text] : []),
+      exact:rgba.every((channel,i)=>channel===psd.imageData.data[i]),
+      neutral:children.slice(2).every(layer=>/^文字 \d+$/.test(layer.name) && layer.imageData.data.some((n,i)=>i%4===3&&n>0)) };
+  });
+  assert.deepEqual(clipped, {reports:[{rasterizedTextLayers:4},{rasterizedTextLayers:0}], leaked:false, failed:true,
+    unchanged:true, selectedText:'MINT', count:6, types:['MINT'], exact:true, neutral:true});
+  console.log(JSON.stringify(clipped));
   console.log(JSON.stringify(layers));
   console.log(JSON.stringify({loopback:true,providerCalls:0,...result},null,2));
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{await browser?.close();await new Promise(resolve=>server?server.close(resolve):resolve());assert.equal(path.dirname(directory),path.join(repo,'.novart-build/temporary'));fs.rmSync(directory,{recursive:true,force:true});});

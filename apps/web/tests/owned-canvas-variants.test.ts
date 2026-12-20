@@ -211,12 +211,31 @@ describe("PNG delivery archive", () => {
     vi.spyOn(render, "exportOwnedPng").mockResolvedValue(new Blob([new Uint8Array(png)]));
     const invalid = vi.spyOn(psd, "exportOwnedPsd").mockResolvedValue(new Blob(["bad"]));
     await expect(exportVariantZip(doc, master, [frame], { includePsd: true })).rejects.toThrow(/PSD 格式/);
-    expect(invalid).toHaveBeenCalledWith(doc, { frameId: frame }, expect.objectContaining({ read: expect.any(Function) }));
+    expect(invalid).toHaveBeenCalledWith(doc, { frameId: frame }, expect.objectContaining({ read: expect.any(Function) }), expect.any(Function));
     const header = new DataView(new ArrayBuffer(26));
     header.setUint32(0,0x38425053); header.setUint16(4,1); header.setUint32(14,1080); header.setUint32(18,1080);
     const large = new Blob([header.buffer]);
     Object.defineProperty(large, "size", { value: 64 * 1024 * 1024 });
     invalid.mockResolvedValue(large);
     await expect(exportVariantZip(doc, master, [frame], { includePsd: true })).rejects.toThrow(/64 MiB/);
+    const onRasterizedText = vi.fn();
+    invalid.mockImplementation(async (_doc, _scope, _images, report) => {
+      report?.({ rasterizedTextLayers: 1 });
+      return new Blob([header.buffer]);
+    });
+    const packed = await exportVariantZip(doc, master, [frame], { includePsd: true, onRasterizedText });
+    expect(onRasterizedText.mock.calls).toEqual([[1]]);
+    const data = Buffer.from(await packed.arrayBuffer());
+    const central = data.length - 22 - 46 - "manifest.json".length;
+    const start = data.readUInt32LE(central + 42) + 30 + "manifest.json".length;
+    const manifest = JSON.parse(data.subarray(start, start + data.readUInt32LE(central + 20)).toString());
+    expect(manifest.frames).toMatchObject([{ psd: "square-1080x1080.psd", rasterizedTextLayers: 1 }]);
+    invalid.mockImplementation(async (_doc, _scope, _images, report) => {
+      report?.({ rasterizedTextLayers: 1 });
+      return new Blob(["invalid"]);
+    });
+    onRasterizedText.mockClear();
+    await expect(exportVariantZip(doc, master, [frame], { includePsd: true, onRasterizedText })).rejects.toThrow(/PSD 格式/);
+    expect(onRasterizedText).not.toHaveBeenCalled();
   });
 });

@@ -48,7 +48,10 @@ it.skipIf(!db)("checks one paid POST against the original GET after worker loss,
       visualProviderReceipt:{requestId:mode==="wrong-id"?"svi_"+"d".repeat(32):id,dispatch:"attempted",
         gatewayRequestId:"gateway-1",upstreamStatus:200,...(mode!=="wrong-hash" && {usage:{totalTokens:27}})},
       visualFidelityReport:{revision,inputSha256,outputSha256:mode==="wrong-hash"?inputSha256:outputSha256,overall:"not_applicable",
-        checkPerformed:true,warnings:[],checks:[{id:"review",status:"fail",objectRegion:"title",observation:"cropped",evidence:"left edge"}]}}));
+        checkPerformed:true,warnings:[],checks:mode==="partial-canvas" ? [
+          {id:"review",status:"unknown",observation:"无法判断",evidence:"看不清"},
+          {id:"structure-1",status:"fail",objectRegion:"下沿",observation:"多出一根支架",evidence:"右侧参照区没有对应接点"},
+        ] : [{id:"review",status:"fail",objectRegion:"title",observation:"cropped",evidence:"left edge"}]}}));
   });
   try{
     await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
@@ -56,14 +59,14 @@ it.skipIf(!db)("checks one paid POST against the original GET after worker loss,
     if(!address || typeof address==="string")throw new Error("No loopback service");
     const base="http://127.0.0.1:"+address.port;
     service.mockResolvedValue({base,imageReceiptsAvailable:true});
-    bindTestMediaWindow({userId,workspaceId,bindingId,generateLimit:0,editLimit:0,visionLimit:7});
+    bindTestMediaWindow({userId,workspaceId,bindingId,generateLimit:0,editLimit:0,visionLimit:8});
     vi.stubEnv("SETTINGS_ENC_KEY",randomUUID());
     await prisma.user.create({data:{id:userId,email:userId+"@example.invalid"}});
     await prisma.brandWorkspace.create({data:{id:workspaceId,ownerId:userId,name:"receipt test"}});
     await prisma.project.create({data:{id:projectId,workspaceId,name:"isolated fixture"}});
-    for(const scenario of ["canvas","wrong-id","wrong-hash","withdraw","superseded","revoked","expired"]){
+    for(const scenario of ["canvas","partial-canvas","wrong-id","wrong-hash","withdraw","superseded","revoked","expired"]){
       mode=scenario;
-      const canvas=mode==="canvas",automatic=mode==="wrong-hash",id=randomUUID();
+      const canvas=mode==="canvas" || mode==="partial-canvas",automatic=mode==="wrong-hash",id=randomUUID();
       pausedTask=id;
       const slot=canvas?"visualReceipt":automatic?"automaticVisualExecution":"visualExecution";
       const input=canvas?{userId,bindingId,request:{revision:1,inspect:{scope:"rendered_canvas"}}}:
@@ -75,7 +78,10 @@ it.skipIf(!db)("checks one paid POST against the original GET after worker loss,
         status:automatic?"SUCCEEDED":"RUNNING",expiresAt:new Date(Date.now()+90_000),inputJson:input as Prisma.InputJsonObject}});
       await execution.record({scope:canvas?"rendered_canvas":automatic?"source_comparison":"source_asset",inputSha256:outputSha256});
       const count=events.length;
-      const failure=await runSolVisualInspection(request,AbortSignal.timeout(5000),pilot,execution).catch(error=>error);
+      const plan=request.visualFidelityPlan!;
+      const submitted=mode==="partial-canvas" ? {...request,visualFidelityPlan:{...plan,
+        constraints:[...plan.constraints,{...plan.constraints[0]!,id:"structure-1"}]}} : request;
+      const failure=await runSolVisualInspection(submitted,AbortSignal.timeout(5000),pilot,execution).catch(error=>error);
       expect(failure).toBeInstanceOf(Error);
       if(execution.current.serviceDispatch==="not_sent")throw failure;
       expect(execution.current).toMatchObject({state:"unknown",serviceDispatch:"attempted",localReservation:"reserved"});
@@ -84,7 +90,7 @@ it.skipIf(!db)("checks one paid POST against the original GET after worker loss,
       await prisma.solVisualCheckpoint.update({where:{requestId},data:{nextCheckAt:new Date(0),...(mode==="expired" && {expiresAt:new Date(0)})}});
       if(mode==="revoked")await prisma.user.update({where:{id:userId},data:{isActive:false}});
       if(mode==="superseded")await execution.record({state:"provider_rejected"});
-      if(canvas){
+      if(mode==="canvas"){
         await promisify(execFile)(process.execPath,["node_modules/vitest/vitest.mjs","run","--no-cache","tests/sol-visual-recovery-postgres.test.ts","-t","checks one paid POST"],
           {env:{...process.env,SOL_VISUAL_RECOVERY_CHILD:"1"},timeout:20_000,windowsHide:true});
       }else await Promise.all([dispatchSolVisualRecovery(),dispatchSolVisualRecovery()]);
@@ -105,7 +111,7 @@ it.skipIf(!db)("checks one paid POST against the original GET after worker loss,
       if(mode==="revoked")await prisma.user.update({where:{id:userId},data:{isActive:true}});
       await prisma.asyncTask.delete({where:{id}});
     }
-    expect((await prisma.solPilotUsage.findUniqueOrThrow({where:{bindingId_operation:{bindingId,operation:"vision"}}})).used).toBe(7);
+    expect((await prisma.solPilotUsage.findUniqueOrThrow({where:{bindingId_operation:{bindingId,operation:"vision"}}})).used).toBe(8);
   }finally{
     await new Promise<void>(resolve=>{server.close(()=>resolve());server.closeAllConnections();});
     vi.unstubAllEnvs();

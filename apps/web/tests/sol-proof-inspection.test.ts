@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import sharp from "sharp";
 import { expect, it } from "vitest";
 import { appendProofCopy, inspectProofCopy, visibleSpan } from "../src/components/owned-canvas/sol-proof-inspection";
 import { selectOwnedExportScene } from "../src/lib/owned-canvas-export";
@@ -115,6 +116,9 @@ it.skipIf(!process.env.TEST_CHROME)("checks transparent margins, foreground occl
     // The cap spans 224/400 of a 35% box. Allow one sampled pixel at each edge plus display rounding.
     const percent = Number((await width.textContent())?.match(/可见像素约 ([0-9.]+)%/)?.[1]);
     expect(Math.abs(percent - 35 * 224 / 400)).toBeLessThanOrEqual(200 / 1280 + .05);
+    const edges = page.getByTestId("sol-proof-edges");
+    expect(await edges.textContent()).toContain("仅用于需要铺满画框的图片");
+    expect(await edges.textContent()).not.toContain("全透明");
     expect(reads).toEqual(["/fixture/cup"]);
     expect(await page.evaluate(() => (window as any).doc)).toEqual(cup);
 
@@ -160,6 +164,35 @@ it.skipIf(!process.env.TEST_CHROME)("checks transparent margins, foreground occl
     await noText.check();
     await page.getByText("当前画面有 0 处原生文字").waitFor();
     expect(reads).toEqual(["/fixture/cup", "/fixture/cup", "/fixture/serum", "/fixture/serum"]);
+
+    // A single clear column on a 2048 px image is easy to miss at preview
+    // resolution. The backing and a foreground overlay hide it on the PNG.
+    const w = 2048, h = 128;
+    const raw = Buffer.alloc(w * h * 4, 255);
+    const png = () => sharp(raw, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
+    assets.set("/fixture/full", { bytes: await png() });
+    for (let row = 1; row <= h; row++) raw[row * w * 4 - 1] = 0;
+    assets.set("/fixture/gap", { bytes: await png() });
+    const frame: OwnedCanvasItem = { id: "shape:art", kind: "frame", x: 30, y: 12, w, h, rotation: 0, opacity: 1, fill: "#fff", strokeWidth: 0 };
+    const image: OwnedCanvasItem = { ...frame, frameId: frame.id, kind: "image", id: "shape:gap", url: "/fixture/gap" };
+    const full = { ...emptyOwnedDocument(), items: [
+      frame, image, { ...image, id: "shape:full", url: "/fixture/full" },
+    ] };
+    const check = page.getByRole("button", { name: "检查满版边缘" });
+    await run(full, frame.id, 5);
+    const beforeCheck = [...reads];
+    await check.click();
+    await edges.getByText("右侧整列（128 px）全透明，可能露出底板。").waitFor();
+    await page.getByLabel("选择测量图片").selectOption("shape:full");
+    expect(await edges.textContent()).not.toContain("全透明");
+    await check.click();
+    await edges.getByText("外沿未发现全透明的整行或整列。").waitFor();
+    expect(reads).toEqual(beforeCheck);
+    expect(await page.evaluate(() => (window as any).doc)).toEqual(full);
+    await run({ ...full, items: [frame, { ...image, flipX: true }] }, frame.id, 6);
+    expect(await edges.textContent()).not.toContain("全透明");
+    await check.click();
+    await edges.getByText("左侧整列（128 px）全透明，可能露出底板。").waitFor();
     expect(issues).toEqual([]);
   } finally { await browser.close(); }
 }, 30_000);

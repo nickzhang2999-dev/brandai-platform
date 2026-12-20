@@ -8,13 +8,14 @@ import { getOwnedTextLayout } from "./owned-canvas-style";
 const MAX_RETAINED_PIXELS = 12_000_000;
 const tooLarge = () => new Error("PSD 图层或像素过多，请选择较小的画框或分批导出。");
 
-function layerName(item: OwnedCanvasItem, index: number) {
+function layerName(item: OwnedCanvasItem, index: number, editable: boolean) {
   const names = { image: "图片", text: "文字", frame: "画框", shape: "形状", stroke: "笔迹" };
-  const name = item.kind === "text" ? item.text?.trim().replace(/\s+/g, " ") : undefined;
+  const name = editable ? item.text?.trim().replace(/\s+/g, " ") : undefined;
   return Array.from(name || names[item.kind] + " " + (item.imageNumber ?? index + 1)).slice(0, 80).join("");
 }
 
-function textLayer(item: OwnedCanvasItem, scene: OwnedExportScene, color: Uint8ClampedArray): LayerTextData {
+function textLayer(item: OwnedCanvasItem, scene: OwnedExportScene, color: Uint8ClampedArray,
+  ctx: CanvasRenderingContext2D): LayerTextData | undefined {
   const layout = getOwnedTextLayout(item), frame = scene.frame;
   const angle = item.rotation - (frame?.rotation ?? 0), c = Math.cos(angle), s = Math.sin(angle);
   const dx = item.x - (frame?.x ?? scene.bounds.x), dy = item.y - (frame?.y ?? scene.bounds.y);
@@ -22,6 +23,32 @@ function textLayer(item: OwnedCanvasItem, scene: OwnedExportScene, color: Uint8C
   // World space -> frame space -> first baseline, using the same anchor as the SVG.
   const x = fc * dx + fs * dy + c * layout.x - s * layout.fontSize;
   const y = fc * dy - fs * dx + s * layout.x + c * layout.fontSize;
+  // Point text cannot carry the SVG clips. Only embed the source if each
+  // line's ink fits its own box and the frame at the exported rotation.
+  ctx.save();
+  try {
+    if (layout.letterSpacing && !("letterSpacing" in ctx)) return;
+    ctx.font = layout.fontStyle + " " + layout.fontWeight + " " + layout.fontSize + "px " + layout.fontFamily;
+    ctx.textAlign = layout.textAlign;
+    ctx.direction = "ltr";
+    if ("letterSpacing" in ctx) ctx.letterSpacing = (layout.letterSpacing ?? 0) + "px";
+    for (const line of layout.lines) {
+      if (!line.text.trim()) continue;
+      const m = ctx.measureText(line.text);
+      const left = line.x - m.actualBoundingBoxLeft, right = line.x + m.actualBoundingBoxRight;
+      const top = line.y - m.actualBoundingBoxAscent, bottom = line.y + m.actualBoundingBoxDescent;
+      if (!(left >= 0 && right <= item.w && left < right && top >= 0 && bottom <= item.h && top < bottom)) return;
+      if (!frame) continue;
+      for (const u of [left - layout.x, right - layout.x]) {
+        for (const v of [top - layout.fontSize, bottom - layout.fontSize]) {
+          const px = x + c * u - s * v, py = y + s * u + c * v;
+          if (px < -1e-7 || py < -1e-7 || px > frame.w + 1e-7 || py > frame.h + 1e-7) return;
+        }
+      }
+    }
+  } finally {
+    ctx.restore();
+  }
   const text = (item.text ?? "").replace(/\r\n?/g, "\n");
   const chinese = /[\u3000-\u9fff]/u.test(text);
   const font = item.fontFamily === "serif" ? (chinese ? "SimSun" : "Georgia")
@@ -63,10 +90,10 @@ function trim(ctx: CanvasRenderingContext2D, w: number, h: number, remaining: nu
 }
 
 export async function exportOwnedPsd(doc: OwnedCanvasDocument, scope: OwnedExportScope = {},
-    images = createOwnedExportImages(scope)) {
+    images = createOwnedExportImages(scope), onReport?: (report: { rasterizedTextLayers: number }) => void) {
   const scene = selectOwnedExportScene(doc, scope);
-  // Never embed transparent text as recoverable type data.
-  scene.document.items = scene.document.items.filter(item => item.opacity > 0);
+  // Match the PSD writer's 8-bit opacity. No recoverable type data at zero.
+  scene.document.items = scene.document.items.filter(item => Math.round(item.opacity * 255) > 0);
   const { w, h } = scene.bounds, count = scene.document.items.length;
   if (!count) throw new Error("请先添加可见内容再导出 PSD。");
   if (w > 8192 || h > 8192 || count > 160 || w * h > 8_000_000 || w * h * count > 96_000_000) throw tooLarge();
@@ -74,6 +101,7 @@ export async function exportOwnedPsd(doc: OwnedCanvasDocument, scope: OwnedExpor
   const render = ownedLayerRenderer(scene, scope, images);
   const scratch = context(w, h, true), composite = context(w, h);
   const children: Layer[] = [];
+  let rasterizedTextLayers = 0;
   let remaining = MAX_RETAINED_PIXELS;
   try {
     composite.drawImage(await render(), 0, 0, w, h);
@@ -83,20 +111,24 @@ export async function exportOwnedPsd(doc: OwnedCanvasDocument, scope: OwnedExpor
       scratch.drawImage(image, 0, 0);
       const pixels = trim(scratch, w, h, remaining);
       if (!pixels) continue; // Fully clipped or transparent, like the canvas export.
-      remaining -= pixels.imageData.width * pixels.imageData.height;
-      const layer: Layer = { ...pixels, opacity: item.opacity, name: layerName(item, children.length) };
+      let text: LayerTextData | undefined;
       if (item.kind === "text" && item.text) {
+        if (item.opacity < 1 && !pixels.imageData.data.some((byte, i) => i % 4 === 3 && Math.round(byte * item.opacity) > 0)) continue;
         scratch.clearRect(0, 0, 1, 1);
         scratch.fillStyle = item.fill ?? "#202027";
         scratch.fillRect(0, 0, 1, 1);
-        layer.text = textLayer(item, scene, scratch.getImageData(0, 0, 1, 1).data);
+        text = textLayer(item, scene, scratch.getImageData(0, 0, 1, 1).data, scratch);
+        if (!text) rasterizedTextLayers++;
       }
-      children.push(layer);
+      remaining -= pixels.imageData.width * pixels.imageData.height;
+      children.push({ ...pixels, opacity: item.opacity, name: layerName(item, children.length, !!text), text });
     }
     if (!children.length) throw new Error("画面内没有可见像素，请检查选区或图层。");
     const result = writePsd({ width: w, height: h, imageData: composite.getImageData(0, 0, w, h), children },
       { noBackground: true, generateThumbnail: false, trimImageData: false });
-    return new Blob([result], { type: "image/vnd.adobe.photoshop" });
+    const blob = new Blob([result], { type: "image/vnd.adobe.photoshop" });
+    onReport?.({ rasterizedTextLayers });
+    return blob;
   } finally {
     scratch.canvas.width = composite.canvas.width = 0;
   }

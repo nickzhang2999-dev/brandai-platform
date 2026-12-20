@@ -8,7 +8,7 @@ import { getSceneFlags } from "../../lib/owned-canvas-operations";
 import { ownedImageName, type OwnedCanvasDocument } from "../../lib/owned-canvas-model";
 import { type compareSolProofs, collectSolProofs, proofTextPlacement, type SolProof } from "./sol-proof-scenes";
 import { checkProofSet } from "./sol-set-check";
-import { appendProofCopy, inspectProofCopy, measureProofImage } from "./sol-proof-inspection";
+import { appendProofCopy, inspectProofCopy, inspectProofEdges, measureProofImage } from "./sol-proof-inspection";
 
 type Props = {
   document: OwnedCanvasDocument;
@@ -229,21 +229,28 @@ function ImageMeasure({ scene, blob }: { scene: OwnedExportScene; blob: Blob }) 
     && proofTextPlacement(item, scene.frame) !== "outside");
   const [selected, setSelected] = useState(images[0]?.id);
   const [measure, setMeasure] = useState<"busy" | "error" | Awaited<ReturnType<typeof measureProofImage>>>();
+  const [edges, setEdges] = useState<"busy" | "error" | string[]>();
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   if (!selected) return null;
   const label = (i: number) => images[i]!.imageNumber ? ownedImageName(images[i]!) : "图层 " + (i + 1);
-  async function run(id: string) {
+  async function run(id: string, fullBleed = false) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    setMeasure("busy");
+    const setStatus = (status: "busy" | "error") => fullBleed ? setEdges(status) : setMeasure(status);
+    setStatus("busy");
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
-      const result = await measureProofImage(scene, blob, id, signal);
-      if (!controller.signal.aborted) setMeasure(result);
+      if (fullBleed) {
+        const result = await inspectProofEdges(scene, blob, id, signal);
+        if (!controller.signal.aborted) setEdges(result);
+      } else {
+        const result = await measureProofImage(scene, blob, id, signal);
+        if (!controller.signal.aborted) setMeasure(result);
+      }
     } catch {
-      if (!controller.signal.aborted) setMeasure("error");
+      if (!controller.signal.aborted) setStatus("error");
     }
   }
   return <div className="space-y-2 border-b border-border px-5 py-4 text-xs leading-5">
@@ -251,11 +258,11 @@ function ImageMeasure({ scene, blob }: { scene: OwnedExportScene; blob: Blob }) 
       <h3 className="shrink-0 text-sm font-semibold">图片占宽</h3>
       {images.length > 1
         ? <select aria-label="选择测量图片" value={selected} className="min-w-0 truncate rounded-md border border-border bg-card p-1"
-            onChange={e => { request.current?.abort(); setSelected(e.target.value); setMeasure(undefined); }}>
+            onChange={e => { request.current?.abort(); setSelected(e.target.value); setMeasure(undefined); setEdges(undefined); }}>
             {images.map((image, i) => <option key={image.id} value={image.id}>{label(i)}</option>)}
           </select>
         : <span className="truncate text-muted-foreground">{label(0)}</span>}
-      <button type="button" disabled={measure === "busy"} onClick={() => void run(selected)}
+      <button type="button" disabled={measure === "busy" || edges === "busy"} onClick={() => void run(selected)}
         className="shrink-0 font-medium text-primary hover:underline disabled:opacity-60">
         {measure === "busy" ? "测量中…" : measure ? "重新测量" : "测量占宽"}
       </button>
@@ -269,6 +276,18 @@ function ImageMeasure({ scene, blob }: { scene: OwnedExportScene; blob: Blob }) 
         <p className="text-muted-foreground">按整幅宽度估算，计入透明度、裁切和遮挡。仅统计可见度至少 50% 的像素，图片内的背景也会计入。</p>
       </>}
     </div>
+    {scene.frame && <div className="space-y-1" data-testid="sol-proof-edges">
+      <button type="button" disabled={edges === "busy" || measure === "busy"} onClick={() => void run(selected, true)}
+        className="font-medium text-primary hover:underline disabled:opacity-60">
+        {edges === "busy" ? "检查中…" : "检查满版边缘"}
+      </button>
+      <div aria-live="polite">
+        {edges === "error" ? <p>未能检查边缘，请对照原图核对。</p> : Array.isArray(edges) ? <>
+          <p className="font-medium">{edges.length ? edges.join("、") + "全透明，可能露出底板。" : "外沿未发现全透明的整行或整列。"}</p>
+          <p className="text-muted-foreground">按 1× 画框单独检查所选图片，局部缺口和遮挡需另行核对。</p>
+        </> : !edges && <p className="text-muted-foreground">仅用于需要铺满画框的图片。</p>}
+      </div>
+    </div>}
   </div>;
 }
 

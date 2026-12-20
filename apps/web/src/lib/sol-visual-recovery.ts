@@ -8,7 +8,7 @@ import { pilotAccount, type PilotScope } from "./sol-pilot-binding";
 import type { SolVisualExecution } from "./sol-visual-receipt";
 import { requireArtifactWrite } from "./studio-generation-artifacts";
 import { reviewFidelity } from "./studio-visual-fidelity-review";
-import { canvasReviewFinding } from "./sol-frame-review";
+import { canvasReviewEvidence } from "./sol-canvas-fidelity";
 
 const operations = {
   canvas: {kind:"SOL_CANVAS_OBJECTS_V1",slot:"visualReceipt"},
@@ -85,8 +85,10 @@ function recoveredReceipt(ticket:Ticket, original:SolVisualExecutionReceipt, raw
   if(plan){
     const review=reviewFidelity({revision:plan.revision,inputSha256:plan.inputSha256,plan,
       unavailableReason:null,editSource:null,imageTool:false,referenceImages:[]},ticket.inputSha256,visualFidelityReport,true);
-    valid=valid && (ticket.operation!=="canvas" || !!canvasReviewFinding(review)) &&
-      !!review?.checkPerformed && review.overall!=="unknown" &&
+    // The saved render and a recovered response use the same evidence rules.
+    // Layout measurements alone never qualify a visual receipt.
+    if(ticket.operation==="canvas")valid=valid && !!canvasReviewEvidence(review,[]);
+    else valid=valid && !!review?.checkPerformed && review.overall!=="unknown" &&
       review.checks.length===visualFidelityReport?.checks.length && review.checks.length>0 &&
       review.checks.every(check=>check.status!=="unknown" && (check.id!=="preserve" || check.status==="pass"));
   }

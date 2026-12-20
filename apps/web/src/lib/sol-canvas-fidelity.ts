@@ -1,7 +1,7 @@
 import type { VisualFidelityCheck, VisualFidelityConstraint, VisualFidelityReport } from "@brandai/contracts";
 import { bounds, rotate, type Bounds } from "./owned-canvas-engine/geometry";
 import type { OwnedExportScene } from "./owned-canvas-export";
-import { canvasReviewFinding, missingCanvasDetail } from "./sol-frame-review";
+import { canvasReviewFinding, hasCanvasReviewCoverage, missingCanvasDetail } from "./sol-frame-review";
 import { fillAlpha } from "./sol-object-frame-impact";
 
 /** Only identify potential regions in the authorized raster. A material placed
@@ -46,6 +46,7 @@ export function canvasStructureChecks(scene:OwnedExportScene, materials:Readonly
 
 const difference="可见结构有差异 · ";
 const uncertain="结构待核对 · ";
+const pendingOverview="整体待核对 · 仅取得局部结构差异的依据。";
 const noComparison="本次渲染不足以确认与原件一致，交付前仍需人工核对。";
 // A visual service can report observations, never acceptance or a separate
 // source inspection. Keep ordinary advice such as “通过调整留白…” intact.
@@ -76,20 +77,21 @@ function detail(check:VisualFidelityCheck) {
 /** Input has already been bound to the exact plan, revision and render hash by
  * reviewFidelity. "valid" means useful observations, never approval to ship. */
 export function canvasReviewEvidence(report:VisualFidelityReport|null, layout:string[]) {
+  if (!hasCanvasReviewCoverage(report)) return;
   const review=canvasReviewFinding(report);
-  if (!review || !report) return;
-  const summary=detail(review);
-  let hasObservation=!!summary.text;
+  const summary=review && detail(review).text;
   const rows=report.checks.slice(1).map((check,i)=>{
     const {descriptive,text}=detail(check);
-    if (descriptive && check.status!=="unknown") hasObservation=true;
     const label=!descriptive || check.status==="unknown" ? uncertain :
       check.status==="fail" ? difference : "同图结构观察 · ";
     return (label+"图区 "+(i+1)+" · "+(text || "未取得两处可定位的对应结构，请核对可见范围和遮挡。")).slice(0,320);
   });
-  if (!hasObservation) return;
-  const overview=summary.text ? [(review.status==="fail" ? "画面问题 · " : "画面观察 · ")+summary.text.slice(0,310)] : [];
-  return [...rows.filter(s=>s.startsWith(difference)),...overview,...rows.filter(s=>!s.startsWith(difference)),...layout];
+  // An inconclusive overview cannot erase a located defect. A passing region
+  // alone cannot stand in for the requested overall review.
+  const differences=rows.filter(s=>s.startsWith(difference));
+  if (!summary && !differences.length) return;
+  const overview=summary ? (review?.status==="fail" ? "画面问题 · " : "画面观察 · ")+summary.slice(0,310) : pendingOverview;
+  return [...differences,overview,...rows.filter(s=>!s.startsWith(difference)),...layout];
 }
 
 /** Only server-authored row prefixes are used to surface a contradiction.
@@ -98,7 +100,8 @@ export function guardCanvasRecommendation(advice:string, evidence:readonly strin
   const differences=evidence.filter(line=>line.startsWith(difference));
   if (differences.length) {
     const pending=evidence.filter(line=>line.startsWith(uncertain)).length;
-    return differences.join("\n")+"\n"+(pending ? "另有 "+pending+" 处结构待核对。" : "")+"请先核对部件和连接关系，修正后再复审。";
+    return differences.join("\n")+"\n"+(evidence.includes(pendingOverview) ? pendingOverview : "")+
+      (pending ? "另有 "+pending+" 处结构待核对。" : "")+"请先核对部件和连接关系，修正后再复审。";
   }
   const pending=evidence.find(line=>line.startsWith(uncertain));
   const blanketMatch=/(?:商品|产品|主体|结构|部件|两稿|各稿)(?:外观|结构|数量|细节)?(?:完全|都|均|基本|保持)?(?:一致|相符|相同|无差异|无问题)/u;
