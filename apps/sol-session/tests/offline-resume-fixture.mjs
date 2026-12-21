@@ -17,6 +17,7 @@ const revision = [["skill",{name:"targeted-revision"}]];
 const wrong = ["preview_objects", {operations:[{id:"shape:fixture",action:"rotate",degrees:-15}]}];
 const reordered = ["preview_objects", {operations:[{degrees:-15,action:"rotate",id:"shape:fixture"}]}];
 const page = (id,textOffset) => [["query_objects", {mode:"read",id,textOffset}]];
+const other = ["query_objects", {mode:"read",id:"shape:other"}];
 const clarification = {question:"对象未改动。请选择允许编辑的目标。"};
 const proposed = {recommendation:"等待确认",previewId:"cd0c6000-722d-48b4-9045-78c46206374b"};
 const proposal = {primarySkill:"brand-poster",design:{items:[
@@ -36,6 +37,10 @@ const answers = {
   correct: [revision, [wrong,wrong], [wrong,wrong], [["preview_objects",{operations:[
     {id:"shape:other",action:"rotate",degrees:-15}]}]], [wrong], [preview], proposed],
   uncertain: [revision, [query], [query], [query], [query], "read unavailable"],
+  cycle: [revision, [query], [other], [query], [other], [query], [other], clarification],
+  changed: [revision, [query], [other], [query], [other], [preview], proposed],
+  freshPage: [revision, [query], [other], [query], page("shape:other",1024), [preview], proposed],
+  mixedLookup: [revision, [query], [other], [query], [other,preview], [query], proposed],
   canvas: [[["skill",{name:"targeted-revision"}]], [query], [preview],
     {primarySkill:"targeted-revision",recommendation:"扶正预演，等待确认。",previewId:"cd0c6000-722d-48b4-9045-78c46206374b"}],
   proposal: [[["skill",{name:"brand-poster"}]], [query, preview], proposal],
@@ -104,7 +109,16 @@ globalThis.fetch = async (input, init) => {
     assert.equal("repeatAdvice" in outcome, step >= 3);
     assert.equal(body.tool_choice === "none", step === 4);
   }
-  const item = arm === "repeat" && body.tool_choice === "none" ? clarification : answers[step];
+  if (["cycle","changed","freshPage"].includes(arm) && step === 5 &&
+      (arm !== "cycle" || body.tool_choice === "none")) {
+    const replies = body.messages.filter(m=>m.role==="tool").slice(-4).map(m=>JSON.parse(m.content));
+    assert.deepEqual(replies.map(r=>"repeatAdvice" in r),[false,false,true,arm==="cycle"]);
+    assert.equal(body.tool_choice === "none", arm === "cycle");
+  }
+  if (arm === "mixedLookup" && step === 6) {
+    assert(!("repeatAdvice" in JSON.parse(body.messages.at(-1).content)));
+  }
+  const item = ["repeat","cycle"].includes(arm) && body.tool_choice === "none" ? clarification : answers[step];
   step++;
   assert(item, "unexpected model turn");
   const calls = Array.isArray(item);

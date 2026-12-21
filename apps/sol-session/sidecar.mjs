@@ -91,7 +91,11 @@ function knownRejection(name, data) {
   return false;
 }
 let attempts = 0, failures = [], previousFailures = [], repeats = 0;
-let queries = [], previousQueries = [], repeatedLookups = 0;
+// Only retain the last result per query in a consecutive run of successful
+// lookup-only steps. A/B/A/B is just as unproductive as A/A/A. Comparing
+// against the last result (not every past result) preserves changes back to A.
+const lastQueryResults = new Map();
+let queries = [], repeatedLookups = 0;
 function signature(value) {
   const encoded = JSON.stringify(value, (_key,v) =>
     v && typeof v === "object" && !Array.isArray(v)
@@ -103,10 +107,11 @@ function toolReply(name, args, data) {
     // A new page, target, revision, or changed result is progress. Store only
     // digests, never object text. Ignore the host's shrinking budget reminder.
     const {next, ...result} = data;
-    const key = signature([args,result]);
-    queries.push(key);
-    return previousQueries.includes(key)
-      ? {...data, repeatAdvice:"此查询与上一轮结果相同。请利用已有对象信息作答，缺少像素证据时询问是否看图。"}
+    const key = signature(args), digest = signature(result);
+    const repeated = lastQueryResults.get(key) === digest;
+    queries.push({key,digest,repeated});
+    return repeated
+      ? {...data, repeatAdvice:"此查询与上次读取结果相同。请利用已有对象信息作答，缺少像素证据时询问是否看图。"}
       : data;
   }
   if (!knownRejection(name, data)) return data;
@@ -119,8 +124,9 @@ function toolReply(name, args, data) {
 }
 function finishToolStep() {
   const lookups = attempts && attempts === queries.length ? queries : [];
-  repeatedLookups = lookups.length && lookups.every(key=>previousQueries.includes(key)) ? repeatedLookups + 1 : 0;
-  previousQueries = lookups;
+  repeatedLookups = lookups.length && lookups.every(q=>q.repeated) ? repeatedLookups + 1 : 0;
+  if (!lookups.length) lastQueryResults.clear();
+  for (const {key,digest} of lookups) lastQueryResults.set(key,digest);
   queries = [];
   const batch = attempts && attempts === failures.length ? failures.sort() : [];
   const same = batch.length === previousFailures.length && batch.every((key,i)=>key === previousFailures[i]);
@@ -235,7 +241,7 @@ const tools = {
   search_references: "Search authorized design references. Load design-research first. For a plain Omni fuzzy text topic choose researchDepth fast for keywords or deep for a reusable background evidence search. A finishTurn receipt means report its status immediately; resume that topic on a later turn. Use exact with the original title. Keep keywords supplied by the designer in query. Use fuzzy to explore style, composition or use. Use structured to browse authorized brand history if there is no search term, or to use literal keywords and filters. When seeking an Omni photo with specific required visible details, put up to three short literal phrases for those details in requiredPhotoDetails. They must all be recorded for one photo. Read the observations to check what they actually say. If photo_details_unproven, explain what you could not verify and label any returned cases as leads. For a known reference image, pass imageRef and imageId together with kind inspiration and mode fuzzy. Use imageUse appearance (the default) when the designer wants similar colors and coarse lightness across the frame. Combine it with requiredPhotoDetails when the same candidate photo must also show specific details. Use imageUse reference_only when borrowing composition, rhythm or storytelling, or when replacing colors. These results are ranked by text. An alternative result is only a candidate for the designer to choose.",
   prepare_edit: "Inspect whether the designer authorizes preparing an edit of the selected work; execution requires a separate confirmation.",
   prepare_generation: "Inspect whether a design generation proposal is allowed. Final approval and billing occur only in Studio.",
-  query_objects: process.env.SOL_DSH_QUERY_DENIED || "Geometry and text only. Start with selectedIds from observe_canvas, read one relevant id, never scan unrelated objects for pixels. Use overview, paginated find by kind/parentId/text, or read one id with optional textOffset. Angles are absolute degrees.",
+  query_objects: process.env.SOL_DSH_QUERY_DENIED || "Geometry and text only. Start with selectedIds from observe_canvas, read one relevant id, never scan unrelated objects for pixels. Use overview, paginated find by kind/parentId/text, or read one id with optional textOffset. Returns absolute angles in degrees.",
   preview_objects: process.env.SOL_DSH_PREVIEW_DENIED || "Dry-run a change to existing objects on the saved revision with targeted-revision. Check before/after against the goal. On goal_mismatch or no_change, retry only with a justified correction. If blocked, ask a question explaining the issue. Return a previewId for designer approval only if the last preview succeeded. Never claim a preview was saved.",
   observe_canvas: "Read the saved canvas selection and revision.",
   read_skill_reference:"Read a named scenario from an already loaded design skill. Use exact skill and scene names.",

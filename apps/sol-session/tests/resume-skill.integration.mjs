@@ -15,7 +15,8 @@ await mkdir(root);
 const sessionId = randomBytes(32).toString("hex");
 async function run(arm, callBudget, expectedCalls=callBudget) {
   const home = join(root, arm), resume = arm !== "seed";
-  const editing = ["canvas","repeat","ignoreFinal","mixed","correct","uncertain","page"].includes(arm);
+  const lookup = ["cycle","changed","freshPage","mixedLookup"].includes(arm);
+  const editing = lookup || ["canvas","repeat","ignoreFinal","mixed","correct","uncertain","page"].includes(arm);
   const recover = arm === "recover" || arm === "prerequisite";
   const source = arm === "proposal" ? "canvas" : "seed";
   if (resume) await cp(join(root, source, sessionId), join(home, sessionId), {recursive:true});
@@ -31,7 +32,7 @@ async function run(arm, callBudget, expectedCalls=callBudget) {
   const done = once(child, "close");
   const send = value => child.stdin.write(JSON.stringify(value) + "\n");
   const events = [];
-  let final, refs = 0, stderr = "", previews = 0;
+  let final, refs = 0, stderr = "", previews = 0, reads = 0;
   child.stderr.on("data", chunk => { stderr += chunk; });
   child.stdin.on("error", () => {}); // the invalid request intentionally terminates Rust
   send({sessionId, resume, callBudget, streamEvidence:true, prompt:arm,
@@ -61,8 +62,9 @@ async function run(arm, callBudget, expectedCalls=callBudget) {
         send({status:"goal_mismatch",ok:false,field:"degrees",expected:0,actual:-15});
         continue;
       }
+      if (frame.op === "query_objects") reads++;
       send(frame.op === "query_objects"
-        ? {status:"ok",id:"shape:fixture",degrees:15}
+        ? {status:"ok",id:frame.args.id,degrees:arm === "changed" && reads === 4 ? 20 : 15}
         : {status:"ok",approvalRequired:true,previewId:"cd0c6000-722d-48b4-9045-78c46206374b"});
     } else final = frame;
   }
@@ -100,12 +102,18 @@ async function run(arm, callBudget, expectedCalls=callBudget) {
       assert.deepEqual(outcomes, Array(6).fill("invalid_query"));
     } else if (arm === "uncertain") {
       assert.deepEqual(outcomes, Array(4).fill("unavailable"));
+    } else if (lookup) {
+      assert.equal(reads,arm === "mixedLookup" ? 5 : 4);
+      assert.equal(previews,arm === "cycle" ? 0 : 1);
+      assert.deepEqual(outcomes,Array(reads+previews).fill("ok"));
+      if (arm === "cycle") assert.ok(JSON.parse(final.text).question);
+      else assert.equal(JSON.parse(final.text).previewId, "cd0c6000-722d-48b4-9045-78c46206374b");
     } else {
       assert.deepEqual(outcomes, arm === "mixed" ? [...failures(3),"ok",...failures(2),"ok"] : [...failures(6),"ok"]);
       assert.equal(JSON.parse(final.text).previewId, "cd0c6000-722d-48b4-9045-78c46206374b");
     }
     const forced=dispatch.filter(e=>e.purpose==="final_output");
-    assert.deepEqual(forced.map(e=>e.call), arm==="repeat" || expectedCalls===callBudget ? [expectedCalls] : []);
+    assert.deepEqual(forced.map(e=>e.call), arm==="repeat" || arm==="cycle" || expectedCalls===callBudget ? [expectedCalls] : []);
     return;
   }
   if (arm === "proposal" || arm === "canvas") {
@@ -139,4 +147,8 @@ await run("correct", 8, 7);
 await run("uncertain", 8, 6);
 await run("page", 8);
 await run("prerequisite", 8, 5);
-console.log("PASS: resumed DSH checks skills and object scope, stops identical failed steps, and preserves corrections, paging and parallel progress");
+await run("cycle", 8, 6);
+await run("changed", 8, 7);
+await run("freshPage", 8, 7);
+await run("mixedLookup", 8, 7);
+console.log("PASS: resumed DSH checks scope, stops repeated failures and lookup cycles, and preserves changed results, paging and parallel progress");
