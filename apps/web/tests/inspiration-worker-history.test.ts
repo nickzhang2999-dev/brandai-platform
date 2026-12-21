@@ -83,6 +83,48 @@ describe('chat dependencies across model calls and withdrawals',()=>{
     const all=setupDependencies();all[1]!.revision=2;
     await runInspirationChat('job');expect(job.status).toBe('FAILED');expect(fetcher).not.toHaveBeenCalled();
   });
+  it.each(['image-only','inherited'])('stops before fetch if %s is withdrawn while provider settings load',async id=>{
+    const all=setupDependencies();
+    mocks.settings.mockImplementationOnce(async()=>{
+      all.splice(all.findIndex(c=>c.caseId===id),1);
+      return {vlm:{provider:'openai',model:'isolated-test',apiKey:'synthetic-key',baseUrl:'https://example.invalid/v1'}};
+    });
+    await runInspirationChat(job.id);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(job).toMatchObject({status:'FAILED',error:'引用内容已更新，请重新提问。'});
+    expect(mocks.commit).not.toHaveBeenCalled();
+  });
+  it('does not submit a cancelled task during provider setup, even before the polling timer ticks',async()=>{
+    mocks.settings.mockImplementationOnce(async()=>{
+      job.status='CANCELLED';
+      return {vlm:{provider:'openai',model:'isolated-test',apiKey:'synthetic-key',baseUrl:'https://example.invalid/v1'}};
+    });
+    await runInspirationChat(job.id);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(mocks.commit).not.toHaveBeenCalled();
+  });
+  it('presents explicit cases in the chosen order even when storage returns a different order',async()=>{
+    setupDependencies();job.caseIds=['image-only','reviewed'];
+    await runInspirationChat(job.id);
+    expect(payload.cases.map(c=>c.caseId)).toEqual(job.caseIds);
+    expect(job).toMatchObject({status:'SUCCEEDED',citations:[ref('image-only')]});
+  });
+  it('retains the selected image on ordinal follow-ups without sending image bytes again',async()=>{
+    job.caseIds=[];job.question='继续第一个';
+    const item=currentCard('reviewed','reviewed');
+    item.images=[{imageId:'first',url:'/first'},{imageId:'second',url:'/second'}];
+    item.claims[0]!.imageIds=['second'];
+    item.claims.push({...item.claims[0]!,imageIds:['first'],claimId:'other',text:'未选图片的描述'});
+    mocks.list.mockResolvedValue({cases:[item]});
+    const earlier=turn('previous','选图讨论',[ref('reviewed')]);
+    mocks.history.mockResolvedValue([{...earlier,libraryId:job.libraryId,selectedImages:[{...ref('reviewed'),libraryId:job.libraryId,imageId:'second'}]},
+      turn('broad','整案讨论含未选图',[ref('reviewed')])]);
+    await runInspirationChat(job.id);
+    expect(job).toMatchObject({status:'SUCCEEDED',citations:[{...ref('reviewed'),imageIds:['second']}]});
+    expect(JSON.stringify(payload)).not.toContain('未选图片的描述');
+    expect(payload.history.map(h=>h.answer)).toEqual(['选图讨论']);
+    expect(JSON.stringify(payload)).not.toContain('base64');
+  });
   it('drops whole turns when transitive history would exceed the bounded scope',async()=>{
     const all=setupDependencies(),refs=Array.from({length:56},(_,i)=>ref('older-'+i));
     mocks.history.mockResolvedValue([{...turn('older','过长历史',[refs[0]!]),evidenceScope:refs}]);

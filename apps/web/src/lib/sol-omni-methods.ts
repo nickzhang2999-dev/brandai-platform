@@ -70,6 +70,13 @@ export function omniWorkerMethodsEnabled(scope: OmniScope) {
   return omniMethodsEnabled(scope) && !!workerReader();
 }
 
+// A search, its follow-up reads and each verification batch must run with
+// one reader identity. A rotated reader can start a fresh turn or verification.
+function sameReader(expected: ReturnType<typeof workerReader>) {
+  const current = workerReader();
+  return !!expected && current?.file === expected.file && current.sha === expected.sha;
+}
+
 // Check the deployment before touching the outbox, even when invoked from
 // a stale queued job. Project membership is checked independently per ticket.
 export function omniVerificationWorkerWorkspace() {
@@ -98,8 +105,7 @@ export async function omniReaderReady(scope: OmniScope): Promise<boolean> {
   if (!expected || !reader) return false;
   try {
     if (!await readSecret(reader)) return false;
-    const current = workerReader();
-    return current?.file === reader.file && current.sha === reader.sha && binding(scope) === expected;
+    return sameReader(reader) && binding(scope) === expected;
   } catch {
     return false;
   }
@@ -121,10 +127,7 @@ async function get(scope: OmniScope, expected: string, path: string, options: Op
     const token = await readSecret(reader);
     if (!token) return { ok: false, status: "disabled" };
     signal.throwIfAborted();
-    const valid = () => {
-      const current = workerReader();
-      return current?.file === reader.file && current.sha === reader.sha && binding(scope) === expected;
-    };
+    const valid = () => sameReader(reader) && binding(scope) === expected;
     if (!valid()) return { ok: false, status: "disabled" };
     const res = await fetch(process.env.SOL_OMNI_METHODS_ORIGIN + "/knowledge/emergence/v1/methods" + path, {
       method: "GET", redirect: "error", cache: "no-store", credentials: "omit", signal,
@@ -157,12 +160,13 @@ async function get(scope: OmniScope, expected: string, path: string, options: Op
 export function createOmniMethodTool(options: ToolOptions) {
   const { scope, validateTask, remember } = options;
   const expected = binding(scope);
+  const reader = workerReader();
   const hits = new Map<string, OmniMethodKey>();
   const reads = new Set<string>();
   let searched = false;
   let stopped: Failure | undefined;
   let allowance = 5000;
-  const current = () => !!expected && binding(scope) === expected && !!workerReader() && remaining(options) > 0;
+  const current = () => !!expected && binding(scope) === expected && sameReader(reader) && remaining(options) > 0;
   const stop = (status: Failure) => ({ status: stopped ??= status });
   // Serialize tool frames, including duplicate/concurrent calls, so the GET
   // budget excludes model thinking time but cannot be spent twice.
@@ -179,6 +183,7 @@ export function createOmniMethodTool(options: ToolOptions) {
 
   async function request(path: string): Promise<ResponseData> {
     await validateTask();
+    if (!current()) return { ok: false, status: "disabled" };
     const start = performance.now();
     const response = await get(scope, expected!, path, options, allowance);
     allowance -= performance.now() - start;
@@ -257,7 +262,8 @@ export async function recheckOmniMethods(scope: OmniScope, keys: readonly OmniMe
   if (!omniMethodKeysBound(scope, keys)) return false;
   if (!keys.length) return true;
   const expected = binding(scope);
-  if (!expected || !workerReader()) return false;
+  const reader = workerReader();
+  if (!expected || !reader) return false;
   const byId = new Map<string, OmniMethodKey>();
   for (const key of keys) {
     const prior = byId.get(key.methodId);
@@ -271,6 +277,7 @@ export async function recheckOmniMethods(scope: OmniScope, keys: readonly OmniMe
     // Bounded parallelism keeps validation independent of the exploration quota.
     for (let i = 0; i < pending.length; i += 3) {
       await options.validateTask?.();
+      if (!sameReader(reader)) return false;
       const active = await Promise.all(pending.slice(i, i + 3).map(async key => {
         const result = await get(scope, expected, route(key), options, limit - Date.now());
         if (!result.ok) return false;
@@ -280,6 +287,6 @@ export async function recheckOmniMethods(scope: OmniScope, keys: readonly OmniMe
       if (!active.every(Boolean)) return false;
     }
     await options.validateTask?.();
-    return !options.signal?.aborted && Date.now() < limit && binding(scope) === expected;
+    return !options.signal?.aborted && Date.now() < limit && binding(scope) === expected && sameReader(reader);
   } catch { return false; }
 }

@@ -32,4 +32,30 @@ describe('selected-image deep questions',()=>{
     expect(message.content.filter((b:{type:string})=>b.type===(mode==='copywriting'?'image':'image_url'))).toHaveLength(1);
   });
   it('does not call model for analysis-denied records',async()=>{const fetch=vi.fn();vi.stubGlobal('fetch',fetch);await expect(answerEvidence('问题',[{...card,analysisAllowed:false}],[],AbortSignal.timeout(1000))).rejects.toThrow('未授权');expect(fetch).not.toHaveBeenCalled();});
+  it('refuses conflicting library bindings before reading or sending the selection',async()=>{
+    const wrong={...selected[0]!,libraryId:'other-library'};
+    const fetch=vi.fn();vi.stubGlobal('fetch',fetch);
+    await expect(loadSelectedImages('ws',[wrong],AbortSignal.timeout(1000),'library-a')).rejects.toThrow('灵感库');
+    expect(mocks.getCase).not.toHaveBeenCalled();
+    await expect(answerEvidence('问题',[card],[],AbortSignal.timeout(1000),[{...wrong,mimeType:'image/jpeg',base64:'unused'}])).rejects.toThrow('不匹配');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('filters other-image and mixed claims before limiting evidence and validating the answer',async()=>{
+    const single={...card.claims[0]!,claimId:'in-scope'};
+    const unrelated=Array.from({length:9},(_,i)=>({...single,claimId:'other'+i,imageIds:['i2'],text:'不在这张图中'}));
+    const input={...card,images:[...card.images,{imageId:'i2',url:'/other'}],
+      claims:[...unrelated,{...single,claimId:'mixed',imageIds:['i1','i2']},single]};
+    const fetch=vi.fn().mockResolvedValue(new Response(JSON.stringify({choices:[{message:{content:JSON.stringify({
+      sections:[{text:'引用未选图',caseId:'case-a',claimIds:['other0']}],limitations:''})}}]})));
+    vi.stubGlobal('fetch',fetch);
+    await expect(answerEvidence('问题',[input],[],AbortSignal.timeout(1000),[{...selected[0]!,mimeType:'image/jpeg',base64:'TEST'}])).rejects.toThrow();
+    const content=JSON.parse(JSON.parse(fetch.mock.calls[0]![1].body).messages[1].content[0].text);
+    expect(content.cases[0].claims).toEqual([single]);
+  });
+  it('stops without a paid request when only other-image claims exist',async()=>{
+    const fetch=vi.fn();vi.stubGlobal('fetch',fetch);
+    const input={...card,claims:[{...card.claims[0]!,imageIds:['other-image']}]};
+    await expect(answerEvidence('问题',[input],[],AbortSignal.timeout(1000),[{...selected[0]!,mimeType:'image/jpeg',base64:'TEST'}])).rejects.toThrow('缺少可引用');
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });

@@ -29,6 +29,29 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe('catalog service visibility and model evidence', () => {
+  it('keeps exact image evidence when reopening or handing a research answer to Sol',async()=>{
+    const ref={caseId:'legacy-case',revision:1},body=record();
+    body.images.push({...body.images[0]!,image_id:'image-2',path:'images/two.png'});
+    body.claims.push({...body.claims[0]!,claim_id:'claim-2',image_ids:['image-2'],text:'另一张图的观察'});
+    mocks.records.mockResolvedValue({records:[{...ref,body}]});
+    const turn={id:'turn',libraryId:'workspace',conversationId:'thread',status:'SUCCEEDED',question:'test',answer:'private answer',
+      createdAt:new Date(),citations:[ref],selectedImages:[{...ref,imageId:'image-2',libraryId:'workspace'}]};
+    mocks.chat.mockResolvedValueOnce(turn).mockResolvedValueOnce({...turn,selectedImages:[],citations:[{...ref,imageIds:['image-2']}]})
+      .mockResolvedValueOnce({...turn,selectedImages:[{...ref,imageId:'gone'}]});
+    for(let i=0;i<2;i++) {
+      const reopened=await getChat('workspace','user','turn');
+      expect(reopened.citations[0]?.claims.map(c=>c.claimId)).toEqual(['claim-2']);
+    }
+    const stale=await getChat('workspace','user','turn');
+    expect(stale).toMatchObject({outcome:'unavailable',citations:[]});
+    expect(stale.answer).not.toContain('private');
+    mocks.chat.mockResolvedValueOnce(turn);
+    const {currentInspiration,inspirationContext}=await import('@/lib/sol-inspiration-context');
+    const refs=[{...ref,libraryId:'workspace',aspect:'排版'}];
+    const checked=await currentInspiration('workspace','user',refs,turn.id);
+    expect(inspirationContext(refs,checked!.cards).references[0]?.observations)
+      .toEqual([{image:2,text:'另一张图的观察'}]);
+  });
   it('does not treat an empty result or unverified history as a cited answer',async()=>{
     const row={id:'turn',libraryId:'workspace',conversationId:'thread',status:'SUCCEEDED',question:'test',answer:NO_MATCH_ANSWER,createdAt:new Date(),citations:[]};
     mocks.records.mockResolvedValue({records:[]});

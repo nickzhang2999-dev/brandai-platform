@@ -40,7 +40,11 @@ suite('shared inspiration real PostgreSQL boundaries',()=>{
     const url=new URL(isolated!);
     const allowed=(url.port==='55439'&&['/nova_shared_inspiration_test','/nova_inspiration_compat_test'].includes(url.pathname))||(url.port==='55455'&&url.pathname==='/nova_receipts_20261105_test');
     if(url.hostname!=='127.0.0.1'||!allowed||process.env.DATABASE_URL!==isolated)throw new Error('Explicit isolated library PostgreSQL required');
-    const prefix='library-test-'+randomUUID();[owner,other,member,admin]=['owner','other','member','admin'].map(x=>prefix+'-'+x);ids=[owner,other,member,admin];[a,b,foreign]=['a','b','foreign'].map(x=>prefix+'-'+x);spaces=[a,b,foreign];
+    const prefix='library-test-'+randomUUID();
+    [owner,other,member,admin]=[prefix+'-owner',prefix+'-other',prefix+'-member',prefix+'-admin'];
+    ids=[owner,other,member,admin];
+    [a,b,foreign]=[prefix+'-a',prefix+'-b',prefix+'-foreign'];
+    spaces=[a,b,foreign];
     library={id:prefix+'-shared',kind:'SHARED',ownerId:owner,legacyWorkspaceId:null};
     await prisma.user.createMany({data:ids.map(id=>({id,email:id+'@example.invalid',isActive:true}))});
     await prisma.brandWorkspace.createMany({data:spaces.map((id,i)=>({id,name:'合成隔离品牌',ownerId:i===2?other:owner}))});
@@ -74,6 +78,63 @@ suite('shared inspiration real PostgreSQL boundaries',()=>{
     const manifest=signed({schema_version:version,...(version===2?{recipient}:{}),release_id:options.release??'r1',sequence:options.sequence??1,kind:options.kind??'full',parent_release_id:options.parent??null,created_at:'2026-11-02T00:00:00Z',taxonomy_version:'nova-1',records_count:1,files:[...files].map(([path,bytes])=>({path,size:bytes.length,sha256:sha256(bytes)}))});
     return {raw:Buffer.from(JSON.stringify(manifest)),files,manifest,value};
   }
+  it('receives a signed delta once and blocks a withdrawn selection in boards, thumbnails and new questions',async()=>{
+    const first=pack(),second=pack(library,{release:'r2',sequence:2,kind:'delta',parent:'r1',caseId:'new-case',title:'新到案例'});
+    const recipient={kind:'library',origin,library_id:library.id};
+    const withdrawal=signed({schema_version:2,recipient,sequence:1,created_at:'2026-11-03T00:00:00Z',case_ids:['new-case']});
+    let active=first,withdrawn=false;
+    const fetcher=vi.fn(async(url:string)=>{
+      if(url.endsWith('/withdrawals/latest'))return Response.json({schema_version:2,recipient,...(withdrawn?{withdrawal}:{status:'empty'})});
+      const {release_id,sequence}=active.manifest;
+      if(url.endsWith('/latest'))return Response.json({schema_version:2,recipient,status:'published',release:{release_id,sequence,manifest_sha256:sha256(active.raw)}});
+      if(url.endsWith('/releases/'+release_id+'/manifest'))return new Response(new Uint8Array(active.raw));
+      for (const [path,bytes] of active.files)if(url.endsWith('/releases/'+release_id+'/files/'+path))return new Response(new Uint8Array(bytes));
+      throw new Error('Unexpected publisher request');
+    });
+    vi.stubGlobal('fetch',fetcher);
+    const sync=()=>syncReplica(library,new AbortController().signal);
+    await sync();
+    expect((await listCases(a)).caseCount).toBe(1);
+    active=second;
+    await sync();await sync();
+    expect(await listCases(a)).toMatchObject({caseCount:2,activeRelease:{id:'r2',sequence:2}});
+    expect(fetcher.mock.calls.filter(([url])=>url.includes('/r2/files/images/'))).toHaveLength(1);
+    const imageRef={caseId:'new-case',imageId:'image',revision:1,libraryId:library.id};
+    const boardRef={...imageRef,aspect:'层级'};
+    const board=await newBoard(request({name:'灵感验证',projectId:null,items:[boardRef]}),context(a));
+    expect(board.status).toBe(201);
+    const askImage={libraryId:library.id,requestId:randomUUID(),question:'描述指定图片的版式',selectedImages:[imageRef]};
+    const created=await ask(request(askImage),context(a));
+    expect(created.status).toBe(202);
+    const replay=await ask(request(askImage),context(a));
+    expect(replay.status).toBe(202);
+    const ticket=await created.json();
+    expect(await replay.json()).toEqual(ticket);
+    expect((await ask(request({...askImage,selectedImages:[{...imageRef,revision:2}]}),context(a))).status).toBe(409);
+    const readImage=(etag?:string)=>imageRoute(new Request(origin+'/image?revision=1&libraryId='+library.id,
+      {headers:etag?{'If-None-Match':etag}:{}}),{params:Promise.resolve({wsId:a,...imageRef})});
+    const firstImage=await readImage();
+    expect(firstImage.status).toBe(200);
+    withdrawn=true;
+    await sync();await sync();
+    expect(await listCases(a)).toMatchObject({caseCount:1,withdrawalSequence:1,cases:[{caseId:'common-case'}]});
+    expect((await readImage(firstImage.headers.get('etag')!)).status).toBe(404);
+    expect(await (await boards(new Request(origin+'/boards',{headers:{'X-Novart-User':owner}}),context(a))).json())
+      .toMatchObject({items:[{items:[{card:null}]}]});
+    await expect(resolveBoardReferences(a,[boardRef])).rejects.toMatchObject({status:409});
+    expect((await ask(request({...askImage,requestId:randomUUID()}),context(a))).status).toBe(404);
+    // The pending question was valid at admission. A later worker must reject
+    // it before image or model work, even if the original request is replayed.
+    const {runInspirationChat}=await import('../src/lib/inspiration/worker');
+    fetcher.mockClear();
+    await runInspirationChat(ticket.id);
+    const failed=await getChat(a,owner,ticket.id);
+    expect(failed).toMatchObject({status:'FAILED',answer:null,citations:[],error:'案例已撤回或更新。'});
+    expect(await (await ask(request(askImage),context(a))).json()).toMatchObject({id:ticket.id,status:'FAILED'});
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await prisma.inspirationChat.count({where:{workspaceId:a}})).toBe(1);
+    await prisma.inspirationBoard.deleteMany({where:{workspaceId:a,userId:owner}});
+  });
   it('keeps notes personal, guards project scope, and resolves exact approved references after a real signed withdrawal',async()=>{
     const f=pack(); await installPackage(library,f.raw,f.files,keys);
     const project=await prisma.project.create({data:{workspaceId:a,name:'陈列研究'}});

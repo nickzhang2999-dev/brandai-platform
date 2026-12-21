@@ -6,6 +6,7 @@ import { contentSyncMode, inspirationEnabled, syncConfigured } from './config';
 import { syncReplica, syncWithdrawals, lockWorkspace } from './replica';
 import { chatEvidence, currentCases, MAX_CHAT_EVIDENCE, NO_MATCH_ANSWER } from './service';
 import { answerEvidence } from './provider';
+import { claimsForImages } from './catalog';
 import { loadSelectedImages } from './selected-images';
 import { requireActiveEditor, requireLibraryReceiver } from './access';
 import { retrieveInspirationCases } from './retrieval';
@@ -17,6 +18,7 @@ import { startReceipt, finishReceipt } from './snapshot-receipt';
 
 const terminalError='灵感任务未完成，请检查接入配置或稍后重试。';
 const safeMessages=new Set(['案例已撤回或更新。','历史引用已撤回或更新，请重新选择案例。','历史对话中没有这个序号的案例，请重新选择。','引用内容已更新，请重新提问。','灵感问答模型未配置。','请先在 Nova 后台配置支持 OpenAI 协议的问答模型。','模型地址需为受信任 HTTPS 接口。','模型回答被截断，请缩小问题范围。','模型引用了未检索到的证据，回答未保存。','引用上下文过大，请减少选定案例。','所选案例未授权外部模型分析，可继续本地浏览。']);
+safeMessages.add('所选图片缺少可引用的证据，请更换图片或按案例提问。');
 export async function runInspirationChat(id:string,stopSignal?:AbortSignal) {
   const startedAt=Date.now();
   const row=await prisma.inspirationChat.findUnique({where:{id}});if(!row || row.status!=='PENDING')return;
@@ -27,6 +29,12 @@ export async function runInspirationChat(id:string,stopSignal?:AbortSignal) {
   try {
     await requireActiveEditor(row.workspaceId,row.userId);
     const selectedImages=InspirationSelectedImage.array().max(2).parse(row.selectedImages);
+    const imageScope=new Map<string,string[]>();
+    for(const {caseId,imageId} of selectedImages) {
+      const ids=imageScope.get(caseId)??[];
+      ids.push(imageId);
+      imageScope.set(caseId,ids);
+    }
     const ids=[...new Set([...(row.caseIds as string[]),...selectedImages.map(i=>i.caseId)])];
     const previous=await prisma.inspirationChat.findMany({where:{workspaceId:row.workspaceId,userId:row.userId,conversationId:row.conversationId,libraryId:row.libraryId,status:'SUCCEEDED',createdAt:{lt:row.createdAt}},orderBy:{createdAt:'desc'},take:6});
     const prior=previous.map(turn=>({turn,refs:chatEvidence(turn)}));
@@ -35,14 +43,29 @@ export async function runInspirationChat(id:string,stopSignal?:AbortSignal) {
     const all=await currentCases(row.workspaceId,row.libraryId,[...new Set([...ids,...ordinalScope.map(ref=>ref.caseId)])]);
     if(ids.some(id=>all.cases.some(c=>c.caseId===id&&!c.analysisAllowed)))throw new Error('所选案例未授权外部模型分析，可继续本地浏览。');
     all.cases=all.cases.filter(c=>c.analysisAllowed);
-    let selected=ids.length ? all.cases.filter(c=>ids.includes(c.caseId)) : [];
-    if(ids.length && selected.length!==ids.length) throw new Error('案例已撤回或更新。');
+    // Record order is not the user's selection order. Later ordinal questions
+    // ("the second one") must resolve against the order shown to the user.
+    const available=new Map(all.cases.map(c=>[c.caseId,c]));
+    let selected=ids.map(id=>{
+      const item=available.get(id);
+      if(!item) throw new Error('案例已撤回或更新。');
+      return item;
+    });
     if(!selected.length && /前两个|第二个|第一个|第三个/u.test(row.question) && !previous[0])throw new Error('历史对话中没有这个序号的案例，请重新选择。');
     // Ordinal references use saved case order, never a newly reordered search result.
     if(ordinal) {
       if(!ordinal.refs || ordinalScope.some(ref=>!all.cases.some(c=>c.caseId===ref.caseId && c.revision===ref.revision)))
         throw new Error('历史引用已撤回或更新，请重新选择案例。');
-      selected=ordinal.refs.citations.map(ref=>all.cases.find(c=>c.caseId===ref.caseId && c.revision===ref.revision)!);
+      selected=ordinal.refs.citations.map(ref=>{
+        const card=all.cases.find(c=>c.caseId===ref.caseId && c.revision===ref.revision)!;
+        if(!ref.imageIds)return card;
+        if(ref.imageIds.some(id=>!card.images.some(image=>image.imageId===id)))
+          throw new Error('历史引用已撤回或更新，请重新选择案例。');
+        imageScope.set(ref.caseId,ref.imageIds);
+        const claims=claimsForImages(card,ref.imageIds);
+        if(!claims.length)throw new Error('所选图片缺少可引用的证据，请更换图片或按案例提问。');
+        return {...card,claims};
+      });
       if(/前两个/u.test(row.question))selected=selected.slice(0,2);
       else if(/第二个/u.test(row.question))selected=selected.slice(1,2);
       else if(/第一个/u.test(row.question))selected=selected.slice(0,1);
@@ -74,22 +97,43 @@ export async function runInspirationChat(id:string,stopSignal?:AbortSignal) {
     for(const {turn,refs} of prior) {
       if(!refs?.citations.length || !turn.answer?.trim() ||
          refs.scope.some(ref=>changed(ref)||allowed.get(ref.caseId)?.taxonomyStatus==='legacy'))continue;
+      // Earlier whole-case answers may contain observations about pictures
+      // outside this selection. Exclude the whole answer in that case.
+      if(refs.scope.some(ref=>{
+        const picked=imageScope.get(ref.caseId);
+        if(!picked)return false;
+        const source=refs.citations.find(c=>c.caseId===ref.caseId);
+        return !source?.imageIds?.every(id=>picked.includes(id));
+      }))continue;
       if(new Set([...scope.keys(),...refs.scope.map(ref=>ref.caseId)]).size>MAX_CHAT_EVIDENCE)continue;
       for(const ref of refs.scope)scope.set(ref.caseId,ref.revision);
       history.unshift({question:turn.question,answer:turn.answer});
     }
     const evidenceScope=Array.from(scope,([caseId,revision])=>({caseId,revision}));
     signal.throwIfAborted();
-    const result=await answerEvidence(row.question,selected,history,signal,images);signal.throwIfAborted();
+    const checkEvidence=async(tx?:Prisma.TransactionClient)=>{
+      const now=await currentCases(row.workspaceId,row.libraryId,[...scope.keys()],undefined,tx);
+      if(evidenceScope.some(ref=>!now.cases.some(c=>c.caseId===ref.caseId&&c.revision===ref.revision&&c.analysisAllowed)))
+        throw new Error('引用内容已更新，请重新提问。');
+    };
+    const result=await answerEvidence(row.question,selected,history,signal,images,async()=>{
+      await requireActiveEditor(row.workspaceId,row.userId);
+      const active=await prisma.inspirationChat.findUnique({where:{id},select:{status:true,expiresAt:true}});
+      if(active?.status!=='RUNNING'||active.expiresAt.getTime()<=Date.now())throw new Error('Task ended');
+      await checkEvidence();
+    });
+    signal.throwIfAborted();
     await requireActiveEditor(row.workspaceId,row.userId);
     // Never hold the withdrawal lock during inference. Revalidate and save under it.
     await prisma.$transaction(async tx=>{
       await lockWorkspace(tx,row.libraryId);
-      const now=await currentCases(row.workspaceId,row.libraryId,[...scope.keys()],undefined,tx);
-      if(evidenceScope.some(ref=>!now.cases.some(c=>c.caseId===ref.caseId&&c.revision===ref.revision&&c.analysisAllowed)))
-        throw new Error('引用内容已更新，请重新提问。');
+      await checkEvidence(tx);
       signal.throwIfAborted();
-      await tx.inspirationChat.updateMany({where:{id,status:'RUNNING',expiresAt:{gt:new Date()}},data:{status:'SUCCEEDED',answer:result.answer,evidenceScope,citations:result.citations.map(c=>({caseId:c.caseId,revision:c.revision})),model:result.model,inputTokens:result.inputTokens,outputTokens:result.outputTokens}});
+      const citations=result.citations.map(({caseId,revision})=>{
+        const imageIds=imageScope.get(caseId);
+        return {caseId,revision,...(imageIds && {imageIds})};
+      });
+      await tx.inspirationChat.updateMany({where:{id,status:'RUNNING',expiresAt:{gt:new Date()}},data:{status:'SUCCEEDED',answer:result.answer,evidenceScope,citations,model:result.model,inputTokens:result.inputTokens,outputTokens:result.outputTokens}});
     });
   } catch(error) {
     console.warn('[inspiration-chat] failed',inspirationFailureDiagnostic(error,signal.aborted));

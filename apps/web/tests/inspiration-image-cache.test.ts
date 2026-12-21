@@ -41,3 +41,20 @@ it('checks changed bytes even after the same release/path/hash was previously re
   f.file.mockResolvedValue({bytes: Buffer.from('corrupt'), sha256: hash, mimeType: 'image/png'});
   expect((await get(`"${hash}"`)).status).toBe(503);
 });
+it.each([undefined, `"${hash}"`])('does not serve bytes or validators when a case is withdrawn during image I/O (%s)',async etag=>{
+  f.file.mockImplementationOnce(async()=>{
+    f.getCase.mockRejectedValueOnce({status:404});
+    return {bytes,sha256:hash,mimeType:'image/png'};
+  });
+  const response=await get(etag);
+  expect(response.status).toBe(404);
+  expect(response.headers.has('ETag')).toBe(false);
+  expect(await response.text()).toBe('');
+});
+it('denies a membership revoked while reading the image store',async()=>{
+  f.file.mockImplementationOnce(async()=>{
+    f.role.mockRejectedValueOnce({status:403});
+    return {bytes,sha256:hash,mimeType:'image/png'};
+  });
+  expect((await get()).status).toBe(403);
+});

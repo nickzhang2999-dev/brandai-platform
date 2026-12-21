@@ -1,11 +1,12 @@
 import { Prisma, prisma } from '@brandai/db';
+import { isDeepStrictEqual } from 'node:util';
 import type { InspirationCaseCard, InspirationChatQuota, InspirationChatState, InspirationListResponse } from '@brandai/contracts';
 import { InspirationSelectedImage } from '@brandai/contracts';
 import { ApiException } from '../api';
 import { activeRecords } from './replica';
 import { contentSyncMode, inspirationEnabled, receiveSource } from './config';
 import { PublishedCase } from './protocol';
-import { catalogMetadata, catalogKeywordScore, pageCatalog, type CatalogFilters, type CatalogPage } from './catalog';
+import { catalogMetadata, catalogKeywordScore, claimsForImages, pageCatalog, type CatalogFilters, type CatalogPage } from './catalog';
 import { inspirationSyncStatus } from './sync-status';
 import { ensureLibrary, resolveLibrary, sourceLibrary } from './library';
 import {isSnapshotRelease,snapshotCatalogPage,assertSnapshotReadScope} from './snapshot-catalog';
@@ -62,13 +63,26 @@ export const NO_MATCH_ANSWER = '当前灵感库中没有找到可用于回答的
 const legacyNoMatch = '当前本地知识库中没有足够相关的已审核案例。请调整关键词，或等待新的知识包同步。';
 // Eight direct cases plus six history turns. Never truncate a retained turn's dependencies.
 export const MAX_CHAT_EVIDENCE = 8 * 7;
-const chatRefs = InspirationSelectedImage.pick({caseId:true,revision:true}).strip().array().max(MAX_CHAT_EVIDENCE);
-export function chatEvidence(row:{citations:unknown;evidenceScope?:unknown}) {
+const chatRefs = InspirationSelectedImage.pick({caseId:true,revision:true}).extend({
+  imageIds:InspirationSelectedImage.shape.imageId.array().min(1).max(2).optional(),
+}).strip().array().max(MAX_CHAT_EVIDENCE);
+export function chatEvidence(row:{citations:unknown;evidenceScope?:unknown;selectedImages?:unknown;libraryId?:string}) {
   const citations=chatRefs.safeParse(row.citations);
   // Pre-migration rows have only citations. A malformed new scope must fail closed.
   const scope=row.evidenceScope==null ? citations : chatRefs.safeParse(row.evidenceScope);
   if(!citations.success || !scope.success || citations.data.some(ref=>
     !scope.data.some(c=>c.caseId===ref.caseId && c.revision===ref.revision)))return null;
+  // Direct questions have selectedImages. An ordinal follow-up can reference
+  // those images without sending them again, so its citations retain the IDs.
+  const selected=InspirationSelectedImage.array().max(2).safeParse(row.selectedImages??[]);
+  if(!selected.success || selected.data.some(image=>image.libraryId && image.libraryId!==row.libraryId))return null;
+  for(const ref of citations.data) {
+    const matching=selected.data.filter(image=>image.caseId===ref.caseId);
+    if(!matching.length)continue;
+    const ids=matching.map(image=>image.imageId);
+    if(matching.some(image=>image.revision!==ref.revision) || (ref.imageIds && !isDeepStrictEqual(ref.imageIds,ids)))return null;
+    ref.imageIds=ids;
+  }
   return {citations:citations.data,scope:scope.data};
 }
 export async function getChat(workspaceId:string,userId:string,id:string,db:Prisma.TransactionClient=prisma): Promise<InspirationChatState> {
@@ -88,8 +102,11 @@ export async function getChat(workspaceId:string,userId:string,id:string,db:Pris
     if(!item.analysisAllowed || item.caseId!==ref.caseId || item.revision!==ref.revision)return true;
     allowed.set(ref.caseId,item);
     return false;
+  }) || refs.some(ref=>ref.imageIds?.some(id=>!allowed.get(ref.caseId)?.images.some(i=>i.imageId===id)));
+  const citations=invalid?[]:refs.map(ref=>{
+    const item=allowed.get(ref.caseId)!;
+    return ref.imageIds ? {...item,claims:claimsForImages(item,ref.imageIds)} : item;
   });
-  const citations=invalid?[]:refs.map(ref=>allowed.get(ref.caseId)!);
   const outcome: InspirationChatState['outcome'] = row.status!=='SUCCEEDED' ? undefined
     : invalid ? 'unavailable'
     : citations.length && row.answer?.trim() ? 'answered'
@@ -119,7 +136,13 @@ export async function chatQuota(ownerId:string,userId:string,db:Prisma.Transacti
     userRemaining:Math.max(0,userLimit-user),resetAt:reset.toISOString()};
 }
 type ChatInput={libraryId?:string;requestId:string;question:string;conversationId?:string;caseIds?:string[];selectedImages?:Array<{caseId:string;imageId:string;revision:number;libraryId?:string}>};
-function sameInput(row:{libraryId?:string;question:string;conversationId:string;caseIds:unknown;selectedImages?:unknown},input:ChatInput) {return (!input.libraryId||row.libraryId===input.libraryId) && row.question===input.question && (!input.conversationId || input.conversationId===row.conversationId) && JSON.stringify(row.caseIds)===JSON.stringify(input.caseIds ?? []) && JSON.stringify(row.selectedImages ?? [])===JSON.stringify(input.selectedImages ?? []);}
+function sameInput(row:{libraryId?:string;question:string;conversationId:string;caseIds:unknown;selectedImages?:unknown},input:ChatInput) {
+  // PostgreSQL JSONB reorders object fields. Preserve array order and every
+  // reference value, while allowing an identical request to retrieve its job.
+  return (!input.libraryId||row.libraryId===input.libraryId) && row.question===input.question &&
+    (!input.conversationId || input.conversationId===row.conversationId) &&
+    isDeepStrictEqual(row.caseIds,input.caseIds??[]) && isDeepStrictEqual(row.selectedImages??[],input.selectedImages??[]);
+}
 export async function createChat(workspaceId:string,userId:string,input:ChatInput) {
   if(new Set([...(input.caseIds??[]),...(input.selectedImages??[]).map(i=>i.caseId)]).size>8)throw new ApiException(422,'每轮最多选择 8 个案例。');
   const same=await prisma.inspirationChat.findUnique({where:{workspaceId_userId_requestId:{workspaceId,userId,requestId:input.requestId}}});

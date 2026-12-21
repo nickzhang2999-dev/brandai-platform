@@ -13,6 +13,12 @@ export type CatalogPage = { limit?: number; cursor?: string | null };
 export const CATALOG_PAGE_SIZE = 50;
 export const CATALOG_MAX_PAGE_SIZE = 200;
 
+// Keep case-level facts and claims supported entirely by the selected images.
+// Retain the original image index so “图 2” stays “图 2” in Sol.
+export function claimsForImages(card: InspirationCaseCard, ids: readonly string[]) {
+  return ids.length ? card.claims.filter(claim=>claim.imageIds.every(id=>ids.includes(id))) : card.claims;
+}
+
 /** Use only observations that can be traced to a known picture and source. */
 export function sourcedImageObservations(card: InspirationCaseCard) {
   if (!card.analysisAllowed) return [];

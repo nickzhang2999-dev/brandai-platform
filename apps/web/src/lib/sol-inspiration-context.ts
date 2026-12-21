@@ -25,7 +25,9 @@ export async function currentInspiration(workspaceId:string,userId:string,refs:I
         return !card.analysisAllowed || card.libraryId!==ref.libraryId || card.caseId!==ref.caseId ||
           card.revision!==ref.revision || !!ref.imageId;
       }))return null;
-    return {cards,researchExcerpt:researchExcerpt(chat.answer,chat.citations).preview};
+    // The authenticated answer narrows image observations to what was selected.
+    // Replacing its citations with a fresh full-case card would widen that scope.
+    return {cards:chat.citations,researchExcerpt:researchExcerpt(chat.answer,chat.citations).preview};
   }
   catch (err) {
     if(err instanceof ApiException && [403,404,409,422,503].includes(err.status)) return null;

@@ -280,6 +280,28 @@ describe("failures and invalidation", () => {
     expect(http).toHaveBeenCalledTimes(7);
   });
 
+  it("cannot reuse an earlier method handle under a different reader mount", async () => {
+    const tool = turn(), methodRef = await find(tool);
+    vi.stubEnv("SOL_OMNI_METHODS_READ_TOKEN_FILE", tokenPath + ".replacement");
+    http.mockResolvedValueOnce(response(detail));
+    expect(await tool.read({methodRef})).toEqual({status:"disabled"});
+    expect(tool.resolve(methodRef)).toBeUndefined();
+    expect(tool.exposedFailed()).toBe(true);
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it("rejects verification if the worker role changes during the final authorization check", async () => {
+    const tool = turn();
+    await find(tool);
+    const hit = tool.remember.mock.calls[0]![0][0]!;
+    http.mockResolvedValueOnce(response(detail));
+    const validateTask = vi.fn().mockResolvedValueOnce(undefined).mockImplementationOnce(async()=>{
+      vi.stubEnv("DF_WORKER_ROLE","generate");
+    });
+    expect(await recheckOmniMethods(scope, [hit], {validateTask})).toBe(false);
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
   it("limits the total exploration time separately from each request timeout", async () => {
     const elapsed = vi.spyOn(performance, "now");
     const tool = turn();
