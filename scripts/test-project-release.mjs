@@ -12,7 +12,7 @@ test('preview startup overrides only an explicit valid origin before migration a
   const root = mkdtempSync(path.join(tmpdir(), 'novart-preview-origin-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(path.join(root, 'apps/web/scripts'), { recursive: true });
-  for (const file of ['runtime-security.mjs', 'runtime-data-scope.mjs', 'scripts/check-runtime-security.mjs', 'scripts/resolve-preview-origin.mjs']) {
+  for (const file of ['runtime-security.mjs', 'runtime-data-scope.mjs', 'sol-preview-runtime.mjs', 'scripts/check-runtime-security.mjs', 'scripts/resolve-preview-origin.mjs']) {
     copyFileSync(path.join('apps/web', file), path.join(root, 'apps/web', file));
   }
   const start = path.join(root, 'start-web.sh');
@@ -38,6 +38,14 @@ test('preview startup overrides only an explicit valid origin before migration a
   }
   const badSecret = run({ AUTH_SECRET: '', NOVART_PUBLIC_ORIGIN: 'https://preview.example.invalid' });
   assert.equal(badSecret.status, 1); assert.equal(badSecret.stdout, '');
+  const sourceFallback = run({
+    VITE_GIT_BRANCH: 'df-2-sol', NOVART_DATA_SCOPE: 'novart_preview_df_2_sol',
+    BRANDAI_QUEUE_PREFIX: 'brandai-df-2-sol', CDS_COMMIT_SHA: sha,
+    DATABASE_URL: 'postgresql://localhost/fixture?schema=novart_preview_df_2_sol',
+    SOL_DSH_EXECUTABLE: '',
+  });
+  assert.equal(sourceFallback.status, 1); assert.equal(sourceFallback.stdout, '');
+  assert.match(sourceFallback.stderr, /Sol preview/);
 });
 test('the standard project release entry is valid Bash and rejects missing/unknown actions', () => {
   assert.equal(spawnSync('bash', ['-n', 'cds-release.sh']).status, 0);

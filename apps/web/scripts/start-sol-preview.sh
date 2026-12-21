@@ -7,6 +7,8 @@ test "${NOVART_DATA_SCOPE:-}" = novart_preview_df_2_sol
 test "${BRANDAI_QUEUE_PREFIX:-}" = brandai-df-2-sol
 DATABASE_URL=$(node --input-type=module -e '
   import { assertRuntimeDataScope } from "./apps/web/runtime-data-scope.mjs";
+  import { assertSolPreviewRuntime } from "./apps/web/sol-preview-runtime.mjs";
+  assertSolPreviewRuntime();
   try {
     const url = new URL(process.env.DATABASE_URL);
     if (!["postgres:", "postgresql:"].includes(url.protocol)) throw new Error();

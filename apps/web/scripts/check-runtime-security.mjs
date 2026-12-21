@@ -1,5 +1,6 @@
 import { assertProductionAuthSecret } from "../runtime-security.mjs";
 import { assertRuntimeDataScope } from "../runtime-data-scope.mjs";
+import { assertSolPreviewRuntime } from "../sol-preview-runtime.mjs";
 
 try {
   assertProductionAuthSecret();
@@ -11,4 +12,8 @@ try {
 if (!process.exitCode) {
   try { assertRuntimeDataScope(); }
   catch { console.error("Isolated runtime database or queue scope does not match deployment configuration."); process.exitCode = 1; }
+}
+if (!process.exitCode) {
+  try { assertSolPreviewRuntime(); }
+  catch (error) { console.error(error.message); process.exitCode = 1; }
 }

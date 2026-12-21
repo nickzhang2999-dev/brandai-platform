@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertProductionAuthSecret } from "../src/lib/runtime-security";
+import { assertSolPreviewRuntime } from "../sol-preview-runtime.mjs";
 import { register } from "../src/instrumentation";
 import configureNext from "../next.config.mjs";
 
@@ -96,6 +97,67 @@ describe("production runtime AUTH_SECRET gate", () => {
       if (path.dirname(fixture) !== scratch || !path.basename(fixture).startsWith("runtime-startup-test-")) throw new Error("Unexpected startup fixture path");
       rmSync(fixture, { recursive: true, force: true });
     }
+  }, 15_000);
+});
+
+const solScope = {
+  VITE_GIT_BRANCH: "df-2-sol", NOVART_DATA_SCOPE: "novart_preview_df_2_sol",
+  BRANDAI_QUEUE_PREFIX: "brandai-df-2-sol",
+  DATABASE_URL: "postgresql://synthetic@127.0.0.1:1/synthetic?schema=novart_preview_df_2_sol",
+  CDS_COMMIT_SHA: "a".repeat(40), AUTH_SECRET: valid,
+};
+
+describe("Sol preview fallback protection", () => {
+  it("requires the baked revision and runnable DSH files, independent of model switches", () => {
+    const env = { ...solScope, NODE_ENV: "production", SOL_DSH_ENABLED: "0",
+      SOL_DSH_EXECUTABLE: "/opt/sol/sol-session", SOL_DSH_NODE: "/opt/sol/node",
+      SOL_DSH_SIDECAR: "/opt/sol/sidecar.mjs", SOL_DSH_MODULE_ROOT: "/opt/sol" };
+    const regularFile = fs.statSync(new URL(import.meta.url));
+    const marker = vi.spyOn(fs, "readFileSync").mockReturnValue(solScope.CDS_COMMIT_SHA + "\n");
+    const stat = vi.spyOn(fs, "statSync").mockReturnValue(regularFile);
+    const access = vi.spyOn(fs, "accessSync").mockImplementation(() => {});
+    try {
+      expect(() => assertSolPreviewRuntime(env)).not.toThrow();
+      expect(marker).toHaveBeenCalledWith("/opt/sol/image-revision", "utf8");
+      expect(access).toHaveBeenCalledWith(env.SOL_DSH_EXECUTABLE, fs.constants.X_OK);
+      expect(access).toHaveBeenCalledWith(env.SOL_DSH_NODE, fs.constants.X_OK);
+      expect(access).toHaveBeenCalledWith(env.SOL_DSH_SIDECAR, fs.constants.R_OK);
+      expect(() => assertSolPreviewRuntime({ ...env, CDS_COMMIT_SHA: "b".repeat(40) })).toThrow("prebuilt");
+      expect(() => assertSolPreviewRuntime({ ...env, CDS_COMMIT_SHA: "a".repeat(12) })).toThrow("prebuilt");
+      expect(() => assertSolPreviewRuntime({ ...env, SOL_DSH_NODE: "node" })).toThrow("DSH paths");
+      access.mockImplementationOnce(() => { throw new Error("unreadable"); });
+      expect(() => assertSolPreviewRuntime(env)).toThrow("DSH runtime");
+    } finally { marker.mockRestore(); stat.mockRestore(); access.mockRestore(); }
+  });
+  it("uses any preview signal to reject incomplete or conflicting role bindings without blocking other environments", () => {
+    expect(() => assertSolPreviewRuntime({}, { devServer: true })).not.toThrow();
+    expect(() => assertSolPreviewRuntime({ VITE_GIT_BRANCH: "main", NODE_ENV: "production" })).not.toThrow();
+    expect(() => assertSolPreviewRuntime({ CDS_BRANCH_NAME: "df-2-sol" })).toThrow("isolation");
+    expect(() => assertSolPreviewRuntime({ NOVART_DATA_SCOPE: solScope.NOVART_DATA_SCOPE })).toThrow("isolation");
+    expect(() => assertSolPreviewRuntime({ BRANDAI_QUEUE_PREFIX: solScope.BRANDAI_QUEUE_PREFIX })).toThrow("isolation");
+    expect(() => assertSolPreviewRuntime({ ...solScope, CDS_BRANCH_NAME: "main" })).toThrow("isolation");
+    expect(() => assertSolPreviewRuntime({ ...solScope, NODE_ENV: "development" })).toThrow("development");
+  });
+  it("rejects Next dev even when the configured SHA and data scope look correct", () => {
+    for (const [key, value] of Object.entries(solScope)) vi.stubEnv(key, value);
+    vi.stubEnv("NODE_ENV", "production");
+    expect(() => configureNext(PHASE_DEVELOPMENT_SERVER)).toThrow("Sol preview");
+    expect(() => configureNext(PHASE_PRODUCTION_SERVER)).toThrow("Sol preview");
+    expect(() => configureNext(PHASE_PRODUCTION_BUILD)).not.toThrow();
+  });
+  it.each([
+    ["source preflight", ["scripts/check-runtime-security.mjs"], "all"],
+    ["ordinary Worker", ["--import", "tsx", "src/lib/workers/index.ts"], "all"],
+    ["generation Worker", ["--import", "tsx", "src/lib/workers/index.ts"], "generate"],
+  ] as const)("blocks %s before serving, connecting or consuming jobs in a plain Node image", (_, args, role) => {
+    const child = spawnSync(process.execPath, args, {
+      cwd: webRoot, env: { ...childEnv(), ...solScope, DF_WORKER_ROLE: role },
+      encoding: "utf8", timeout: 10_000, windowsHide: true,
+    });
+    expect(child.error).toBeUndefined();
+    expect(child.status).toBe(1);
+    expect(child.stderr).toContain("Sol preview");
+    expect(child.stdout + child.stderr).not.toMatch(/synthetic|ECONNREFUSED|health server on|started: .* worker/);
   }, 15_000);
 });
 

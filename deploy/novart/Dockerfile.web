@@ -50,5 +50,10 @@ COPY --from=sol-sdk /opt/sol /opt/sol
 COPY --from=sol-sdk /usr/local/bin/node /opt/sol/node
 ENV SOL_DSH_EXECUTABLE=/opt/sol/sol-session SOL_DSH_SIDECAR=/opt/sol/sidecar.mjs \
     SOL_DSH_NODE=/opt/sol/node SOL_DSH_MODULE_ROOT=/opt/sol
+# Source-mode containers can also inherit CDS_COMMIT_SHA. Bind the preview
+# runtime to the built image and exercise the actual gate before publishing.
+RUN printf '%s\n' "$CDS_COMMIT_SHA" > /opt/sol/image-revision \
+    && VITE_GIT_BRANCH=df-2-sol NOVART_DATA_SCOPE=novart_preview_df_2_sol BRANDAI_QUEUE_PREFIX=brandai-df-2-sol \
+       node --input-type=module -e 'import {assertSolPreviewRuntime} from "./apps/web/sol-preview-runtime.mjs"; assertSolPreviewRuntime()'
 
 FROM web-base AS web
