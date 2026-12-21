@@ -10,7 +10,7 @@ import { selectOwnedExportScene } from "../src/lib/owned-canvas-export";
 import { emptyOwnedDocument, type OwnedCanvasItem } from "../src/lib/owned-canvas-model";
 import { composeMaster } from "../src/lib/owned-master";
 import { inspectSavedCanvas } from "../src/lib/sol-canvas-vision";
-import { canvasReviewEvidence, canvasStructureChecks, guardCanvasRecommendation } from "../src/lib/sol-canvas-fidelity";
+import { canvasRepairTargets, canvasReviewEvidence, canvasStructureChecks, guardCanvasRecommendation } from "../src/lib/sol-canvas-fidelity";
 import { canvasReviewFinding, measureFrameRows } from "../src/lib/sol-frame-review";
 import { newSolVisualExecution, type SolVisualExecution } from "../src/lib/sol-visual-receipt";
 
@@ -132,7 +132,7 @@ const first:VisualFidelityCheck = { id:"structure-1", status:"pass", objectRegio
   observation:"两条提手分别连接两侧，未见额外挂件或遮挡。", evidence:"右侧参照区也有两条，左右接点可见。" };
 const second:VisualFidelityCheck = { id:"structure-2", status:"fail", objectRegion:"中间横稿下沿",
   observation:"两条提手以外还有一条下垂带，接在侧面。", evidence:"右侧参照区仅有两条，侧面轮廓连续且无遮挡。" };
-async function inspectPosters(checks:VisualFidelityCheck[], frameId?:string, override:Partial<VisualFidelityReport>={}) {
+async function inspectPosters(checks:VisualFidelityCheck[], frameId?:string, override:Partial<VisualFidelityReport>={}, overlays:OwnedCanvasItem[]=[]) {
   f.material.mockReset();
   f.inspect.mockReset();
   const objects:OwnedCanvasItem[] = [];
@@ -148,7 +148,7 @@ async function inspectPosters(checks:VisualFidelityCheck[], frameId?:string, ove
     expect([ws,project]).toEqual(["ws","project"]);
     return materials.get(id);
   });
-  f.read.mockResolvedValue({canvas:await encodeOwnedCanvas(doc(...objects)),revision:7,checksum:"same",readOnly:false});
+  f.read.mockResolvedValue({canvas:await encodeOwnedCanvas(doc(...objects,...overlays)),revision:7,checksum:"same",readOnly:false});
   f.inspect.mockImplementation(async(request:ComplianceCheckRequest,_signal,_pilot,execution:SolVisualExecution)=>{
     await execution.record({serviceDispatch:"attempted"});
     await execution.providerEvidence({requestId:execution.current.requestId,dispatch:"attempted"});
@@ -185,6 +185,45 @@ it("links a sorted finding to its checked draft and drops all actions on stale o
   expect(reviewRepairs(row,doc({...wide,locked:true},item),7)).toEqual([]);
   expect(JSON.stringify(plan)).not.toContain("shape:photo1");
   expect((await inspectPosters([overview,{...second,status:"unknown",defectBox},first])).repairTargets).toBeUndefined();
+});
+
+it("offers a repair only on the uncovered side of a draft with independent native titles", async()=>{
+  const title={...copy,frameId:wide.id,x:580,y:120,w:150};
+  const subtitle={...title,id:"shape:subtitle",y:180};
+  const hint:[number,number,number,number]=[90,210,240,870];
+  const inspect=(defectBox?:typeof hint)=>inspectPosters([overview,{...second,defectBox},first],undefined,{},[title,subtitle]);
+  expect((await inspect(hint)).repairTargets).toEqual([{area:2,shapeId:"shape:photo1",assetSha256:expect.any(String),defectBox:hint}]);
+  for(const box of [undefined,[540,340,700,460],[540,620,700,805]] as const) {
+    const result=await inspect(box && [...box]);
+    expect(result.evidence[0]).toMatch(/^可见结构有差异 · 图区 2/);
+    expect(result.repairTargets).toBeUndefined();
+  }
+});
+
+it("rejects ambiguous coverage, including source-pixel rounding, stale dimensions and complex overlays", ()=>{
+  const picture:OwnedCanvasItem={...wide,id:"shape:target",kind:"image",frameId:wide.id,url:"/a",assetId:"asset",assetSha256:"e".repeat(64)};
+  const title={...copy,frameId:wide.id,x:580,y:120,w:150};
+  const reference:OwnedCanvasItem={...square,id:"shape:reference",kind:"image",url:"/b"};
+  const inspect=(hint:[number,number,number,number], change:Partial<OwnedCanvasItem>={}, width=80)=>{
+    const scene=selectOwnedExportScene(doc(reference,wide,picture,{...title,...change}));
+    const result={...report,checks:[overview,{...second,id:"structure-1",defectBox:hint}]};
+    return canvasRepairTargets(scene,new Set(["/b"]),7,result,canvasReviewEvidence(result,[])!,
+      {sizes:new Map([["/a",{width,height:50}]]),width:800,height:300});
+  };
+  const hint:[number,number,number,number]=[200,200,400,600];
+  expect(inspect(hint)).toHaveLength(1);
+  // 539/1000 is clear in world coordinates, but rounds up to source column 44 of 80.
+  expect(inspect([200,200,539,600])).toEqual([]);
+  expect(inspect([200,200,537,600],{x:579})).toEqual([]);
+  expect(inspect([200,200,1100,300])).toEqual([]);
+  expect(inspect([0,0,500,720])).toEqual([]);
+  // A nominal quarter becomes 41 by 26 after rounding on an 80 by 50 source.
+  expect(inspect([1,1,501,501])).toEqual([]);
+  // On unobstructed pictures, keep manual painting but never pass an unsafe hint to the editor.
+  expect(inspect([1,1,501,501],{hidden:true})).toEqual([{area:1,shapeId:picture.id,assetSha256:picture.assetSha256}]);
+  expect(inspect(hint,{},79)).toEqual([]);
+  for(const overlay of [{locked:true},{rotation:0.01},{frameId:undefined},{kind:"shape",shape:"rect"}] as const)
+    expect(inspect(hint,overlay)).toEqual([]);
 });
 
 it("retains both drafts and prioritizes a visible structural contradiction over the overview and provider verdict", async()=>{

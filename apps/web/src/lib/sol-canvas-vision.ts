@@ -54,6 +54,7 @@ export async function inspectSavedCanvas(workspaceId:string, projectId:string, u
   }
   if(byUrl.size>24)throw new ApiException(422,"审稿范围内图片过多，请选择一个画框。");
   const materials=new Set<string>();
+  const sizes=new Map<string,{width:number;height:number}>();
   const svg=await renderOwnedReviewSvg(scene,async(item,budget)=>{
     signal.throwIfAborted();
     if(!item.assetId || !item.assetSha256)throw new ApiException(422,"画布包含未校验的素材，请先重新关联素材。");
@@ -68,6 +69,7 @@ export async function inspectSavedCanvas(workspaceId:string, projectId:string, u
     }
     const meta=await inspectArtifactImage(bytes,signal);
     if(meta.sha256!==item.assetSha256)throw new ApiException(409,"素材内容已经变化，未执行视觉审稿。");
+    sizes.set(item.url!,{width:meta.width,height:meta.height});
     const raster=sharp(bytes,{limitInputPixels:STUDIO_ARTIFACT_MAX_PIXELS,failOn:"warning"})
       .rotate().resize({width:1600,height:1600,fit:"inside",withoutEnlargement:true}).png();
     try{
@@ -118,7 +120,7 @@ export async function inspectSavedCanvas(workspaceId:string, projectId:string, u
   const review=reviewFidelity({revision:plan.revision,inputSha256:plan.inputSha256,plan,unavailableReason:null,
     editSource:null,imageTool:false,referenceImages:[]},renderSha256,report.visualFidelityReport,true);
   const evidence=canvasReviewEvidence(review,layout);
-  const repairTargets=evidence ? canvasRepairTargets(scene,materials,7-layout.length,review,evidence) : [];
+  const repairTargets=evidence ? canvasRepairTargets(scene,materials,7-layout.length,review,evidence,{sizes,width,height}) : [];
   await receipt?.record({state:evidence?"valid":"result_unqualified"});
   if((await current()).checksum!==saved.checksum)throw new ApiException(409,"画布内容已变化，不能将本次审稿用于当前版本。");
   return {scope,revision:input.revision,frameId,renderSha256,width,height,

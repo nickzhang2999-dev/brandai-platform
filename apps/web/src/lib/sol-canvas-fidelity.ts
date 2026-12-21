@@ -1,10 +1,11 @@
 import { StudioWorkflowTarget, type SolCanvasTaskView, type VisualFidelityCheck, type VisualFidelityConstraint, type VisualFidelityReport } from "@brandai/contracts";
 import { getSceneFlags } from "./owned-canvas-operations";
 import type { OwnedCanvasItem } from "./owned-canvas-model";
-import { bounds, rotate, type Bounds } from "./owned-canvas-engine/geometry";
+import { bounds, intersects, rotate, type Bounds } from "./owned-canvas-engine/geometry";
 import type { OwnedExportScene } from "./owned-canvas-export";
 import { canvasReviewFinding, hasCanvasReviewCoverage, missingCanvasDetail } from "./sol-frame-review";
 import { fillAlpha } from "./sol-object-frame-impact";
+import { defectPixels } from "./sol-defect-box";
 
 /** Only identify potential regions in the authorized raster. A material placed
  * next to a generated image is not necessarily its original, or even visible. */
@@ -52,10 +53,29 @@ export function canvasStructureChecks(scene:OwnedExportScene, materials:Readonly
 
 const difference="可见结构有差异 · ";
 
+type ReviewRaster = {width:number;height:number;sizes:ReadonlyMap<string,{width:number;height:number}>};
+
+function visibleHint(scene:OwnedExportScene, item:OwnedCanvasItem, raster:ReviewRaster, hint:VisualFidelityCheck["defectBox"]) {
+  const size=raster.sizes.get(item.url!);
+  if(!hint || !size || item.groupId || scene.frame?.rotation ||
+      Math.abs((item.w/item.h)/(size.width/size.height)-1)>1e-4)return;
+  const px=defectPixels(hint,size);
+  if(!px)return;
+  // Keep a full pixel of clearance in the flattened review as well.
+  const view=scene.frame ?? scene.bounds, margin=Math.max(view.w/raster.width,view.h/raster.height);
+  const sx=item.w/size.width, sy=item.h/size.height;
+  if(!(margin>0 && px.w*sx>2*margin && px.h*sy>2*margin))return;
+  return {x:item.x+px.left*sx-margin,y:item.y+px.top*sy-margin,w:px.w*sx+2*margin,h:px.h*sy+2*margin};
+}
+
+function overlaps(a:Bounds,b:Bounds) {
+  return a.x<b.x+b.w && a.y<b.y+b.h && a.x+a.w>b.x && a.y+a.h>b.y;
+}
+
 // Map by the issued check ID, before evidence is reordered by severity. The
 // provider cannot choose an object ID. Never project a clipped subview as a full source.
 export function canvasRepairTargets(scene:OwnedExportScene, materials:ReadonlySet<string>, available:number,
-  report:VisualFidelityReport|null, evidence:readonly string[]) {
+  report:VisualFidelityReport|null, evidence:readonly string[], raster:ReviewRaster) {
   type Targets=NonNullable<NonNullable<SolCanvasTaskView["visual"]>["repairTargets"]>;
   const result:Targets=[];
   if(!hasCanvasReviewCoverage(report))return result;
@@ -75,12 +95,17 @@ export function canvasRepairTargets(scene:OwnedExportScene, materials:ReadonlySe
       if(!parent || parent.id!==item.frameId || parent.rotation || parent.frameId || parent.locked ||
         item.x<parent.x || item.y<parent.y || item.x+item.w>parent.x+parent.w || item.y+item.h>parent.y+parent.h)return;
     }
+    const hint=visibleHint(scene,item,raster,check.defectBox);
     const overlaid=items.slice(items.indexOf(item)+1).some(it=>{
       if(it.hidden || !it.opacity)return false;
       const box=bounds([it])!;
-      return box.x<item.x+item.w && box.y<item.y+item.h && box.x+box.w>item.x && box.y+box.h>item.y;
+      if(!overlaps(box,item))return false;
+      // Native text is clipped to its own rectangle by renderOwnedReviewSvg.
+      // Other overlays, uncertain masks and unrelated containers stay blocked.
+      return !hint || it.kind!=="text" || it.frameId!==item.frameId || it.groupId!==undefined ||
+        it.rotation!==0 || it.opacity!==1 || flags.get(it.id)?.locked!==false || intersects(box,hint);
     });
-    if(!overlaid)result.push({...target.data,area,...(check.defectBox && {defectBox:check.defectBox})});
+    if(!overlaid)result.push({...target.data,area,...(hint && {defectBox:check.defectBox})});
   });
   return result;
 }

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import type { PersistentImage } from "./owned-editor-api";
+import { defectPixels } from "../../lib/sol-defect-box";
 type Point = { x: number; y: number };
 type Stroke = { points: Point[]; radius: number; rectangle?: [number,number,number,number] };
 function drawStrokes(context:CanvasRenderingContext2D, strokes:Stroke[]) {
@@ -38,12 +39,10 @@ export function OwnedImageMask({ source, name, readOnly, initialInstruction, des
     context.clearRect(0, 0, node.width, node.height); context.strokeStyle = "rgba(124,92,255,.65)"; context.fillStyle = context.strokeStyle; context.lineCap = "round"; context.lineJoin = "round";
     drawStrokes(context,strokes.current);
   }
+  const proposed=suggestion && defectPixels(suggestion,source);
   function applySuggestedBox() {
-    if (!suggestion || !ready || busy || active.current || readOnly || strokes.current.length) return;
-    const [x,y,r,b]=suggestion;
-    const left=Math.floor(x*source.width/1000), top=Math.floor(y*source.height/1000);
-    const w=Math.ceil(r*source.width/1000)-left, h=Math.ceil(b*source.height/1000)-top;
-    if(w*h>=source.width*source.height)return;
+    if (!proposed || !ready || busy || active.current || readOnly || strokes.current.length) return;
+    const {left,top,w,h}=proposed;
     strokes.current.push({points:[],radius:0,rectangle:[left,top,w,h]});
     setCount(1);
     render();
@@ -71,12 +70,13 @@ export function OwnedImageMask({ source, name, readOnly, initialInstruction, des
       <p className="text-xs leading-6 text-muted-foreground">{description ?? "涂抹需要修改的区域，结果保存为新图片，原图保留。"}</p>
       <div className="relative overflow-hidden rounded-2xl bg-muted" style={{ aspectRatio: `${source.width}/${source.height}`, width: `min(100%, calc(45dvh * ${source.width / source.height}))`, marginInline: "auto" }}>
         <img src={source.url} alt={confirmLabel ? "待修改原图" : "待擦除原图"} draggable={false} className="absolute inset-0 h-full w-full object-fill" />
-        {suggestion && !count && <span aria-hidden className="pointer-events-none absolute border-2 border-dashed border-primary"
-          style={{left:suggestion[0]/10+"%",top:suggestion[1]/10+"%",width:(suggestion[2]-suggestion[0])/10+"%",height:(suggestion[3]-suggestion[1])/10+"%"}}/>}
+        {proposed && !count && <span aria-hidden className="pointer-events-none absolute border-2 border-dashed border-primary"
+          style={{left:proposed.left/source.width*100+"%",top:proposed.top/source.height*100+"%",
+            width:proposed.w/source.width*100+"%",height:proposed.h/source.height*100+"%"}}/>}
         <canvas ref={canvas} data-testid="owned-inpaint-mask" width={source.width} height={source.height} className="absolute inset-0 h-full w-full touch-none" onPointerDown={event => { event.preventDefault(); if (!ready || busy || readOnly || active.current) return; if (strokes.current.length >= 200) { setError("涂抹笔迹较多，请撤销或清空后继续。"); return; } const stroke: Stroke = { points: [point(event)], radius: brush / event.currentTarget.getBoundingClientRect().width * source.width / 2 }; strokes.current.push(stroke); active.current = { id: event.pointerId, stroke }; event.currentTarget.setPointerCapture(event.pointerId); render(); }} onPointerMove={event => { const current = active.current; if (!current || current.id !== event.pointerId || current.stroke.points.length >= 2000) return; const value = point(event), previous = current.stroke.points.at(-1)!; if (Math.hypot(value.x - previous.x, value.y - previous.y) > .5) { current.stroke.points.push(value); render(); } }} onPointerUp={finish} onPointerCancel={event => { if (active.current?.id === event.pointerId) { strokes.current.pop(); finish(event); render(); } }} />
       </div>
       <div className="flex flex-wrap items-center gap-2"><label className="mr-auto text-xs">画笔范围 <input aria-label="蒙版画笔范围" type="range" min={4} max={80} value={brush} disabled={busy} onChange={event => setBrush(Number(event.target.value))} /></label><button className="text-xs underline" disabled={busy || !count} onClick={() => { strokes.current.pop(); render(); setCount(strokes.current.length); }}>撤销涂抹</button><button className="text-xs underline" disabled={busy || !count} onClick={() => { strokes.current = []; render(); setCount(0); }}>清空</button></div>
-      {suggestion && !count && <div className="flex items-center justify-between gap-2 text-xs">
+      {proposed && !count && <div className="flex items-center justify-between gap-2 text-xs">
         <span>虚线框只供参考，范围不准时请直接涂抹。</span>
         <button type="button" disabled={!ready || busy || readOnly} className="sd-link min-h-8 shrink-0" onClick={applySuggestedBox}>采用建议框</button>
       </div>}
