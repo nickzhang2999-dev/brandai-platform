@@ -34,6 +34,7 @@ export type StudioConversationAcceptance = {
   intent: StudioConversationIntent;
   imageTool?: StudioImageToolSpec;
   imageToolInputHash?: string;
+  reviewOrigin?: import("@brandai/contracts").StudioReviewOrigin;
   layerRepair?: StudioLayerRepairContext;
   projectContext?: StudioProjectContextSnapshot;
 };
@@ -89,6 +90,15 @@ export async function prepareStudioGeneration(db: Prisma.TransactionClient, ws: 
   if (!accepted && ((state?.workflowRevision ?? 0) !== input.workflowRevision || (currentDocument?.revision ?? 0) !== input.documentRevision)) throw new ApiException(409, "画布或素材用途已变更，请保存最新内容后重新提交。");
   const document = accepted ? { canvas: accepted.canvas } : currentDocument;
   const selectedTarget = accepted?.references.find(ref => ref.referenceId === accepted.intent.targetReferenceId);
+  if (accepted?.reviewOrigin) {
+    if (!selectedTarget?.shapeId || accepted.imageTool?.operation!=="inpaint" || accepted.layerRepair ||
+        currentDocument?.revision!==input.documentRevision || accepted.reviewOrigin.revision!==input.documentRevision ||
+        currentDocument.canvas!==accepted.canvas || (state?.workflowRevision??0)!==input.workflowRevision)
+      throw new ApiException(409,"画布或素材用途已经变化，请在新版本核对审稿意见。");
+    const {requireReviewRepair}=await import("./sol-review-repair");
+    await requireReviewRepair(db,ws,input.projectId,user,accepted.reviewOrigin,currentDocument.canvas,
+      {shapeId:selectedTarget.shapeId,assetId:selectedTarget.assetId,assetSha256:selectedTarget.assetSha256});
+  }
   const workflow = StudioWorkflowSaveInput.parse(accepted ? { projectId: input.projectId, revision: input.workflowRevision,
     mode: accepted.intent.action === "modify" ? "modify" : "generate",
     target: selectedTarget?.shapeId ? { shapeId: selectedTarget.shapeId, assetSha256: selectedTarget.assetSha256 } : null,
@@ -170,6 +180,7 @@ export async function prepareStudioGeneration(db: Prisma.TransactionClient, ws: 
     ...(accepted?.solKnowledgeBriefId && {solKnowledgeBriefId:accepted.solKnowledgeBriefId}),
     ...(accepted?.studioFidelityBrief && { studioFidelityBrief: accepted.studioFidelityBrief }),
     ...(accepted?.solIteration && {solIteration:accepted.solIteration}),
+    ...(accepted?.reviewOrigin && {studioReviewOrigin:accepted.reviewOrigin}),
     ...(accepted?.solReference && {solReference:accepted.solReference}),
     ...(accepted ? { targets: [{ key: "conversation", label: "对话输出", width: size.width, height: size.height }],
     studioConversationSize: { requestedSize: { width: size.width, height: size.height }, sizeSource: accepted.intent.sizeSource, method: "deterministic-contain" } } : {}),

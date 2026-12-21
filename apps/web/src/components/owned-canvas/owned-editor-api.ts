@@ -140,6 +140,10 @@ export function createOwnedEditorApi(workspaceId: string, projectId: string, use
       return value;
     },
     getImageToolCapabilities: () => request(`/api/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(projectId)}/studio-image-tools`, StudioImageToolCapabilities),
+    async readRepair(mutationId:string) {
+      const receipt=await request(`/api/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(projectId)}/studio-image-tools?mutationId=${encodeURIComponent(mutationId)}`,StudioGenerationView);
+      return generation(receipt);
+    },
     async submitImageTool(input: z.infer<typeof StudioImageToolInput>) {
       const payload = StudioImageToolInput.parse(input);
       if (payload.projectId !== projectId) throw new NovartApiError("图片工具不属于当前项目。", 422);
@@ -147,6 +151,9 @@ export function createOwnedEditorApi(workspaceId: string, projectId: string, use
         { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       try {
         const value = generation(receipt);
+        if (payload.reviewOrigin && (value.reviewOrigin?.taskId !== payload.reviewOrigin.taskId ||
+            value.reviewOrigin.area !== payload.reviewOrigin.area || value.reviewOrigin.revision !== payload.documentRevision ||
+            value.sourceShapeId !== payload.target.shapeId)) throw new Error("局部修正记录不一致，未再次提交。");
         if (value.mutationId !== payload.mutationId || value.mode !== "modify" || value.sourceShapeId && value.sourceShapeId !== payload.target.shapeId) throw new Error("图片工具结果与原请求不一致。");
         return value;
       } catch (error) { throw new NovartApiError(error instanceof Error ? error.message : "图片工具结果尚未核对。", null, "INVALID_RECEIPT", true); }

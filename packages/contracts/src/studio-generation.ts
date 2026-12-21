@@ -3,6 +3,7 @@ import { NativeProjectQueryInput } from "./native-project";
 import { GenerationSizeSelection, GenerationAspectRatioKey, GenerationResolutionTier, CustomAspectRatio } from "./ai";
 import { StudioWorkflowTarget } from "./studio-workflow";
 import { StudioBrandRuleReceipt } from "./studio-brand-rule-status";
+import { StudioReviewOrigin } from "./studio-image-tools";
 
 export const STUDIO_GENERATION_TTL_MS = 6 * 60_000;
 // Allow a response received in its execution or receipt-recovery window to commit.
@@ -38,6 +39,7 @@ export const StudioLayerEditTarget = StudioWorkflowTarget.extend({
   width: z.number().int().positive(), height: z.number().int().positive(),
 });
 export const StudioGenerationView = z.object({
+  reviewOrigin: StudioReviewOrigin.optional(),
   mode: z.enum(["generate", "modify"]).default("generate"),
   sourceShapeId: StudioWorkflowTarget.shape.shapeId.optional(),
   layerEdit: StudioLayerEditTarget.extend({alphaVerified:z.boolean()}).optional(),
@@ -59,5 +61,6 @@ export const StudioGenerationView = z.object({
   brandRuleReceipts: z.array(StudioBrandRuleReceipt).default([]),
 }).strict().superRefine((value, context) => {
   if (value.sourceShapeId !== undefined && value.mode !== "modify") context.addIssue({ code: "custom", path: ["sourceShapeId"], message: "Only modified results have a source shape" });
+  if (value.reviewOrigin && (!value.sourceShapeId || value.layerEdit)) context.addIssue({code:"custom",path:["reviewOrigin"],message:"Invalid repair source"});
 });
 export type StudioGenerationInput = z.infer<typeof StudioGenerationInput>;

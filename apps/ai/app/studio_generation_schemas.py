@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from pydantic import Field, field_validator, model_validator
 from .studio_workflow_schemas import StrictModel, ProjectId, Sha256, ShapeId
 from .studio_brand_rule_status_schemas import StudioBrandRuleReceipt
+from .studio_image_tool_schemas import StudioReviewOrigin
 
 MutationId = Annotated[str, Field(pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z")]
 
@@ -143,6 +144,7 @@ class StudioGenerationResult(StrictModel):
     url: str = Field(pattern=r"^/api/workspaces/[a-zA-Z0-9_-]+/assets/[a-zA-Z0-9_-]+/raw\z")
 
 class StudioGenerationView(StrictModel):
+    reviewOrigin: StudioReviewOrigin | None = None
     mode: Literal["generate", "modify"] = "generate"
     sourceShapeId: ShapeId | None = None
     psdLayerCount: int | None = Field(default=None, ge=2, le=10, strict=True)
@@ -165,7 +167,7 @@ class StudioGenerationView(StrictModel):
     appliedBrandRuleCount: int | None = Field(default=None, ge=0, strict=True)
     brandRuleReceipts: list[StudioBrandRuleReceipt] = Field(default_factory=list)
 
-    @field_validator("sourceShapeId", mode="before")
+    @field_validator("sourceShapeId", "reviewOrigin", mode="before")
     @classmethod
     def source_never_null(cls, value):
         if value is None:
@@ -174,6 +176,8 @@ class StudioGenerationView(StrictModel):
 
     @model_validator(mode="after")
     def source_only_for_modified_result(self):
+        if self.reviewOrigin is not None and not self.sourceShapeId:
+            raise ValueError("Review repair requires a source shape")
         if self.sourceShapeId is not None and self.mode != "modify":
             raise ValueError("Only modified results have a source shape")
         return self

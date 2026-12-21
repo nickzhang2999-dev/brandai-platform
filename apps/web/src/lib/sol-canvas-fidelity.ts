@@ -1,4 +1,6 @@
-import type { VisualFidelityCheck, VisualFidelityConstraint, VisualFidelityReport } from "@brandai/contracts";
+import { StudioWorkflowTarget, type SolCanvasTaskView, type VisualFidelityCheck, type VisualFidelityConstraint, type VisualFidelityReport } from "@brandai/contracts";
+import { getSceneFlags } from "./owned-canvas-operations";
+import type { OwnedCanvasItem } from "./owned-canvas-model";
 import { bounds, rotate, type Bounds } from "./owned-canvas-engine/geometry";
 import type { OwnedExportScene } from "./owned-canvas-export";
 import { canvasReviewFinding, hasCanvasReviewCoverage, missingCanvasDetail } from "./sol-frame-review";
@@ -6,10 +8,10 @@ import { fillAlpha } from "./sol-object-frame-impact";
 
 /** Only identify potential regions in the authorized raster. A material placed
  * next to a generated image is not necessarily its original, or even visible. */
-export function canvasStructureChecks(scene:OwnedExportScene, materials:ReadonlySet<string>, available:number):VisualFidelityConstraint[] {
+function draftRegions(scene:OwnedExportScene, materials:ReadonlySet<string>, available:number) {
   const { frame, document } = scene, view = frame ?? scene.bounds;
   const covers:Bounds[] = [];
-  const regions:{material:boolean; location:string}[] = [];
+  const regions:{item:OwnedCanvasItem;material:boolean; location:string}[] = [];
   for (let i=document.items.length-1;i>=0;i--) {
     const item=document.items[i]!;
     if (!item.opacity || item.hidden) continue;
@@ -27,7 +29,7 @@ export function canvasStructureChecks(scene:OwnedExportScene, materials:Readonly
     if (rotation===0 && item.opacity===1) covers.push(box);
     if (!image) continue;
     const pct=(n:number,total:number)=>Math.round(100*n/total)+"%";
-    regions.push({material:materials.has(item.url!),
+    regions.push({item,material:materials.has(item.url!),
       location:`横向 ${pct(x,view.w)}–${pct(right,view.w)}，纵向 ${pct(y,view.h)}–${pct(bottom,view.h)}`});
   }
   if (regions.length<2) return [];
@@ -37,14 +39,51 @@ export function canvasStructureChecks(scene:OwnedExportScene, materials:Readonly
   // Keep every measurement and never present a sampled subset as the whole set.
   if (drafts.length>available) return [];
   const compare=reference ? "候选参照区（"+reference.location+"）" : "同图其他区域的对应主体，未指定原件";
-  return drafts.map((draft,i)=>({
-    id:"structure-"+(i+1),source:"user",strength:"soft",target:"图区 "+(i+1)+"（"+draft.location+"）",
+  return drafts.map(draft=>({...draft,compare}));
+}
+
+export function canvasStructureChecks(scene:OwnedExportScene, materials:ReadonlySet<string>, available:number):VisualFidelityConstraint[] {
+  return draftRegions(scene,materials,available).map(({compare,location},i)=>({
+    id:"structure-"+(i+1),source:"user",strength:"soft",target:"图区 "+(i+1)+"（"+location+"）",
     attribute:"仅以本次渲染左上角为起点定位，对照"+compare+"。区域只供定位，先确认两边清楚可见、确属同一主体，勿将装饰、阴影、不同商品或风格参考当作部件。",
-    expected:"逐幅独立核对可见部件数量、连接点和连接关系、额外或缺失的附属物。observation 写本幅部位与现象，evidence 写对照区位置、对应结构及差异。可见不符用 fail。主体不明、遮挡、裁切或视角导致证据不足用 unknown 并说明原因。不得推测不可见部分。"
+    expected:"逐幅独立核对可见部件数量、连接点和连接关系、额外或缺失的附属物。observation 写本幅部位与现象，evidence 写对照区位置、对应结构及差异。可见不符用 fail。主体不明、遮挡、裁切或视角导致证据不足用 unknown 并说明原因。不得推测不可见部分。仅在 fail 且能定位单个局部问题时可附 defectBox 数组 [左,上,右,下]，按本图区自身宽高的千分比整数，从左上算起。无法定位时省略。"
   }));
 }
 
 const difference="可见结构有差异 · ";
+
+// Map by the issued check ID, before evidence is reordered by severity. The
+// provider cannot choose an object ID. Never project a clipped subview as a full source.
+export function canvasRepairTargets(scene:OwnedExportScene, materials:ReadonlySet<string>, available:number,
+  report:VisualFidelityReport|null, evidence:readonly string[]) {
+  type Targets=NonNullable<NonNullable<SolCanvasTaskView["visual"]>["repairTargets"]>;
+  const result:Targets=[];
+  if(!hasCanvasReviewCoverage(report))return result;
+  const drafts=draftRegions(scene,materials,available);
+  if(drafts.length!==report.checks.length-1)return result;
+  const items=scene.document.items, flags=getSceneFlags(items);
+  drafts.forEach(({item,material},index)=>{
+    const area=index+1,check=report.checks[area]!;
+    if(material || check.status!=="fail" || !detail(check).descriptive ||
+        !evidence.some(row=>row.startsWith(difference+"图区 "+area+" · ")))return;
+    const target=StudioWorkflowTarget.safeParse({shapeId:item.id,assetSha256:item.assetSha256});
+    const state=flags.get(item.id);
+    if(!target.success || !item.assetId || !state || state.locked || state.hidden || item.opacity!==1 ||
+        item.assetId.startsWith("sdl_") || item.crop || item.flipX || item.flipY || item.rotation!==0)return;
+    if(item.frameId){
+      const parent=items.find(it=>it.id===item.frameId) ?? scene.frame;
+      if(!parent || parent.id!==item.frameId || parent.rotation || parent.frameId || parent.locked ||
+        item.x<parent.x || item.y<parent.y || item.x+item.w>parent.x+parent.w || item.y+item.h>parent.y+parent.h)return;
+    }
+    const overlaid=items.slice(items.indexOf(item)+1).some(it=>{
+      if(it.hidden || !it.opacity)return false;
+      const box=bounds([it])!;
+      return box.x<item.x+item.w && box.y<item.y+item.h && box.x+box.w>item.x && box.y+box.h>item.y;
+    });
+    if(!overlaid)result.push({...target.data,area,...(check.defectBox && {defectBox:check.defectBox})});
+  });
+  return result;
+}
 const uncertain="结构待核对 · ";
 const pendingOverview="整体待核对 · 仅取得局部结构差异的依据。";
 const noComparison="本次渲染不足以确认与原件一致，交付前仍需人工核对。";

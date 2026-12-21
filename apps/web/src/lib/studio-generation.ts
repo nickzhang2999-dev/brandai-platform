@@ -29,6 +29,7 @@ async function receipt(row: Receipt, canWrite = true) {
   const results = await readStudioGenerationResults(row);
   const edited = (row.jobData as {studioEdit?: {shapeId?: unknown;decomposition?:unknown}})?.studioEdit;
   const sourceShape = StudioWorkflowTarget.shape.shapeId.safeParse(edited?.shapeId);
+  const reviewOrigin = (row.jobData as {studioReviewOrigin?:unknown})?.studioReviewOrigin;
   const layer = SolDecompositionTarget.safeParse(edited?.decomposition);
   let layerEdit;
   if (layer.success && layer.data.shapeId===sourceShape.data) {
@@ -49,6 +50,7 @@ async function receipt(row: Receipt, canWrite = true) {
   const visibleUntil = row.status === "RUNNING" ? new Date(row.expiresAt.getTime() + grace) : row.expiresAt;
   return StudioGenerationView.parse({ mode: (row.jobData as {studioEdit?: unknown})?.studioEdit ? "modify" : "generate", psdLayerCount: generatedPsdLayerCount(row.jobData), psdLayerMode: generatedPsdLayerMode(row.jobData), requestId: row.id, mutationId: row.mutationId, projectId: row.projectId, generationId: row.generationId,
     ...(edited && sourceShape.success ? { sourceShapeId: sourceShape.data } : {}),
+    ...(reviewOrigin !== undefined && {reviewOrigin}),
     ...(layerEdit ? {layerEdit} : {}),
     status: row.status, progress: null, expiresAt: visibleUntil.toISOString(), displayText: row.prompt, error: row.error,
     ...results, canRetryArchive: canWrite && results.canRetryArchive });

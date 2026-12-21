@@ -20,6 +20,13 @@ export const StudioImageToolSpec = z.object({
   if (value.maskEdge && value.operation !== "inpaint") context.addIssue({ code: "custom", path: ["maskEdge"], message: "Soft edges require inpainting" });
   if ((value.operation === "inpaint") !== (value.mask !== undefined)) context.addIssue({ code: "custom", path: ["mask"], message: "Only inpainting requires a mask" });
 });
+// Editorial provenance only. Never pass these IDs or the task's text to a provider.
+export const StudioReviewOrigin = z.object({
+  taskId: z.string().length(68).regex(/^sco_[a-f0-9]{64}$/),
+  revision: z.number().int().min(0).max(2147483646),
+  area: z.number().int().min(1).max(7),
+}).strict();
+export type StudioReviewOrigin = z.infer<typeof StudioReviewOrigin>;
 export const StudioImageToolInput = NativeProjectQueryInput.pick({ projectId: true }).extend({
   mutationId: z.string().uuid(), documentRevision: z.number().int().min(0).max(2147483646),
   workflowRevision: z.number().int().min(0).max(2147483646), target: StudioWorkflowTarget,
@@ -27,7 +34,11 @@ export const StudioImageToolInput = NativeProjectQueryInput.pick({ projectId: tr
   maskEdge: z.literal("soft").optional(),
   instruction: z.string().trim().min(1).max(4000).optional(),
   decompositionRequestId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/).optional(),
+  reviewOrigin: StudioReviewOrigin.optional(),
 }).strict().superRefine((value, context) => {
+  if (value.reviewOrigin && (value.operation !== "inpaint" || value.decompositionRequestId || !value.instruction ||
+      value.reviewOrigin.revision !== value.documentRevision))
+    context.addIssue({code:"custom",path:["reviewOrigin"],message:"Review repair requires the reviewed revision and explicit masked edit"});
   if (value.maskEdge && value.operation !== "inpaint") context.addIssue({ code: "custom", path: ["maskEdge"], message: "Soft edges require inpainting" });
   if ((value.operation === "inpaint") !== (value.mask !== undefined)) context.addIssue({ code: "custom", path: ["mask"], message: "Only inpainting requires a mask" });
   if (value.decompositionRequestId !== undefined && value.operation !== "inpaint") context.addIssue({ code: "custom", path: ["decompositionRequestId"], message: "Only inpainting may continue a decomposition" });

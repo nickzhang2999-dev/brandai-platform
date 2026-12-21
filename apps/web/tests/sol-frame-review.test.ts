@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import type { ComplianceCheckRequest, VisualFidelityCheck, VisualFidelityReport } from "@brandai/contracts";
 import { SolCanvasTaskView, SolReview } from "@brandai/contracts";
 import { frameReviewForDisplay } from "../src/components/owned-canvas/SolFrameReview";
+import { reviewRepairs } from "../src/components/owned-canvas/SolReviewRepair";
 import { encodeOwnedCanvas } from "../src/lib/owned-canvas-codec";
 import { selectOwnedExportScene } from "../src/lib/owned-canvas-export";
 import { emptyOwnedDocument, type OwnedCanvasItem } from "../src/lib/owned-canvas-model";
@@ -165,6 +166,26 @@ async function inspectPosters(checks:VisualFidelityCheck[], frameId?:string, ove
   expect(JSON.stringify(request.visualFidelityPlan)).not.toMatch(/private-asset|shape:|\/api\/|version-|提手|提带|下垂带|帆布袋/u);
   return {...result,plan:request.visualFidelityPlan!};
 }
+
+it("links a sorted finding to its checked draft and drops all actions on stale or unverified canvas data", async()=>{
+  const defectBox:[number,number,number,number]=[60,150,230,770];
+  const {receipt,plan, ...visual}=await inspectPosters([overview,{...second,defectBox},first]);
+  expect(visual.evidence[0]).toMatch(/^可见结构有差异 · 图区 2/);
+  expect(visual.repairTargets).toEqual([{area:2,shapeId:"shape:photo1",assetSha256:expect.any(String),defectBox}]);
+  const target=visual.repairTargets![0]!;
+  const item:OwnedCanvasItem={...wide,id:target.shapeId,kind:"image",assetId:"private-asset-1",assetSha256:target.assetSha256,frameId:wide.id};
+  const row=SolCanvasTaskView.parse({id:"sco_"+"1".repeat(64),status:"SUCCEEDED",error:null,revision:7,visual,visualReceipt:receipt});
+  const current=doc(wide,item);
+  expect(reviewRepairs(row,current,7)[0]).toMatchObject({target,origin:{area:2,revision:7,taskId:row.id}});
+  expect(reviewRepairs(row,current,8)).toEqual([]);
+  expect(reviewRepairs({...row,visualReceipt:{...receipt,state:"unknown"}},current,7)).toEqual([]);
+  expect(reviewRepairs({...row,visual:{...visual,repairTargets:undefined}},current,7)).toEqual([]);
+  for(const change of [{hidden:true},{locked:true},{rotation:0.2},{assetSha256:"9".repeat(64)}])
+    expect(reviewRepairs(row,doc(wide,{...item,...change}),7)).toEqual([]);
+  expect(reviewRepairs(row,doc({...wide,locked:true},item),7)).toEqual([]);
+  expect(JSON.stringify(plan)).not.toContain("shape:photo1");
+  expect((await inspectPosters([overview,{...second,status:"unknown",defectBox},first])).repairTargets).toBeUndefined();
+});
 
 it("retains both drafts and prioritizes a visible structural contradiction over the overview and provider verdict", async()=>{
   const {plan,receipt,evidence}=await inspectPosters([overview,second,first]);

@@ -30,6 +30,18 @@ beforeEach(()=>{
   f.parent.mockResolvedValue({id:"parent",workspaceId:"w",projectId:"p",status:"SUCCEEDED",sourceShapeId:input.target.shapeId,assetId:"asset",assetSha256:input.target.assetSha256,sourceWidth:96,sourceHeight:64});
 });
 describe("image tool intake (synthetic DB dependency tests, zero provider calls)",()=>{
+  it("keeps review provenance separate from provider instructions and rejects combined authority",async()=>{
+    const reviewOrigin={taskId:"sco_"+"1".repeat(64),revision:2,area:2};
+    const request={...repairInput(),decompositionRequestId:undefined,instruction:"修复圈选区域",reviewOrigin};
+    await submitStudioImageTool("w","u",request);
+    const [, ,prompt,accepted]=f.submit.mock.calls[0]!;
+    expect(accepted.reviewOrigin).toEqual(reviewOrigin);
+    expect(prompt.prompt).toBe(request.instruction);
+    expect(accepted.imageTool).toEqual({operation:"inpaint",mask:request.mask});
+    for(const change of [{operation:"remove-background",mask:undefined},{decompositionRequestId:"p"},{documentRevision:3},
+      {instruction:""},{reviewOrigin:{...reviewOrigin,shapeId:"shape:fake"}}])
+      expect(StudioImageToolInput.safeParse({...request,...change}).success).toBe(false);
+  });
   it("restricts team-preview tools to the designated user and workspace, even for direct submission",async()=>{
     const {scope}=bindTestContinuous();
     expect((await studioImageToolCapabilities(scope)).inpaint.available).toBe(true);

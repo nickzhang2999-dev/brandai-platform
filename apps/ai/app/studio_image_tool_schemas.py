@@ -48,6 +48,13 @@ class StudioImageToolSpec(BaseModel):
         return self
 
 
+class StudioReviewOrigin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    taskId: str = Field(pattern=r"^sco_[a-f0-9]{64}\z")
+    revision: int = Field(strict=True, ge=0, le=2147483646)
+    area: int = Field(strict=True, ge=1, le=7)
+
+
 class StudioImageToolInput(StudioImageToolSpec):
     """Browser intake mirror; decomposition lineage is never a provider spec."""
     projectId: ProjectId
@@ -57,8 +64,9 @@ class StudioImageToolInput(StudioImageToolSpec):
     target: StudioWorkflowTarget
     instruction: str | None = Field(default=None, min_length=1, max_length=4000)
     decompositionRequestId: ProjectId | None = None
+    reviewOrigin: StudioReviewOrigin | None = None
 
-    @field_validator("instruction", "decompositionRequestId", mode="before")
+    @field_validator("instruction", "decompositionRequestId", "reviewOrigin", mode="before")
     @classmethod
     def absent_never_null(cls, value):
         if value is None:
@@ -72,6 +80,9 @@ class StudioImageToolInput(StudioImageToolSpec):
 
     @model_validator(mode="after")
     def inpaint_continuation(self):
+        if self.reviewOrigin is not None and (self.operation != "inpaint" or self.decompositionRequestId
+                or not self.instruction or self.documentRevision != self.reviewOrigin.revision):
+            raise ValueError("Invalid review repair")
         if self.decompositionRequestId is not None and self.operation != "inpaint":
             raise ValueError("Only inpainting may continue a decomposition")
         return self

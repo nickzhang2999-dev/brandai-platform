@@ -47,6 +47,17 @@ export function assertStudioToolMaskHeader(mask: string, width: number, height: 
   }
 }
 
+/** Retrieve an exact receipt even after it has left the recent generations list. */
+export async function readStudioToolReceipt(workspaceId:string,userId:string,projectId:string,mutationId:string) {
+  await requireStudioMaterialProject(workspaceId,userId,projectId);
+  const saved=await prisma.studioGenerationRequest.findUnique({where:{
+    workspaceId_userId_projectId_mutationId:{workspaceId,userId,projectId,mutationId}
+  },select:{id:true,jobData:true}});
+  if(!saved || !(saved.jobData as {studioReviewOrigin?:unknown}|null)?.studioReviewOrigin)
+    throw new ApiException(404,"暂未查到这次修正，原编号已保留，未重复提交。");
+  return readStudioGeneration(workspaceId,userId,{projectId,requestId:saved.id});
+}
+
 /** Reuses generation quota, stable mutation identity, durable outbox and archive.
  * Only this authenticated intake may create the private imageTool acceptance. */
 export async function submitStudioImageTool(workspaceId: string, userId: string, raw: unknown) {
@@ -84,6 +95,7 @@ export async function submitStudioImageTool(workspaceId: string, userId: string,
     if (input.mask) assertStudioToolMaskHeader(input.mask, snapshot.width, snapshot.height);
     const referenceId = "tool-target";
     return { canvas: document.canvas, imageTool, imageToolInputHash: inputHash, ...(layerRepair ? { layerRepair } : {}),
+      ...(input.reviewOrigin && {reviewOrigin:input.reviewOrigin}),
       references: [{ referenceId, name: material.fileName, shapeId: snapshot.shapeId, assetId: snapshot.assetId,
         assetSha256: snapshot.sha256, width: snapshot.width, height: snapshot.height, purpose: "REFERENCE" as const }],
       intent: { action: "modify" as const, targetReferenceId: referenceId, referenceIds: [], prompt, clarification: null,

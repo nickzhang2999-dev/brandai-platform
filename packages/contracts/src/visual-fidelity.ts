@@ -21,9 +21,14 @@ export const VisualFidelitySourceImage = z.object({
   sourceHint: z.enum(["UPLOAD", "WEBSITE"]).optional(),
 }).strict();
 export type VisualFidelitySourceImage = z.infer<typeof VisualFidelitySourceImage>;
+// An optional hint in thousandths of the named image, never an edit mask.
+export const VisualDefectBox = z.tuple([z.number().int().min(0),z.number().int().min(0),
+  z.number().int().max(1000),z.number().int().max(1000)])
+  .refine(([x,y,r,b])=>r>x && b>y && (r-x)*(b-y)<=250000);
 export const VisualFidelityCheck = z.object({
   id: Text, status: z.enum(["pass", "fail", "unknown"]),
   objectRegion: Text.optional(), observation: Text, evidence: Text,
+  defectBox: VisualDefectBox.optional(),
 }).strict();
 export type VisualFidelityCheck = z.infer<typeof VisualFidelityCheck>;
 export const VisualFidelityReport = z.object({

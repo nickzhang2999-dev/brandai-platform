@@ -3,6 +3,7 @@ import { SolVisualExecutionReceipt } from "./ai";
 import { SOL_REQUEST_MAX_LENGTH, SolSkillName, SolReadTool, SolWorkActivity, SolPosterConfirm } from "./sol-poster-brief";
 import { StudioWorkflowTarget } from "./studio-workflow";
 
+import { VisualDefectBox } from "./visual-fidelity";
 const objectId = StudioWorkflowTarget.shape.shapeId;
 export const SolObjectSelection = z.array(objectId).max(32).refine(ids => ids.length === new Set(ids).size);
 const kind = z.enum(["image","text","shape","stroke","frame"]);
@@ -149,7 +150,9 @@ export const SolCanvasTaskView=z.object({
   })).max(16).optional(),
   error:z.string().nullable(),recommendation:z.string().optional(),preview:SolCanvasPreview.optional(),execution:SolCanvasExecution.optional(),
   visual:z.object({scope:z.enum(["rendered_canvas","rendered_frame"]),revision:z.number(),frameId:z.string().nullish(),
-    renderSha256:z.string(),width:z.number(),height:z.number(),evidence:z.array(z.string())}).optional(),
+    renderSha256:z.string(),width:z.number(),height:z.number(),evidence:z.array(z.string()),
+    repairTargets:z.array(StudioWorkflowTarget.extend({area:z.number().int().min(1).max(7),
+      defectBox:VisualDefectBox.optional()}).strict()).max(7).optional()}).optional(),
   visualReceipt:SolVisualExecutionReceipt.optional(),
   // A checkpoint can request revalidation only. It never authorizes a canvas write.
   recoverablePreviewId:z.string().uuid().optional(),recoveredFrom:z.string().uuid().optional(),

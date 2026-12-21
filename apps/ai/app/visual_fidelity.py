@@ -56,6 +56,15 @@ def aggregate_fidelity(plan, output_sha256, raw=None, *, output_read=False, sour
     grouped = {}
     malformed = False
     for row in rows if isinstance(rows, list) else []:
+        # A localization hint cannot invalidate a usable observation. Keep the
+        # existing strict checks for all other fields and unknown IDs.
+        if isinstance(row, dict) and "defectBox" in row:
+            try:
+                if row.get("status") != "fail" or not str(row.get("id")).startswith("structure-"):
+                    raise ValueError("not a draft defect")
+                VisualFidelityCheck.validate_box(row["defectBox"])
+            except ValueError:
+                row = {k: v for k, v in row.items() if k != "defectBox"}
         try:
             check = VisualFidelityCheck.model_validate(row)
         except (ValidationError, TypeError):

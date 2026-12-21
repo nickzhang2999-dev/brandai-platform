@@ -42,6 +42,73 @@ async function archive(request:{id:string;generationId:string},color:string,stat
   return {assetId,versionId,sha256,url,objectKey};
 }
 
+it.skipIf(!db)("accepts only one explicitly masked repair for a verified area, even from concurrent tabs", async()=>{
+  const url=new URL(db!);
+  if(db!==process.env.DATABASE_URL || url.hostname!=="127.0.0.1" || !["/sol_agent_test","/novart_integration_test"].includes(url.pathname))
+    throw Error("Requires an isolated loopback database");
+  const {bindTestContinuous}=await import("./sol-pilot-fixture");
+  const {encodeOwnedCanvas}=await import("../src/lib/owned-canvas-codec");
+  const {emptyOwnedDocument}=await import("../src/lib/owned-canvas-model");
+  const {newSolVisualExecution}=await import("../src/lib/sol-visual-receipt");
+  const {submitStudioImageTool,readStudioToolReceipt}=await import("../src/lib/studio-image-tools");
+  const settings=await import("../src/lib/settings");
+  const {image,scope}=bindTestContinuous("sol-continuous-test",userId,wsId);
+  const taskId="sco_"+id()+id();
+  try{
+    vi.stubEnv("STUDIO_IMAGE_TOOLS_ENABLED","1"); vi.stubEnv("STUDIO_INPAINT_ENABLED","1");
+    vi.spyOn(settings,"getEffectiveStorage").mockResolvedValue({configured:true} as Awaited<ReturnType<typeof settings.getEffectiveStorage>>);
+    vi.spyOn(settings,"getEffectiveAiSettings").mockResolvedValue({image:{...image,provider:"openai"}} as Awaited<ReturnType<typeof settings.getEffectiveAiSettings>>);
+    await prisma.user.create({data:{id:userId,email:userId+"@example.test"}});
+    await prisma.brandWorkspace.create({data:{id:wsId,ownerId:userId,name:"Repair test"}});
+    await prisma.project.create({data:{id:projectId,workspaceId:wsId,name:"Local test"}});
+    const generation=await prisma.generation.create({data:{workspaceId:wsId,projectId,status:"SUCCEEDED",sceneType:"SCENE",scene:"fixture",sellingPoint:"test"}});
+    const original=await prisma.studioGenerationRequest.create({data:{id:"sgr_"+id(),workspaceId:wsId,projectId,userId,generationId:generation.id,
+      prompt:"original",mutationId:randomUUID(),payloadHash:id(),documentRevision:1,workflowRevision:0,contextHash:id(),status:"SUCCEEDED",jobData:{},sizeSelection:{},expiresAt}});
+    const src=await archive(original,"#222244","APPROVED");
+    const target={shapeId:"shape:wide",assetSha256:src.sha256};
+    const canvas=await encodeOwnedCanvas({...emptyOwnedDocument(),items:[{kind:"image",id:target.shapeId,x:0,y:0,w:512,h:512,rotation:0,opacity:1,
+      url:src.url,assetId:src.assetId,assetSha256:src.sha256,versionId:src.versionId}]});
+    await prisma.editorDocument.create({data:{projectId,workspaceId:wsId,canvas,revision:5,checksum:id(),mutationId:randomUUID(),updatedById:userId}});
+    const v=newSolVisualExecution(taskId,"canvas"),renderSha256="a".repeat(64);
+    await v.record({scope:"rendered_canvas",inputSha256:renderSha256,serviceDispatch:"attempted",state:"valid",serviceHttpStatus:200});
+    await v.providerEvidence({requestId:v.current.requestId,dispatch:"attempted",upstreamStatus:200});
+    const request={action:"plan-objects",mutationId:randomUUID(),inspect:{scope:"rendered_canvas"},revision:5,selectedIds:[],message:"检查商品"};
+    const visual={scope:"rendered_canvas",revision:5,width:1024,height:512,renderSha256,
+      evidence:["可见结构有差异 · 图区 2 · 左侧开口结构不一致"],repairTargets:[{area:2,...target}]};
+    const inputJson={userId,bindingId:scope.bindingId,request,visualReceipt:v.current};
+    await prisma.asyncTask.create({data:{id:taskId,kind:"SOL_CANVAS_OBJECTS_V1",workspaceId:wsId,refId:projectId,status:"SUCCEEDED",inputJson,resultJson:{visual}}});
+    const mask=await sharp({create:{width:512,height:512,channels:3,background:"#000"}})
+      .composite([{input:{create:{width:40,height:30,channels:3,background:"#fff"}},left:40,top:5}]).png().toBuffer();
+    const reviewOrigin={taskId,revision:5,area:2};
+    const input={projectId,target,reviewOrigin,mutationId:randomUUID(),documentRevision:5,workflowRevision:0,operation:"inpaint",
+      mask:"data:image/png;base64,"+mask.toString("base64"),instruction:"修正开口并保留外形"};
+    const submit=(body:typeof input)=>submitStudioImageTool(wsId,userId,body);
+    await expect(submit({...input,reviewOrigin:{...reviewOrigin,area:1}})).rejects.toMatchObject({status:409});
+    await prisma.asyncTask.update({where:{id:taskId},data:{inputJson:{...inputJson,userId:otherUserId}}});
+    await expect(submit(input)).rejects.toMatchObject({status:409});
+    await prisma.asyncTask.update({where:{id:taskId},data:{inputJson:{...inputJson,visualReceipt:{...v.current,state:"unknown"}}}});
+    await expect(submit(input)).rejects.toMatchObject({status:409});
+    await prisma.asyncTask.update({where:{id:taskId},data:{inputJson}});
+    const results=await Promise.allSettled([submit(input),submit({...input,mutationId:randomUUID()})]);
+    const accepted=results.find(r=>r.status==="fulfilled");
+    if(!accepted)throw (results[0] as PromiseRejectedResult).reason;
+    expect(results.find(r=>r.status==="rejected")?.reason).toMatchObject({status:409});
+    expect(accepted.value).toMatchObject({sourceShapeId:target.shapeId,reviewOrigin,status:"PENDING"});
+    expect(await readStudioToolReceipt(wsId,userId,projectId,accepted.value.mutationId)).toMatchObject({requestId:accepted.value.requestId,reviewOrigin});
+    await expect(readStudioToolReceipt(wsId,userId,projectId,original.mutationId)).rejects.toMatchObject({status:404});
+    expect(await submit({...input,mutationId:accepted.value.mutationId})).toMatchObject({requestId:accepted.value.requestId});
+    const jobs=await prisma.studioGenerationRequest.findMany({where:{projectId,documentRevision:5}});
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.jobData).toMatchObject({studioReviewOrigin:reviewOrigin,studioImageTool:{operation:"inpaint"}});
+    expect((await prisma.editorDocument.findUniqueOrThrow({where:{projectId}})).canvas).toBe(canvas);
+  } finally {
+    await prisma.asyncTask.deleteMany({where:{workspaceId:wsId,id:taskId}});
+    await prisma.brandWorkspace.deleteMany({where:{id:wsId}});
+    await prisma.user.deleteMany({where:{id:userId}});
+    vi.restoreAllMocks();vi.unstubAllEnvs();
+  }
+},30_000);
+
 function canvas(images:{url:string;shape:string}[]) {
   const store:Record<string,unknown>=Object.fromEntries(images.map(({url,shape},idx)=>[shape,{id:shape,parentId:"page:main",index:"a"+idx,x:idx*540,y:0,rotation:0,
     type:"c-image",typeName:"shape",props:{url,w:512,h:512}}]));

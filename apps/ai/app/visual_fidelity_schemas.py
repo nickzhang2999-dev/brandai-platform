@@ -1,6 +1,6 @@
 """Mirrors packages/contracts/src/visual-fidelity.ts."""
 from typing import Annotated, Literal
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 Text = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=4000)]
 Sha256 = Annotated[str, StringConstraints(strict=True, pattern=r"^[a-f0-9]{64}$")]
@@ -48,6 +48,17 @@ class VisualFidelityCheck(StrictModel):
     objectRegion: Text | None = None
     observation: Text
     evidence: Text
+    defectBox: list[int] | None = None
+
+    @field_validator("defectBox", mode="before")
+    @classmethod
+    def validate_box(cls, value):
+        if not isinstance(value, list) or len(value) != 4 or any(type(n) is not int for n in value):
+            raise ValueError("Expected four integer coordinates")
+        x, y, r, b = value
+        if not (0 <= x < r <= 1000 and 0 <= y < b <= 1000 and (r-x)*(b-y) <= 250000):
+            raise ValueError("Invalid defect bounds")
+        return value
 
 class VisualFidelityReport(StrictModel):
     revision: Literal["visual-fidelity-guard/1"]

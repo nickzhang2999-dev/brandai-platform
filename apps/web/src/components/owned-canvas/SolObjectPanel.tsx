@@ -12,6 +12,7 @@ import { SolCompareButton } from "./SolProofDesk";
 import { SolCanvasDeliveries } from "./SolCanvasDeliveries";
 import { SolVisualReceiptDetails } from "./SolVisualReceiptDetails";
 import { frameReviewForDisplay, SolFrameReview } from "./SolFrameReview";
+import { SolReviewRepair, reviewRepairs, type ReviewRepair } from "./SolReviewRepair";
 import { SolComposer, type SolDesk } from "./SolDesk";
 import { SolWorkProgress } from "./SolWorkProgress";
 import { SolMark } from "./SolPersonalization";
@@ -22,6 +23,8 @@ type Props={
   reviewEntry?:{id:string;revision:number;label:string};
   dismissReview?:()=>void;
   onReviewFrame?:(id:string)=>void;
+  onRepair?:(repair:ReviewRepair)=>void;
+  repairUnavailable?:string;
   onPhotoQuestion?:(id:string,question:string)=>void;
   workspaceId:string;projectId:string;userId:string;readOnly:boolean;revision?:number;
   selectedIds:string[];frameId?:string;
@@ -134,7 +137,7 @@ async function canvasRequest(endpoint:string,userId:string,body?:object,signal?:
   return SolCanvasTaskView.nullable().parse(result);
 }
 
-export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,savedDocument,onDelivery,reviewEntry,dismissReview,onReviewFrame,onPhotoQuestion,selectedIds,frameId,prepare,refresh,source,activePanel=true,onOpenBrief,generations,onOpenTask,onCanvasEmpty,hasImageHistory,desk}:Props){
+export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,savedDocument,onDelivery,reviewEntry,dismissReview,onReviewFrame,onRepair,repairUnavailable,onPhotoQuestion,selectedIds,frameId,prepare,refresh,source,activePanel=true,onOpenBrief,generations,onOpenTask,onCanvasEmpty,hasImageHistory,desk}:Props){
   const base="/api/workspaces/"+encodeURIComponent(workspaceId)+"/projects/"+encodeURIComponent(projectId)+"/sol-poster-brief";
   const [row,setRow]=useState<SolCanvasTaskView|null>(null);
   const [latestPhoto,setLatestPhoto]=useState<number>();
@@ -676,6 +679,10 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     {frameReview ? <SolFrameReview review={frameReview} expanded={row?.status==="FAILED" || !!desk?.prefs.expanded}
       onOpen={desk && row?.status==="SUCCEEDED" ? onReviewFrame : undefined}/> :
       row?.visual && <CanvasFindings row={row} revision={revision} expanded={!!desk?.prefs.expanded}/>}
+    {row && !invalidReview && !sourceStale && !error && !desk?.stale && onRepair && savedDocument &&
+      revision!==undefined && activePanel && !readOnly && <SolReviewRepair
+        repairs={reviewRepairs(row,savedDocument,revision)} disabled={frozen || submissionPaused}
+        reason={repairUnavailable} tasks={generations} onOpen={onRepair} onHighlight={desk?.highlight} onTask={onOpenTask}/>}
     {row?.visualReceipt && <SolVisualReceiptDetails receipt={row.visualReceipt}/>}
     </div>
     {desk?<SolComposer desk={desk} value={message} onChange={setMessage} maxLength={SOL_REQUEST_MAX_LENGTH}

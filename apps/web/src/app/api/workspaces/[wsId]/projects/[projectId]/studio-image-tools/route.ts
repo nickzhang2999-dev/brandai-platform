@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { requireUser, ApiException } from "@/lib/api";
 import { ZodError } from "zod";
 import { requireStudioMaterialProject } from "@/lib/studio-materials";
-import { studioImageToolCapabilities, submitStudioImageTool } from "@/lib/studio-image-tools";
+import { studioImageToolCapabilities, submitStudioImageTool, readStudioToolReceipt } from "@/lib/studio-image-tools";
 import { isWorkbenchSameOrigin } from "@/lib/workbench-origin";
 import { readWorkbenchJson } from "@/lib/workbench-request";
 
@@ -23,6 +23,11 @@ async function userFor(request: Request) {
 export async function GET(request: Request, context: Context) {
   try {
     const user = await userFor(request); const { wsId, projectId } = await context.params;
+    const id=new URL(request.url).searchParams.get("mutationId");
+    if(id!==null){
+      const receipt=await readStudioToolReceipt(wsId,user.id,projectId,StudioImageToolInput.innerType().shape.mutationId.parse(id));
+      return NextResponse.json(receipt,{headers:{"Cache-Control":"no-store"}});
+    }
     await requireStudioMaterialProject(wsId, user.id, projectId);
     return NextResponse.json(await studioImageToolCapabilities({workspaceId: wsId, userId: user.id}), { headers: { "Cache-Control": "no-store" } });
   } catch (error) { return errorResponse(error); }

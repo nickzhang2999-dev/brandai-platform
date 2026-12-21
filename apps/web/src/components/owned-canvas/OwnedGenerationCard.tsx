@@ -12,6 +12,7 @@ import { OwnedEditReview, type ReworkAction } from "./OwnedEditReview";
 import { SOL_QUEUED_IMAGE_CANCELLED } from "@brandai/contracts";
 
 type Props = { task: GenerationTask; api: ReturnType<typeof createOwnedEditorApi> | null; canEdit: boolean; editInstruction?: string; onRework?: ReworkAction;
+  onReviewRepair?(task:GenerationTask,image:PersistentImage):void;
   onContinueEdit?(task: GenerationTask, image: PersistentImage): void;
   isImagePlaced?(image: PersistentImage): boolean; compact?: boolean; activityNotice?: string; recoveryDisabled?: boolean; onReedit?(): void;
   onTask(task: GenerationTask): void; onNotice(message: string): void; onInsert(image: PersistentImage): Promise<void>;
@@ -34,7 +35,7 @@ function failureSummary({ error, mode }: GenerationTask) {
 
 /** Reads only existing receipts. Archive/check retries are separate explicit
  * actions and never submit another image-generation request. */
-export function OwnedGenerationCard({ task, api, canEdit, onContinueEdit, onTask, onNotice, onInsert, onInsertLayers, compact = false, activityNotice, recoveryDisabled = false, onReedit, isImagePlaced, editInstruction, onRework }: Props) {
+export function OwnedGenerationCard({ task, api, canEdit, onReviewRepair, onContinueEdit, onTask, onNotice, onInsert, onInsertLayers, compact = false, activityNotice, recoveryDisabled = false, onReedit, isImagePlaced, editInstruction, onRework }: Props) {
   const selection = ownedPsdSelection(task);
   const alive = useRef(false), running = useRef(false), latest = useRef({ task, api, canEdit });
   latest.current = { task, api, canEdit };
@@ -149,6 +150,12 @@ export function OwnedGenerationCard({ task, api, canEdit, onContinueEdit, onTask
       const label = !check ? "尚未读取品牌检查" : check.status === "FAILED" ? check.error : check.status === "NOT_REQUESTED" ? "图片尚未检查" : check.status === "SUCCEEDED" ? "品牌检查：" + (check.report?.overall === "PASS" ? "通过" : check.report?.overall === "RISK" ? "建议复核" : "需要调整") : "品牌检查处理中 · " + check.progress + "%";
       return <div className="space-y-2" key={image.versionId} data-version-id={image.versionId}>
         <img src={image.url} alt="生成结果" className="max-h-52 w-full rounded-xl object-contain" loading="lazy" />
+        {task.reviewOrigin && <div className="space-y-1 rounded-xl bg-muted p-3 text-xs leading-5">
+          <p>修订图 · 来自版本 {task.reviewOrigin.revision} 的图区 {task.reviewOrigin.area}</p>
+          <p className="text-muted-foreground">请对照原稿检查效果。复审只发送这张修订图，需另行确认。</p>
+          {onReviewRepair && isImagePlaced?.(image) && <button type="button" className={button+" bg-card"}
+            disabled={!canEdit || busy} onClick={()=>onReviewRepair(task,image)}>复审修订图</button>}
+        </div>}
         {!task.layerEdit && task.mode === "modify" && <OwnedEditReview onRework={onRework} api={api} canEdit={canEdit} requestId={task.requestId} image={image} instruction={editInstruction || task.displayText} />}
         {!task.layerEdit && (isImagePlaced?.(image)
           ? onContinueEdit && <button type="button" className={button} disabled={!canEdit || busy || recoveryDisabled}

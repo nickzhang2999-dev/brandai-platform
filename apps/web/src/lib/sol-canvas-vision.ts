@@ -14,7 +14,7 @@ import { isSolDecompositionItem,readSolDecompositionRender } from "./sol-decompo
 import { pilotVisionModel, type PilotScope } from "./sol-pilot-binding";
 import { runSolVisualInspection } from "./sol-visual-inspection";
 import { measureFrameRows } from "./sol-frame-review";
-import { canvasReviewEvidence, canvasStructureChecks } from "./sol-canvas-fidelity";
+import { canvasReviewEvidence, canvasStructureChecks, canvasRepairTargets } from "./sol-canvas-fidelity";
 import { reviewFidelity } from "./studio-visual-fidelity-review";
 import type { SolVisualExecution } from "./sol-visual-receipt";
 
@@ -118,9 +118,11 @@ export async function inspectSavedCanvas(workspaceId:string, projectId:string, u
   const review=reviewFidelity({revision:plan.revision,inputSha256:plan.inputSha256,plan,unavailableReason:null,
     editSource:null,imageTool:false,referenceImages:[]},renderSha256,report.visualFidelityReport,true);
   const evidence=canvasReviewEvidence(review,layout);
+  const repairTargets=evidence ? canvasRepairTargets(scene,materials,7-layout.length,review,evidence) : [];
   await receipt?.record({state:evidence?"valid":"result_unqualified"});
   if((await current()).checksum!==saved.checksum)throw new ApiException(409,"画布内容已变化，不能将本次审稿用于当前版本。");
   return {scope,revision:input.revision,frameId,renderSha256,width,height,
+    ...(repairTargets.length && {repairTargets}),
     evidence:evidence??["未收到与本次渲染相符的整体审稿证据。"],
     receipt:receipt?.current};
 }

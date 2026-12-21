@@ -28,6 +28,20 @@ def raw(rows=None):
 def report(data=None, **kwargs):
     return aggregate_fidelity(PLAN, OUTPUT, data if data is not None else raw(), output_read=True, **kwargs)
 
+def test_optional_defect_box_cannot_discard_an_observation_or_select_an_unrelated_region():
+    plan = copy.deepcopy(PLAN)
+    plan["constraints"][0]["id"] = "structure-2"
+    def check(box, status="fail"):
+        source = dict(row("structure-2", status), defectBox=box)
+        data = raw([source, row("background")])
+        return aggregate_fidelity(plan, OUTPUT, data, output_read=True)["checks"][0]
+    hint = [70, 88, 180, 704]
+    assert check(hint)["defectBox"] == hint
+    assert "defectBox" not in check(hint, "pass")
+    for bad in (None, [1, 2], [True, 4, 80, 90], [0, 0, 1000, 1000], [1, 5, 1, 12], [-1, 0, 5, 8]):
+        assert check(bad) == row("structure-2", "fail")
+
+
 def test_pass_and_fail_are_based_on_complete_hard_inventory():
     assert report()["overall"] == "pass"
     assert report(raw([row("apple", "fail"), row("background")]))["overall"] == "fail"
