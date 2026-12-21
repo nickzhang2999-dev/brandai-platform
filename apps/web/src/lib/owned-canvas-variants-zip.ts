@@ -1,10 +1,45 @@
 import type { OwnedCanvasDocument, OwnedCanvasItem } from "./owned-canvas-model";
+import type { OwnedPsdReport } from "./owned-canvas-psd";
 import { createOwnedExportImages, exportOwnedPng, ownedLayerRenderer, selectOwnedExportScene, type OwnedExportScene } from "./owned-canvas-export";
 import { readOwnedVariants, validVariantFrame, variantSizes, type VariantSize } from "./owned-canvas-variants";
 
 // No server-side archiver. ZIP method 0 retains existing PNG/PSD blobs without
 // copying all their bytes into a second contiguous buffer. One renderer at a time.
 const MAX_ZIP_BYTES = 64 * 1024 * 1024;
+
+type FileCheck = { bytes: number; crc32: string };
+type PackedFrame = {
+  label: string; width: number; height: number; png: string; pngCheck: FileCheck;
+  canvasTextLayers: number; canvasImageLayers: number;
+  psd?: string; psdCheck?: FileCheck; psdLayers?: OwnedPsdReport["layers"];
+  editableTextLayers?: number; rasterizedTextLayers?: number;
+};
+
+// Use only generated filenames, size labels and the writer's public layer roles.
+// Do not derive a title, a sample string or a source link from the user's document.
+function deliveryReadme(frames: PackedFrame[]) {
+  const withPsd = frames.some(frame => frame.psd);
+  const lines = ["DeepFlare  ·  多尺寸交付", "",
+    `本包共 ${frames.length} 稿，PNG 均按画框的 1× 像素导出。`,
+    withPsd ? "同名 PNG 用于核对 PSD 的画面。下方层号从图层面板顶部第 1 层起算。" :
+      "本包仅含平面 PNG。需要分层文件时，回到「导出 → 多尺寸」，勾选「同时打包可编辑 PSD」。"];
+  for (const frame of frames) {
+    lines.push("", `${frame.label}　${frame.width} × ${frame.height} px`, frame.png);
+    if (!frame.psd || !frame.psdLayers) continue;
+    lines.push(frame.psd, `共 ${frame.psdLayers.length} 层，可编辑文字 ${frame.editableTextLayers} 层，转为像素的文字 ${frame.rasterizedTextLayers} 层。`);
+    frame.psdLayers.forEach((layer, i) => {
+      const role = layer.kind !== "text" ? { frame: "画框", image: "图片", stroke: "笔迹", shape: "形状" }[layer.kind]
+        : layer.mode === "editable" ? "可编辑文字　" + layer.font : "文字已转为像素，改字需回到原画布";
+      lines.push(`  第 ${i + 1} 层　${role}`);
+    });
+  }
+  lines.push("", "交付前请核对", "□ 对照商品原图和批准的文案，检查各稿的商品外观、文字与边缘。");
+  if (withPsd) lines.push(
+    "□ 图片里的文字随图片一起移动。打开 PSD 后，先核对字体、换行与同名 PNG 的显示效果。",
+    "□ 检查被其他图层遮挡的内容，删除不应分享的信息。只需展示时，可单独发送 PNG。");
+  lines.push("", "manifest.json 记录各稿文件的字节数与 CRC32，方便解压后核对文件完整性。", "");
+  return lines.join("\r\n");
+}
 
 // Unlike the fixed channel sizes a manually drawn master can be arbitrarily
 // large. Bound it before allocating the first alpha-inspection canvas.
@@ -96,7 +131,7 @@ export async function exportVariantZip(doc: OwnedCanvasDocument, master: string,
     requested.push({ frame: master, size: "master" });
   }
   const files: BlobPart[] = [], directory: BlobPart[] = [];
-  const manifest = [];
+  const manifest: PackedFrame[] = [];
   let count = 0, offset = 0, directorySize = 0, rasterizedTotal = 0;
   function check() {
     if (options.active && !options.active()) throw new Error("画布已变化，已停止打包。");
@@ -107,12 +142,14 @@ export async function exportVariantZip(doc: OwnedCanvasDocument, master: string,
     if (!blob.size || offset + directorySize + 98 + 2 * name.length + blob.size > MAX_ZIP_BYTES)
       throw new Error("文件为空或交付包超出 64 MiB，请减少尺寸或关闭 PSD。");
     const crc = await checksum(blob);
+    check();
     const local = header(name, blob.size, crc), index = header(name, blob.size, crc, offset);
     files.push(local, name, blob);
     directory.push(index, name);
     offset += local.byteLength + name.length + blob.size;
     directorySize += index.byteLength + name.length;
     count++;
+    return { bytes: blob.size, crc32: (crc >>> 0).toString(16).padStart(8, "0") };
   }
   const images = createOwnedExportImages({}, check);
   for (const [index, e] of requested.entries()) {
@@ -131,26 +168,35 @@ export async function exportVariantZip(doc: OwnedCanvasDocument, master: string,
     const base = e.size + "-" + w + "x" + h;
     const png = await exportOwnedPng(doc, { ...scope, pngResolution: 1 }, images);
     const view = new DataView(await png.slice(0, 24).arrayBuffer());
-    if (view.byteLength < 24 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a || view.getUint32(16) !== w || view.getUint32(20) !== h)
+    if (png.size <= 33 || view.byteLength < 24 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a ||
+        view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452 || view.getUint32(16) !== w || view.getUint32(20) !== h)
       throw new Error("图片格式或尺寸核验失败，已停止打包。");
-    await add(base + ".png", png);
-    let rasterizedTextLayers = 0;
+    const row: PackedFrame = { label, width: w, height: h, ...visible,
+      png: base + ".png", pngCheck: await add(base + ".png", png) };
     if (options.includePsd) {
       check();
       const { exportOwnedPsd } = await import("./owned-canvas-psd");
-      const psd = await exportOwnedPsd(doc, scope, images, report => { rasterizedTextLayers = report.rasterizedTextLayers; });
+      let report: OwnedPsdReport | undefined;
+      const psd = await exportOwnedPsd(doc, scope, images, value => { report = value; });
       const data = new DataView(await psd.slice(0, 26).arrayBuffer());
-      if (data.byteLength !== 26 || data.getUint32(0) !== 0x38425053 || data.getUint16(4) !== 1 ||
+      if (psd.size <= 26 || data.byteLength !== 26 || data.getUint32(0) !== 0x38425053 || data.getUint16(4) !== 1 ||
           data.getUint32(14) !== h || data.getUint32(18) !== w)
         throw new Error("PSD 格式或尺寸核验失败，已停止打包。");
-      await add(base + ".psd", psd);
-      rasterizedTotal += rasterizedTextLayers;
+      row.psd = base + ".psd";
+      row.psdCheck = await add(row.psd, psd);
+      if (!report?.layers?.length || report.layers.filter(l => l.kind === "text" && l.mode === "pixels").length !== report.rasterizedTextLayers)
+        throw new Error("PSD 图层清单不完整，已停止打包。");
+      row.psdLayers = report.layers;
+      row.editableTextLayers = report.layers.filter(l => l.kind === "text" && l.mode === "editable").length;
+      row.rasterizedTextLayers = report.rasterizedTextLayers;
+      rasterizedTotal += report.rasterizedTextLayers;
     }
-    manifest.push({ label, width: w, height: h, png: base + ".png", ...(options.includePsd ? { psd: base + ".psd", rasterizedTextLayers } : {}), ...visible });
+    manifest.push(row);
   }
+  await add("README.txt", new Blob([deliveryReadme(manifest)]));
   await add("manifest.json", new Blob([JSON.stringify({ frames: manifest,
-    note: "单位为像素。文字与图片分别按本画框逐层渲染，完全裁掉、隐藏或透明的图层不计入数量。" +
-      (options.includePsd ? "rasterizedTextLayers 表示 PSD 中仅保留可见像素的画布文字层数。" : "") }, null, 2)]));
+    note: "单位为像素。按画框逐层渲染，完全裁掉、隐藏或透明的图层不计入数量。crc32 为十六进制。" +
+      (options.includePsd ? "psdLayers 从面板顶部向下排列。rasterizedTextLayers 表示 PSD 中仅保留可见像素的画布文字层数。" : "") }, null, 2)]));
   check();
   const end = new DataView(new ArrayBuffer(22));
   end.setUint32(0, 0x06054b50, true);

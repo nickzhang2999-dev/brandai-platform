@@ -16,7 +16,9 @@ async function checkDelivery(download,includeMaster=false,independent=false) {
   assert.equal(await download.failure(),null);
   const files=await readVariantZip(await download.path());
   const expected=includeMaster?[...sizes,['master','母稿',1584,1024]]:sizes;
-  assert.equal(files.size,expected.length*2+1);
+  assert.equal(files.size,expected.length*2+2);
+  const readme = files.get('README.txt').toString('utf8');
+  for (const text of approvedText) assert.ok(!readme.includes(text));
   const manifest=JSON.parse(files.get('manifest.json').toString('utf8'));
   assert.equal(manifest.frames.length,expected.length);
   for(const [size,label,w,h] of expected) {
@@ -26,6 +28,9 @@ async function checkDelivery(download,includeMaster=false,independent=false) {
     const psd=readPsd(files.get(info.psd),{useImageData:true,skipThumbnail:true,totalMemoryLimit:64*1024*1024});
     assert.deepEqual([psd.width,psd.height],[w,h]);
     assert.deepEqual(psd.children.filter(l=>l.text).map(l=>l.text.text),approvedText);
+    assert.equal(info.psdLayers.length,psd.children.length);
+    assert.equal(info.editableTextLayers,approvedText.length);
+    assert.ok(readme.includes(info.psd) && readme.includes(info.png));
     if(independent) {
       const [frame,plate,product]=psd.children;
       assert.match(frame.name,/画框/);

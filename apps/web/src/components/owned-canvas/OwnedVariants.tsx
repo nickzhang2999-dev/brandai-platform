@@ -101,8 +101,8 @@ export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDo
         a.href = URL.createObjectURL(zip); a.download = "DeepFlare-" + downloadCount + "-sizes.zip";
         a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
         setReport(rasterized
-          ? "已开始下载。PSD 中有 " + rasterized + " 个文字层只保留可见像素，可在 manifest.json 中逐稿核对数量。"
-          : "已开始下载，请检查 ZIP 中的图片和尺寸。");
+          ? "已开始下载。PSD 中有 " + rasterized + " 个文字层只保留可见像素，请在 README.txt 中核对各稿层号。"
+          : "已开始下载。打开 ZIP 里的 README.txt 查看逐稿说明。");
         return;
       }
       if (action === "preview") {
@@ -187,10 +187,10 @@ export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDo
         </label>
         <label className="flex items-center gap-2 text-sm"><input className="accent-primary" type="checkbox" checked={includePsd}
           onChange={e => { setIncludePsd(e.target.checked); setReport(""); }}/>同时打包可编辑 PSD</label>
-        <p className="text-xs leading-5 text-muted-foreground">PSD 尽量保留可编辑文字。被裁切的文字和图片内的字只保留可见像素。每包最多 64 MiB。</p>
+        <p className="text-xs leading-5 text-muted-foreground">PSD 尽量保留可编辑文字。被裁切的文字和图片内的字只保留可见像素。交付说明按稿列出 PSD 层号和字体。每包最多 64 MiB。</p>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs tabular-nums text-muted-foreground" aria-live="polite">{downloadCount ?
-            downloadCount + " PNG" + (includePsd ? " + " + downloadCount + " PSD" : "") + " + 清单" : "请选择要打包的画框"}</span>
+            downloadCount + " PNG" + (includePsd ? " + " + downloadCount + " PSD" : "") + " + 清单和说明" : "请选择要打包的画框"}</span>
           <div className="flex flex-wrap gap-2">
             <button type="button" data-testid="owned-variants-sync" disabled={!selected.length || !canWrite} className={button} onClick={() => void run("preview")}>核对文案</button>
             {masterAvailable && inspectSet && <button type="button" data-testid="owned-variants-inspect" className={button}

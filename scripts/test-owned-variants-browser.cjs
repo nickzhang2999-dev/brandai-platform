@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http');
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
+const { crc32 } = require('node:zlib');
 const { chromium } = require('playwright-core');
 const root = path.resolve(__dirname, '..'), web = path.join(root, 'apps/web');
 const temp = path.join(root, '.novart-build/temporary');
@@ -20,10 +21,19 @@ let browser, server;
 
 async function inspectZip(file, includePsd) {
   const entries = await readVariantZip(file);
-  assert.equal(entries.size,includePsd ? 5 : 4);
+  assert.equal(entries.size,includePsd ? 6 : 5);
   const manifest = JSON.parse(entries.get('manifest.json').toString('utf8'));
+  const readme=entries.get('README.txt').toString('utf8');
   assert.equal(manifest.frames.length,includePsd ? 2 : 3);
-  assert.doesNotMatch(JSON.stringify(manifest),/shape:|NOT-EXPORTED|¥|product\.png/);
+  assert.doesNotMatch(readme+JSON.stringify(manifest),/shape:|NOT-EXPORTED|¥|product\.png|HIDDEN_NOTE|sku/);
+  if(includePsd) {
+    assert.match(readme,/第 1 层　文字已转为像素/);
+    assert.match(readme,/第 2 层　可编辑文字　ArialMT/);
+    assert.doesNotMatch(readme,/portrait-/);
+  } else {
+    assert.match(readme,/本包仅含平面 PNG/);
+    assert.doesNotMatch(readme,/\.psd|第 \d+ 层/);
+  }
   for(const [key,w,h] of [['square',1080,1080],['portrait',1080,1440],['landscape',1920,1080]]) {
     const base=key+'-'+w+'x'+h;
     if(includePsd && key==='portrait') {
@@ -31,7 +41,13 @@ async function inspectZip(file, includePsd) {
       continue;
     }
     const infoRow=manifest.frames.find(row=>row.png===base+'.png');
-    assert.deepEqual([infoRow.width,infoRow.height,infoRow.canvasTextLayers,infoRow.canvasImageLayers],[w,h,1,1]);
+    const clipped=key==='square';
+    assert.deepEqual([infoRow.width,infoRow.height,infoRow.canvasTextLayers,infoRow.canvasImageLayers],[w,h,clipped?2:1,1]);
+    for (const ext of includePsd?['png','psd']:['png']) {
+      const bytes=entries.get(infoRow[ext]);
+      assert.ok(readme.includes(infoRow[ext]));
+      assert.deepEqual(infoRow[ext+'Check'],{bytes:bytes.length,crc32:crc32(bytes).toString(16).padStart(8,'0')});
+    }
     const body=entries.get(base+'.png');
     const {info,data}=await sharp(body).ensureAlpha().raw().toBuffer({ resolveWithObject:true });
     assert.deepEqual([info.width,info.height],[w,h]);
@@ -41,10 +57,19 @@ async function inspectZip(file, includePsd) {
     if(includePsd) {
       assert.equal(infoRow.psd,base+'.psd');
       const file=readPsd(entries.get(infoRow.psd),{useImageData:true,skipThumbnail:true,totalMemoryLimit:64*1024*1024});
-      assert.deepEqual([file.width,file.height,file.children.length],[w,h,3]);
+      assert.deepEqual([file.width,file.height,file.children.length],[w,h,clipped?4:3]);
       assert.deepEqual(file.children.filter(l=>l.text).map(l=>l.text.text),[key==='square'?'¥99':'¥79']);
+      assert.equal(infoRow.editableTextLayers,1);
+      assert.equal(infoRow.rasterizedTextLayers,clipped?1:0);
+      assert.deepEqual(infoRow.psdLayers,[...file.children].reverse().map(l=>{
+        if(l.text) return {kind:'text',mode:'editable',font:l.text.style.font.name};
+        if(/^文字 \d+$/.test(l.name)) return {kind:'text',mode:'pixels'};
+        if(/^图片 /.test(l.name)) return {kind:'image'};
+        assert.match(l.name,/^画框 /);
+        return {kind:'frame'};
+      }));
       assert.deepEqual(Array.from(file.imageData.data.subarray(center,center+4)),[35,91,165,255]);
-    } else assert.ok(!infoRow.psd);
+    } else assert.ok(!infoRow.psd && !infoRow.psdLayers && !infoRow.psdCheck && !('editableTextLayers' in infoRow));
   }
 }
 
@@ -64,7 +89,8 @@ async function inspectZip(file, includePsd) {
       const [doc,setDoc]=useState(()=>assignOwnedImageNames({...emptyOwnedDocument(),camera:{x:64,y:140,zoom:.5},items:[
         {...base,id:master,kind:'frame',x:0,y:0,w:540,h:540,fill:'#ffffff'},
         {...base,id:'shape:product',frameId:master,kind:'image',url:'/product.png',x:180,y:180,w:180,h:180,assetId:'sku',assetSha256:'${createHash('sha256').update(product).digest('hex')}'},
-        {...base,id:'shape:price',frameId:master,kind:'text',text:'¥89',fontSize:38,x:90,y:50,w:250,h:70}
+        // Leave room for the yen glyph's left overhang. Test clipping separately below.
+        {...base,id:'shape:price',frameId:master,kind:'text',text:'¥89',fontSize:38,textAlign:'center',x:90,y:50,w:250,h:70}
       ]}));
       const [epoch,setEpoch]=useState(0);
       const change=next=>setDoc(assignOwnedImageNames(next));
@@ -83,6 +109,8 @@ async function inspectZip(file, includePsd) {
           const frame=opened.items.find(i=>i.id===v.frame);
           opened.items.push({...extra,id:'shape:hidden-'+v.size,x:frame.x+3,y:frame.y+3,frameId:v.frame,hidden:true});
           opened.items.push({...extra,id:'shape:outside-'+v.size,x:frame.x-400,y:frame.y+3,frameId:v.frame});
+          if(v.size==='square') opened.items.push({...extra,id:'shape:clipped',frameId:v.frame,x:frame.x+12,y:frame.y+12,
+            text:'HI\\nHIDDEN_NOTE',w:320,h:27,fontSize:20,lineHeight:2});
         }
         setDoc(opened);setEpoch(n=>n+1);
       };
@@ -184,6 +212,7 @@ async function inspectZip(file, includePsd) {
     assert.equal(exportReads-before,1,'Each ZIP must fetch its own source exactly once across sizes, inspection, PNG and PSD');
     const file=path.join(dir,includePsd?'layers.zip':'proof.zip');
     await download.saveAs(file);await inspectZip(file,includePsd);
+    await page.locator('dialog [role=status]').filter({hasText:includePsd ? /1 个文字层只保留可见像素.*README.txt/ : /README.txt 查看逐稿说明/}).waitFor();
   }
   await close();await page.evaluate(()=>window.clipSquare());await open(['方图']);
   let invalidDownload=false;

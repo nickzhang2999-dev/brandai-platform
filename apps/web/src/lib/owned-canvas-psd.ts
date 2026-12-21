@@ -15,7 +15,7 @@ function layerName(item: OwnedCanvasItem, index: number, editable: boolean) {
 }
 
 function textLayer(item: OwnedCanvasItem, scene: OwnedExportScene, color: Uint8ClampedArray,
-  ctx: CanvasRenderingContext2D): LayerTextData | undefined {
+  ctx: CanvasRenderingContext2D) {
   const layout = getOwnedTextLayout(item), frame = scene.frame;
   const angle = item.rotation - (frame?.rotation ?? 0), c = Math.cos(angle), s = Math.sin(angle);
   const dx = item.x - (frame?.x ?? scene.bounds.x), dy = item.y - (frame?.y ?? scene.bounds.y);
@@ -62,7 +62,7 @@ function textLayer(item: OwnedCanvasItem, scene: OwnedExportScene, color: Uint8C
       fauxBold: layout.fontWeight === "bold", fauxItalic: layout.fontStyle === "italic",
       fillColor: { r: color[0]!, g: color[1]!, b: color[2]! },
     },
-  };
+  } satisfies LayerTextData;
 }
 
 function context(width: number, height: number, willReadFrequently = false) {
@@ -89,8 +89,16 @@ function trim(ctx: CanvasRenderingContext2D, w: number, h: number, remaining: nu
   return { left, top, imageData: width === w && height === h ? data : ctx.getImageData(left, top, width, height) };
 }
 
+/** Panel order, top first. Never include layer names, source text, asset URLs or document IDs. */
+export type OwnedPsdReport = {
+  rasterizedTextLayers: number;
+  layers: ({ kind: Exclude<OwnedCanvasItem["kind"], "text"> }
+    | { kind: "text"; mode: "pixels" }
+    | { kind: "text"; mode: "editable"; font: string })[];
+};
+
 export async function exportOwnedPsd(doc: OwnedCanvasDocument, scope: OwnedExportScope = {},
-    images = createOwnedExportImages(scope), onReport?: (report: { rasterizedTextLayers: number }) => void) {
+    images = createOwnedExportImages(scope), onReport?: (report: OwnedPsdReport) => void) {
   const scene = selectOwnedExportScene(doc, scope);
   // Match the PSD writer's 8-bit opacity. No recoverable type data at zero.
   scene.document.items = scene.document.items.filter(item => Math.round(item.opacity * 255) > 0);
@@ -101,7 +109,7 @@ export async function exportOwnedPsd(doc: OwnedCanvasDocument, scope: OwnedExpor
   const render = ownedLayerRenderer(scene, scope, images);
   const scratch = context(w, h, true), composite = context(w, h);
   const children: Layer[] = [];
-  let rasterizedTextLayers = 0;
+  const layers: OwnedPsdReport["layers"] = [];
   let remaining = MAX_RETAINED_PIXELS;
   try {
     composite.drawImage(await render(), 0, 0, w, h);
@@ -111,23 +119,25 @@ export async function exportOwnedPsd(doc: OwnedCanvasDocument, scope: OwnedExpor
       scratch.drawImage(image, 0, 0);
       const pixels = trim(scratch, w, h, remaining);
       if (!pixels) continue; // Fully clipped or transparent, like the canvas export.
-      let text: LayerTextData | undefined;
+      let text: ReturnType<typeof textLayer>;
       if (item.kind === "text" && item.text) {
         if (item.opacity < 1 && !pixels.imageData.data.some((byte, i) => i % 4 === 3 && Math.round(byte * item.opacity) > 0)) continue;
         scratch.clearRect(0, 0, 1, 1);
         scratch.fillStyle = item.fill ?? "#202027";
         scratch.fillRect(0, 0, 1, 1);
         text = textLayer(item, scene, scratch.getImageData(0, 0, 1, 1).data, scratch);
-        if (!text) rasterizedTextLayers++;
       }
       remaining -= pixels.imageData.width * pixels.imageData.height;
       children.push({ ...pixels, opacity: item.opacity, name: layerName(item, children.length, !!text), text });
+      if (item.kind !== "text") layers.push({ kind: item.kind });
+      else if (text) layers.push({ kind: "text", mode: "editable", font: text.style.font.name });
+      else layers.push({ kind: "text", mode: "pixels" });
     }
     if (!children.length) throw new Error("画面内没有可见像素，请检查选区或图层。");
     const result = writePsd({ width: w, height: h, imageData: composite.getImageData(0, 0, w, h), children },
       { noBackground: true, generateThumbnail: false, trimImageData: false });
     const blob = new Blob([result], { type: "image/vnd.adobe.photoshop" });
-    onReport?.({ rasterizedTextLayers });
+    onReport?.({ layers: layers.reverse(), rasterizedTextLayers: layers.filter(l => l.kind === "text" && l.mode === "pixels").length });
     return blob;
   } finally {
     scratch.canvas.width = composite.canvas.width = 0;

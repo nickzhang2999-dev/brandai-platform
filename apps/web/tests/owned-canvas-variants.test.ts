@@ -1,4 +1,5 @@
 import { crc32 } from "node:zlib";
+import { writePsd } from "ag-psd";
 import sharp from "sharp";
 import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 import { decodeOwnedCanvas, encodeOwnedCanvas } from "../src/lib/owned-canvas-codec";
@@ -153,7 +154,7 @@ describe("PNG delivery archive", () => {
     const bytes = Buffer.from(await file.arrayBuffer());
     expect(encoder).toHaveBeenCalledTimes(2);
     expect(bytes.readUInt32LE(bytes.length - 22)).toBe(0x06054b50);
-    expect(bytes.readUInt16LE(bytes.length - 12)).toBe(3);
+    expect(bytes.readUInt16LE(bytes.length - 12)).toBe(4);
     let central = bytes.readUInt32LE(bytes.length - 6);
     for (const v of selected) {
       expect(bytes.readUInt32LE(central)).toBe(0x02014b50);
@@ -167,6 +168,14 @@ describe("PNG delivery archive", () => {
       expect(await sharp(png).metadata()).toMatchObject({ width: w, height: h });
       central += n + 46;
     }
+    const readmeLength = bytes.readUInt16LE(central + 28);
+    expect(bytes.subarray(central + 46, central + 46 + readmeLength).toString()).toBe("README.txt");
+    const readmeOffset = bytes.readUInt32LE(central + 42) + 30 + readmeLength;
+    const readme = bytes.subarray(readmeOffset, readmeOffset + bytes.readUInt32LE(central + 20)).toString();
+    expect(readme).toContain("本包仅含平面 PNG");
+    expect(readme).toContain("square-1080x1080.png");
+    expect(readme).not.toMatch(/￥89|已隐藏|shape:|image\.png|landscape|\.psd/);
+    central += 46 + readmeLength;
     const nameLength = bytes.readUInt16LE(central + 28);
     expect(bytes.subarray(central + 46, central + 46 + nameLength).toString()).toBe("manifest.json");
     const offset = bytes.readUInt32LE(central + 42) + 30 + nameLength;
@@ -184,8 +193,15 @@ describe("PNG delivery archive", () => {
     await expect(exportVariantZip(doc, master, ["shape:unrelated"])).rejects.toThrow();
     await expect(exportVariantZip(doc, master, [frame], { active: () => false })).rejects.toThrow();
     await expect(exportVariantZip(edit(doc, frame, { hidden: true }), master, [frame])).rejects.toThrow();
-    vi.spyOn(render,"exportOwnedPng").mockResolvedValue(new Blob(["bad"]));
-    await expect(exportVariantZip(doc, master, [frame])).rejects.toThrow();
+    const png = await sharp({ create: { width: 1080, height: 1080, channels: 4, background: "white" } }).png().toBuffer();
+    const renderPng = vi.spyOn(render,"exportOwnedPng").mockResolvedValue(new Blob([new Uint8Array(png.subarray(0, 33))]));
+    await expect(exportVariantZip(doc, master, [frame])).rejects.toThrow(/图片格式/);
+    const blob = new Blob([new Uint8Array(png)]);
+    let active = true;
+    const stream = blob.stream.bind(blob);
+    vi.spyOn(blob, "stream").mockImplementation(() => { active = false; return stream(); });
+    renderPng.mockResolvedValue(blob);
+    await expect(exportVariantZip(doc, master, [frame], { active: () => active })).rejects.toThrow(/画布已变化/);
   });
   it("requires an existing link and a safely renderable master, even when no channels are checked",async()=>{
     const doc=await createOwnedVariants(fixture(),master,["square"]);
@@ -201,7 +217,7 @@ describe("PNG delivery archive", () => {
     spy.mockResolvedValue(new Blob([new Uint8Array(bytes)]));
     const zip=await exportVariantZip(doc,master,[],{includeMaster:true});
     const data=Buffer.from(await zip.arrayBuffer());
-    expect(data.readUInt16LE(data.length-12)).toBe(2);
+    expect(data.readUInt16LE(data.length-12)).toBe(3);
     expect(data.includes("master-540x540.png")).toBe(true);
   });
   it("bounds file size before reading the PSD, verifies its frame and never publishes a partial ZIP", async () => {
@@ -219,9 +235,25 @@ describe("PNG delivery archive", () => {
     invalid.mockResolvedValue(large);
     await expect(exportVariantZip(doc, master, [frame], { includePsd: true })).rejects.toThrow(/64 MiB/);
     const onRasterizedText = vi.fn();
+    invalid.mockResolvedValue(new Blob([header.buffer]));
+    await expect(exportVariantZip(doc, master, [frame], { includePsd: true })).rejects.toThrow(/PSD 格式/);
+    const width = 1080, height = 1080;
+    const pixels = { width: 1, height: 1, data: Uint8ClampedArray.from([10, 15, 20, 255]) };
+    const psdFile = new Blob([writePsd({ width, height, imageData: { width, height, data: new Uint8ClampedArray(width * height * 4) },
+      children: [{ name: "文字 1", imageData: pixels }] }, { noBackground: true, generateThumbnail: false })]);
+    invalid.mockResolvedValue(psdFile);
+    await expect(exportVariantZip(doc, master, [frame], { includePsd: true, onRasterizedText })).rejects.toThrow(/图层清单/);
+    expect(onRasterizedText).not.toHaveBeenCalled();
+    const layerReport: psd.OwnedPsdReport = { rasterizedTextLayers: 1, layers: [{ kind: "text", mode: "pixels" }] };
     invalid.mockImplementation(async (_doc, _scope, _images, report) => {
-      report?.({ rasterizedTextLayers: 1 });
-      return new Blob([header.buffer]);
+      report?.({ ...layerReport, rasterizedTextLayers: 0 });
+      return psdFile;
+    });
+    await expect(exportVariantZip(doc, master, [frame], { includePsd: true, onRasterizedText })).rejects.toThrow(/图层清单/);
+    expect(onRasterizedText).not.toHaveBeenCalled();
+    invalid.mockImplementation(async (_doc, _scope, _images, report) => {
+      report?.(layerReport);
+      return psdFile;
     });
     const packed = await exportVariantZip(doc, master, [frame], { includePsd: true, onRasterizedText });
     expect(onRasterizedText.mock.calls).toEqual([[1]]);
@@ -229,9 +261,10 @@ describe("PNG delivery archive", () => {
     const central = data.length - 22 - 46 - "manifest.json".length;
     const start = data.readUInt32LE(central + 42) + 30 + "manifest.json".length;
     const manifest = JSON.parse(data.subarray(start, start + data.readUInt32LE(central + 20)).toString());
-    expect(manifest.frames).toMatchObject([{ psd: "square-1080x1080.psd", rasterizedTextLayers: 1 }]);
+    expect(manifest.frames).toMatchObject([{ psd: "square-1080x1080.psd", rasterizedTextLayers: 1, editableTextLayers: 0,
+      psdLayers: layerReport.layers, psdCheck: { bytes: psdFile.size, crc32: crc32(Buffer.from(await psdFile.arrayBuffer())).toString(16).padStart(8, "0") } }]);
     invalid.mockImplementation(async (_doc, _scope, _images, report) => {
-      report?.({ rasterizedTextLayers: 1 });
+      report?.(layerReport);
       return new Blob(["invalid"]);
     });
     onRasterizedText.mockClear();

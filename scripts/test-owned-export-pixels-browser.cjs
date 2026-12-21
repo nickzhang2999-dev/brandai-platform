@@ -123,7 +123,10 @@ let browser,server;
       exact:rgba.every((channel,i)=>channel===psd.imageData.data[i]),
       neutral:children.slice(2).every(layer=>/^文字 \d+$/.test(layer.name) && layer.imageData.data.some((n,i)=>i%4===3&&n>0)) };
   });
-  assert.deepEqual(clipped, {reports:[{rasterizedTextLayers:4},{rasterizedTextLayers:0}], leaked:false, failed:true,
+  const label={kind:'text',mode:'editable',font:'ArialMT'};
+  assert.deepEqual(clipped, {reports:[
+    {rasterizedTextLayers:4,layers:[...Array(4).fill({kind:'text',mode:'pixels'}),label,{kind:'frame'}]},
+    {rasterizedTextLayers:0,layers:[label]}], leaked:false, failed:true,
     unchanged:true, selectedText:'MINT', count:6, types:['MINT'], exact:true, neutral:true});
   console.log(JSON.stringify(clipped));
   console.log(JSON.stringify(layers));
