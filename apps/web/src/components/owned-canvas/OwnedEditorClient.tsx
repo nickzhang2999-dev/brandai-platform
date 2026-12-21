@@ -971,6 +971,8 @@ export function OwnedEditorClient({ inspirationId, imageNotice, workspaceId, pro
     if (!material || !current || !alive.current || apiRef.current!==api || !writableRef.current || current.assetId!==item.assetId ||
       current.assetSha256!==item.assetSha256 || current.crop || current.flipX || current.flipY || Math.abs(current.rotation)>1e-6)
       throw new Error("原图片或画布已变化，请重新打开蒙版工具。");
+    if(repair && Math.abs((current.w/current.h)/(material.width/material.height)-1)>1e-4)
+      throw new Error("这张图片已拉伸，请先恢复原始比例再审稿。");
     if(repair && (docRef.current!==saved.document || viewRef.current?.revision!==saved.revision ||
       saved.revision!==repair.origin.revision || current.assetSha256!==repair.target.assetSha256 ||
       id!==repair.target.shapeId || isSolImageLayer(current) || !imageTools?.inpaint.available ||
@@ -1756,7 +1758,8 @@ export function OwnedEditorClient({ inspirationId, imageNotice, workspaceId, pro
         <section ref={toolDialog} role="dialog" aria-modal="true" aria-label={panel === "layers" ? "图片分层" : panel === "materials" ? "品牌素材" : panel === "settings" ? "素材与画框" : "任务记录"} className="flex max-h-[90%] w-full max-w-md flex-col rounded-3xl border border-border bg-card shadow-lg">
           <header className="flex shrink-0 items-center justify-between border-b border-border p-4"><h2 className="text-sm font-semibold">{panel === "layers" ? "图片分层" : panel === "materials" ? "品牌素材" : panel === "settings" ? "素材与画框" : "任务记录"}</h2><button aria-label="关闭工具窗口" onClick={resumeDesk}>×</button></header>
           <div className="min-h-0 space-y-3 overflow-y-auto p-4">
-            {!!notice && panel && panel !== "generate" && <p role="status" className="text-xs leading-6" data-testid="owned-notice">{notice}</p>}
+            {!!notice && panel && !["generate","objects","tasks"].includes(panel) &&
+              <p role="status" className="text-xs leading-6" data-testid="owned-notice">{notice}</p>}
             {<div hidden={panel !== "layers"}><OwnedLayerPanel key={projectId} api={apiRef.current} workspaceId={workspaceId} projectId={projectId} userId={userId} document={document} selectedIds={selectedIds} readOnly={!canEdit} onPrepare={prepareLayers} onPlace={insertLayers} onTasks={setLayerTasks}
               backgroundRepair={{ available: imageTools?.inpaint.available ?? false, reason: imageTools?.inpaint.reason ?? (!imageTools ? "正在确认背景修复能力…" : null), pending: pendingImageTool || pendingGeneration || submitting || generationRecoveryBlocked, onRepair: repairLayerBackground }} /></div>}
             <span className="sr-only" data-testid="owned-draft-status" data-draft-state={draft.state}>{draft.error || draft.state}</span>
