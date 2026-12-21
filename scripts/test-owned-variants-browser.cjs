@@ -200,6 +200,26 @@ async function inspectZip(file, includePsd) {
   await close();await button('撤销').click();await checkCopy(['¥79','¥99','¥89','¥89']);
   await button('重做').click();await checkCopy(['¥79','¥99','¥79','¥79']);
   await open();
+  // Pause the actual image read. Cancellation must finish before we allow a
+  // late response, and the next explicit download must still work.
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const downloads = [];
+  const observe = d => downloads.push(d.suggestedFilename());
+  page.on('download',observe);
+  await page.route(origin+'/product.png', async route=>{
+    await held;
+    await route.continue().catch(()=>{});
+  }, {times:1});
+  try {
+    await action('download').click();
+    await page.locator('dialog [role=status]').filter({hasText:/1 \/ 3 · 核对原图和图层/}).waitFor();
+    await page.getByText(/^已用 [1-9]\d* 秒$/).waitFor();
+    assert.equal(await action('download').isDisabled(),true);
+    await button('停止打包').click();
+    await page.getByText(/已停止打包，未下载文件/).waitFor();
+    assert.equal(await action('download').isEnabled(),true);
+  } finally { release(); }
   for(const includePsd of [false,true]) {
     const checkbox=page.getByLabel('同时打包可编辑 PSD');
     assert.equal(await checkbox.isChecked(),false);
@@ -214,6 +234,8 @@ async function inspectZip(file, includePsd) {
     await download.saveAs(file);await inspectZip(file,includePsd);
     await page.locator('dialog [role=status]').filter({hasText:includePsd ? /1 个文字层只保留可见像素.*README.txt/ : /README.txt 查看逐稿说明/}).waitFor();
   }
+  assert.equal(downloads.length,2);
+  page.off('download',observe);
   await close();await page.evaluate(()=>window.clipSquare());await open(['方图']);
   let invalidDownload=false;
   page.on('download',()=>{invalidDownload=true;});

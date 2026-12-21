@@ -23,6 +23,32 @@ beforeEach(() => vi.stubGlobal("createImageBitmap", vi.fn(async (blob: Blob) => 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("owned tools self-contained export", () => {
+  it("distinguishes a stalled image body from cancellation without retrying", async () => {
+    vi.useFakeTimers();
+    try {
+      const image = item("first", { kind: "image", url: "/image.png" });
+      const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) =>
+        new Response(new ReadableStream<Uint8Array>({
+          start(stream) {
+            init!.signal!.addEventListener("abort", () => stream.error(init!.signal!.reason), { once: true });
+          },
+        }), { headers: { "content-type": "image/png" } }));
+      const assets = createOwnedExportImages({ origin, fetcher });
+      const timeout = expect(assets.read(image, 1024)).rejects.toThrow("超过 15 秒");
+      await vi.advanceTimersByTimeAsync(15_000);
+      await timeout;
+      const cancel = new AbortController();
+      const next = createOwnedExportImages({ origin, fetcher, signal: cancel.signal });
+      const stopped = expect(next.read(image, 1024)).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(1);
+      cancel.abort();
+      await stopped;
+      await expect(next.read(image, 1024)).rejects.toMatchObject({ name: "AbortError" });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("shares validated bytes for adjacent frames while retaining byte and origin checks", async () => {
     const bytes = await sharp({ create: { width: 8, height: 8, channels: 4, background: "white" } }).png().toBuffer();
     const first = item("first", { kind: "image", url: "/image.png" });

@@ -120,7 +120,8 @@ function header(name: Uint8Array, length: number, crc: number, offset?: number) 
 export async function exportVariantZip(doc: OwnedCanvasDocument, master: string, frames: readonly string[],
   options: { includePsd?: boolean; includeMaster?: boolean; active?: () => boolean;
     onRasterizedText?: (count: number) => void;
-    progress?: (label: string, index: number, total: number) => void } = {}) {
+    signal?: AbortSignal;
+    progress?: (label: string, index: number, total: number, stage: string) => void } = {}) {
   const links = readOwnedVariants(doc).filter(e => e.master === master);
   const entries = links.filter(e => frames.includes(e.frame));
   if (!links.length || (!entries.length && !options.includeMaster) || entries.length !== frames.length || entries.length > 3)
@@ -134,6 +135,7 @@ export async function exportVariantZip(doc: OwnedCanvasDocument, master: string,
   const manifest: PackedFrame[] = [];
   let count = 0, offset = 0, directorySize = 0, rasterizedTotal = 0;
   function check() {
+    options.signal?.throwIfAborted();
     if (options.active && !options.active()) throw new Error("画布已变化，已停止打包。");
   }
   async function add(filename: string, blob: Blob) {
@@ -151,7 +153,7 @@ export async function exportVariantZip(doc: OwnedCanvasDocument, master: string,
     count++;
     return { bytes: blob.size, crc32: (crc >>> 0).toString(16).padStart(8, "0") };
   }
-  const images = createOwnedExportImages({}, check);
+  const images = createOwnedExportImages({ signal: options.signal }, check);
   for (const [index, e] of requested.entries()) {
     check();
     const frame = doc.items.find(i => i.id === e.frame);
@@ -161,11 +163,13 @@ export async function exportVariantZip(doc: OwnedCanvasDocument, master: string,
     const scene = selectOwnedExportScene(doc, scope);
     const { w, h } = scene.bounds;
     const label = e.size === "master" ? "母稿" : variantSizes[e.size].label;
-    options.progress?.(label, index + 1, requested.length);
+    const progress = (stage:string) => options.progress?.(label, index + 1, requested.length, stage);
+    progress("核对原图和图层");
     images.retain(scene);
     const visible = await inspectContent(scene, check, images);
     check();
     const base = e.size + "-" + w + "x" + h;
+    progress("导出 PNG");
     const png = await exportOwnedPng(doc, { ...scope, pngResolution: 1 }, images);
     const view = new DataView(await png.slice(0, 24).arrayBuffer());
     if (png.size <= 33 || view.byteLength < 24 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a ||
@@ -175,6 +179,7 @@ export async function exportVariantZip(doc: OwnedCanvasDocument, master: string,
       png: base + ".png", pngCheck: await add(base + ".png", png) };
     if (options.includePsd) {
       check();
+      progress("写入 PSD 图层");
       const { exportOwnedPsd } = await import("./owned-canvas-psd");
       let report: OwnedPsdReport | undefined;
       const psd = await exportOwnedPsd(doc, scope, images, value => { report = value; });
@@ -193,6 +198,7 @@ export async function exportVariantZip(doc: OwnedCanvasDocument, master: string,
     }
     manifest.push(row);
   }
+  options.progress?.("全部画幅", requested.length, requested.length, "生成清单和交付包");
   await add("README.txt", new Blob([deliveryReadme(manifest)]));
   await add("manifest.json", new Blob([JSON.stringify({ frames: manifest,
     note: "单位为像素。按画框逐层渲染，完全裁掉、隐藏或透明的图层不计入数量。crc32 为十六进制。" +

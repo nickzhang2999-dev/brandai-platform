@@ -3,7 +3,7 @@ import { getOwnedArrowBoundsPoints, getOwnedArrowMarker, getOwnedImageLayout, ge
 
 export type OwnedExportScope = { itemIds?: string[]; frameId?: string; expandGroups?: boolean };
 export type OwnedPngResolution = "source" | 1 | 2;
-export type OwnedExportOptions = OwnedExportScope & { origin?: string; fetcher?: typeof fetch; pngResolution?: OwnedPngResolution };
+export type OwnedExportOptions = OwnedExportScope & { origin?: string; fetcher?: typeof fetch; pngResolution?: OwnedPngResolution; signal?: AbortSignal };
 type ExportBounds = { x: number; y: number; w: number; h: number };
 export type OwnedExportScene = { document: OwnedCanvasDocument; bounds: ExportBounds; frame?: OwnedCanvasItem };
 const MAX_PIXELS = 16_000_000, MAX_SIDE = 8192, MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -126,7 +126,10 @@ async function embeddedImage(url: string, options: OwnedExportOptions, budget: n
   if (budget <= 0) throw exportTooLarge();
   const readLimit = Math.min(MAX_IMAGE_BYTES, budget);
   const readTooLarge = () => budget < MAX_IMAGE_BYTES ? exportTooLarge() : new Error("素材超过导出读取上限。");
+  options.signal?.throwIfAborted();
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 15_000);
+  const cancel = () => controller.abort();
+  options.signal?.addEventListener("abort", cancel, {once:true});
   try {
     const response = await (options.fetcher ?? fetch)(resolved.href, { credentials: "same-origin", redirect: "error", signal: controller.signal });
     if (!response.ok || response.redirected || (response.url && new URL(response.url).origin !== origin)) throw new Error("有图片读取失败，导出已取消，避免生成缺图文件。");
@@ -162,7 +165,14 @@ async function embeddedImage(url: string, options: OwnedExportOptions, budget: n
     let binary = "";
     for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
     return { data: `data:${mime};base64,${btoa(binary)}`, bytes: length, ...size };
-  } finally { clearTimeout(timer); }
+  } catch (error) {
+    if (controller.signal.aborted && !options.signal?.aborted)
+      throw new Error("读取原图超过 15 秒，已停止导出。请检查网络或素材是否可用，再手动导出。");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", cancel);
+  }
 }
 
 function shapeMarkup(item: OwnedCanvasItem, index: number, image?: string): string {

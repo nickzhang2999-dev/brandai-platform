@@ -38,6 +38,15 @@ export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDo
   const allowed = useRef(!readOnly);
   allowed.current = !readOnly;
   const [busy, setBusy] = useState("");
+  const download = useRef<AbortController | null>(null);
+  const [seconds, setSeconds] = useState<number | null>(null);
+  const packaging = seconds !== null;
+  useEffect(() => {
+    if (!packaging) return;
+    const started = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [packaging]);
   const [report, setReport] = useState("");
   const [review, setReview] = useState<(VariantPlan & { snapshot: Doc }) | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
@@ -75,26 +84,29 @@ export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDo
   useEffect(() => {
     const element = dialog.current!;
     element.showModal();
-    return () => element.close();
+    return () => { download.current?.abort(); element.close(); };
   }, []);
 
   function reset() {
     setReview(null); setPicked([]); setReport("");
   }
   async function run(action: "create" | "preview" | "sync" | "download") {
-    if (busy) return;
+    if (busy || download.current) return;
+    const controller = action === "download" ? new AbortController() : null;
+    download.current = controller;
+    if (controller) setSeconds(0);
     setBusy(action === "download" ? "正在逐张导出…" : "正在核对画框…");
     setReport("");
-    const active = () => !!dialog.current?.open && currentDocument() === doc && (action === "download" || allowed.current);
+    const active = () => !controller?.signal.aborted && !!dialog.current?.open && currentDocument() === doc && (action === "download" || allowed.current);
     const check = () => { if (!active()) throw new Error("画布或编辑权限已变化，请重新核对。"); };
     try {
       check();
       if (action === "download") {
         let rasterized = 0;
         const zip = await exportVariantZip(doc, master, selected, {
-          active, includePsd, includeMaster,
+          active, includePsd, includeMaster, signal: controller?.signal,
           onRasterizedText: count => { rasterized = count; },
-          progress: (name, index, total) => setBusy("正在打包" + name + " · " + index + " / " + total),
+          progress: (name, index, total, stage) => setBusy(name + " · " + index + " / " + total + " · " + stage),
         });
         check();
         const a = window.document.createElement("a");
@@ -124,8 +136,14 @@ export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDo
       }
       const message = action === "create" ? "已在画布右侧创建 " + sizes.length + " 个画框。请检查留白与图文位置。" : "已同步 " + changes.length + " 处文案。请检查文字是否超出边界。";
       setReport(message); onNotice(message);
-    } catch (error) { setReport(error instanceof Error ? error.message : "操作未完成，请重新查看画布。"); }
-    finally { setBusy(""); }
+    } catch (error) {
+      setReport(controller?.signal.aborted ? "已停止打包，未下载文件。可调整选择后重新打包。" :
+        error instanceof Error ? error.message : "操作未完成，请重新查看画布。");
+    } finally {
+      download.current = null;
+      setSeconds(null);
+      setBusy("");
+    }
   }
 
   return <dialog ref={dialog} aria-label="多尺寸交付" onCancel={close} onKeyDown={e => e.stopPropagation()}
@@ -210,6 +228,14 @@ export function VariantsDialog({ document: doc, selectedIds, readOnly, currentDo
         </>)}
       </section>}
     </fieldset>}
-    <p role="status" className="mt-3 text-xs leading-5 text-muted-foreground">{busy || report}</p>
+    <div className="mt-3 flex items-center justify-between gap-2 text-xs leading-5 text-muted-foreground">
+      <p role="status">{busy || report}</p>
+      {seconds !== null && <>
+        <span className="shrink-0 tabular-nums">已用 {seconds} 秒</span>
+        <button type="button" className={button+" shrink-0"} onClick={() => {
+          download.current?.abort(); setBusy("正在停止打包…");
+        }}>停止打包</button>
+      </>}
+    </div>
   </dialog>;
 }
