@@ -32,7 +32,7 @@ exports.run = async ({context, origin, fixture, fixturePng, contracts, check, se
   const target = {shapeId:'shape:'+source.assetId, assetSha256:source.assetSha256};
   const visualHash = hash('synthetic-render'), requestId = 'svi_' + hash('fixture').slice(0,32);
   const originLink = {taskId:'sco_' + hash('canvas-review'), revision, area:2};
-  let invalid = true, task, receiptAvailable=false;
+  let invalid = true, task, receiptAvailable=false, historical;
   const row = () => ({
     id:originLink.taskId, status:'SUCCEEDED', revision, error:null,
     message:'核对两稿的结构差异', recommendation:'请复核第二稿左侧的长带。',
@@ -80,6 +80,7 @@ exports.run = async ({context, origin, fixture, fixturePng, contracts, check, se
     if(path==='/workflow/assets')return reply(contracts.workflowAssets(projectId,saved,materials().map(m=>({
       sha256:m.assetSha256,url:m.url,mimeType:m.mimeType,
     }))));
+    if(path==='/studio/generation' && historical)return reply(url.searchParams.has('requestId') ? historical : {requests:[historical]});
     if(path==='/studio/generation')return reply(url.searchParams.has('requestId') ? task : {requests:receiptAvailable?[task]:[]});
     if(path===base+'/studio-image-tools' && url.searchParams.has('mutationId')){
       return receiptAvailable && task && url.searchParams.get('mutationId')===task.mutationId
@@ -110,6 +111,33 @@ exports.run = async ({context, origin, fixture, fixturePng, contracts, check, se
     await enter();
     assert.equal(await open.count(),0);
     invalid=false;
+    setStage('review-repair-failed-readback');
+    const failure='选区内没有可见变化。未替换原图，系统不会自动重发。';
+    const unknown='未取得修订图。请核对原任务，系统不会自动重发。';
+    for(const [error,expected] of [[failure,failure],[failure+'private-provider-detail',unknown]]){
+      // Load an existing failed task, without submitting another edit.
+      historical=contracts.StudioGenerationView.parse({
+        requestId:'repair-history', projectId, mutationId:crypto.randomUUID(), generationId:'repair-history-generation',
+        reviewOrigin:originLink, mode:'modify', sourceShapeId:target.shapeId,
+        status:'FAILED', progress:null, expiresAt:'2099-01-01T00:00:00.000Z',
+        archiveExpiresAt:null, archiveProcessingExpiresAt:null, displayText:'移除左侧长带',
+        resultState:'NOT_REQUESTED', results:[], error, archiveError:null, canRetryArchive:false,
+      });
+      await enter();
+      const region=page.getByRole('region',{name:'根据审稿修正'});
+      await region.getByText(expected,{exact:true}).waitFor();
+      assert.equal(await open.count(),0);
+      assert.doesNotMatch(await region.innerText(),/先预览选区|private-provider-detail/);
+      await button('查看图区 2 的修正记录').click();
+      const card=page.locator('[data-task-id="repair-history"]');
+      await card.getByRole('alert').waitFor();
+      assert.equal(await card.getByRole('alert').innerText(),expected);
+      assert.doesNotMatch(await card.textContent(),/private-provider-detail|重新编辑|复审修订图/);
+      assert.equal(saved,canvas);
+      assert.deepEqual(posts,[]);
+    }
+    historical=undefined;
+    check('review-repair-shows-safe-failure-on-review-and-task-with-no-new-post');
     setStage('review-repair-open');
     await enter();
     await open.hover();

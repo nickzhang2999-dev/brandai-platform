@@ -53,6 +53,32 @@ try {
   assert.deepEqual(critique.review.evidence,["标题下方与商品相距两像素"]);
   assert(!("delivery" in critique) && !("objectPreviewId" in critique));
   console.log("Offline DSH passed: read-only single-frame critique with matching hash and evidence");
+  const session=randomBytes(32).toString("hex");
+  for(const phase of ["begin","miss","finish"]){
+    const calls:ExecutionEvent[]=[];
+    const reply=await planSessionBrief({product:"器物",brand:"样片",goal:"",audience:"",rules:[],
+      approvedCopy:"",visualRequirements:"",referencePlanning:true},
+      {message:"同一器物要方图和横幅。只提方案，暂不出图。study-"+phase,access:"suggest"},
+      {id:session,affinity:"fixture",resume:phase!=="begin",audience:""},25000,
+      {canvas:{name:"画布",revision:1},work:[],vision:{versionId:null,checkedHash:null,evidence:[]}},
+      6,new AbortController().signal,undefined,async()=>assert.fail(),
+      {record:async event=>{calls.push(event);},claimRepair:async()=>assert.fail("Unexpected repair during "+phase+JSON.stringify(calls.filter(e=>e.kind==="invalid_output")))},false,
+      {readReference:async args=>{
+        assert.deepEqual(args,{ref:"R-studio"});
+        return {status:"read",remaining:0,cases:[{title:"工作室用光"}]};
+      }});
+    assert.equal(calls.filter(e=>e.kind==="model_dispatch").length,3);
+    assert.equal(calls.filter(e=>e.kind==="model_response").length,reply.audit.providerCalls);
+    if(phase==="miss"){
+      assert(reply.kind==="review" && reply.review.question && !("design" in reply));
+      assert.deepEqual(reply.audit.skills,["design-research"]);
+      assert.deepEqual(reply.review.directions?.items.map(i=>i.draftNumber),[1,2]);
+    }else if(phase==="finish"){
+      assert(reply.kind==="design" && reply.audit.skills.includes("product-imagery"));
+      assert.deepEqual(reply.design.items.map(i=>i.ratio),["1:1","16:9"]);
+    }
+  }
+  console.log("Offline DSH passed: resumed research, two text drafts retained, fresh production skill before proposal");
 } finally {
   await rm(home,{recursive:true,force:true});
 }

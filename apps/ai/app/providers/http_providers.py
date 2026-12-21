@@ -350,19 +350,49 @@ def _estimate_cost_usd(
     return round(per * n, 4) if per is not None else None
 
 
-def _extract_image_refs(data: dict[str, Any], *, prefer_inline: bool = False) -> list[str]:
+def _extract_image_refs(data: dict[str, Any]) -> list[str]:
     """Accept OpenAI-style {data:[{url|b64_json}]}. b64 → data: URL."""
     refs: list[str] = []
     for item in data.get("data", []):
-        # The Studio tool path never follows provider URLs. A gateway can
-        # include both a link and the actual image on the same result.
-        if prefer_inline and item.get("b64_json") and not str(item.get("url", "")).startswith("data:"):
-            refs.append(f"data:image/png;base64,{item['b64_json']}")
-        elif item.get("url"):
+        if item.get("url"):
             refs.append(item["url"])
         elif item.get("b64_json"):
             refs.append(f"data:image/png;base64,{item['b64_json']}")
     return refs
+
+
+def _studio_edit_png(response: httpx.Response) -> str:
+    """Normalize the transport only. Studio still decodes and checks every PNG."""
+    from ..studio_edit_schemas import STUDIO_EDIT_MAX_BYTES
+
+    prefix = "data:image/png;base64,"
+    content_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if content_type == "image/png":
+        raw = response.content
+        if len(raw) > STUDIO_EDIT_MAX_BYTES or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ImageResponseError("Invalid binary PNG", issue="EDIT_IMAGE")
+        return prefix + base64.b64encode(raw).decode("ascii")
+
+    # One requested edit must identify exactly one result. A response carrying
+    # an error, several items or just a link cannot authorize a second request.
+    body = response.json()
+    items = body.get("data") if isinstance(body, dict) and body.get("error") is None else None
+    if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict) or items[0].get("error") is not None:
+        raise ImageResponseError("Expected one image edit result", issue="EDIT_PAYLOAD")
+    item = items[0]
+    url = item.get("url")
+    value = url if isinstance(url, str) and url.startswith(prefix) else item.get("b64_json")
+    if not isinstance(value, str) or not value:
+        if isinstance(url, str) and url.startswith(("https://", "http://")):
+            raise ImageResponseError("Only a remote image was returned", issue="EDIT_REMOTE_ONLY")
+        raise ImageResponseError("No inline image edit result", issue="EDIT_PAYLOAD")
+    # A gateway may put a complete data URI in b64_json, or MIME-fold the
+    # base64. Bound the wrapped string before removing CR/LF. Other characters
+    # and noncanonical padding are rejected by studio_data_bytes.
+    max_encoded = ((STUDIO_EDIT_MAX_BYTES + 2) // 3) * 4
+    if len(value) > len(prefix) + max_encoded + 2 * (max_encoded // 64 + 1):
+        raise ImageResponseError("Inline image exceeds limit", issue="EDIT_IMAGE")
+    return prefix + value.removeprefix(prefix).replace("\r", "").replace("\n", "")
 
 
 def _loads_json_lenient(text: str, *, required: bool = False) -> dict[str, Any]:
@@ -727,7 +757,8 @@ class HttpImageProvider(ImageProvider):
                         self.model,
                     )
                     files: dict[str, Any] = {
-                        "image": ("image.png", img_bytes, "image/png"),
+                        "image": _edit_image_part(img_bytes, 0)[1] if payload.get("studioImageTool")
+                        else ("image.png", img_bytes, "image/png"),
                     }
                     # 局部重画:payload 带 mask(前端涂抹的黑白蒙版 data-URI)时,归一成
                     # OpenAI 需要的 RGBA 蒙版(涂抹区透明=编辑)并作为 multipart 文件上传。
@@ -765,7 +796,7 @@ class HttpImageProvider(ImageProvider):
                 status = r.status_code
                 r.raise_for_status()
                 failure_stage = "response"
-                refs = _extract_image_refs(r.json(), prefer_inline=bool(payload.get("studioImageTool")))
+                refs = [_studio_edit_png(r)] if payload.get("studioImageTool") else _extract_image_refs(r.json())
                 if not refs:
                     raise ValueError("provider returned no image refs")
                 if isinstance(sent_prompt, str):
@@ -775,7 +806,7 @@ class HttpImageProvider(ImageProvider):
             error = type(exc).__name__
             if isinstance(exc, httpx.HTTPError):
                 exc._novart_failure_stage = failure_stage
-            elif failure_stage == "response":
+            elif failure_stage == "response" and not isinstance(exc, ImageResponseError):
                 raise ImageResponseError("Invalid image edit provider response",
                                          issue="EDIT_PAYLOAD" if payload.get("studioImageTool") else None) from None
             raise

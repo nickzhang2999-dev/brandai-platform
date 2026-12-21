@@ -175,7 +175,17 @@ async def run_studio_image_tool(req: StudioEditRequest, provider, *, brand_const
         # Server compositing preserves every unpainted decoded source pixel,
         # even if a provider edits outside its advertised mask.
         blend = inward_blend_weights(mask) if req.imageTool.maskEdge == "soft" else mask
-        result = Image.composite(result, source.convert("RGBA"), blend)
+        # An inpaint supplies paint, not an eraser. An empty patch must not
+        # punch holes through the source, even inside an approved selection.
+        original = source.convert("RGBA")
+        if result.getchannel("A").getextrema()[0] < 255:
+            paint = result.getchannel("A").point(lambda a: 255 if a else 0)
+            blend = ImageChops.multiply(blend, paint)
+        result = Image.composite(result, original, blend)
+        # Compare all channels after compositing. Mask area is not proof that
+        # the provider changed anything inside it, including with a soft edge.
+        if ImageChops.difference(original, result).getbbox(alpha_only=False) is None:
+            raise ImageResponseError("No visible change inside the selection", issue="EDIT_NO_CHANGE")
     buffer = io.BytesIO(); result.save(buffer, format="PNG"); body = buffer.getvalue()
     if len(body) > STUDIO_EDIT_MAX_BYTES:
         raise HTTPException(422, "Image tool output exceeds the file budget")

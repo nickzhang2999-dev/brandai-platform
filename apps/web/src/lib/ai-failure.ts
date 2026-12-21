@@ -20,12 +20,30 @@ const imageMessages: Record<NonNullable<AiFailureInfo["imageIssue"]>, string> = 
   EDIT_IMAGE: "返回的图片未通过 PNG 格式和大小检查。",
   EDIT_ASPECT: "返回图片的宽高比与原图和约定尺寸都不匹配。",
   EDIT_RESOLUTION: "返回图片的分辨率低于本次要求。",
+  EDIT_NO_CHANGE: "选区内没有可见变化。",
 };
+const editOutcome = "未替换原图，系统不会自动重发。";
+const editResponseMessages = Object.values(imageMessages).map(reason => reason + editOutcome);
+
+// Generation history stores the public message, not the internal error code.
+// Match whole known messages only, including the original, less specific receipt.
+export function imageEditResponseMessage(error: string | null): string | undefined {
+  if (error === messages.PROVIDER_INVALID_RESPONSE) return messages.PROVIDER_INVALID_RESPONSE;
+  return editResponseMessages.find(message => message === error);
+}
+
+// An accepted review repair is one-shot. Do not infer a charge, a provider
+// outcome or a retry action from an arbitrary historical failure string.
+export function reviewRepairFailureMessage(error: string | null): string {
+  if (error === messages.SOURCE_UNAVAILABLE) return "参考图片读取失败，尚未提交给图片模型。";
+  return imageEditResponseMessage(error) ?? Object.values(messages).find(message => message === error)
+    ?? "未取得修订图。请核对原任务，系统不会自动重发。";
+}
 
 export class AiServiceFailure extends Error {
   constructor(readonly info: AiFailureInfo) {
     super(info.code==="PROVIDER_INVALID_RESPONSE" && info.imageIssue
-      ? imageMessages[info.imageIssue]+"未替换原图，系统不会自动重发。"
+      ? imageMessages[info.imageIssue] + editOutcome
       : messages[info.code]);
     this.name = "AiServiceFailure";
   }

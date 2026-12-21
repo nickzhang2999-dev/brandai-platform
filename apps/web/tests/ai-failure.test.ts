@@ -6,7 +6,7 @@ const envelope = { schemaVersion: 1, error: { code: "PROVIDER_RATE_LIMITED", sta
 describe("bounded safe AI failure transport", () => {
   it.each([
     ["EDIT_PAYLOAD","无法读取"],["EDIT_REMOTE_ONLY","外部链接"],["EDIT_IMAGE","PNG"],
-    ["EDIT_ASPECT","宽高比"],["EDIT_RESOLUTION","分辨率"],
+    ["EDIT_ASPECT","宽高比"],["EDIT_RESOLUTION","分辨率"],["EDIT_NO_CHANGE","没有可见变化"],
   ])("identifies %s without disclosing the provider response or asking for resubmission",async(imageIssue,hint)=>{
     const error={code:"PROVIDER_INVALID_RESPONSE",stage:"response",upstreamStatus:null,imageIssue};
     const result=await readAiFailure(Response.json({schemaVersion:1,error},{status:502}));

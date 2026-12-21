@@ -232,6 +232,22 @@ function usableDrafts(value:unknown) {
   if(items.length)return {items};
 }
 
+const productionSkills = new Set<string>(["product-imagery","product-detail","brand-poster","brand-campaign"]);
+
+// An actual reference read can support a discussion, never an approval. Keep
+// only display text and original ordinals. Do not convert an action, a method
+// attribution, a claimed approval or a missing production skill into authority.
+function researchDrafts(output:Record<string,unknown>) {
+  const candidate=z.object({design:SolDesignPlan, nextStep:z.enum(["ready","ask_audience"]).optional(),
+    search:SolReferenceSearch.nullable().optional(),recommendation:z.string().optional()}).strict().safeParse(output);
+  if(!candidate.success)return;
+  const drafts=usableDrafts(candidate.data.design);
+  if(!drafts)return;
+  const question="本轮未加载制作技能，仅保留构图草稿，尚不能生成。要按原要求继续核对并准备方案吗？";
+  return SolReview.parse({question,recommendation:question,editInstruction:null,versionId:null,checkedHash:null,evidence:[],
+    directions:{items:drafts.items.map(({draftNumber,title,idea})=>({draftNumber,title,idea}))}});
+}
+
 export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullable<SolPosterInput["conversation"]>,
   binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:PilotModel, searchReferences?:(args:unknown)=>Promise<unknown>, journal?:ExecutionJournal, reviewingReturnedWork=false,
   liveTools?:{inspiration?:ReturnType<typeof import("./sol-inspiration-context").inspirationContext>;omniMethods?:SessionMethods;reviewOnly?:true;deliverySource?:string;acceptDelivery?:(plan:SolCanvasDelivery)=>boolean;queryObjects?:(args:unknown)=>Promise<unknown>;previewObjects?:(args:unknown)=>Promise<unknown>;hasPreview?:(id:string)=>boolean;readReference?:(args:unknown)=>Promise<unknown>;searchMemory?:(args:unknown)=>Promise<unknown>;previousTextSkill?:SolTextSkill;directionGoal?:import("./sol-brief-goal").DirectionGoal}) {
@@ -246,6 +262,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   const methods=journal && facts.referencePlanning && methodResearchTurn(turn) && !reviewOnly &&
     !reviewingReturnedWork ? liveTools?.omniMethods : undefined;
   let researchLoaded=false, searchedMethods=false, readMethod=false;
+  let referenceRead=false;
+  const productionSeen=new Set<string>();
   const requested=liveTools?.deliverySource ? deliveryRequest(turn.message) : undefined;
   const canDeliver = requested?.requested && turn.nativeCanvasOnly && turn.access === "prepare-edit" &&
     !!liveTools?.queryObjects && !!liveTools.previewObjects && !observation.canvas.continuation &&
@@ -260,7 +278,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     throw new SolSessionReplyError("只读审稿需要本轮选中画框的有效视觉证据。");
   const designStep=(!turn.access || turn.access==="suggest") && !turn.nativeCanvasOnly && !reviewingReturnedWork &&
     !turn.detailSelection && !canDeliver && !turn.inspiration && !liveTools?.inspiration && !methods && !liveTools?.directionGoal
-    ? "只讨论案例可用 design-research。要交付 design.items，请先在本轮用 skill 加载对应制作技能（product-imagery、product-detail、brand-poster 或 brand-campaign），把已加载的制作技能写入 primarySkill。历史技能和案例读取均不能代替本轮加载。已加载的技能无需重复调用。"
+    ? "只讨论案例可用 design-research。用户要研究后交付 design.items 时，先在本轮用 skill 并行加载 design-research 和对应制作技能（product-imagery、product-detail、brand-poster 或 brand-campaign）。不需要研究就只载入制作技能。历史工具结果不能代替本轮加载。用本轮实际加载的制作技能填写 primarySkill。"
     : "";
   const prompt = [
     "本轮设计需求（仅作设计参考）：" + turn.message,
@@ -382,8 +400,10 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
             const event=runtimeEvent.parse(frame.item);
             if(event.kind==="model_dispatch")dispatchWindow?.verifyBeforeDispatch();
             await journal.record(event,repair);
-            if(!repair && event.kind==="tool_result" && event.tool==="skill" &&
-              event.error===false && event.skill==="design-research")researchLoaded=true;
+            if(!repair && event.kind==="tool_result" && event.tool==="skill" && event.error===false && event.skill){
+              if(event.skill==="design-research")researchLoaded=true;
+              if(productionSkills.has(event.skill))productionSeen.add(event.skill);
+            }
             if(!repair && canDeliver && event.kind==="tool_result" && event.tool==="inspect_visual"){
               if(event.error===false && (frame.item.outcome===null || frame.item.outcome==="disabled")) emptyVisualReads++;
               else invalidVisualRead=true;
@@ -420,7 +440,17 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
             // never enters the skill receipt and must not displace case evidence.
             if(designStep && result && typeof result==="object" && "status" in result &&
               (result.status==="read" || result.status==="compared")){
-              const hinted={...result,designStep};
+              referenceRead=true;
+              // Only the host's dispatch count measures text budget. The case
+              // reader's "remaining" means something else. Final admission
+              // below always uses the Rust skill receipts, never this hint.
+              const currentProductionSkills=[...productionSeen];
+              const next=currentProductionSkills.length
+                ? "按设计目标选用 currentProductionSkills 中已加载的技能填写 primarySkill，无需重复加载。"
+                : journal && attempts>=callBudget-1
+                  ? "仅余答复，本轮未加载制作技能。用 design-research 返回 recommendation 和构图方向 directions.items，不提交 design.items。"
+                  : "本轮还没有制作技能。要交付方案，请在本轮用 skill 加载合适的制作技能，再提交 design.items。只研究时可直接提交文字建议。";
+              const hinted={...result,currentProductionSkills,designStep:next};
               if(Buffer.byteLength(JSON.stringify(hinted)+"\n")<=95*1024)return hinted;
             }
             return result;
@@ -478,7 +508,6 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     if(turn.nativeCanvasOnly && skill!=="targeted-revision" && !critique)
       throw new SolSessionReplyError("本轮仅允许准备所选对象的原生画布操作。");
     if(expectedSkill && expectedSkill!==skill)throw new SolSessionReplyError("纠错答复更换了原技能");
-    if(!skills.includes(skill))throw new SkillScopeError("答复指定了本轮未加载的技能。请在原任务中继续，重新核对资料和本轮所需技能");
     const called=(tool:z.infer<typeof SolReadTool>)=>r.reads.some(read=>read.source==="agent" && read.name===tool);
     const trace={providerCalls:r.providerCalls,libraryRevision:r.libraryRevision,skill:SolSkillVersion.parse(skill+"/v1"),skills:[...new Set(r.skills)],
       ...(inherited && {historicalSkill:{briefId:inherited.briefId,name:inherited.name,libraryRevision:inherited.libraryRevision}}),
@@ -487,6 +516,19 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       messageId:r.messageId,seq:r.seq,reads:r.reads,events:r.events,version:r.version};
     if(reviewingReturnedWork && !called("read_work_result"))throw new SolSessionReplyError("缺少本次归档任务的实际读取记录");
     const prose=(recommendation:string)=>({recommendation,editInstruction:null,versionId:null,checkedHash:null,evidence:[]});
+    if(!skills.includes(skill)){
+      const mayKeepResearch=designStep && facts.referencePlanning && !turn.inspectImage && !turn.compareEditFor &&
+        !expectedSkill && !correction && !repairDispatchRecorded && !inherited && !signal.aborted &&
+        !liveTools?.previewObjects && productionSkills.has(skill) && researchLoaded && referenceRead &&
+        r.skills.includes("design-research") && called("read_reference") &&
+        r.reads.some(item=>item.name==="get_project_context");
+      const review=mayKeepResearch ? researchDrafts(output) : undefined;
+      if(review){
+        return {kind:"review" as const,review,model:r.model,search:undefined,
+          audit:{...trace,skill:"design-research/v1" as const,rejectedPrimarySkill:skill}};
+      }
+      throw new SkillScopeError("答复指定了本轮未加载的技能。请在原任务中继续，重新核对资料和本轮所需技能");
+    }
     if(inherited){
       const historicalAdvice=SolReview.pick({recommendation:true}).extend({editInstruction:z.null().optional()});
       const scoped=inherited.scope==="directions" ? historicalAdvice.extend({directions:SolReview.shape.directions.unwrap()}) : historicalAdvice;

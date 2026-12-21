@@ -14,7 +14,7 @@ export const AiFailureCore = z.object({
 export const AiFailureResponse = z.object({
   schemaVersion: z.literal(1),
   error: AiFailureCore.extend({
-    imageIssue: z.enum(["EDIT_PAYLOAD","EDIT_REMOTE_ONLY","EDIT_IMAGE","EDIT_ASPECT","EDIT_RESOLUTION"]).optional(),
+    imageIssue: z.enum(["EDIT_PAYLOAD","EDIT_REMOTE_ONLY","EDIT_IMAGE","EDIT_ASPECT","EDIT_RESOLUTION","EDIT_NO_CHANGE"]).optional(),
   }).refine(e=>!e.imageIssue || (e.code==="PROVIDER_INVALID_RESPONSE" && e.stage==="response" && e.upstreamStatus===null)),
 }).strict();
 export type AiFailureInfo = z.infer<typeof AiFailureResponse>["error"];

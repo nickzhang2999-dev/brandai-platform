@@ -8,7 +8,7 @@ vi.mock("../src/lib/studio-generation-edit", () => ({ studioEditSourceFailureRea
 import { claimStudioGeneration, assertStudioGenerationReady, stageStudioGenerationOutput, finishStudioGeneration } from "../src/lib/studio-generation-lifecycle";
 import { ApiException } from "../src/lib/api";
 import { Prisma } from "../../../packages/db/src/index";
-import { AiServiceFailure } from "../src/lib/ai-failure";
+import { AiServiceFailure, imageEditResponseMessage, reviewRepairFailureMessage } from "../src/lib/ai-failure";
 import { inspectStudioLayerRepair } from "../src/lib/studio-layer-repair";
 import { STUDIO_GENERATION_TTL_MS } from "@brandai/contracts";
 let row: any, tx: any;
@@ -23,6 +23,42 @@ beforeEach(() => {
   f.tx.mockImplementation(async fn => { const prior = { ...row }; try { return await fn(tx); } catch (error) { row = prior; throw error; } });
 });
 describe("safe public generation failures", () => {
+  it.each([
+    ["EDIT_PAYLOAD", "无法读取"], ["EDIT_REMOTE_ONLY", "外部链接"], ["EDIT_IMAGE", "PNG"],
+    ["EDIT_ASPECT", "宽高比"], ["EDIT_RESOLUTION", "分辨率"], ["EDIT_NO_CHANGE", "选区内没有可见变化"],
+  ] as const)("persists and displays only the exact public %s diagnosis", async (imageIssue, reason) => {
+    row.id = "sgr_" + "c".repeat(32);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const claim = await claimStudioGeneration(row);
+      const failure = new AiServiceFailure({ code:"PROVIDER_INVALID_RESPONSE", stage:"response", upstreamStatus:null, imageIssue });
+      const safe = failure.message;
+      failure.message = "private-provider-body";
+      await finishStudioGeneration(claim!, "FAILED", failure);
+      expect(row.error).toBe(safe);
+      expect(safe).toContain(reason);
+      expect(safe).toContain("未替换原图，系统不会自动重发。");
+      expect(imageEditResponseMessage(row.error)).toBe(safe);
+      expect(reviewRepairFailureMessage(row.error)).toBe(safe);
+      expect(imageEditResponseMessage(safe + "private")).toBeUndefined();
+      expect(reviewRepairFailureMessage(safe + "private")).not.toContain(reason);
+      expect(reviewRepairFailureMessage(safe + "private")).not.toContain("private");
+      expect(warn).toHaveBeenCalledWith("[studio-generation] AI request failed", {
+        requestId:row.id, code:"PROVIDER_INVALID_RESPONSE", stage:"response", upstreamStatus:null, imageIssue,
+      });
+      expect(f.output).not.toHaveBeenCalled();
+    } finally { warn.mockRestore(); }
+  });
+  it("keeps legacy response and rate-limit diagnostics without guessing an edit outcome", () => {
+    const old = new AiServiceFailure({ code:"PROVIDER_INVALID_RESPONSE", stage:"response", upstreamStatus:null }).message;
+    const rate = new AiServiceFailure({ code:"PROVIDER_RATE_LIMITED", stage:"provider", upstreamStatus:429 }).message;
+    expect(imageEditResponseMessage(old)).toBe(old);
+    expect(reviewRepairFailureMessage(old)).toBe(old);
+    expect(imageEditResponseMessage(rate)).toBeUndefined();
+    expect(reviewRepairFailureMessage(rate)).toBe(rate);
+    expect(reviewRepairFailureMessage(null)).toContain("核对原任务");
+    expect(reviewRepairFailureMessage("图片服务 private")).toBe(reviewRepairFailureMessage(null));
+  });
   it("persists safe provider classification and correlates only the failing task", async () => {
     row.id = "sgr_" + "b".repeat(32);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

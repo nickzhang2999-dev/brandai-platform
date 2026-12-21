@@ -10,7 +10,7 @@ afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); native.mockReset(); 
 const items = ["投影", "对角线", "负空间"].map(title => ({ title, idea: "保留原风扇轮廓" }));
 const corrected = { recommendation: "围绕风扇轮廓展开", directions: { items } };
 function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
-  scenario?:{skill?:SolTextSkill; currentSkill?:"product-imagery"|"targeted-revision"; inspect?:boolean;
+  scenario?:{skill?:SolTextSkill; currentSkill?:"product-imagery"|"targeted-revision"; currentSkills?:string[]; inspect?:boolean;
     access?:"suggest"|"review"|"prepare-edit"; vision?:SolObservation["vision"]; runtimeFailure?:string; calls?:number; raw?:string; events?:unknown[];
     reference?:{status:string;cases:string[]}; previewObjects?:(args:unknown)=>Promise<unknown>; repairModel?:string; repairTool?:boolean; repairFailure?:string}) {
   vi.stubEnv("SOL_DSH_EXECUTABLE", "test-session");
@@ -49,7 +49,7 @@ function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
       evidence({ kind: "answer_received", bytes: Buffer.byteLength(answer), seq: seq - 1 });
       stdout.end();
       const receipt = { sessionId: frame.sessionId, messageId: String(seq), seq, providerCalls: calls,
-        libraryRevision: "b".repeat(64), skills: repair || scenario?.skill ? [] : [scenario?.currentSkill??"design-research"],
+        libraryRevision: "b".repeat(64), skills: repair || scenario?.skill ? [] : scenario?.currentSkills??[scenario?.currentSkill??"design-research"],
         reads: repair ? [] : reads.map(name => ({ name, source: "agent" })), events: [{ seq, kind: "turn/end" }],
         text: answer, model: repair ? scenario?.repairModel??"protocol" : "protocol", version: "0.2.1-rc.2" };
       setImmediate(() => done(null, JSON.stringify(receipt), ""));
@@ -57,6 +57,7 @@ function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
     return { stdin, stdout, kill: vi.fn() };
   });
   const result = planSessionBrief({ product: "风扇", brand: "试点", goal: "", audience: "", approvedCopy: "",
+    ...(scenario?.reference && {referencePlanning:true}),
     visualRequirements: "", rules: [] }, { message: "给我三个创意方向", access: scenario?.access ?? "review",
       ...(scenario?.inspect && {inspectImage:true}) },
     { id: "a".repeat(64), affinity: "test", resume: Boolean(scenario?.skill), audience: "" }, 5000,
@@ -321,6 +322,60 @@ it("keeps undeclared skill names outside the output repair path", async () => {
   expect(claimRepair).not.toHaveBeenCalled();
 });
 
+const lookupReads=["get_project_context","search_references","read_reference"];
+const currentResearch={kind:"tool_result",tool:"skill",skill:"design-research",error:false,seq:1};
+const currentProduction={...currentResearch,skill:"product-imagery",seq:2};
+const article={status:"compared",cases:["one","two"]};
+const studiedPlan={primarySkill:"product-imagery",design:{items:[
+  {title:"细部",ratio:"1:1",direction:"用窄侧光突出主体表面细纹。"},
+  {title:"空间",ratio:"16:9",direction:"晨光穿过窗棂，主体靠左，右侧留白。"},
+]}};
+
+it("reports current skill receipts on the reference read and admits the model's two drafts when both skills ran",async()=>{
+  const {result,references,claimRepair}=run([studiedPlan],lookupReads,8,{access:"suggest",calls:5,reference:article,
+    currentSkills:["design-research","product-imagery"],events:[currentResearch,currentProduction]});
+  await expect(result).resolves.toMatchObject({kind:"design",design:studiedPlan.design,audit:{providerCalls:5,skill:"product-imagery/v1"}});
+  expect(references[0]).toMatchObject({cases:article.cases,currentProductionSkills:["product-imagery"]});
+  expect(claimRepair).not.toHaveBeenCalled();
+});
+
+it("keeps the two research ideas without making an unloaded production skill executable or sending another request",async()=>{
+  const draft={...studiedPlan,design:{...studiedPlan.design,rationale:"raw detail not to be promoted"}};
+  const {result,frames,claimRepair,references}=run([draft],lookupReads,8,{
+    access:"suggest",calls:5,reference:article,events:[currentResearch]});
+  const answer=await result;
+  expect(answer).toMatchObject({kind:"review",review:{question:expect.stringContaining("仅保留构图"),editInstruction:null,
+    directions:{items:[{draftNumber:1,idea:studiedPlan.design.items[0]!.direction},{draftNumber:2,idea:studiedPlan.design.items[1]!.direction}]}},
+    audit:{skill:"design-research/v1",skills:["design-research"],rejectedPrimarySkill:"product-imagery",providerCalls:5}});
+  expect(answer).not.toHaveProperty("design");
+  expect(JSON.stringify(answer)).not.toContain("raw detail");
+  expect(references[0]).toMatchObject({currentProductionSkills:[],designStep:expect.stringContaining("本轮用 skill")});
+  expect(claimRepair).not.toHaveBeenCalled();
+  expect(frames).toHaveLength(1);
+});
+
+it("on the last response asks for research directions without suggesting another tool call",async()=>{
+  const {result,references}=run([corrected],lookupReads,4,{
+    access:"suggest",calls:3,reference:article,events:[currentResearch,{...currentProduction,error:true}]});
+  await expect(result).resolves.toMatchObject({kind:"review"});
+  expect(references[0]).toMatchObject({currentProductionSkills:[],designStep:expect.stringContaining("仅余答复")});
+  expect(references[0]?.designStep).not.toContain("本轮用 skill");
+});
+
+it.each([
+  {draft:{...studiedPlan,action:"approve"},reference:article},
+  {draft:{...studiedPlan,editInstruction:"send"},reference:article},
+  {draft:{...studiedPlan,primarySkill:"targeted-revision"},reference:article},
+  {draft:studiedPlan,reference:{...article,status:"denied"}},
+  {draft:studiedPlan,reference:article,access:"review" as const},
+  {draft:studiedPlan,reference:article,missing:true},
+])("blocks a missing skill outside a verified research-only recovery",async({draft,reference,access,missing})=>{
+  const {result,claimRepair}=run([draft],lookupReads,8,{access:access??"suggest",calls:5,reference,
+    events:missing?[]:[currentResearch]});
+  await expect(result).rejects.toThrow("本轮未加载");
+  expect(claimRepair).not.toHaveBeenCalled();
+});
+
 it("stops a cross-skill answer after research without silently granting a skill or buying a repair",async()=>{
   const {result,frames,record,claimRepair,references}=run([
     {primarySkill:"product-imagery",design:{items:[{title:"untrusted raw draft"}]}},
@@ -329,7 +384,7 @@ it("stops a cross-skill answer after research without silently granting a skill 
   expect(claimRepair).not.toHaveBeenCalled();
   expect(frames).toHaveLength(1);
   expect(frames[0].prompt).toMatch(/本轮.*skill.*product-imagery/);
-  expect(references).toEqual([{status:"compared",cases:["one","two"],designStep:expect.stringContaining("本轮用 skill")}]);
+  expect(references).toEqual([{status:"compared",cases:["one","two"],currentProductionSkills:[],designStep:expect.stringContaining("本轮用 skill")}]);
   expect(record.mock.calls.slice(-3)).toEqual([
     [{kind:"invalid_output",detail:"本轮技能范围不符"},false],
     [expect.objectContaining({kind:"repair_decision",issue:"skill_scope",reason:"skill_required",used:5,budget:8}),false],

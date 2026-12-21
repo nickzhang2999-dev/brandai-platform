@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 logger = logging.getLogger("brandai.ai.failure")
 
 
-ImageIssue = Literal["EDIT_PAYLOAD", "EDIT_REMOTE_ONLY", "EDIT_IMAGE", "EDIT_ASPECT", "EDIT_RESOLUTION"]
+ImageIssue = Literal["EDIT_PAYLOAD", "EDIT_REMOTE_ONLY", "EDIT_IMAGE", "EDIT_ASPECT", "EDIT_RESOLUTION", "EDIT_NO_CHANGE"]
 
 
 class AiFailureCore(BaseModel):

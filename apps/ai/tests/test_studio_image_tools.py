@@ -262,6 +262,11 @@ def test_invalid_cutout_bytes_are_an_output_failure_not_invalid_user_input():
 @pytest.mark.parametrize(("shape", "issue"), [
     ("empty", "EDIT_PAYLOAD"), ("url", "EDIT_REMOTE_ONLY"), ("png", "EDIT_IMAGE"),
     ("ratio", "EDIT_ASPECT"), ("low", "EDIT_RESOLUTION"), ("dual", None),
+    ("raw", None), ("wrapped", None), ("data-uri", None), ("dual-uri", None),
+    ("corrupt-raw", "EDIT_IMAGE"), ("mislabelled", "EDIT_IMAGE"),
+    ("outside-only", "EDIT_NO_CHANGE"), ("transparent", "EDIT_NO_CHANGE"),
+    ("ambiguous", "EDIT_PAYLOAD"), ("provider-error", "EDIT_PAYLOAD"),
+    ("junk", "EDIT_IMAGE"), ("wrong-media", "EDIT_PAYLOAD"),
 ])
 def test_single_inpaint_response_uses_inline_data_and_reports_only_safe_reasons(shape, issue, caplog):
     from fastapi.testclient import TestClient
@@ -270,15 +275,36 @@ def test_single_inpaint_response_uses_inline_data_and_reports_only_safe_reasons(
     calls = []
     private = "https://unit.invalid/private-path?token=never-record"
     image = Image.new("RGBA", {"ratio": (96, 96), "low": (48, 32)}.get(shape, (96, 64)), "white")
-    item = {"b64_json": data(image).split(",")[1]}
-    if shape in ("url", "dual"):
+    if shape == "transparent":
+        image.paste((255, 255, 255, 0), (21, 9, 43, 35))
+    if shape == "outside-only":
+        image.paste((18, 31, 64, 255), (21, 9, 43, 35))
+    encoded = data(image)
+    item = {"b64_json": encoded.split(",")[1]}
+    if shape in ("url", "dual", "dual-uri"):
         item["url"] = private
     if shape == "url":
         del item["b64_json"]
     if shape == "png":
         item["b64_json"] = base64.b64encode(b"private-bad-content").decode()
+    if shape in ("data-uri", "dual-uri"):
+        item["b64_json"] = encoded
+    if shape == "wrapped":
+        b64 = item["b64_json"]
+        item["b64_json"] = "\r\n".join(b64[i:i+76] for i in range(0, len(b64), 76))
+    if shape == "junk":
+        item["b64_json"] += "!?"
+    if shape == "mislabelled":
+        item["b64_json"] = encoded.replace("image/png", "image/jpeg")
     def respond(req):
         calls.append((req.method, req.url.path))
+        if shape in ("raw", "corrupt-raw", "wrong-media"):
+            return httpx.Response(200, headers={"content-type": "text/html" if shape == "wrong-media" else "image/png; charset=binary"},
+                                  content=b"private-bad-content" if shape == "corrupt-raw" else base64.b64decode(encoded.split(",")[1]))
+        if shape == "ambiguous":
+            return httpx.Response(200, json={"data":[item, item]})
+        if shape == "provider-error":
+            return httpx.Response(200, json={"data":[item], "error":{"message":"private-bad-content"}})
         return httpx.Response(200, json={"data": [] if shape == "empty" else [item]})
     old = app.dependency_overrides.copy()
     app.dependency_overrides[resolve_image_provider] = lambda: HttpImageProvider(
@@ -291,12 +317,46 @@ def test_single_inpaint_response_uses_inline_data_and_reports_only_safe_reasons(
         assert all(secret not in res.text + caplog.text for secret in [private, "fake-image-credential", "private-bad-content"])
         if issue is None:
             assert res.status_code == 200
+            body = base64.b64decode(res.json()["versions"][0]["imageUrl"].split(",")[1])
+            with Image.open(io.BytesIO(body)) as result:
+                assert result.getpixel((21, 9)) == (255, 255, 255, 255)
+                assert result.getpixel((20, 9)) == (18, 31, 64, 255)
         else:
             assert res.status_code == 502
             assert res.json()["error"] == {"code":"PROVIDER_INVALID_RESPONSE","stage":"response","imageIssue":issue,"upstreamStatus":None}
             assert issue in caplog.text
     finally:
         app.dependency_overrides.clear(); app.dependency_overrides.update(old)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fmt, ext", [("JPEG", "jpg"), ("WEBP", "webp"), ("PNG", "png")])
+async def test_inpaint_preserves_source_media_type_and_never_punches_transparent_holes(fmt, ext):
+    source = Image.new("RGB", (1280, 720), (50, 90, 150))
+    storage = io.BytesIO()
+    source.save(storage, format=fmt)
+    png = Image.new("RGBA", source.size, "orange")
+    png.putpixel((270, 305), (17, 20, 21, 0))
+    mask = Image.new("L", source.size)
+    mask.paste(255, (245, 261, 278, 541))
+    body = request("inpaint", data(mask)).model_dump(exclude_none=True)
+    body["generation"]["targets"][0].update(width=1280, height=720)
+    media = "image/" + fmt.lower()
+    body["imageUrl"] = "data:" + media + ";base64," + base64.b64encode(storage.getvalue()).decode()
+    calls = []
+    response = await run_studio_image_tool(StudioEditRequest.model_validate(body), provider(png, calls=calls))
+    assert len(calls) == 1 and parts(calls[0])["size"] == b"1280x720"
+    message = BytesParser(policy=default).parsebytes(b"Content-Type: " + calls[0].headers["content-type"].encode()
+                                                   + b"\r\nMIME-Version: 1.0\r\n\r\n" + calls[0].content)
+    image_part, = [p for p in message.iter_parts() if p.get_param("name", header="content-disposition") == "image"]
+    assert image_part.get_content_type() == media and image_part.get_filename().endswith("." + ext)
+    assert image_part.get_payload(decode=True) == storage.getvalue()
+    out = Image.open(io.BytesIO(base64.b64decode(response.versions[0].imageUrl.split(",")[1])))
+    before = Image.open(io.BytesIO(storage.getvalue())).convert("RGBA")
+    assert out.size == source.size
+    assert out.getpixel((257, 300)) == (255, 165, 0, 255)
+    assert out.getpixel((270, 305)) == before.getpixel((270, 305))
+    assert out.getpixel((1279, 300)) == before.getpixel((1279, 300))
+
 
 def layer_request(source):
     from hashlib import sha256
