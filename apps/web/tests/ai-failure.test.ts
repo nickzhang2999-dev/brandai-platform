@@ -4,6 +4,18 @@ import { AiServiceFailure, readAiFailure } from "../src/lib/ai-failure";
 
 const envelope = { schemaVersion: 1, error: { code: "PROVIDER_RATE_LIMITED", stage: "provider", upstreamStatus: 429 } };
 describe("bounded safe AI failure transport", () => {
+  it.each([
+    ["EDIT_PAYLOAD","无法读取"],["EDIT_REMOTE_ONLY","外部链接"],["EDIT_IMAGE","PNG"],
+    ["EDIT_ASPECT","宽高比"],["EDIT_RESOLUTION","分辨率"],
+  ])("identifies %s without disclosing the provider response or asking for resubmission",async(imageIssue,hint)=>{
+    const error={code:"PROVIDER_INVALID_RESPONSE",stage:"response",upstreamStatus:null,imageIssue};
+    const result=await readAiFailure(Response.json({schemaVersion:1,error},{status:502}));
+    expect(result).toBeInstanceOf(AiServiceFailure);
+    expect(result.message).toContain(hint);
+    expect(result.message).toContain("未替换原图");
+    expect(result.message).toContain("不会自动重发");
+    expect(new AiServiceFailure((result as AiServiceFailure).info).message).toBe(result.message);
+  });
   it("preserves model throttling through an internal 502 without exposing provider text", async () => {
     const result = await readAiFailure(Response.json(envelope, { status: 502 }));
     expect(result).toBeInstanceOf(AiServiceFailure);
@@ -20,6 +32,8 @@ describe("bounded safe AI failure transport", () => {
   });
   it.each([
     { ...envelope, private: "secret" },
+    { ...envelope, error: { ...envelope.error, imageIssue: "EDIT_ASPECT" } },
+    { ...envelope, error: { code:"PROVIDER_INVALID_RESPONSE",stage:"response",upstreamStatus:null,imageIssue:"private-content" } },
     { ...envelope, error: { ...envelope.error, detail: "private-token" } },
     { ...envelope, error: { ...envelope.error, code: "private-error" } },
     { ...envelope, error: { ...envelope.error, upstreamStatus: "429" } },

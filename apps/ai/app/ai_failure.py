@@ -4,18 +4,34 @@ import re
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 logger = logging.getLogger("brandai.ai.failure")
 
 
-class AiFailureInfo(BaseModel):
+ImageIssue = Literal["EDIT_PAYLOAD", "EDIT_REMOTE_ONLY", "EDIT_IMAGE", "EDIT_ASPECT", "EDIT_RESOLUTION"]
+
+
+class AiFailureCore(BaseModel):
     model_config = ConfigDict(extra="forbid")
     code: Literal["SOURCE_UNAVAILABLE", "PROVIDER_RATE_LIMITED", "PROVIDER_QUOTA_EXHAUSTED", "PROVIDER_AUTH",
                   "PROVIDER_REQUEST_REJECTED", "PROVIDER_UNAVAILABLE", "PROVIDER_TIMEOUT",
                   "PROVIDER_NETWORK", "PROVIDER_INVALID_RESPONSE", "AI_REQUEST_FAILED"]
     stage: Literal["source", "provider", "response", "unknown"]
     upstreamStatus: int | None = Field(default=None, ge=400, le=599)
+
+
+class AiFailureInfo(AiFailureCore):
+    imageIssue: ImageIssue | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def check_issue(self):
+        if "imageIssue" in self.model_fields_set and (
+            not self.imageIssue or self.code != "PROVIDER_INVALID_RESPONSE"
+            or self.stage != "response" or self.upstreamStatus is not None
+        ):
+            raise ValueError("Image diagnostics require an unusable image response")
+        return self
 
 
 class AiFailureResponse(BaseModel):
@@ -26,6 +42,10 @@ class AiFailureResponse(BaseModel):
 
 class ImageResponseError(ValueError):
     """No usable image after a provider response; carries no provider text."""
+
+    def __init__(self, message: str, *, issue: ImageIssue | None = None):
+        super().__init__(message)
+        self.issue = issue
 
 
 def provider_quota_exhausted(exc: BaseException) -> bool:
@@ -74,9 +94,11 @@ def failure_response(exc: Exception, request_id: str | None) -> tuple[int, dict]
             code = "PROVIDER_TIMEOUT"
         else:
             code = "PROVIDER_NETWORK"
-    info = AiFailureInfo(code=code, stage=stage, upstreamStatus=status)
+    issue = exc.issue if isinstance(exc, ImageResponseError) and stage == "response" else None
+    info = AiFailureInfo(code=code, stage=stage, upstreamStatus=status, **({"imageIssue": issue} if issue else {}))
     safe_id = request_id if request_id and re.fullmatch(r"s(?:gr|dr|vi|cm)_[a-f0-9]{32}", request_id) else "unavailable"
     # Format these allowlisted values into the message: default log formatters
     # discard `extra`. Never log exception text/body/URL/key/prompt or traceback.
-    logger.warning("ai.failure request=%s code=%s stage=%s upstream=%s", safe_id, info.code, info.stage, info.upstreamStatus)
+    logger.warning("ai.failure request=%s code=%s stage=%s upstream=%s imageIssue=%s",
+                   safe_id, info.code, info.stage, info.upstreamStatus, info.imageIssue)
     return (504 if isinstance(exc, httpx.TimeoutException) else 502), AiFailureResponse(error=info).model_dump()

@@ -350,11 +350,15 @@ def _estimate_cost_usd(
     return round(per * n, 4) if per is not None else None
 
 
-def _extract_image_refs(data: dict[str, Any]) -> list[str]:
+def _extract_image_refs(data: dict[str, Any], *, prefer_inline: bool = False) -> list[str]:
     """Accept OpenAI-style {data:[{url|b64_json}]}. b64 → data: URL."""
     refs: list[str] = []
     for item in data.get("data", []):
-        if item.get("url"):
+        # The Studio tool path never follows provider URLs. A gateway can
+        # include both a link and the actual image on the same result.
+        if prefer_inline and item.get("b64_json") and not str(item.get("url", "")).startswith("data:"):
+            refs.append(f"data:image/png;base64,{item['b64_json']}")
+        elif item.get("url"):
             refs.append(item["url"])
         elif item.get("b64_json"):
             refs.append(f"data:image/png;base64,{item['b64_json']}")
@@ -761,7 +765,7 @@ class HttpImageProvider(ImageProvider):
                 status = r.status_code
                 r.raise_for_status()
                 failure_stage = "response"
-                refs = _extract_image_refs(r.json())
+                refs = _extract_image_refs(r.json(), prefer_inline=bool(payload.get("studioImageTool")))
                 if not refs:
                     raise ValueError("provider returned no image refs")
                 if isinstance(sent_prompt, str):
@@ -772,7 +776,8 @@ class HttpImageProvider(ImageProvider):
             if isinstance(exc, httpx.HTTPError):
                 exc._novart_failure_stage = failure_stage
             elif failure_stage == "response":
-                raise ImageResponseError("Invalid image edit provider response") from None
+                raise ImageResponseError("Invalid image edit provider response",
+                                         issue="EDIT_PAYLOAD" if payload.get("studioImageTool") else None) from None
             raise
         finally:
             logger.info(

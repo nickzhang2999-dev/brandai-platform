@@ -629,7 +629,7 @@ jobs:
           pnpm -F web exec vitest run tests/sol-text-reservation-postgres.test.ts \
             --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/sol-text.json"
           node -e 'const r = require(process.env.RUNNER_TEMP + "/sol-text.json")
-            if (!r.success || r.numPassedTests < 16 || r.numPassedTests !== r.numTotalTests)
+            if (!r.success || r.numPassedTests < 17 || r.numPassedTests !== r.numTotalTests)
               throw Error("Incomplete Sol text reservation suite")'
           docker run --rm --network host --entrypoint pnpm \
             -e DATABASE_URL -e SOL_AGENT_TEST_DB -e AUTH_SECRET "$WEB_IMAGE" \

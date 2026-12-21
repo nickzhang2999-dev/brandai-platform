@@ -254,6 +254,47 @@ def test_invalid_cutout_bytes_are_an_output_failure_not_invalid_user_input():
         response=TestClient(app).post("/v1/studio/edit",json=request().model_dump(exclude_none=True))
         assert response.status_code == 502
         assert response.json()["error"]["code"] == "PROVIDER_INVALID_RESPONSE"
+
+    finally:
+        app.dependency_overrides.clear(); app.dependency_overrides.update(old)
+
+
+@pytest.mark.parametrize(("shape", "issue"), [
+    ("empty", "EDIT_PAYLOAD"), ("url", "EDIT_REMOTE_ONLY"), ("png", "EDIT_IMAGE"),
+    ("ratio", "EDIT_ASPECT"), ("low", "EDIT_RESOLUTION"), ("dual", None),
+])
+def test_single_inpaint_response_uses_inline_data_and_reports_only_safe_reasons(shape, issue, caplog):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.providers import resolve_image_provider
+    calls = []
+    private = "https://unit.invalid/private-path?token=never-record"
+    image = Image.new("RGBA", {"ratio": (96, 96), "low": (48, 32)}.get(shape, (96, 64)), "white")
+    item = {"b64_json": data(image).split(",")[1]}
+    if shape in ("url", "dual"):
+        item["url"] = private
+    if shape == "url":
+        del item["b64_json"]
+    if shape == "png":
+        item["b64_json"] = base64.b64encode(b"private-bad-content").decode()
+    def respond(req):
+        calls.append((req.method, req.url.path))
+        return httpx.Response(200, json={"data": [] if shape == "empty" else [item]})
+    old = app.dependency_overrides.copy()
+    app.dependency_overrides[resolve_image_provider] = lambda: HttpImageProvider(
+        "https://unit-gateway.invalid/v1", "fake-image-credential", "gpt-image-2", transport=httpx.MockTransport(respond))
+    mask = Image.new("L", (96, 64))
+    mask.paste(255, (21, 9, 43, 35))
+    try:
+        res = TestClient(app).post("/v1/studio/edit", json=request("inpaint", data(mask)).model_dump(exclude_none=True))
+        assert calls == [("POST", "/v1/images/edits")]
+        assert all(secret not in res.text + caplog.text for secret in [private, "fake-image-credential", "private-bad-content"])
+        if issue is None:
+            assert res.status_code == 200
+        else:
+            assert res.status_code == 502
+            assert res.json()["error"] == {"code":"PROVIDER_INVALID_RESPONSE","stage":"response","imageIssue":issue,"upstreamStatus":None}
+            assert issue in caplog.text
     finally:
         app.dependency_overrides.clear(); app.dependency_overrides.update(old)
 

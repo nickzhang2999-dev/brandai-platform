@@ -65,7 +65,10 @@ export function solWorkActivity(input:unknown,status:string):SolWorkActivity|und
         break;
       case "repair_decision": current=event.reason==="claimed"?"repair":null;break;
       case "repair_outcome":
-        recent.push({action:"repair",result:event.result==="accepted" || event.result==="local" ? "confirmed" : "failed"});
+        // A first-answer skill rejection closes the ledger without ever
+        // attempting a correction. Do not present one as a failed operation.
+        if(event.result!=="rejected" || repair || event.dispatchRecorded)
+          recent.push({action:"repair",result:event.result==="accepted" || event.result==="local" ? "confirmed" : "failed"});
         current=null;
         break;
       case "invalid_output":current=null;break;

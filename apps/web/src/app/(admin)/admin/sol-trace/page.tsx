@@ -30,9 +30,9 @@ function TextReservations({rows}:{rows:ReturnType<typeof solTextReservations>}){
 
 function Diagnostic({event}:{event:Extract<ExecutionEvent,{kind:"runtime_exit"|"repair_decision"|"repair_outcome"}>}){
   if(event.kind==="repair_decision")return <>答复问题 · {({json:"无法解析 JSON",shape:"答复结构不符",fields:"字段校验失败",
-    preview_format:"预演答复格式错误",preview_mismatch:"预演回执未匹配",observation:"缺少观察证据"})[event.issue]}
+    preview_format:"预演答复格式错误",preview_mismatch:"预演回执未匹配",observation:"缺少观察证据",skill_scope:"缺少本轮技能凭据"})[event.issue]}
     {" · "}{({claimed:"已取得一次纠错机会",local_only:"仅尝试本地恢复",budget:"文字次数用尽",deadline:"已到时限",
-      cancelled:"已取消",ticket_unavailable:"未取得纠错名额",claim_failed:"纠错资格检查失败"})[event.reason]}
+      cancelled:"已取消",ticket_unavailable:"未取得纠错名额",claim_failed:"纠错资格检查失败",skill_required:"文稿纠错无法加载技能，已停止"})[event.reason]}
     {" · "}本轮已用 {event.used}/{event.budget} 次，剩余 {event.remainingMs} 毫秒</>;
   if(event.kind==="repair_outcome")return <>答复纠错 · {({accepted:"纠错答复通过校验",local:"已保留本地可用结果",invalid:"仍未通过校验",
     interrupted:"中断",receipt_mismatch:"回执不匹配",rejected:"未获接受"})[event.result]}

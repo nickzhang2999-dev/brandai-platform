@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { savedExecutionEvent } from "./sol-execution-evidence";
+import { savedExecutionEvent, SKILL_SCOPE_REJECTION } from "./sol-execution-evidence";
 
 // The task row owns these reservations. A pass is also the foreign key of the
 // existing executionEvidence entries, including the correction call (call=1).
@@ -81,6 +81,14 @@ export function verifiedInvalidOutput(ledger:Ledger,t:Ticket,pairs:ReturnType<ty
     corrected!==(ledger.outputRepairPass===t.pass) || finish.repair!==corrected ||
     finish.event.dispatchRecorded!==corrected)return false;
   const correction=rows.slice(end+3,-1);
+  // This host refusal follows the initial, verified answer. Do not apply the
+  // rule to historical failures lacking its marker, or to a repair attempt.
+  if(decision.event.issue==="skill_scope" || reason==="skill_required"){
+    return reason==="skill_required" && decision.event.issue==="skill_scope" &&
+      issue.event.detail===SKILL_SCOPE_REJECTION && finish.event.result==="rejected" &&
+      !correction.length && (ledger.outputRepairPass===undefined ||
+        ledger.textReservations.some(p=>p.pass===ledger.outputRepairPass && p.state==="settled"));
+  }
   if(!corrected){
     // No correction was sent. A previous pass may already own the only repair.
     const prior=ledger.textReservations.some(p=>p.pass===ledger.outputRepairPass && p.state==="settled");

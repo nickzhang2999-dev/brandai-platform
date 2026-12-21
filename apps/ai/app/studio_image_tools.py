@@ -124,10 +124,12 @@ async def run_studio_image_tool(req: StudioEditRequest, provider, *, brand_const
     ref = await call_with_retry_policy("never", provider.edit, req.imageUrl,
                                       "REMOVE_BACKGROUND" if tool == "remove-background" else "INPAINT", payload)
     # Bounded data response only: no provider-returned URL may initiate SSRF.
+    if isinstance(ref, str) and ref.startswith(("http://", "https://")):
+        raise ImageResponseError("Image tool returned only an external reference", issue="EDIT_REMOTE_ONLY")
     try:
         result = _image(studio_data_bytes(ref), png=True).convert("RGBA")
     except (HTTPException, ValueError) as error:
-        raise ImageResponseError("Image tool returned invalid PNG bytes") from error
+        raise ImageResponseError("Image tool returned invalid PNG bytes", issue="EDIT_IMAGE") from error
     provider_output = result.size
     # An edit may return the original frame or the requested aligned provider
     # frame. Use relative tolerance: an absolute one-pixel tolerance would
@@ -137,9 +139,9 @@ async def run_studio_image_tool(req: StudioEditRequest, provider, *, brand_const
         left, right = result.width * h, result.height * w
         return abs(left - right) * 200 <= max(left, right)
     if not same_aspect(source.size) and not same_aspect(provider_size):
-        raise ImageResponseError("Image tool returned a different aspect ratio")
+        raise ImageResponseError("Image tool returned a different aspect ratio", issue="EDIT_ASPECT")
     if result.width < min(source.width, provider_size[0]) or result.height < min(source.height, provider_size[1]):
-        raise ImageResponseError("Image tool returned less than the accepted source or provider resolution")
+        raise ImageResponseError("Image tool returned less than the accepted source or provider resolution", issue="EDIT_RESOLUTION")
     if tool == "remove-background":
         extrema = result.getchannel("A").getextrema()
         if extrema[0] != 0 or extrema[1] <= 0:

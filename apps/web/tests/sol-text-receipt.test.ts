@@ -97,6 +97,28 @@ it("requires a host-confirmed invalid output in addition to the complete text re
   for(let i=0;i<repair.length;i++)expect(valid(repair.filter((_,n)=>n!==i),pass)).toBe(false);
 });
 
+it("only lets a terminal, tool-free skill refusal close a fully paired first answer",()=>{
+  const issue={at,pass,repair:false,event:{kind:"invalid_output",detail:"本轮技能范围不符"}};
+  const decision={at,pass,repair:false,event:{kind:"repair_decision",issue:"skill_scope",reason:"skill_required",used:1,budget:8,remainingMs:2500}};
+  const finish={at,pass,repair:false,event:{kind:"repair_outcome",dispatchRecorded:false,result:"rejected"}};
+  const valid=(events:unknown[],outputRepairPass?:string)=>{
+    const ledger=textLedger.parse({...raw,executionEvidence:events,outputRepairPass});
+    return verifiedInvalidOutput(ledger,ticket,pairSolText(ledger,ticket));
+  };
+  const chain=[dispatch,response,answer,issue,decision,finish];
+  expect(valid(chain)).toBe(true);
+  for(let i=0;i<chain.length;i++)expect(valid(chain.filter((_,j)=>j!==i))).toBe(false);
+  for(const e of [
+    {...decision.event,reason:"local_only"}, {...decision.event,issue:"fields"},
+    {...decision.event,remainingMs:0},{...decision.event,used:2},
+  ])expect(valid([dispatch,response,answer,issue,{...decision,event:e},finish])).toBe(false);
+  expect(valid([dispatch,response,answer,{...issue,event:{...issue.event,detail:"json"}},decision,finish])).toBe(false);
+  expect(valid([...chain,finish])).toBe(false);
+  expect(valid([...chain.slice(0,-1),{...finish,event:{...finish.event,dispatchRecorded:true}}])).toBe(false);
+  expect(valid([...chain.slice(0,-1),{...finish,event:{...finish.event,result:"invalid"}}])).toBe(false);
+  expect(valid(chain,pass)).toBe(false);
+});
+
 it("uses a terminal host rejection only after one complete, tool-free repair",()=>{
   const id=randomUUID();
   const events=[

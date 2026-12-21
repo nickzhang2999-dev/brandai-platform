@@ -5,7 +5,7 @@ from pydantic import Field, field_validator, model_validator
 from .studio_workflow_schemas import StrictModel, ProjectId, Sha256, ShapeId
 from .studio_generation_schemas import MutationId, StudioGenerationSizeSelection, StudioGenerationView
 from .studio_conversation_model import ConversationOption, ConversationModelUsage
-from .ai_failure import AiFailureInfo
+from .ai_failure import AiFailureCore
 
 class StudioConversationPixels(StrictModel):
     width: int = Field(ge=32, le=8192, strict=True)
@@ -114,7 +114,7 @@ class StudioConversationInput(StudioConversationFields):
     def trim_text(cls, value):
         return value.strip() if isinstance(value, str) else value
 
-class StudioIntentFailure(AiFailureInfo):
+class StudioIntentFailure(AiFailureCore):
     upstreamStatus: int | None = Field(ge=400, le=599, strict=True)
 
 class StudioConversationIntent(StrictModel):

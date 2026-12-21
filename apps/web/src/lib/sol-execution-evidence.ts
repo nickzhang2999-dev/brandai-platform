@@ -34,13 +34,14 @@ export const executionEvent = z.discriminatedUnion("kind", [
     signal:z.enum(["SIGTERM","SIGKILL","SIGABRT","SIGSEGV"]).nullable() }),
   z.object({ kind:z.literal("invalid_output"), detail:z.string().max(220) }),
   z.object({ kind:z.literal("repair_decision"),
-    issue:z.enum(["json","shape","fields","preview_format","preview_mismatch","observation"]),
-    reason:z.enum(["claimed","local_only","budget","deadline","cancelled","ticket_unavailable","claim_failed"]),
+    issue:z.enum(["json","shape","fields","preview_format","preview_mismatch","observation","skill_scope"]),
+    reason:z.enum(["claimed","local_only","budget","deadline","cancelled","ticket_unavailable","claim_failed","skill_required"]),
     used:call, budget:call, remainingMs:z.number().int().nonnegative() }),
   z.object({ kind:z.literal("repair_outcome"), dispatchRecorded:z.boolean(),
     result:z.enum(["accepted","local","invalid","interrupted","receipt_mismatch","rejected"]) }),
 ]);
 export type ExecutionEvent = z.infer<typeof executionEvent>;
+export const SKILL_SCOPE_REJECTION="本轮技能范围不符";
 export type ExecutionJournal = {
   record(event:ExecutionEvent, repair:boolean):Promise<void>;
   claimRepair():Promise<boolean>;

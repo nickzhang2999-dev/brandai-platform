@@ -183,6 +183,31 @@ isolated.each([false,true])("settles only paired text on a failed output, preser
   }finally{await f.close();}
 });
 
+isolated("leaves an incomplete skill refusal frozen and releases only three unused slots on terminal proof",async()=>{
+  const f=await fixture();
+  try{
+    const id=await f.create(false),t=await f.reserve(id),j=f.journal(t);
+    for(let call=1;call<=5;call++){
+      const clientRequestId=randomUUID();
+      await j.record({kind:"model_dispatch",call,clientRequestId},false);
+      await j.record({kind:"model_response",status:200,call,clientRequestId},false);
+    }
+    await j.record({kind:"answer_received",bytes:5646,seq:27},false);
+    const fail=()=>prisma.$transaction(tx=>settleSolText(tx,f.scope,t,{invalidOutput:"skill denied",signal:new AbortController().signal}));
+    await expect(fail()).rejects.toMatchObject({status:409});
+    expect(await f.usage()).toEqual([8,8,8]);
+    await j.record({kind:"invalid_output",detail:"本轮技能范围不符"},false);
+    await j.record({kind:"repair_decision",issue:"skill_scope",reason:"skill_required",used:5,budget:8,remainingMs:22000},false);
+    await expect(fail()).rejects.toMatchObject({status:409});
+    await j.record({kind:"repair_outcome",result:"rejected",dispatchRecorded:false},false);
+    expect((await Promise.allSettled([fail(),fail()])).filter(r=>r.status==="fulfilled")).toHaveLength(1);
+    const saved=await prisma.asyncTask.findUniqueOrThrow({where:{id}});
+    expect(saved).toMatchObject({status:"FAILED",error:"skill denied",inputJson:{modelSteps:5,preserve:"unchanged"}});
+    expect(solTextReservations(saved.inputJson,saved.status)).toMatchObject([{state:"settled",reserved:8,held:5,paired:5,released:3,missingResponse:0}]);
+    expect(await f.usage()).toEqual([5,5,5]);
+  }finally{await f.close();}
+});
+
 isolated("closes a rejected review after three calls and one verified repair, once",async()=>{
   const f=await fixture();
   try{

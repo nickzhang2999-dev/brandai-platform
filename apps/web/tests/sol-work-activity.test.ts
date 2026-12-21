@@ -7,6 +7,15 @@ const project=(events:unknown[],status="RUNNING")=>solWorkActivity({
 },status);
 const read={kind:"tool_result",seq:1,tool:"query_objects",skill:null,error:false,outcome:"ok",args:"private"};
 
+it("keeps a verified reference comparison but does not invent a repair on skill rejection",()=>{
+  const evidence=[{...read,tool:"read_reference",outcome:"compared"},
+    {kind:"repair_decision",issue:"skill_scope",reason:"skill_required",used:5,budget:8,remainingMs:1200},
+    {kind:"repair_outcome",result:"rejected",dispatchRecorded:false}];
+  expect(project(evidence,"FAILED")).toEqual({recent:[{action:"read_reference",result:"confirmed"}],current:null,partial:false});
+  expect(project([read,{kind:"repair_outcome",result:"rejected",dispatchRecorded:true}],"FAILED")?.recent.at(-1))
+    .toEqual({action:"repair",result:"failed"});
+});
+
 it("projects only known results, separates outstanding work from terminal states and drops raw evidence",()=>{
   const events=[read,{...read,outcome:"object_protected"},{...read,error:true},{...read,outcome:"empty"},
     {...read,outcome:"future_result"},{kind:"model_response",call:1,status:200,providerRequestId:"req_"+"a".repeat(16)}];

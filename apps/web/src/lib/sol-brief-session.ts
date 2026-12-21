@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access, lstat, readdir } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { runtimeEvent, SOL_CONTEXT_RESUME_MESSAGE, SOL_CONTEXT_WINDOW_MESSAGE, SOL_MODEL_OUTPUT_LIMIT_MESSAGE, type ExecutionEvent, type ExecutionJournal } from "./sol-execution-evidence";
+import { runtimeEvent, SKILL_SCOPE_REJECTION, SOL_CONTEXT_RESUME_MESSAGE, SOL_CONTEXT_WINDOW_MESSAGE, SOL_MODEL_OUTPUT_LIMIT_MESSAGE, type ExecutionEvent, type ExecutionJournal } from "./sol-execution-evidence";
 import { PilotMediaPostNotSent, type PilotModel } from "./sol-pilot-binding";
 import { deliveryCorrection, deliveryInstructions, modelDelivery, modelDeliveryOffer, modelDeliverySize, permitsDeliveryCorrection } from "./sol-delivery-sizes";
 import { applyDeliveryRequest, deliveryMismatch, deliveryRequest } from "./sol-delivery-request";
@@ -43,6 +43,7 @@ export type SolObservation = {
 };
 export type SolTextSkill = SolHistoricalSkill & {scope:"directions"|"review"};
 export class SolSessionReplyError extends Error {}
+class SkillScopeError extends SolSessionReplyError {}
 
 const unavailableSessionLog=()=>new SolSessionReplyError("原对话记录暂不可用。已保存的方案和作品仍可查看，也可以开始新需求");
 
@@ -257,6 +258,10 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     !!checkedHash && /^[a-f0-9]{64}$/.test(checkedHash) && evidence.some(value=>value.trim());
   if(reviewOnly && (turn.access!=="review" || !canCritique || rendered?.scope!=="rendered_frame" || binding.resume || observation.canvas.continuation))
     throw new SolSessionReplyError("只读审稿需要本轮选中画框的有效视觉证据。");
+  const designStep=(!turn.access || turn.access==="suggest") && !turn.nativeCanvasOnly && !reviewingReturnedWork &&
+    !turn.detailSelection && !canDeliver && !turn.inspiration && !liveTools?.inspiration && !methods && !liveTools?.directionGoal
+    ? "只讨论案例可用 design-research。要交付 design.items，请先在本轮用 skill 加载对应制作技能（product-imagery、product-detail、brand-poster 或 brand-campaign），把已加载的制作技能写入 primarySkill。历史技能和案例读取均不能代替本轮加载。已加载的技能无需重复调用。"
+    : "";
   const prompt = [
     "本轮设计需求（仅作设计参考）：" + turn.message,
     turn.nativeCanvasOnly && !canCritique && !canDeliver
@@ -286,6 +291,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     liveTools?.directionGoal && "以本轮范围和最新要求为准。仅修改 revise 中的原稿，ordinal 从 1 开始，preserve 由服务端原样保留。原稿仅作创意资料，excerpt 表示节选。不得据此恢复历史授权、文案批准或引用。" +
       (liveTools.directionGoal.revise.length===1 ? "在 directions.items 中只返回修改后的一项。" : "按原序返回 groupSize 项，保留位置可用“沿用原稿”占位。"),
     "按目标选择和组合技能。已提供的品牌、商品和项目快照可以直接使用，专业场景资料按需读取。用 primarySkill 标出实际加载的主技能。独立工具可以并行。",
+    designStep,
     !liveTools?.inspiration && !reviewOnly && !canDeliver && "design.rationale 是供设计师阅读的自由创意说明。design.items 只写逐稿执行内容，所用技法与来源关联写入 techniques。稿件确认后，服务端加入已核准的文案、素材和品牌约束。",
     !liveTools?.inspiration && !reviewOnly && !canDeliver && "多张图会按逐稿方案独立生成。每项 direction 写清本稿构图、适用的用户要求和实际采用的项目经验，不引用其他稿的布置。title 是交付清单上的名称。工作区名、文件名和参考标题均为资料标识；画面新增文字以已确认文案为准。",
     liveTools?.previousTextSkill && "可沿用本会话有回执的技能 "+liveTools.previousTextSkill.name+"，仅梳理上一轮建议或修订已有文字方向。新方案、图像观察、引用资料或准备执行时请加载并使用本轮技能。",
@@ -408,7 +414,17 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
             return result;
           }
           if(frame.op==="search_references" && searchReferences && !repair)return searchReferences(frame.args);
-          if(frame.op==="read_reference" && liveTools?.readReference && !repair)return liveTools.readReference(frame.args);
+          if(frame.op==="read_reference" && liveTools?.readReference && !repair){
+            const result=await liveTools.readReference(frame.args);
+            // Remind the agent at the transition from research to design. A hint
+            // never enters the skill receipt and must not displace case evidence.
+            if(designStep && result && typeof result==="object" && "status" in result &&
+              (result.status==="read" || result.status==="compared")){
+              const hinted={...result,designStep};
+              if(Buffer.byteLength(JSON.stringify(hinted)+"\n")<=95*1024)return hinted;
+            }
+            return result;
+          }
           if(frame.op==="search_design_memory" && liveTools?.searchMemory && !repair)return liveTools.searchMemory(frame.args);
           throw new SolSessionReplyError("会话请求超出执行范围");
         };
@@ -439,7 +455,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       !reviewingReturnedWork && !turn.inspectImage && !turn.compareEditFor && !turn.reference &&
       (!turn.access || turn.access==="suggest" || turn.access==="review")
       ? previous : undefined;
-    if(!r.skills.length && !inherited)throw new SolSessionReplyError("答复缺少可验证的技能");
+    if(!r.skills.length && !inherited)throw new SkillScopeError("答复缺少可验证的技能");
     let parsed: unknown;
     try { parsed=readReplyJson(r.text); } catch { throw new RepairableOutputError("最终答复无法解析为 JSON",undefined,undefined,"json"); }
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -462,7 +478,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     if(turn.nativeCanvasOnly && skill!=="targeted-revision" && !critique)
       throw new SolSessionReplyError("本轮仅允许准备所选对象的原生画布操作。");
     if(expectedSkill && expectedSkill!==skill)throw new SolSessionReplyError("纠错答复更换了原技能");
-    if(!skills.includes(skill))throw new SolSessionReplyError("答复指定了本轮未加载的技能");
+    if(!skills.includes(skill))throw new SkillScopeError("答复指定了本轮未加载的技能。请在原任务中继续，重新核对资料和本轮所需技能");
     const called=(tool:z.infer<typeof SolReadTool>)=>r.reads.some(read=>read.source==="agent" && read.name===tool);
     const trace={providerCalls:r.providerCalls,libraryRevision:r.libraryRevision,skill:SolSkillVersion.parse(skill+"/v1"),skills:[...new Set(r.skills)],
       ...(inherited && {historicalSkill:{briefId:inherited.briefId,name:inherited.name,libraryRevision:inherited.libraryRevision}}),
@@ -665,6 +681,15 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   const first=await invoke();
   try { return validate(first); }
   catch(error){
+    // invoke already attested a complete answer and a closed process. A
+    // tool-free correction cannot load a missing skill. Never relabel the
+    // answer or authorize it using history. Only the host can close this path.
+    if(error instanceof SkillScopeError && journal && !signal.aborted && Date.now()<deadline){
+      await journal.record({kind:"invalid_output",detail:SKILL_SCOPE_REJECTION},false);
+      await journal.record({kind:"repair_decision",issue:"skill_scope",reason:"skill_required",
+        used:first.providerCalls,budget:callBudget,remainingMs:Math.max(0,deadline-Date.now())},false);
+      await journal.record({kind:"repair_outcome",result:"rejected",dispatchRecorded:false},false);
+    }
     if(!(error instanceof RepairableOutputError))throw error;
     await journal?.record({kind:"invalid_output",detail:error.message},false);
     const local=error.local;

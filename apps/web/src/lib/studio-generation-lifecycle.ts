@@ -182,6 +182,7 @@ export async function finishStudioGeneration(request: StudioRequest, status: "FA
     if (error instanceof AiServiceFailure) console.warn("[studio-generation] AI request failed", {
       requestId: /^sgr_[a-f0-9]{32}$/.test(request.id) ? request.id : "unavailable",
       code: error.info.code, stage: error.info.stage, upstreamStatus: error.info.upstreamStatus,
+      ...(error.info.imageIssue && {imageIssue:error.info.imageIssue}),
     });
   }
   return finished;

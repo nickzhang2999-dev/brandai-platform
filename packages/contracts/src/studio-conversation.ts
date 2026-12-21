@@ -3,7 +3,7 @@ import { NativeProjectQueryInput } from "./native-project";
 import { StudioGenerationSizeSelection, StudioGenerationView } from "./studio-generation";
 import { StudioWorkflowTarget } from "./studio-workflow";
 import { StudioConversationOption, StudioConversationModelUsage } from "./studio-conversation-model";
-import { AiFailureResponse } from "./ai-failure";
+import { AiFailureCore } from "./ai-failure";
 
 export const STUDIO_CONVERSATION_TTL_MS = 6 * 60_000;
 export const StudioConversationPixels = z.object({ width: z.number().int().min(32).max(8192), height: z.number().int().min(32).max(8192) }).strict()
@@ -45,7 +45,7 @@ export const StudioConversationIntent = z.object({
   requestedSize: StudioConversationPixels.nullable(), sizeSource: z.enum(["dialog-pixels", "dialog-ratio", "control", "target", "default"]),
   sizeSelection: StudioGenerationSizeSelection, parser: z.enum(["safe-rules-v1", "structured-model-v1", "structured-model-v2"]),
   modelStatus: z.enum(["UNAVAILABLE", "SUCCEEDED", "UNKNOWN"]).optional(),
-  modelFailure: AiFailureResponse.shape.error.optional(),
+  modelFailure: AiFailureCore.optional(),
   imagePrompt: z.string().trim().min(1).max(4000).optional(), options: z.array(StudioConversationOption).max(3).optional(),
   correctionOptions: z.array(StudioConversationOption).max(3).optional(), modelUsage: StudioConversationModelUsage.optional(),
 }).strict();

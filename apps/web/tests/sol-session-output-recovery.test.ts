@@ -12,10 +12,11 @@ const corrected = { recommendation: "围绕风扇轮廓展开", directions: { it
 function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
   scenario?:{skill?:SolTextSkill; currentSkill?:"product-imagery"|"targeted-revision"; inspect?:boolean;
     access?:"suggest"|"review"|"prepare-edit"; vision?:SolObservation["vision"]; runtimeFailure?:string; calls?:number; raw?:string; events?:unknown[];
-    previewObjects?:(args:unknown)=>Promise<unknown>; repairModel?:string; repairTool?:boolean; repairFailure?:string}) {
+    reference?:{status:string;cases:string[]}; previewObjects?:(args:unknown)=>Promise<unknown>; repairModel?:string; repairTool?:boolean; repairFailure?:string}) {
   vi.stubEnv("SOL_DSH_EXECUTABLE", "test-session");
   const record = vi.fn<ExecutionJournal["record"]>().mockResolvedValue(undefined);
   const claimRepair = vi.fn<ExecutionJournal["claimRepair"]>().mockResolvedValue(true);
+  const references:{status:string;cases:string[];designStep?:string}[]=[];
   const frames: { sessionId: string; repairOnly?: boolean; callBudget: number; prompt:string;
     facts:{vision:SolObservation["vision"]} }[] = [];
   native.mockImplementation((_file, _args, _options, done) => {
@@ -24,6 +25,7 @@ function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
       next();
       if (String(chunk).trim() === "true") return;
       const frame = JSON.parse(String(chunk));
+      if(frame.status && scenario?.reference){ references.push(frame);return; }
       if(frame.status==="disabled")return;
       frames.push(frame);
       const repair = frames.length === 2;
@@ -37,6 +39,7 @@ function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
       }
       if(repair && scenario?.repairTool)stdout.write(JSON.stringify({op:"preview_objects",args:{operations:[]}})+"\n");
       if(!repair)for(const event of scenario?.events??[])evidence(event);
+      if(!repair && scenario?.reference)stdout.write(JSON.stringify({op:"read_reference",args:{selected:true}})+"\n");
       const failure=repair?scenario?.repairFailure:scenario?.runtimeFailure;
       if(failure){
         stdout.end();
@@ -60,8 +63,9 @@ function run(responses: unknown[], reads = ["get_project_context"], budget = 3,
     { canvas: { shapeId: "fan", assetSha256: "c".repeat(64), name: "风扇", revision: 1 },
       work: [], vision: scenario?.vision ?? { versionId: null, checkedHash: null, evidence: [] } },
     budget, new AbortController().signal, undefined, undefined, { record, claimRepair },false,
+    scenario?.reference ? {readReference:async()=>scenario.reference} :
     scenario?.previewObjects ? {previewObjects:scenario.previewObjects,hasPreview:()=>false} : scenario?.skill && {previousTextSkill:scenario.skill});
-  return { result, frames, record, claimRepair };
+  return { result, frames, record, claimRepair, references };
 }
 
 it("repairs a bare list of creative directions once within the original turn budget", async () => {
@@ -315,6 +319,38 @@ it("keeps undeclared skill names outside the output repair path", async () => {
   const { result, claimRepair } = run([{ primarySkill: "not-a-skill", ...corrected }]);
   await expect(result).rejects.toThrow("主技能标识无效");
   expect(claimRepair).not.toHaveBeenCalled();
+});
+
+it("stops a cross-skill answer after research without silently granting a skill or buying a repair",async()=>{
+  const {result,frames,record,claimRepair,references}=run([
+    {primarySkill:"product-imagery",design:{items:[{title:"untrusted raw draft"}]}},
+  ],["search_references","read_reference"],8,{access:"suggest",calls:5,reference:{status:"compared",cases:["one","two"]}});
+  await expect(result).rejects.toThrow("本轮未加载");
+  expect(claimRepair).not.toHaveBeenCalled();
+  expect(frames).toHaveLength(1);
+  expect(frames[0].prompt).toMatch(/本轮.*skill.*product-imagery/);
+  expect(references).toEqual([{status:"compared",cases:["one","two"],designStep:expect.stringContaining("本轮用 skill")}]);
+  expect(record.mock.calls.slice(-3)).toEqual([
+    [{kind:"invalid_output",detail:"本轮技能范围不符"},false],
+    [expect.objectContaining({kind:"repair_decision",issue:"skill_scope",reason:"skill_required",used:5,budget:8}),false],
+    [{kind:"repair_outcome",dispatchRecorded:false,result:"rejected"},false],
+  ]);
+  expect(JSON.stringify(record.mock.calls)).not.toContain("untrusted raw draft");
+  for(const [event] of record.mock.calls.slice(-3)){
+    expect(runtimeEvent.safeParse(event).success).toBe(false);
+    expect(executionEvent.safeParse(event).success).toBe(true);
+  }
+});
+
+it.each([
+  ["review" as const,"compared",2],
+  ["suggest" as const,"denied",2],
+  ["suggest" as const,"read",95*1024-40],
+])("keeps the original reference response for %s %s without a production hint",async(access,status,size)=>{
+  const reference={status,cases:["a".repeat(size)]};
+  const {result,references}=run([corrected],["get_project_context","read_reference"],4,{access,reference});
+  await expect(result).resolves.toMatchObject({kind:"review"});
+  expect(references).toEqual([reference]);
 });
 
 it("preserves the original budget when no correction fits", async () => {

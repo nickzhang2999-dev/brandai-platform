@@ -14,9 +14,19 @@ const messages: Record<AiFailureInfo["code"], string> = {
   AI_REQUEST_FAILED: "图片服务请求失败，具体原因尚未确认。系统不会自动重新生成。",
 };
 
+const imageMessages: Record<NonNullable<AiFailureInfo["imageIssue"]>, string> = {
+  EDIT_PAYLOAD: "无法读取图片服务的返回内容。",
+  EDIT_REMOTE_ONLY: "图片服务只返回了外部链接，未读取链接中的图片。",
+  EDIT_IMAGE: "返回的图片未通过 PNG 格式和大小检查。",
+  EDIT_ASPECT: "返回图片的宽高比与原图和约定尺寸都不匹配。",
+  EDIT_RESOLUTION: "返回图片的分辨率低于本次要求。",
+};
+
 export class AiServiceFailure extends Error {
   constructor(readonly info: AiFailureInfo) {
-    super(messages[info.code]);
+    super(info.code==="PROVIDER_INVALID_RESPONSE" && info.imageIssue
+      ? imageMessages[info.imageIssue]+"未替换原图，系统不会自动重发。"
+      : messages[info.code]);
     this.name = "AiServiceFailure";
   }
 }
