@@ -315,11 +315,15 @@ async function run(browser,assets) {
     await pick();
     await button.click();
     await draft.waitFor({state:'detached'});
-    await editor.fill(edited);
+    await editor.fill('');
+    assert.equal((await readDraft()).researchId,researchId);
+    assert.ok(await page.locator('.sd-send:visible').isDisabled());
     await page.reload();
     await editor.waitFor();
     await pick();
     await page.getByText(/附带已选择的研究摘要/).waitFor();
+    assert.equal(await editor.inputValue(),'');
+    await editor.fill(edited);
     assert.equal((await readDraft()).researchId,researchId);
     assert.equal(sent.length,1);
     await page.locator('.sd-send:visible').click();
@@ -330,7 +334,17 @@ async function run(browser,assets) {
     assert.equal((await readDraft()).researchId,undefined);
     assert.equal(await editor.inputValue(),edited);
     assert.equal(sent.length,2);
-    check('研究摘要只保留回答编号，重开手动发送，拒绝后移除引用同时移除摘要，保留用户问题');
+    check('研究摘要只保留回答编号，清空问题后刷新再重写，手动发送被拒后能一起移除参考与摘要并保留文字');
+    await enter({researchId});
+    await pick();
+    await button.click();
+    await draft.waitFor({state:'detached'});
+    await editor.fill('');
+    await page.getByRole('button',{name:'新对话',exact:true}).click();
+    assert.equal(await page.getByText(/附带已选择的研究摘要/).count(),0);
+    assert.ok(!await page.evaluate(key=>sessionStorage.getItem(key),draftKey));
+    assert.equal(sent.length,2);
+    check('只剩灵感附件时开始新对话，清除当前附件，不发送旧需求');
     valid();
 
     rows=[receipt];

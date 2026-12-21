@@ -121,14 +121,27 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE || !process.env.SOL_DSH_MODULE_
       for(const secret of [libraryId,"jade-case","amber-case","source.example.invalid","data:image/"])
         expect(requests.join("")).not.toContain(secret);
 
-      // Revoke while a second answer is in flight. Neither it nor another
+      const followup="继续细化第二例的光线，仍保留第一例的留白。";
+      const resumed=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),
+        conversation:{message:followup,access:"suggest",parentId:brief.id}});
+      await runPosterBrief(resumed.id);
+      const continued=await readCanvasBrief(ws,p.id,owner,resumed.id);
+      expect(continued,continued.error??"missing continuation").toMatchObject({status:"SUCCEEDED",result:null,
+        conversation:{resumed:true},inspiration:receipt.inspiration,review:{recommendation,editInstruction:null}});
+      expect(requests).toHaveLength(6);
+      expect(requests[3]).toContain(followup);
+      expect(requests[3]!.split("\n")).toContain(context);
+      await expect(createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),
+        conversation:{message:"按这个建议改图。",access:"prepare-edit",parentId:resumed.id}})).rejects.toMatchObject({status:409});
+
+      // Revoke while an answer is in flight. Neither it nor another
       // accepted but unstarted turn may publish text or mint a checkpoint.
       const running=await submit();
       beforeAnswer=()=>withdraw(1,["jade-case"]);
       await runPosterBrief(running.id);
       if(gatewayError)throw gatewayError;
       beforeAnswer=undefined;
-      expect(requests).toHaveLength(6);
+      expect(requests).toHaveLength(9);
       expect(await prisma.asyncTask.findUnique({where:{id:running.id},select:{status:true,resultJson:true}}))
         .toEqual({status:"FAILED",resultJson:null});
       await expect(submit()).rejects.toMatchObject({status:409});
@@ -140,9 +153,9 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE || !process.env.SOL_DSH_MODULE_
       expect(await readCanvasBrief(ws,p.id,owner,pending.id)).toMatchObject({status:"FAILED",inspirationStale:true});
       const page=await posterBriefPage(ws,p.id,owner);
       expect(page.rows.find(row=>row.id===brief.id)).toMatchObject({inspirationStale:true});
-      for(const removed of [message,recommendation,title,"留给标题","避免复制标识","jade-case","amber-case"])
+      for(const removed of [message,followup,recommendation,title,"留给标题","避免复制标识","jade-case","amber-case"])
         expect(JSON.stringify({page,old})).not.toContain(removed);
-      expect(requests).toHaveLength(6);
+      expect(requests).toHaveLength(9);
       expect(await prisma.solSessionCheckpoint.count({where:{workspaceId:ws}})).toBe(1);
       expect(await prisma.generation.count({where:{workspaceId:ws}})).toBe(0);
     } finally {

@@ -36,7 +36,7 @@ export function parseSlot(raw: string | null): Slot {
     const { revision, ids } = draft.pin;
     if (!Number.isSafeInteger(revision)) throw Error();
     return { text: draft.text, pin: { revision, ids: SolObjectSelection.parse(ids) },
-      ...(draft.text && draft.inspiration!==undefined && {inspiration:SolInspirationReferences.parse(draft.inspiration),
+      ...(draft.inspiration!==undefined && {inspiration:SolInspirationReferences.parse(draft.inspiration),
         researchId:SolResearchId.optional().parse(draft.researchId)}) };
   };
   try {
@@ -83,9 +83,14 @@ export function useSolDraft(scope: string, kind: "objects" | "plan", selected: s
     inspiration:kind==="plan" ? current.inspiration : undefined,
     researchId:kind==="plan" ? current.researchId : undefined,
     setDraft(value: string, references?:InspirationBoardReference[] | null, researchId?:string) {
-      save(slot => ({ ...slot, current: { text: value, pin: value ? slot.current.pin ?? pin(selected) : undefined,
-        researchId:kind==="plan" && value ? (references===undefined ? slot.current.researchId : references ? researchId : undefined) : undefined,
-        inspiration:kind==="plan" && value ? (references===undefined ? slot.current.inspiration : references??undefined) : undefined } }));
+      // While rewriting a question the editor explicitly passes its attachments,
+      // even with empty text. A programmatic setDraft("") still clears the slot.
+      save(slot => {
+        const keep=kind==="plan" && (value || references);
+        const inspiration=keep ? (references===undefined ? slot.current.inspiration : references??undefined) : undefined;
+        return { ...slot, current: { text:value, pin:value || inspiration ? slot.current.pin ?? pin(selected) : undefined,
+          inspiration,researchId:inspiration ? (references===undefined ? slot.current.researchId : researchId) : undefined } };
+      });
     },
     bind(value: string[]) { save(slot => ({...slot, current: { ...slot.current, pin: pin(value) } })); },
     newChat() {

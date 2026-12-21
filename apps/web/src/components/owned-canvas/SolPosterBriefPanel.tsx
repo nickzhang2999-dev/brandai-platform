@@ -1207,10 +1207,10 @@ export function SolPosterBriefPanel(input: Props) {
         {props.inspirationId && <SolInspirationDraft key={journal+props.inspirationId} id={props.inspirationId}
           selectionKey={JSON.stringify([props.selectionId,props.selectionHash,desk.selected])} active={desk.active && !discuss}
           workspaceId={props.workspaceId} projectId={props.projectId} userId={props.userId} methodsReady={methodsReady}
-          ready={ready} hasDraft={!!message.trim()} hasProduct={!!props.selectionHash && !props.layerSelection}
+          ready={ready} hasDraft={!!message.trim() || !!inspiration} hasProduct={!!props.selectionHash && !props.layerSelection}
           blocked={!!(props.readOnly || pending || busy || locked.current || rows.some(active) || rework || !agentMode || !sessionMode || resolvingEdit)}
           insert={(text,references,researchId)=>{
-            if (locked.current || latestDraft.current.trim()) return false;
+            if (locked.current || latestDraft.current.trim() || inspiration) return false;
             setSourceChoice(undefined);setStyleChoice("");setReuse(false);setAudience("");setAccess("suggest");
             setInspectImage(false);setLocateEditRegion(false);setCompareTarget(null);setEditTarget(null);setIteration(null);
             setUnresolvedSelection(null);setStartFresh(true);setDeskStart(lastBrief.current);setShowAll(false);setFocusId(undefined);
@@ -1250,7 +1250,7 @@ export function SolPosterBriefPanel(input: Props) {
           </button>
         </div>
       </section> : <SolComposer desk={comparisonReady && compareTarget ? {...desk, stale:false, ids:[compareTarget.shapeId]} : desk} label="设计需求" placeholder={placeholder} maxLength={SOL_REQUEST_MAX_LENGTH}
-        value={message} onChange={setMessage} onSend={()=>void submit()} action={discuss?"只讨论作品":action}
+        value={message} onChange={value=>desk.setDraft(value,inspiration,desk.researchId)} onSend={()=>void submit()} action={discuss?"只讨论作品":action}
         disabled={blocked || explicitAction || (!message.trim() && !sourceChoice && !audience.trim())}
         busy={busy || rows.some(active)} locked={input.readOnly}
         empty={ready && !displayRows.length && !pending && !rework && !compareTarget}
