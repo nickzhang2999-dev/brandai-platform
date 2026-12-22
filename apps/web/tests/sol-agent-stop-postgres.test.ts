@@ -1,4 +1,6 @@
 import { SOL_CONTEXT_RESUME_MESSAGE } from "../src/lib/sol-execution-evidence";
+import { solDeskOnOpen } from "../src/lib/sol-desk-resume";
+import { readEditorDocument } from "../src/lib/editor-documents";
 import { detailMarkers, verifyDetailExport } from "./sol-archive-export";
 import { bindTestPilot } from "./sol-pilot-fixture";
 import { createHash,randomUUID } from "node:crypto";
@@ -73,7 +75,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         assetId,sha256:assetSha256,width:100,height:100,fileName:"办公风扇.png",mimeType:"image/png",sizeBytes:source?.png.length??100,objectKey:assetId,expiresAt}});
       const store={"page:main":{id:"page:main",typeName:"page"},[shapeId]:{id:shapeId,parentId:"page:main",index:"a1",x:0,y:0,rotation:0,type:"c-image",typeName:"shape",props:{url:raw,w:100,h:100}}};
       const canvas="SHAKKERDATA://"+gzipSync(JSON.stringify({tldrawSnapshot:{document:{schema:{},store}}})).toString("base64");
-      await prisma.editorDocument.create({data:{workspaceId:ws,projectId:p.id,canvas,checksum:id(),mutationId:randomUUID(),updatedById:owner}});
+      await prisma.editorDocument.create({data:{workspaceId:ws,projectId:p.id,canvas,checksum:createHash("sha256").update(canvas).digest("hex"),mutationId:randomUUID(),updatedById:owner}});
       const scope={target:{shapeId,assetSha256},documentRevision:1,contextRevision:0};
     return {p,scope,assetId,assetSha256,shapeId};
   }
@@ -105,6 +107,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       if(mode==="project")await reservePilotPost(account,"text");
       const issue=await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),conversation:{
         message:"检查所选风扇图片的文字对比度",access:"review",inspectImage:true}});
+      expect(await solDeskOnOpen(await readEditorDocument(ws,p.id,owner),owner)).toBe("discuss");
       if(mode==="task")await prisma.$executeRaw`UPDATE "AsyncTask" SET "inputJson"=jsonb_set("inputJson",'{modelSteps}','7') WHERE id=${issue.id}`;
       await runPosterBrief(issue.id);
       await runPosterBrief(issue.id);
@@ -222,6 +225,48 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       resultJson:{imageRequestId:ids.appearance,imageSet:ids,model:"fixture",choices:{appearance:"正面主视",scene:"陈列台",detail:"局部放大"}}}});
     return {briefId,ids,genIds};
   }
+  it("scopes the initial Sol desk to visible work and prefers pending receipts to newer completed cards",async()=>{
+    const document=await readEditorDocument(ws,project,owner);
+    const open=()=>solDeskOnOpen(document,owner);
+    expect(process.env.SOL_PILOT_USER_ID).toBe(owner);
+    await expect(readEditorDocument(ws,project,other)).rejects.toThrow();
+    expect(await open()).toBeUndefined();
+    const {briefId,ids}=await fixture();
+    const base=Date.now();
+    const at=(n:number)=>new Date(base+n*1000);
+    await prisma.asyncTask.update({where:{id:briefId},data:{createdAt:at(1)}});
+    const author={workspaceId:ws,refId:project,kind:"SOL_CANVAS_OBJECTS_V1",inputJson:{userId:owner}};
+    await prisma.asyncTask.createMany({data:[
+      {...author,status:"RUNNING",createdAt:at(2),expiresAt,inputJson:{userId:other}},
+      {...author,status:"RUNNING",createdAt:at(2),expiresAt,refId:id()},
+    ]});
+    await prisma.studioGenerationRequest.updateMany({where:{projectId:project},data:{createdAt:at(0),status:"SUCCEEDED",jobData:{solKnowledgeBriefId:briefId}}});
+    expect(await open()).toBe("plan");
+    const canvas=await prisma.asyncTask.create({data:{...author,status:"RUNNING",createdAt:at(3),expiresAt}});
+    const conversation=await prisma.studioConversation.create({data:{workspaceId:ws,userId:owner,projectId:project}});
+    try {
+      const posted=await prisma.studioConversationMessage.create({data:{
+        conversationId:conversation.id,mutationId:randomUUID(),payloadHash:"a".repeat(64),text:"打样",
+        references:[],input:{},acceptedCanvas:"",createdAt:at(4),status:"SUCCEEDED",expiresAt,
+      }});
+      expect(await open()).toBe("objects");
+      vi.stubEnv("SOL_PILOT_USER_ID",other);
+      try { expect(await open()).toBe("image"); } finally { vi.stubEnv("SOL_PILOT_USER_ID",owner); }
+      await prisma.asyncTask.update({where:{id:canvas.id},data:{expiresAt:new Date(0)}});
+      expect(await open()).toBe("image");
+      await prisma.studioGenerationRequest.update({where:{id:ids.detail},data:{createdAt:at(5),jobData:{studioImageTool:{operation:"inpaint"}}}});
+      expect(await open()).toBe("tasks");
+      await prisma.studioGenerationRequest.update({where:{id:ids.scene},data:{status:"RUNNING"}});
+      expect(await open()).toBe("plan");
+      await prisma.studioGenerationRequest.update({where:{id:ids.scene},data:{status:"SUCCEEDED"}});
+      await prisma.studioConversationMessage.update({where:{id:posted.id},data:{status:"RUNNING",generationRequestId:ids.detail}});
+      expect(await open()).toBe("image");
+      await prisma.studioGenerationRequest.update({where:{id:ids.scene},data:{createdAt:at(6)}});
+      expect(await open()).toBe("plan");
+    } finally {
+      await prisma.studioConversation.delete({where:{id:conversation.id}});
+    }
+  });
   it("reads per-draft delivery receipts in confirmation order with measured archive dimensions",async()=>{
     const {observeSolWork}=await import("../src/lib/sol-agent-work");
     const {briefId,ids,genIds}=await fixture();

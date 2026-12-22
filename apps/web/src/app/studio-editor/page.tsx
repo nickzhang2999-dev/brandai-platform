@@ -8,6 +8,7 @@ import { studioSession } from "@/lib/studio-session";
 import { studioTaskIntent } from "@/lib/studio-task-intent";
 import { OwnedEditorClient } from "@/components/owned-canvas/OwnedEditorClient";
 import { isDeepFlareV2Enabled } from "@/lib/deepflare-v2/feature";
+import { solDeskOnOpen } from "@/lib/sol-desk-resume";
 
 export const dynamic = "force-dynamic";
 
@@ -33,12 +34,19 @@ export default async function OwnedEditorPage({ searchParams }: {
     const document = await readEditorDocument(workspaceId, projectId, user.id);
     const initialTask = studioTaskIntent(query);
     const project = await prisma.project.findFirst({ where: { id: projectId, workspaceId }, select: { name: true } });
-    const previousWriting = !initialTask && !["canvas", "writing"].includes(query.get("surface") ?? "")
+    const previousWriting = !initialTask && !query.has("inspiration") && !["canvas", "writing"].includes(query.get("surface") ?? "")
       ? await prisma.studioWritingDocument.findUnique({ where: { workspaceId_projectId_userId: { workspaceId, projectId, userId: user.id } }, select: { id: true } }) : null;
     const initialSurface = !initialTask && (query.get("surface") === "writing" || previousWriting) ? "writing" : "canvas";
+    // Explicit entry points own navigation. An unavailable history hint must
+    // not prevent the authorized editor and its normal read paths from opening.
+    const [imageNotice, initialDesk] = await Promise.all([
+      studioImageNotice(),
+      !initialTask && initialSurface === "canvas" && !query.has("inspiration")
+        ? solDeskOnOpen(document, user.id).catch(() => undefined) : undefined,
+    ]);
     return <OwnedEditorClient key={JSON.stringify([workspaceId,projectId,user.id])} solBriefEnabled={isDeepFlareV2Enabled(workspaceId)} workspaceId={workspaceId} projectId={projectId} userId={user.id}
-      inspirationId={!initialTask ? query.get("inspiration") ?? undefined : undefined}
-      imageNotice={await studioImageNotice()} readOnly={document.readOnly} projectName={project?.name ?? "项目画布"} initialTask={initialTask} initialSurface={initialSurface} writingTaskId={query.get("writingTaskId") ?? undefined} />;
+      inspirationId={!initialTask ? query.get("inspiration") ?? undefined : undefined} initialDesk={initialDesk}
+      imageNotice={imageNotice} readOnly={document.readOnly} projectName={project?.name ?? "项目画布"} initialTask={initialTask} initialSurface={initialSurface} writingTaskId={query.get("writingTaskId") ?? undefined} />;
   } catch (error) {
     if (error instanceof ApiException || error instanceof EditorDocumentError) {
       if (error.status === 401) redirect("/login?callbackUrl=" + encodeURIComponent(callback));

@@ -12,6 +12,11 @@ export function readDeskChoice(scope: string, identity: {workspaceId:string; pro
     if (canvasReceiptJournal(sessionStorage, identity).read()) return "objects";
     const choice = sessionStorage.getItem("deepflare:sol-mode:v1:" + scope);
     if (choice === "objects" || choice === "plan" || choice === "discuss" || choice === "image") return choice;
+    // A draft may have been started in the default channel without ever
+    // touching the switcher. Do not hide it behind newer finished work.
+    for (const kind of ["objects", "plan"] as const) {
+      if (parseSlot(sessionStorage.getItem("deepflare:sol-draft:v1:" + kind + ":" + scope)).current.pin) return kind;
+    }
   } catch { /* Let the server-backed panels recover if browser storage is unavailable. */ }
 }
 
