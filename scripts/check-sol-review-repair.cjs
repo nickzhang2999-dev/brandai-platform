@@ -115,7 +115,8 @@ exports.run = async ({context, origin, fixture, fixturePng, contracts, check, se
     setStage('review-repair-failed-readback');
     const failure='选区内没有可见变化。未替换原图，系统不会自动重发。';
     const unknown='未取得修订图。请核对原任务，系统不会自动重发。';
-    for(const [error,expected] of [[failure,failure],[failure+'private-provider-detail',unknown]]){
+    const sizeFailure='返回图片的分辨率低于本次要求。送图 608×608，请求 816×816，收到 512×512。未替换原图，系统不会自动重发。';
+    for(const [error,expected] of [[failure,failure],[sizeFailure,sizeFailure],[failure+'private-provider-detail',unknown],[sizeFailure+'private-provider-detail',unknown]]){
       // Load an existing failed task, without submitting another edit.
       historical=contracts.StudioGenerationView.parse({
         requestId:'repair-history', projectId, mutationId:crypto.randomUUID(), generationId:'repair-history-generation',
@@ -251,6 +252,7 @@ exports.run = async ({context, origin, fixture, fixturePng, contracts, check, se
     const pending=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)),journal);
     await button('关闭蒙版工具').click();
     await enter();
+    await page.getByTestId('owned-notice').getByText(/只查原请求/).waitFor();
     await button('任务记录').click();
     const recover=button('检查上次图片编辑');
     await recover.waitFor();

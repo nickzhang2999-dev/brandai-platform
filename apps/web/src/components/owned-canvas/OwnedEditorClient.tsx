@@ -603,7 +603,17 @@ export function OwnedEditorClient({ inspirationId, imageNotice, workspaceId, pro
     uploadOperation.current = null; generationOperation.current = null; setPendingUpload(false); setPendingGeneration(false);
     recoveryRef.current = null; setGenerationRecoveryBlocked(false);
     imageToolOperation.current = null; imageToolBusy.current = false; setPendingImageTool(false); setMaskingImage(null); setResizingImage(null); setImageTools(undefined);
-    try { const stored = localStorage.getItem(imageToolJournal); if (stored) { imageToolOperation.current = StudioImageToolInput.parse(JSON.parse(stored)); setPendingImageTool(true); } }
+    try {
+      const stored = localStorage.getItem(imageToolJournal);
+      if (stored) {
+        const pending = StudioImageToolInput.parse(JSON.parse(stored));
+        if (pending.projectId !== projectId) throw new Error("图片编辑记录与当前项目不符。");
+        imageToolOperation.current = pending;
+        setPendingImageTool(true);
+        if (pending.reviewOrigin && !initialTaskKind && !inspirationId)
+          setNotice("上次修正结果待确认。请在任务记录里点「检查上次图片编辑」，只查原请求，不会重新提交。");
+      }
+    }
     catch { setPendingImageTool(true); setNotice("暂时读不到上次图片编辑的提交记录，请先到任务记录查看，不会自动重复提交。"); }
     void api.getImageToolCapabilities().then(value => { if (alive.current && apiRef.current === api) setImageTools(value); }).catch(() => undefined);
     try {
@@ -1593,7 +1603,7 @@ export function OwnedEditorClient({ inspirationId, imageNotice, workspaceId, pro
             suggestion:maskingImage.repair.target.defectBox,finding:maskingImage.repair.finding,
             reviewPending:pendingImageTool,
             description:pendingImageTool ? "选区和说明已锁定。只查询上次修正结果，不会重复提交。" :
-              "涂抹要修改的部分。仅修改紫色选区，区外保留原像素。确认后将原图、选区和说明发送给图片模型，另存新图。",
+              "只改紫色选区，另存新图。确认后会把选区、说明和附近画面发给图片模型。选区分散或画面较小时会发送整图。",
             initialInstruction:"仅修正选区内多余或异常的结构，沿周边纹理自然补全。保留商品原有形态、颜色与光影。",
             confirmLabel:pendingImageTool?"检查上次修正":"确认局部修正一次"
           })}

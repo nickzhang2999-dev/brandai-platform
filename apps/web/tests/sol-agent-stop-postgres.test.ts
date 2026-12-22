@@ -263,6 +263,10 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
       expect(await open()).toBe("image");
       await prisma.studioGenerationRequest.update({where:{id:ids.scene},data:{createdAt:at(6)}});
       expect(await open()).toBe("plan");
+      await prisma.asyncTask.create({data:{...author,kind:"SOL_POSTER_BRIEF_V1",status:"RUNNING",expiresAt,createdAt:at(7),
+        inputJson:{userId:owner,input:{conversation:{access:"review"}}}}});
+      await prisma.asyncTask.create({data:{...author,kind:"SOL_POSTER_BRIEF_V1",status:"SUCCEEDED",expiresAt,createdAt:at(8)}});
+      expect(await open()).toBe("discuss");
     } finally {
       await prisma.studioConversation.delete({where:{id:conversation.id}});
     }

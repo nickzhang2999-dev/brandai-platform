@@ -16,15 +16,20 @@ export async function solDeskOnOpen({ workspaceId, projectId }: EditorDocumentVi
   // stores the deadlines as UTC timestamps without a time zone.
   const [hint] = await prisma.$queryRaw<{ mode: DeskMode | "tasks" }[]>`
     WITH latest AS (
-      (SELECT DISTINCT ON (kind)
-         CASE WHEN kind='SOL_CANVAS_OBJECTS_V1' THEN 'objects'
-              WHEN "inputJson"#>>'{input,conversation,access}'='review' THEN 'discuss'
+      (SELECT 'objects' AS mode, "createdAt", id,
+         status IN ('PENDING','RUNNING') AND "expiresAt">(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') AS active
+       FROM "AsyncTask"
+       WHERE ${canvasAccess} AND kind='SOL_CANVAS_OBJECTS_V1'
+         AND "workspaceId"=${workspaceId} AND "refId"=${projectId} AND "inputJson"->>'userId'=${userId}
+       ORDER BY "createdAt" DESC, id DESC LIMIT 1)
+      UNION ALL
+      (SELECT CASE WHEN "inputJson"#>>'{input,conversation,access}'='review' THEN 'discuss'
               ELSE 'plan' END AS mode,
          "createdAt", id, status IN ('PENDING','RUNNING') AND "expiresAt">(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') AS active
        FROM "AsyncTask"
        WHERE "workspaceId"=${workspaceId} AND "refId"=${projectId} AND "inputJson"->>'userId'=${userId}
-         AND (kind='SOL_POSTER_BRIEF_V1' OR (${canvasAccess} AND kind='SOL_CANVAS_OBJECTS_V1'))
-       ORDER BY kind, "createdAt" DESC, id DESC)
+         AND kind='SOL_POSTER_BRIEF_V1'
+       ORDER BY "createdAt" DESC, id DESC LIMIT 20)
       UNION ALL
       (SELECT 'image', m."createdAt", m.id,
          m."generationRequestId" IS NULL AND m.status IN ('PENDING','RUNNING') AND m."expiresAt">(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
