@@ -1,5 +1,5 @@
 import type { Layer, LayerTextData } from "ag-psd";
-import { createOwnedExportImages, ownedLayerRenderer, selectOwnedExportScene, type OwnedExportScene, type OwnedExportScope } from "./owned-canvas-export";
+import { createOwnedExportImages, ownedLayerRenderer, selectOwnedExportScene, singleImageRasterScene, type OwnedExportScene, type OwnedExportScope } from "./owned-canvas-export";
 import type { OwnedCanvasDocument, OwnedCanvasItem } from "./owned-canvas-model";
 import { getOwnedTextLayout } from "./owned-canvas-style";
 
@@ -99,12 +99,20 @@ export type OwnedPsdReport = {
 
 export async function exportOwnedPsd(doc: OwnedCanvasDocument, scope: OwnedExportScope = {},
     images = createOwnedExportImages(scope), onReport?: (report: OwnedPsdReport) => void) {
-  const scene = selectOwnedExportScene(doc, scope);
+  const selected = selectOwnedExportScene(doc, scope);
   // Match the PSD writer's 8-bit opacity. No recoverable type data at zero.
-  scene.document.items = scene.document.items.filter(item => Math.round(item.opacity * 255) > 0);
-  const { w, h } = scene.bounds, count = scene.document.items.length;
+  const visible = selected.document.items.filter(item => Math.round(item.opacity * 255) > 0);
+  const count = visible.length;
   if (!count) throw new Error("请先添加可见内容再导出 PSD。");
-  if (w > 8192 || h > 8192 || count > 160 || w * h > 8_000_000 || w * h * count > 96_000_000) throw tooLarge();
+  const checkSize = ({ w, h }: { w: number; h: number }) => {
+    if (w > 8192 || h > 8192 || count > 160 || w * h > 8_000_000 || w * h * count > 96_000_000) throw tooLarge();
+  };
+  // Check the full selection before discarding zero-opacity layers. Otherwise a
+  // multi-object selection could switch size compared to its matching PNG.
+  const single = await singleImageRasterScene(selected, images, "source", checkSize);
+  const scene = single ?? { ...selected, document: { ...selected.document, items: visible } };
+  const { w, h } = scene.bounds;
+  checkSize(scene.bounds);
   const { writePsd } = await import("ag-psd");
   const render = ownedLayerRenderer(scene, scope, images);
   const scratch = context(w, h, true), composite = context(w, h);

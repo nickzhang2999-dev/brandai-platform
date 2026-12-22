@@ -246,6 +246,27 @@ export function createOwnedExportImages(options: OwnedExportOptions = {}, check?
   };
 }
 
+function sourceScale(item: OwnedCanvasItem, size: { w: number; h: number }) {
+  const crop = item.crop ?? { w: 1, h: 1 };
+  return Math.max(1, size.w * crop.w / item.w, size.h * crop.h / item.h);
+}
+
+/** A single upright image has no neighbours to align. Rasterize in local pixels
+ * so translation (including a fractional placement) cannot add a border.
+ * Keep the original crop, flips and opacity. Compositions retain world bounds. */
+export async function singleImageRasterScene(scene: OwnedExportScene, images: ReturnType<typeof createOwnedExportImages>,
+    resolution: OwnedPngResolution, checkSize = safeDimensions): Promise<OwnedExportScene | undefined> {
+  const { items } = scene.document;
+  const item = items[0];
+  if (scene.frame || items.length !== 1 || item?.kind !== "image" || item.rotation !== 0) return;
+  checkSize(item); // Fail before fetching an asset if even the layout size is over budget.
+  const scale = resolution === "source" ? sourceScale(item, await images.read(item, MAX_EXPORT_BYTES)) : resolution;
+  // Dividing by a placement scale and multiplying back may land just above an integer.
+  const pixels = (n: number) => Math.max(1, Math.ceil(n * (1 - Number.EPSILON * 4)));
+  const bounds = { x: 0, y: 0, w: pixels(item.w * scale), h: pixels(item.h * scale) };
+  return { bounds, document: { ...scene.document, items: [{ ...item, ...bounds }] } };
+}
+
 type RasterOutput = { resolution: OwnedPngResolution; w: number; h: number };
 async function renderOwnedSvg(scene: OwnedExportScene,
   loadImage:(item:OwnedCanvasItem, budget:number)=>Promise<LoadedExportImage>, raster?: RasterOutput, maxSide?:number): Promise<string> {
@@ -269,8 +290,7 @@ async function renderOwnedSvg(scene: OwnedExportScene,
     // retains cropped source pixels without shrinking vector/text-only scenes.
     let scale: number = raster.resolution === "source" ? 1 : raster.resolution;
     if (raster.resolution === "source") for (const item of doc.items) if (item.kind === "image") {
-      const size = sizes.get(item.url!)!, crop = item.crop ?? { w: 1, h: 1 };
-      scale = Math.max(scale, size.w * crop.w / item.w, size.h * crop.h / item.h);
+      scale = Math.max(scale, sourceScale(item, sizes.get(item.url!)!));
     }
     raster.w = Math.ceil(bounds.w * scale); raster.h = Math.ceil(bounds.h * scale);
     safeDimensions(raster);
@@ -302,9 +322,11 @@ export async function exportOwnedPng(doc: OwnedCanvasDocument, options: OwnedExp
     images = createOwnedExportImages(options)): Promise<Blob> {
   const resolution = options.pngResolution ?? 1;
   if (resolution !== "source" && resolution !== 1 && resolution !== 2) throw new Error("请选择原图像素、1× 或 2× PNG 导出。");
-  const scene = selectOwnedExportScene(doc, options);
-  const bounds = { resolution, w: scene.bounds.w, h: scene.bounds.h };
-  if (resolution !== "source") safeDimensions({ w: Math.ceil(bounds.w * resolution), h: Math.ceil(bounds.h * resolution) });
+  const selected = selectOwnedExportScene(doc, options);
+  const single = await singleImageRasterScene(selected, images, resolution);
+  const scene = single ?? selected;
+  const bounds: RasterOutput = { resolution: single ? 1 : resolution, w: scene.bounds.w, h: scene.bounds.h };
+  if (bounds.resolution !== "source") safeDimensions({ w: Math.ceil(bounds.w * bounds.resolution), h: Math.ceil(bounds.h * bounds.resolution) });
   const svg = await renderOwnedSvg(scene, images.read, bounds);
   const image = await loadOwnedSvgImage(svg);
   const canvas = document.createElement("canvas"); canvas.width = bounds.w; canvas.height = bounds.h;

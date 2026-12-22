@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyOwnedDocument, parseOwnedDocument, serializeOwnedDocument, type OwnedCanvasItem } from "../src/lib/owned-canvas-model";
 import { createOwnedExportImages, exportOwnedPng, exportOwnedSvg, getExportDocument, getOwnedBounds, renderOwnedReviewSvg, selectOwnedExportScene } from "../src/lib/owned-canvas-export";
 import { getOwnedImageLayout, getOwnedTextLayout } from "../src/lib/owned-canvas-style";
+import { exportOwnedPsd } from "../src/lib/owned-canvas-psd";
 
 const item = (id: string, patch: Partial<OwnedCanvasItem> = {}): OwnedCanvasItem => ({
   id: `shape:${id}`, kind: "shape", shape: "rect", x: 0, y: 0, w: 100, h: 50, rotation: 0, opacity: 1,
@@ -88,6 +89,15 @@ describe("owned tools self-contained export", () => {
   });
   it("rejects unsupported PNG resolution values instead of silently downgrading", async () => {
     await expect(exportOwnedPng(scene([item("one")]), { pngResolution: 3 as 2 })).rejects.toThrow("请选择");
+  });
+  it("checks the PSD budget before fetching an oversized placement and again at actual source size", async () => {
+    const image = item("large", { kind: "image", x: 0.25, y: -0.25, w: 3000, h: 3000, url: "/asset.png" });
+    const bytes = await sharp({ create: { width: 3000, height: 3000, channels: 4, background: "white" } }).png().toBuffer();
+    const fetcher = imageFetcher(bytes), images = createOwnedExportImages({ origin, fetcher });
+    await expect(exportOwnedPsd(scene([image]), {}, images)).rejects.toThrow("PSD 图层或像素过多");
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(exportOwnedPsd(scene([{ ...image, w: 900, h: 900 }]), {}, images)).rejects.toThrow("PSD 图层或像素过多");
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
   it("does not apply PNG resolution to SVG geometry or frame dimensions", async () => {
     const document = scene([item("frame", { kind: "frame", w: 300, h: 200 })]);

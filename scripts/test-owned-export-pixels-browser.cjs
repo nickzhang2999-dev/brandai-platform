@@ -38,6 +38,41 @@ let browser,server;
   });
   assert.deepEqual(result.sizes,{source:[1024,1024],one:[900,900],two:[1800,1800],crop:[512,512],frame:[600,400]});
   assert.equal(result.unchanged,true);assert.equal(result.svgUnscaled,true);assert.match(result.failure,/8192/);assert.match(result.sourceFailure,/1600/);
+  // The editor scales long sides to 900 and can place results at non-integer
+  // coordinates. Keep the actual source edge, including an existing alpha column.
+  const solo = await page.evaluate(async () => {
+    const cases = [];
+    for (const [width, height, edge] of [[1024, 1024, 0], [1280, 720, 1], [721, 1279, 0]]) {
+      const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.fillStyle = '#233b50'; ctx.fillRect(0, 0, width - edge, height);
+      ctx.fillStyle = '#f7f5ef'; ctx.fillRect(0, 0, 1, 1); ctx.fillRect(width - edge - 1, height - 1, 1, 1);
+      const source = ctx.getImageData(0, 0, width, height).data;
+      const bytes = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      let reads = 0;
+      const fetcher = async () => { reads++; return new Response(bytes, { headers: { 'content-type': 'image/png' } }); };
+      const scale = 900 / Math.max(width, height);
+      const image = { id:'shape:solo', kind:'image', url:'/asset.png', x:-16.375, y:85.375,
+        w:width*scale, h:height*scale, opacity:1, rotation:0 };
+      const doc = { ...window.emptyOwnedDocument(), items:[image, { ...image, id:'shape:unselected', x:1700 }] };
+      const before = JSON.stringify(doc);
+      const scope = { itemIds:[image.id], fetcher };
+      const png = await createImageBitmap(await window.exportOwnedPng(doc, { ...scope, pngResolution:'source' }));
+      const psd = window.readPsd(await (await window.exportOwnedPsd(doc, scope)).arrayBuffer(), { useImageData:true });
+      ctx.clearRect(0, 0, width, height); ctx.drawImage(png, 0, 0);
+      const pixels = ctx.getImageData(0, 0, width, height).data;
+      cases.push({ source:[width, height], png:[png.width, png.height], psd:[psd.width, psd.height], layers:psd.children.length,
+        exact:source.every((v,i) => pixels[i] === v && psd.imageData.data[i] === v),
+        unchanged:JSON.stringify(doc) === before, reads });
+      png.close();
+    }
+    return cases;
+  });
+  for (const row of solo) {
+    assert.deepEqual(row.png, row.source); assert.deepEqual(row.psd, row.source);
+    assert.ok(row.exact && row.unchanged); assert.equal(row.layers, 1); assert.equal(row.reads, 2);
+  }
+  console.log(JSON.stringify({solo}));
   const layers = await page.evaluate(async () => {
     const frame = { id: 'shape:paper', kind: 'frame', x: 120, y: 20, w: 240, h: 160, opacity: 1, rotation: Math.PI / 2, fill: '#ffffee' };
     const base = { x: 110, y: 30, rotation: frame.rotation, frameId: frame.id, opacity: 1, w: 100, h: 70 };

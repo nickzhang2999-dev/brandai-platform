@@ -12,7 +12,7 @@ exports.runOwnedExportChecks=async({page,check,canvasTool,sourceUrl,unchanged})=
  const psd=await download(header.getByRole('button',{name:'画布 PSD',exact:true}));
  const {readPsd}=require('../apps/web/node_modules/ag-psd');
  const parsed=readPsd(psd,{skipLayerImageData:true,skipCompositeImageData:true});
- assert.deepEqual([parsed.width,parsed.height,parsed.children.length],[900,900,1]);
+ assert.deepEqual([parsed.width,parsed.height,parsed.children.length],[1024,1024,1]);
  assert.equal(parsed.children[0].name,'图片 1');
  const json=JSON.parse((await download(header.getByRole('button',{name:'JSON',exact:true}))).toString());assert.ok(json);
  await header.getByRole('combobox').selectOption('source');await header.locator('summary').click();check('export-header-native-1024-layout-900-1x-2x-svg-json');
