@@ -2,7 +2,9 @@ import { randomUUID,generateKeyPairSync,sign } from 'node:crypto';
 import { afterAll,afterEach,beforeAll,beforeEach,describe,expect,it,vi } from 'vitest';
 import sharp from 'sharp';
 const auth=vi.hoisted(()=>({user:{id:'',email:''},adminId:''}));
-vi.mock('@/lib/api',()=>({ApiException:class extends Error{constructor(public status:number,message:string){super(message);}},requireUser:async()=>auth.user,parse:(schema:{parse:(v:unknown)=>unknown},value:unknown)=>schema.parse(value),ok:(value:unknown,init?:ResponseInit)=>Response.json(value,init),handleError:(error:{status?:number;message:string})=>Response.json({error:error.message},{status:error.status??500})}));
+// Library lookup and the route must agree on the exception class when an
+// owner explicitly selects a shared library that has not been initialized.
+vi.mock('@/lib/api',async()=>({ApiException:(await import('../src/lib/api-exception')).ApiException,requireUser:async()=>auth.user,parse:(schema:{parse:(v:unknown)=>unknown},value:unknown)=>schema.parse(value),ok:(value:unknown,init?:ResponseInit)=>Response.json(value,init),handleError:(error:{status?:number;message:string})=>Response.json({error:error.message},{status:error.status??500})}));
 vi.mock('@/lib/admin',()=>({requireAdmin:async()=>{if(auth.user.id!==auth.adminId)throw Object.assign(new Error('admin only'),{status:403});return auth.user;},isAdminUser:async(id:string)=>id===auth.adminId}));
 import { prisma } from '@brandai/db';
 import { resolveLibrary } from '../src/lib/inspiration/library';

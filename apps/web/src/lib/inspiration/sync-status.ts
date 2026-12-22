@@ -13,6 +13,12 @@ export const isDailyImageLimitMessage=(value:unknown)=>value===DAILY_IMAGE_LIMIT
 export const CONTENT_STALE_MS = 10 * 60_000;
 export const WITHDRAWAL_STALE_MS = 3 * 60_000;
 
+export function receptionStopReason(status: string, result: unknown) {
+  if (status !== 'FAILED' || !result || typeof result !== 'object' || !('failureCode' in result)) return;
+  if (result.failureCode === 'RECEPTION_PAUSED') return 'paused' as const;
+  if (result.failureCode === 'SCHEDULE_DISABLED') return 'manual' as const;
+}
+
 type State = {
   lastSyncAt?: Date | null; lastError?: string | null;
   lastSyncAttemptAt?: Date | null; lastSyncFailedAt?: Date | null; syncError?: string | null;

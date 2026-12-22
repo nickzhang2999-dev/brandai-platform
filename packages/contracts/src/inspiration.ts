@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { OmniReceptionPreferences, OmniReceptionStop } from './omni-center';
 
 export const InspirationId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
 export const InspirationSourceLibrary = z.object({ id: InspirationId, kind: z.enum(['SHARED', 'WORKSPACE']) });
@@ -34,6 +35,21 @@ export const InspirationReceiveReceipt = z.object({
   newImages: receiptCount.nullable(), initializedImages: receiptCount.nullable(),
 }).strict();
 export type InspirationReceiveReceipt = z.infer<typeof InspirationReceiveReceipt>;
+export const InspirationReceptionUpdate = OmniReceptionPreferences.extend({
+  revision: receiptCount, libraryId: InspirationId,
+}).strict();
+export type InspirationReceptionUpdate = z.infer<typeof InspirationReceptionUpdate>;
+export const InspirationReceptionSaved = z.object({ revision: receiptCount }).strict();
+export type InspirationReceptionSaved = z.infer<typeof InspirationReceptionSaved>;
+const InspirationReception = OmniReceptionPreferences.extend({
+  revision: receiptCount, automaticAllowed: z.boolean(), canManage: z.boolean(),
+  lastSyncAt: z.string().datetime().nullable(), lastReceipt: InspirationReceiveReceipt.nullable(),
+  history: z.array(z.object({
+    stopReason: OmniReceptionStop.optional(),
+    id: z.string(), status: z.enum(['SUCCEEDED','FAILED']), updatedAt: z.string().datetime(),
+    receipt: InspirationReceiveReceipt.nullable(), error: z.string().nullable(),
+  }).strict()).max(5),
+}).strict();
 export const InspirationChatQuota = z.object({
   tenantLimit: z.number().int().min(1).max(10000), tenantRemaining: receiptCount,
   userLimit: z.number().int().min(1).max(10000), userRemaining: receiptCount,
@@ -48,11 +64,13 @@ export const InspirationSyncStatus = z.object({
 });
 export type InspirationSyncStatus = z.infer<typeof InspirationSyncStatus>;
 export const InspirationReceiveStatus = z.object({
+  reception: InspirationReception.optional(),
   source: InspirationReceiveSource.optional(), chatQuota: InspirationChatQuota.optional(),
   enabled: z.boolean(), configured: z.boolean(), mode: z.enum(['manual', 'automatic']), canReceive: z.boolean(),
   sourceLibrary: InspirationSourceLibrary.nullable().optional(), canReceiveReason: z.string().nullable().optional(),
   canInitializeSharedLibrary: z.boolean().optional(),
   task: z.object({
+    stopReason: OmniReceptionStop.optional(),
     receipt: InspirationReceiveReceipt.nullable().optional(),
     id: z.string(), status: z.enum(['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED']), error: z.string().nullable(),
     createdAt: z.string().datetime(), updatedAt: z.string().datetime(), expiresAt: z.string().datetime().nullable(),

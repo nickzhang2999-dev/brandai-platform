@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { createServer } from 'node:http';
-import { prisma } from '@brandai/db';
+import { Prisma, prisma } from '@brandai/db';
 import { expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import { omniActionScope, queueOmniAction, validateAdminSync } from '@/lib/inspiration/omni-admin-actions';
@@ -8,12 +8,14 @@ import { dispatchOmniProbe } from '@/lib/inspiration/omni-probe';
 import { queueDueCompanySync } from '@/lib/inspiration/sync-schedule';
 import { createInspirationWorker } from '@/lib/inspiration/worker';
 import { canonical, sha256 } from '@/lib/inspiration/protocol';
-import { readOmniSettings } from '@/lib/omni-policy';
+import { readOmniSettings, saveOmniSettings } from '@/lib/omni-policy';
+import * as replica from '@/lib/inspiration/replica';
+import { InspirationSyncClaimLost } from '@/lib/inspiration/snapshot-tasks';
 import { listCases } from '@/lib/inspiration/service';
 
 vi.mock('@/lib/api', async () => ({ ApiException: (await import('@/lib/api-exception')).ApiException }));
 const url = process.env.SOL_AGENT_TEST_DB;
-it.skipIf(!url)('runs two racing Omni checks and a manual/automatic race against one signed loopback publisher', async () => {
+it.skipIf(!url)('deduplicates Omni checks, fences a mid-download pause, resumes a new job and honors signed withdrawals while paused', async () => {
   const db = new URL(url!);
   if (url !== process.env.DATABASE_URL || db.hostname !== '127.0.0.1' || db.pathname !== '/sol_agent_test')
     throw new Error('Dedicated loopback Sol database required');
@@ -50,12 +52,18 @@ it.skipIf(!url)('runs two racing Omni checks and a manual/automatic race against
     ...[...files].map(([file, bytes]) => ['/releases/r1/files/' + file, bytes] as const),
   ]);
   const calls: string[] = [];
+  let releaseDownload: (() => void) | undefined;
+  const previous = await prisma.appSetting.findUnique({ where: { id: 'singleton' } });
   const server = createServer((req, res) => {
     const route = req.url!, body = routes.get(route);
     if (!body || req.method !== 'GET' || req.headers.authorization !== 'Bearer local-test') {
       res.writeHead(403); res.end(); return;
     }
     calls.push(route);
+    if (route.endsWith('/records.jsonl') && !releaseDownload) {
+      releaseDownload = () => { res.writeHead(200, { 'Content-Length': body.length }); res.end(body); };
+      return;
+    }
     res.writeHead(200, { 'Content-Length': body.length }); res.end(body);
   });
   let worker: ReturnType<typeof createInspirationWorker> | undefined;
@@ -103,21 +111,56 @@ it.skipIf(!url)('runs two racing Omni checks and a manual/automatic race against
     expect(await prisma.inspirationChat.count({ where: { status: { in: ['PENDING', 'RUNNING'] } } })).toBe(0);
     expect(await prisma.inspirationLibraryTask.count({ where: { workspaceId: { not: workspaceId }, status: { in: ['PENDING', 'RUNNING'] } } })).toBe(0);
     expect(await prisma.inspirationState.count({ where: { libraryId: { not: libraryId }, library: { kind: 'SHARED' } } })).toBe(0);
+    const work = vi.spyOn(replica, 'syncReplica');
     worker = createInspirationWorker();
-    await vi.waitFor(async () => expect(await task(sync.id)).toMatchObject({
+    await vi.waitFor(() => expect(releaseDownload).toBeDefined(), { timeout: 5_000 });
+    const first = work.mock.results[0]!.value;
+    expect(await task(sync.id)).toMatchObject({ status: 'RUNNING' });
+    const initial = await readOmniSettings();
+    const paused = await saveOmniSettings(admin, { revision, policy: { ...initial.policy, receiveEnabled: false } });
+    expect(await task(sync.id)).toMatchObject({ status: 'FAILED', resultJson: { failureCode: 'RECEPTION_PAUSED' } });
+    // Re-enable before the old network response arrives. Revoked claims must
+    // never become valid again, even with an identical endpoint and user.
+    const resumed = await saveOmniSettings(admin, { revision: paused.revision, policy: initial.policy });
+    releaseDownload!();
+    await expect(first).rejects.toBeInstanceOf(InspirationSyncClaimLost);
+    expect(calls.filter(url => url.endsWith(path))).toHaveLength(0);
+    expect(await prisma.inspirationRelease.count({ where: { libraryId } })).toBe(0);
+    await worker.close();
+    const fresh = await queueOmniAction(admin, 'sync', resumed.revision);
+    expect(fresh.id).not.toBe(sync.id);
+    worker = createInspirationWorker();
+    await vi.waitFor(async () => expect(await task(fresh.id)).toMatchObject({
       status: 'SUCCEEDED', resultJson: { receipt: { added: 1, updated: 0, removed: 0, source: 'publisher' } },
     }), { timeout: 7_000 });
-    expect(calls.filter(path => path.endsWith('/files/records.jsonl'))).toHaveLength(1);
+    expect(calls.filter(url => url.endsWith(path))).toHaveLength(1);
+    await worker.close();
+    await saveOmniSettings(admin, { revision: resumed.revision, policy: paused.policy });
     expect((await listCases(workspaceId)).cases.map(item => item.title)).toEqual(['青色样片']);
     await queueDueCompanySync();
-    expect(await syncCount()).toBe(1);
+    expect(await syncCount()).toBe(2);
+    const withdrawal = { ...envelope, sequence: 1, created_at, key_id: 'local', case_ids: ['case'] };
+    const signature = sign(null, Buffer.from(canonical(withdrawal)), keys.privateKey).toString('base64');
+    routes.set('/withdrawals/latest', Buffer.from(JSON.stringify({ ...envelope, withdrawal: { ...withdrawal, signature } })));
+    calls.length = 0;
+    worker = createInspirationWorker();
+    await vi.waitFor(async () => expect((await listCases(workspaceId)).cases).toHaveLength(0), { timeout: 5_000 });
+    expect(calls).toEqual(['/withdrawals/latest']);
+    expect(await syncCount()).toBe(2);
     await prisma.membership.delete({ where: { userId_workspaceId: { userId: admin, workspaceId } } });
     await expect(validateAdminSync(admin, workspaceId, libraryId)).rejects.toThrow('access changed');
   } finally {
+    vi.restoreAllMocks();
     await worker?.close();
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await prisma.inspirationLibraryTask.deleteMany({ where: { workspaceId } });
+    const owned = { id: 'singleton', updatedById: admin };
+    if (previous) await prisma.appSetting.updateMany({ where: owned, data: {
+      updatedById: previous.updatedById, updatedAt: previous.updatedAt,
+      omniPolicy: previous.omniPolicy === null ? Prisma.DbNull : previous.omniPolicy as Prisma.InputJsonValue,
+    } });
+    else await prisma.appSetting.deleteMany({ where: owned });
     await prisma.user.deleteMany({ where: { id: { in: [ownerId, admin] } } });
     await prisma.inspirationLibraryIdentity.deleteMany({ where: { id: libraryId } });
     vi.unstubAllEnvs();

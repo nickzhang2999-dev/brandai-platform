@@ -76,7 +76,7 @@ describe("explicit Sol research scopes",()=>{
     for(const extra of [{access:"prepare-edit"},{access:"review"},{reference:"current-only"},
         {inspectImage:true},{researchMode:"follow-any-source"},{researchStatus:"applied"}])
       expect(schema.safeParse({...deep,...extra}).success).toBe(false);
-    const policy=OmniPolicy.parse({autoSync:false,intervalMinutes:30,allowSearch:true,allowRead:true,
+    const policy=OmniPolicy.parse({receiveEnabled:false,autoSync:false,intervalMinutes:30,allowSearch:true,allowRead:true,
       allowPlan:true,allowImages:false,independentFallback:true});
     expect(allowsMethodPlanning(policy)).toBe(true);
     for(const key of ["allowSearch","allowRead","allowPlan"] as const)

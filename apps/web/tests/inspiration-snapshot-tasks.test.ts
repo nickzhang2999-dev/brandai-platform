@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { continueSnapshotInput, SNAPSHOT_INTENT_MS, InspirationSyncClaimLost,type SnapshotTaskInput } from '../src/lib/inspiration/snapshot-tasks';
 const f = vi.hoisted(() => ({taskFind: vi.fn(), taskMany: vi.fn(), taskCurrent: vi.fn(), taskUpdate: vi.fn(), chatFind: vi.fn(), chatUpdate: vi.fn(), library: vi.fn(), states: vi.fn(), sync: vi.fn(), withdrawals: vi.fn(), receiver: vi.fn(), transaction: vi.fn()}));
+const setting = vi.hoisted(() => vi.fn());
 vi.mock('@brandai/db', () => ({Prisma:{AnyNull:'synthetic-json-null'},prisma: {
+  appSetting: { findUnique: setting },
   inspirationLibraryTask: {findFirst: f.taskFind, findMany: f.taskMany, findUnique:f.taskCurrent,updateMany: f.taskUpdate}, inspirationChat: {findFirst: f.chatFind, updateMany: f.chatUpdate},
   inspirationLibrary: {findUnique: f.library}, inspirationState: {findMany: f.states}, $transaction: f.transaction,
 }}));
-vi.mock('../src/lib/inspiration/config', () => ({contentSyncMode: () => 'manual', inspirationEnabled: () => true, syncConfigured: () => true}));
+vi.mock('../src/lib/inspiration/config', () => ({contentSyncMode: () => 'manual', receiveSource: () => 'publisher', receiverOrigin: () => 'https://receiver.example.invalid', inspirationEnabled: () => true, syncConfigured: () => true}));
 vi.mock('../src/lib/inspiration/service', () => ({currentCases: vi.fn()}));
 vi.mock('../src/lib/inspiration/snapshot-receipt', () => ({startReceipt: async()=>null,finishReceipt:vi.fn()}));
 vi.mock('../src/lib/inspiration/provider', () => ({answerEvidence: vi.fn()}));
@@ -20,6 +22,7 @@ let worker: ReturnType<typeof createInspirationWorker> | undefined;
 const task = () => ({id: 'synthetic-task', workspaceId: 'synthetic-workspace', inspirationLibraryId: 'synthetic-library', expiresAt: new Date(Date.now() + 360000), inputJson: {trigger: 'manual', userId: 'synthetic-user', workspaceId: 'synthetic-workspace'}});
 beforeEach(() => {
   vi.resetAllMocks();vi.useFakeTimers();vi.setSystemTime(now);vi.stubEnv('INSPIRATION_SNAPSHOT_V3_ENABLED', 'true');
+  vi.stubEnv('INSPIRATION_SHARED_LIBRARY_ID', 'synthetic-library');
   f.taskMany.mockResolvedValue([]);f.taskFind.mockResolvedValue(null);f.taskUpdate.mockResolvedValue({count: 1});f.chatFind.mockResolvedValue(null);f.chatUpdate.mockResolvedValue({count: 0});
   f.library.mockResolvedValue({id: 'synthetic-library', kind: 'SHARED', ownerId: 'synthetic-owner', legacyWorkspaceId: null});f.states.mockResolvedValue([]);f.receiver.mockResolvedValue(undefined);
   f.taskCurrent.mockImplementation(async()=>{const claim=[...f.taskUpdate.mock.calls].reverse().find(([call])=>call.data.inputJson?.syncClaimId)?.[0];return claim?{status:'RUNNING',expiresAt:claim.where.expiresAt,inputJson:claim.data.inputJson}:null;});
@@ -46,6 +49,20 @@ describe('fixed-root bounded worker continuation', () => {
     expect(f.taskUpdate).toHaveBeenCalledWith(expect.objectContaining({data: expect.objectContaining({status: 'PENDING', resultJson: expect.objectContaining({phase: 'DOWNLOADING'})})}));
     expect(f.taskUpdate.mock.calls.some(([arg]) => arg.data.status === 'SUCCEEDED')).toBe(false);
     expect(f.transaction).not.toHaveBeenCalled(); // A manual receive never enables automatic discovery.
+  });
+  it('denies an old manual snapshot continuation during a pause, without interrupting withdrawals', async () => {
+    setting.mockResolvedValue({omniPolicy:{revision:1,policy:{receiveEnabled:false,autoSync:true,intervalMinutes:30,
+      allowSearch:true,allowRead:true,allowPlan:true,allowImages:true,independentFallback:true}}});
+    const current = task();
+    Object.assign(current.inputJson, {snapshotSessionId: 'fixed-session', snapshotStartedAt: now.toISOString()});
+    f.taskFind.mockResolvedValueOnce(current);
+    f.states.mockResolvedValue([{libraryId:current.inspirationLibraryId,library:{id:current.inspirationLibraryId,kind:'SHARED'}}]);
+    worker = createInspirationWorker();await vi.advanceTimersByTimeAsync(1);
+    expect(f.sync).not.toHaveBeenCalled();
+    expect(f.withdrawals).toHaveBeenCalledOnce();
+    expect(f.taskUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      status:'FAILED', resultJson:expect.objectContaining({failureCode:'RECEPTION_PAUSED'}),
+    }) }));
   });
   it('rechecks receiver authority before a continued chunk without touching remote work', async () => {
     const current = task();Object.assign(current.inputJson, {snapshotSessionId: 'fixed-session', snapshotStartedAt: now.toISOString()});

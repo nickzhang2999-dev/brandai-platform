@@ -9,7 +9,7 @@ vi.mock('@/lib/inspiration/service',()=>({chatQuota:async()=>({tenantLimit:100,t
 vi.mock('@/lib/inspiration/config',()=>({contentSyncMode:()=> 'manual',inspirationEnabled:mocks.enabled,syncConfigured:mocks.configured,
   receiveSource:(kind:string)=>!mocks.configured()?'unconfigured':kind==='SHARED'?'archive':'publisher'}));
 vi.mock('@/lib/inspiration/replica',()=>({lockWorkspace:mocks.lock}));
-vi.mock('@/lib/inspiration/library',()=>({resolveLibrary:mocks.resolve,ensureLibrary:vi.fn(),sourceLibrary:(x:{id:string;kind:string})=>({id:x.id,kind:x.kind}),canReceiveLibrary:async(_library:unknown,_user:unknown,role:string)=>role==='OWNER'}));
+vi.mock('@/lib/inspiration/library',()=>({sharedLibraryId:()=>null,resolveLibrary:mocks.resolve,ensureLibrary:vi.fn(),sourceLibrary:(x:{id:string;kind:string})=>({id:x.id,kind:x.kind}),canReceiveLibrary:async(_library:unknown,_user:unknown,role:string)=>role==='OWNER'}));
 vi.mock('@/lib/inspiration/library-setup',()=>({ownerCanInitializeSharedLibrary:mocks.ownerSetupReady}));
 import { InspirationLibraryNotReady } from '../src/lib/inspiration/library-scope';
 import { GET, POST } from '../src/app/api/workspaces/[wsId]/inspiration/sync/route';

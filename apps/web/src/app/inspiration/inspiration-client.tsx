@@ -16,7 +16,8 @@ import { DesignQuestions, SolDraftDialog, researchDraft, useInspirationFacets, t
 import { InspirationBoards, type BoardAction } from "./inspiration-boards";
 import { taxonomy, contentTypes } from "@/lib/inspiration/catalog";
 import InspirationSyncStatus from "./inspiration-sync-status";
-import InspirationReceive, { useInspirationReceiveStatus } from "./inspiration-receive";
+import InspirationReceive, { useInspirationReceive } from "./inspiration-receive";
+import { ReceptionMenu } from "./inspiration-reception-menu";
 
 type Filters = { q: string; kind: string; industry: string; medium: string; task: string };
 const emptyFilters: Filters = { q: "", kind: "", industry: "", medium: "", task: "" };
@@ -56,7 +57,6 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
   const [boardAction, setBoardAction] = useState<BoardAction | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
-  const [receiveState, setReceiveState] = useState<"running" | "error" | "idle">("idle");
   const [chatOpen, setChatOpen] = useState(Boolean(params.get("conversationId")));
   const [pageError, setPageError] = useState("");
   const chatToggle = useRef<HTMLButtonElement>(null);
@@ -115,17 +115,16 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
     // Other filter keys may still hold previously enabled lists. Preserve only
     // disabled status responses, so a URL change cannot revive cached cards.
     if (!accessDenied) cache.removeQueries({ queryKey: ["inspiration", wsId], predicate: query => (query.state.data as InspirationListResponse | undefined)?.enabled !== false });
-    for (const prefix of ["inspiration-detail", "inspiration-chat", "inspiration-bookmarks", "inspiration-feedback", "inspiration-projects", "inspiration-boards", "inspiration-facets"]) {
+    for (const prefix of ["inspiration-detail", "inspiration-chat", "inspiration-bookmarks", "inspiration-feedback", "inspiration-projects", "inspiration-boards", "inspiration-facets", "inspiration-receive"]) {
       void cache.cancelQueries({ queryKey: [prefix, wsId] });
       cache.removeQueries({ queryKey: [prefix, wsId] });
     }
   }, [list.data?.enabled, accessDenied, cache, wsId]);
   const contentEpoch = list.data ? `${list.data.sourceLibrary?.id ?? "legacy"}:${list.data.activeRelease?.id ?? "empty"}:${list.data.withdrawalSequence}` : null;
   const facets = useInspirationFacets(wsId, userId, enabled && view === "cases", contentEpoch);
-  // InspirationReceive already owns the status poll. Observe that same cache
-  // entry for the quota without scheduling a second timer while chat is open.
-  const receive = useInspirationReceiveStatus(wsId, userId, false);
-  const quota = receive.isSuccess ? receive.data.chatQuota : undefined;
+  const canCheckFirstSetup = !enabled && canEdit && list.error instanceof ApiFetchError && list.error.status === 503;
+  const receive = useInspirationReceive(wsId, userId, enabled || canCheckFirstSetup, !enabled);
+  const quota = receive.data?.chatQuota;
   const quotaExhausted = quota && (quota.userRemaining === 0 || quota.tenantRemaining === 0);
   const bookmarks = useQuery({ queryKey: ["inspiration-bookmarks", wsId, userId, contentEpoch], queryFn: ({ signal }) => apiFetch<{ items: InspirationBookmark[] }>(`${base}/bookmarks`, { signal, cache: "no-store" }), retry: false, enabled });
   const detail = useQuery({ queryKey: ["inspiration-detail", wsId, userId, contentEpoch, selected?.libraryId, selected?.caseId, selected?.revision], queryFn: ({ signal }) => {
@@ -275,12 +274,13 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
     if (selected) void detail.refetch();
   }
   const dirty = JSON.stringify(filters) !== JSON.stringify(applied);
-  const canCheckFirstSetup = !enabled && canEdit && list.error instanceof ApiFetchError && list.error.status === 503;
   const catalogError = list.isError && <div role="alert" className="rounded-2xl border border-border p-5"><p>{errorText(list.error)}</p><Button className="mt-3" onClick={() => void list.refetch()}>重新读取</Button></div>;
   const destination = userId && canEdit && !accessDenied && !list.isPending && (!list.isError || canCheckFirstSetup)
     ? { wsId, userId, workspaceName } : null;
   const sync = list.data?.syncStatus;
-  const needsAttention = receiveState === "error" || Boolean(list.data?.error)
+  const shared = list.data?.sourceLibrary?.kind === "SHARED" ? list.data.sourceLibrary.id : undefined;
+  const hasReception = shared && receive.data?.sourceLibrary?.id === shared && !!receive.data.reception;
+  const needsAttention = receive.state === "error" || Boolean(list.data?.error)
     || [sync?.content, sync?.withdrawals].some(channel => channel?.state === "stale" || channel?.state === "error");
   const empty = !list.isPending && !accessDenied && (list.data?.enabled === false || canCheckFirstSetup || enabled && !items.length && view === "cases");
   const showSuggestions = empty && destination && !chatOpen;
@@ -338,19 +338,21 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
           <Icon className="hidden size-4 min-[450px]:block" aria-hidden />{label}
         </button>)}
       </div>
-      <div className="flex w-full items-center gap-2 py-1 text-xs text-muted-foreground sm:w-auto sm:gap-4">
+      <div className="flex w-full flex-wrap items-center gap-1.5 py-1 text-xs text-muted-foreground md:w-auto md:gap-3">
         <span className="mr-auto tabular-nums">库内 {list.data?.caseCount} 个案例</span>
-        {sync?.source === "archive" && <span className="rounded-full bg-accent-soft px-2 py-1 text-accent-deep">固定归档</span>}
+        {sync?.source === "archive" && !hasReception && <span className="rounded-full bg-accent-soft px-2 py-1 text-accent-deep">固定归档</span>}
         <button type="button" aria-expanded={libraryOpen} aria-controls="inspiration-library" onClick={() => setLibraryOpen(open => !open)}
           className="inline-flex min-h-8 items-center gap-1.5 rounded-md hover:text-accent-deep focus-visible:ring-2 focus-visible:ring-ring">
-          {needsAttention ? <span className="text-destructive">更新需检查</span>
-            : receiveState === "running" ? <span className="text-accent-deep">正在接收</span>
-            : list.data?.sourceLibrary?.kind === "SHARED" ? "公司共享库" : list.data?.sourceLibrary ? "品牌私有库" : "灵感库"}
+          <span className={hasReception ? "hidden sm:inline" : undefined}>{needsAttention ? <span className="text-destructive">更新需检查</span>
+            : receive.state === "running" ? <span className="text-accent-deep">正在接收</span>
+            : list.data?.sourceLibrary?.kind === "SHARED" ? "公司共享库" : list.data?.sourceLibrary ? "品牌私有库" : "灵感库"}</span>
           <span>动态</span><ChevronDown className={`size-3.5 ${libraryOpen ? "rotate-180" : ""}`} aria-hidden />
         </button>
         <Button type="button" variant="ghost" size="sm" className="gap-1.5 px-2 text-muted-foreground" aria-label="刷新状态" onClick={refresh}>
-          <RefreshCw className={`size-3.5 ${list.isFetching ? "motion-safe:animate-spin" : ""}`} aria-hidden />刷新
+          <RefreshCw className={`size-3.5 ${list.isFetching ? "motion-safe:animate-spin" : ""}`} aria-hidden /><span className="hidden sm:inline">刷新</span>
         </Button>
+        {hasReception && <ReceptionMenu key={`${shared}:${receive.data?.source}:${receive.data?.reception?.canManage}`}
+          receive={receive} needsAttention={needsAttention} />}
       </div>
     </div>}
     {enabled && !canEdit && <p className="mb-4 text-sm text-muted-foreground">你在此品牌具有只读权限；收藏与问答需要编辑权限。你仍可整理个人灵感板。</p>}
@@ -369,7 +371,7 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
         </p>}
         <p className="break-all">当前品牌为 {workspaceName}，使用{list.data.searchMode === "hybrid" ? "关键词与语义检索" : "关键词与标签检索"}。刷新只读取已同步内容，不会触发新的模型分析。</p>
       </div>}
-      <InspirationReceive key={wsId} wsId={wsId} userId={userId} setupOnly={!enabled} setupFallback={catalogError} onState={setReceiveState} />
+      <InspirationReceive receive={receive} setupOnly={!enabled} setupFallback={catalogError} />
       {enabled && list.data && <InspirationSyncStatus data={list.data} />}
     </section>}
 

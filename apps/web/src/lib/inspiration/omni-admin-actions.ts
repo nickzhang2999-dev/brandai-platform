@@ -69,9 +69,13 @@ async function methodScope(workspaceId: string, projectId?: string): Promise<Omn
   return omniMethodsEnabled(scope) ? scope : null;
 }
 
+export async function canManageReception(userId: string, libraryId: string, workspaceId?: string) {
+  return inspirationEnabled() && !!receiverOrigin() && sharedLibraryId() === libraryId &&
+    receiveSource('SHARED', libraryId) === 'publisher' && !!await receiver(userId, workspaceId);
+}
+
 export async function validateAdminSync(userId: string, workspaceId: string, libraryId: string) {
-  if (!inspirationEnabled() || !receiverOrigin() || sharedLibraryId() !== libraryId ||
-      receiveSource('SHARED', libraryId) !== 'publisher' || !(await receiver(userId, workspaceId)))
+  if (!await canManageReception(userId, libraryId, workspaceId))
     throw new Error('Library receiver access changed');
 }
 

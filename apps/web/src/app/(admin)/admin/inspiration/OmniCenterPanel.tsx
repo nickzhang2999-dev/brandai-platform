@@ -8,6 +8,7 @@ import {
 } from "@brandai/contracts";
 import { Badge, Button, Card } from "@brandai/ui";
 import { apiFetch, ApiFetchError } from "@/lib/client";
+import { OmniReceptionControls, OmniToggle as Toggle } from "@/components/OmniReceptionControls";
 
 const endpoint = "/api/admin/inspiration/omni";
 const status = { PENDING: "排队中", RUNNING: "执行中", SUCCEEDED: "已完成", FAILED: "未完成" };
@@ -116,24 +117,10 @@ function useOmniCenter() {
     uncertain, unresolved: pending?.action ?? uncertain ?? mutation };
 }
 
-function Toggle({ label, hint, checked, disabled, onChange }: {
-  label: string; hint?: string; checked: boolean; disabled?: boolean; onChange(value: boolean): void;
-}) {
-  return <label className="flex items-center justify-between gap-4 py-3">
-    <span className="min-w-0">
-      <span className="block text-sm font-medium">{label}</span>
-      {hint && <span className="mt-1 block text-xs leading-5 text-muted-foreground">{hint}</span>}
-    </span>
-    <input type="checkbox" role="switch" aria-label={label} checked={checked} disabled={disabled}
-      onChange={event => onChange(event.target.checked)}
-      className="h-6 w-10 shrink-0 cursor-pointer appearance-none rounded-full bg-muted-foreground/40 p-1 transition-colors before:block before:h-4 before:w-4 before:rounded-full before:bg-card before:shadow-sm before:transition-transform checked:bg-primary checked:before:translate-x-4 focus-visible:outline focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none motion-reduce:before:transition-none"/>
-  </label>;
-}
-
 function TaskNote({ name, task }: { name: string; task: OmniCenterTask | null }) {
   if (!task) return null;
-  return <p className={task.status === "FAILED" ? "text-destructive" : "text-muted-foreground"}>
-    {name} · {status[task.status]} · <time dateTime={task.at}>{date(task.at)}</time>
+  return <p className={task.status === "FAILED" && !task.stopReason ? "text-destructive" : "text-muted-foreground"}>
+    {name} · {task.stopReason ? "已停止" : status[task.status]} · <time dateTime={task.at}>{date(task.at)}</time>
     {task.message && <span className="block text-foreground">{task.message}</span>}
   </p>;
 }
@@ -156,7 +143,7 @@ export function OmniCenterPanel() {
     <p role="status">{error || "正在读取连接与同步状态…"}</p>{refresh}
   </Card>;
   const { publisher, methods, probe, sync, canProbe } = data;
-  const { source, automaticAllowed, canSync, lastReceipt, lastSyncAt, lastWithdrawalAt } = publisher;
+  const { source, automaticAllowed, canManage, canSync, lastReceipt, lastSyncAt, lastWithdrawalAt } = publisher;
   const archive = source === "archive";
   const policy = draft?.policy ?? data.policy;
   const presets = !methods.configured;
@@ -181,9 +168,10 @@ export function OmniCenterPanel() {
               <Connection configured={source === "publisher"} result={latestProbe?.publisher}/>}
           </div>
           <p className="mt-2 text-xs leading-5 text-muted-foreground">{archive ? "可在灵感页核对固定归档，无法接收新案例和实时撤回。" :
-            !publisher.enabled || source === "unconfigured" ? "请由部署管理员核对共享库、接收地址与读取权限。" :
-            automaticAllowed && data.policy.autoSync ? "自动同步 · 每 " + data.policy.intervalMinutes + " 分钟检查一次。" :
-            "当前通过手动同步接收更新。"}</p>
+            !canManage ? "请由部署管理员核对共享库、接收地址与读取权限。" :
+            !data.policy.receiveEnabled ? "已暂停接收新灵感，仍会检查撤回。" :
+            automaticAllowed && data.policy.autoSync ? "自动接收 · 每 " + data.policy.intervalMinutes + " 分钟检查一次。" :
+            "当前通过手动接收更新。"}</p>
         </div>
         <div className="rounded-xl bg-muted/60 p-4">
           <div className="flex flex-wrap items-center gap-2 font-medium">
@@ -225,17 +213,7 @@ export function OmniCenterPanel() {
     <fieldset disabled={wait || conflict} className="grid min-w-0 items-start gap-4 md:grid-cols-2">
       <Card className="min-w-0 rounded-2xl p-4 sm:p-5">
         <h2 className="mb-1 flex items-center gap-2 font-semibold"><Clock3 size={17} aria-hidden/>案例更新</h2>
-        <Toggle label="自动接收最新灵感" checked={automaticAllowed && policy.autoSync} disabled={!automaticAllowed}
-          hint={!automaticAllowed ? ("当前接收源未开放自动同步。部署允许后将按" + (policy.autoSync ? "预设周期接收。" : "手动模式接收。")) : undefined}
-          onChange={autoSync => edit({ autoSync })}/>
-        <label className="flex items-center justify-between gap-2 pb-4">
-          同步周期
-          <select aria-label="同步周期" className="rounded-lg border border-border bg-background px-3 py-2 text-sm disabled:text-muted-foreground"
-            value={policy.intervalMinutes} disabled={!automaticAllowed || !policy.autoSync}
-            onChange={event => edit({ intervalMinutes: Number(event.target.value) as OmniPolicy["intervalMinutes"] })}>
-            {[15, 30, 60, 120].map(n => <option key={n} value={n}>每 {n} 分钟</option>)}
-          </select>
-        </label>
+        <OmniReceptionControls value={policy} canManage={canManage} automaticAllowed={automaticAllowed} onChange={edit}/>
         <div className="border-t border-border">
           <Toggle label="允许研究已授权的原始参考图" checked={policy.allowImages}
             hint="仅影响灵感问答与案例研究。保留原图浏览权限，研究前仍逐张核对授权。"

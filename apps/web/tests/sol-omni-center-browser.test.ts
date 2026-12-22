@@ -21,10 +21,14 @@ it("keeps the scope of a standalone draft without persisting method text, eviden
     .toEqual(current);
 });
 
-test("admin distinguishes an archive, saves only allowed policy changes and follows the submitted task", async () => {
-  const state = OmniCenter.parse({revision:4,policy:{autoSync:true,intervalMinutes:30,allowSearch:true,allowRead:true,
+function archiveCenter() {
+  return OmniCenter.parse({revision:4,policy:{receiveEnabled:true,autoSync:true,intervalMinutes:30,allowSearch:true,allowRead:true,
     allowPlan:true,allowImages:true,independentFallback:true},publisher:{source:"archive",enabled:true,automaticAllowed:false,
-    canSync:false,lastSyncAt:null,lastWithdrawalAt:null,lastReceipt:null},methods:{configured:false},canProbe:false,probe:null,sync:null});
+    canManage:false,canSync:false,lastSyncAt:null,lastWithdrawalAt:null,lastReceipt:null},methods:{configured:false},canProbe:false,probe:null,sync:null});
+}
+
+test("admin distinguishes an archive, saves only allowed policy changes and follows the submitted task", async () => {
+  const state = archiveCenter();
   let showProgress = false;
   let fail = false;
   await require("./sol-panel-browser.cjs")({adminCenter:true,endpoint:"/api/admin/inspiration/omni",
@@ -55,7 +59,10 @@ test("admin distinguishes an archive, saves only allowed policy changes and foll
       const button=(name:string)=>page.getByRole("button",{name,exact:true});
       expect(await button("测试连接").isDisabled()).toBe(true);
       expect(await button("核对固定归档").isDisabled()).toBe(true);
-      expect(await page.getByRole("switch",{name:"自动接收最新灵感"}).isChecked()).toBe(false);
+      const reception=page.getByRole("switch",{name:"接收最新灵感",exact:true});
+      expect(await reception.isChecked()).toBe(false);
+      expect(await reception.isDisabled()).toBe(true);
+      expect(await page.getByRole("radiogroup",{name:"接收方式"}).count()).toBe(0);
       await page.getByRole("switch",{name:"主动检索 Omni 方法"}).click();
       for(const name of ["阅读方法详情","在文字方案中引用研究成果"]){
         const toggle=page.getByRole("switch",{name});
@@ -66,7 +73,7 @@ test("admin distinguishes an archive, saves only allowed policy changes and foll
       await button("保存设置").click();
       await button("载入最新设置").click();
       expect(state.policy.allowRead).toBe(true);
-      state.publisher={...state.publisher,source:"publisher",automaticAllowed:true,canSync:true};
+      state.publisher={...state.publisher,source:"publisher",canManage:true,automaticAllowed:true,canSync:true};
       state.methods.configured=state.canProbe=true;
       await button("刷新状态").click();
       await button("立即同步").waitFor();
@@ -95,6 +102,76 @@ test("admin distinguishes an archive, saves only allowed policy changes and foll
       await page.getByText(/历史记录 · 连接测试/).waitFor();
       expect(await page.getByText("上次测试通过").count()).toBe(0);
       expect(await button("测试连接").isDisabled()).toBe(true);
+      expect(requests).toHaveLength(5);
+    }});
+},30000);
+
+test("the reception switch pauses manual and scheduled imports, retains preferences and honors manual-only service", async () => {
+  const state = archiveCenter();
+  state.publisher={...state.publisher,source:"publisher",canManage:true,automaticAllowed:true,canSync:true};
+  const original=state.policy;
+  await require("./sol-panel-browser.cjs")({adminCenter:true,endpoint:"/api/admin/inspiration/omni",
+    handler:async(req:Request)=>{
+      if(req.method==="GET") return Response.json(state);
+      if(req.method!=="PUT") return Response.json({error:"意外发起同步"},{status:400});
+      const update=OmniSettings.parse(await req.json());
+      if(update.revision!==state.revision) return Response.json({error:"版本已更改"},{status:409});
+      state.revision++;
+      state.policy=update.policy;
+      state.publisher.canSync=state.publisher.canManage && state.policy.receiveEnabled;
+      return Response.json(state);
+    },
+    exercise:async(page:Page,requests:unknown[])=>{
+      const master=page.getByRole("switch",{name:"接收最新灵感",exact:true});
+      const sync=page.getByRole("button",{name:"立即同步"});
+      const cycle=page.getByLabel("同步周期",{exact:true});
+      const auto=page.getByRole("radio",{name:"自动接收"});
+      const manual=page.getByRole("radio",{name:"手动接收"});
+      const save=async()=>{
+        await page.getByRole("button",{name:"保存设置"}).click();
+        await page.getByText("设置已保存。").waitFor();
+      };
+      await cycle.selectOption("120");
+      await master.click();
+      expect(await auto.count()).toBe(0);
+      expect(await sync.isDisabled()).toBe(true);
+      await save();
+      expect(state.policy).toEqual({...original,receiveEnabled:false,intervalMinutes:120});
+      await page.reload();
+      await page.getByText(/已暂停接收新灵感/).waitFor();
+      expect(await master.isChecked()).toBe(false);
+      expect(await sync.isDisabled()).toBe(true);
+      await master.click();
+      expect(await auto.isChecked()).toBe(true);
+      expect(await cycle.inputValue()).toBe("120");
+      await manual.click();
+      expect(await cycle.count()).toBe(0);
+      expect(await sync.isDisabled()).toBe(true);
+      await save();
+      expect(state.policy).toEqual({...original,autoSync:false,intervalMinutes:120});
+      await page.locator('button:enabled').filter({hasText:"立即同步"}).waitFor();
+      await auto.click();
+      await save();
+      expect(state.policy).toEqual({...original,intervalMinutes:120});
+      state.publisher.automaticAllowed=false;
+      await page.reload();
+      await page.getByText("当前服务只允许手动接收。").waitFor();
+      expect(await manual.isChecked()).toBe(true);
+      expect(await auto.isDisabled()).toBe(true);
+      expect(await cycle.count()).toBe(0);
+      await master.click();
+      await save();
+      await master.click();
+      expect(await manual.isChecked()).toBe(true);
+      expect(await auto.isDisabled()).toBe(true);
+      await save();
+      expect(state.policy).toEqual({...original,intervalMinutes:120});
+      state.publisher={...state.publisher,source:"unconfigured",canManage:false,canSync:false};
+      await page.reload();
+      await page.getByText(/请由部署管理员核对/).waitFor();
+      expect(await master.isDisabled()).toBe(true);
+      expect(await master.isChecked()).toBe(false);
+      expect(await sync.isDisabled()).toBe(true);
       expect(requests).toHaveLength(5);
     }});
 },30000);

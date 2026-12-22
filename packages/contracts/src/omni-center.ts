@@ -1,9 +1,14 @@
 import { z } from "zod";
 
-/** Restrictive preferences only. No addresses, credentials, identities or grants are accepted. */
-export const OmniPolicy = z.object({
+export const OmniReceptionPreferences = z.object({
+  receiveEnabled: z.boolean(),
   autoSync: z.boolean(),
   intervalMinutes: z.union([z.literal(15), z.literal(30), z.literal(60), z.literal(120)]),
+}).strict();
+export type OmniReceptionPreferences = z.infer<typeof OmniReceptionPreferences>;
+
+/** Restrictive preferences only. No addresses, credentials, identities or grants are accepted. */
+export const OmniPolicy = OmniReceptionPreferences.extend({
   allowSearch: z.boolean(),
   allowRead: z.boolean(),
   allowPlan: z.boolean(),
@@ -31,8 +36,10 @@ export const OmniProbeResult = z.object({
 }).strict();
 export type OmniProbeResult = z.infer<typeof OmniProbeResult>;
 
+export const OmniReceptionStop = z.enum(["paused", "manual"]);
 export const OmniCenterTask = z.object({
   id: z.string().min(1),
+  stopReason: OmniReceptionStop.optional(),
   status: z.enum(["PENDING", "RUNNING", "SUCCEEDED", "FAILED"]),
   at: z.string().datetime(),
   message: z.string().max(160).nullable(),
@@ -46,6 +53,7 @@ export const OmniCenter = OmniSettings.extend({
   publisher: z.object({
     source: z.enum(["archive", "publisher", "unconfigured"]),
     enabled: z.boolean(),
+    canManage: z.boolean(),
     automaticAllowed: z.boolean(),
     canSync: z.boolean(),
     lastSyncAt: z.string().datetime().nullable(),

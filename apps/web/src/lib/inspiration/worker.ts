@@ -1,5 +1,6 @@
 import {PublisherReadError} from './publisher-fetch';
-import { imageResearchDisabled } from '../omni-policy';
+import { imageResearchDisabled, receptionPaused } from '../omni-policy';
+import { requireManualReception } from './manual-sync';
 import { randomUUID } from 'node:crypto';
 import { Prisma,prisma } from '@brandai/db';
 import { InspirationSelectedImage } from '@brandai/contracts';
@@ -190,6 +191,7 @@ export function createInspirationWorker() {
             if(!inspirationEnabled()||!syncConfigured(library.kind,library.id))throw new Error('Library receiver access changed');
             if(input?.trigger==='manual') {
               if(!input.userId)throw new Error('Library receiver access changed');
+              await requireManualReception(library);
               if(input.fromOmniCenter){
                 const {validateAdminSync}=await import('./omni-admin-actions');
                 await validateAdminSync(input.userId,input.workspaceId||task.workspaceId,library.id);
@@ -201,7 +203,7 @@ export function createInspirationWorker() {
           // Never reconstruct an older or interrupted task's baseline from a
           // partially installed release. Missing telemetry means unknown.
           if(!input.snapshotSessionId) input={...input,receiptBase:await startReceipt(library).catch(()=>null)};
-          const outcome=await syncReplica(library,AbortSignal.any([abort.signal,AbortSignal.timeout(Math.max(1,Math.min(240000,task.expiresAt!.getTime()-Date.now())))]),recheck,{sessionId:input?.snapshotSessionId,onSession:async sessionId=>{
+          const outcome=await syncReplica(library,AbortSignal.any([abort.signal,AbortSignal.timeout(Math.max(1,Math.min(240000,task.expiresAt!.getTime()-Date.now())))]),recheck,{sessionId:input?.snapshotSessionId,beforeFetch:library.kind==='SHARED'?assertClaim:undefined,onSession:async sessionId=>{
             input=continueSnapshotInput(input??{},sessionId);
             const saved=await prisma.inspirationLibraryTask.updateMany({where:claimWhere(),data:{inputJson:input}});
             if(!saved.count)throw new InspirationSyncClaimLost();
@@ -216,6 +218,10 @@ export function createInspirationWorker() {
           }
         } catch(error) {
           if(error instanceof InspirationSyncClaimLost)return;
+          if(error instanceof Error && error.message===receptionPaused) {
+            await prisma.inspirationLibraryTask.updateMany({where:claimWhere(), data:{status:'FAILED',error:receptionPaused,resultJson:{failureCode:'RECEPTION_PAUSED'}}});
+            return;
+          }
           const scope=error instanceof Error&&error.message==='Publication recipient mismatch';
           const access=error instanceof Error&&error.message==='Library receiver access changed';
           const timedOut=error instanceof Error&&['AbortError','TimeoutError'].includes(error.name);

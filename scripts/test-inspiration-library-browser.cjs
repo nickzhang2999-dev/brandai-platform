@@ -23,6 +23,122 @@ async function openLibrary(page) {
   await page.getByRole('region', { name: '库动态', exact: true }).waitFor();
 }
 
+async function exerciseReception(page,origin,width) {
+ const now=new Date().toISOString(), url=origin+'/inspiration?workspaceId=brand-a';
+ const receipt={source:'publisher',fromReleaseId:'batch-3',toReleaseId:'batch-4',added:8,updated:2,removed:1,unchanged:190,newImages:0,initializedImages:0};
+ const previous={id:'test-4',status:'SUCCEEDED',updatedAt:now,error:null,receipt};
+ const policy={revision:3,receiveEnabled:true,autoSync:true,intervalMinutes:30,automaticAllowed:true,canManage:true,
+   lastSyncAt:now,lastReceipt:receipt,history:[previous]};
+ let task={...previous,createdAt:now,expiresAt:null},conflict=false,source='publisher',lost=false;
+ const settings=[],syncs=[];
+ const intercept=origin+'/api/workspaces/*/inspiration/sync*';
+ await page.route(intercept,async route=>{
+   const request=route.request(),path=new URL(request.url());
+   const manage=path.pathname.startsWith('/api/workspaces/brand-a/');
+   if(request.headers()['x-novart-user']!=='fixture-user')return route.fulfill({status:409,json:{error:'账号已变化'}});
+   if(request.method()==='PUT'){
+     const update=request.postDataJSON();
+     settings.push(update);
+     if(conflict){policy.intervalMinutes=60;policy.revision++;conflict=false;}
+     if(!manage||update.revision!==policy.revision||update.libraryId!==library.id)
+       return route.fulfill({status:409,json:{error:'接收设置已更新'}});
+     const {receiveEnabled,autoSync,intervalMinutes}=update;
+     Object.assign(policy,{receiveEnabled,autoSync,intervalMinutes,revision:policy.revision+1});
+     return route.fulfill({json:{revision:policy.revision}});
+   }
+   if(request.method()==='POST'){
+     syncs.push(path.searchParams.get('libraryId'));
+     if(lost)return route.fulfill({status:502,json:{error:'未取得回执'}});
+     task={id:'test-5',status:'RUNNING',createdAt:now,updatedAt:now,expiresAt:new Date(Date.now()+60000).toISOString(),error:null,receipt:null};
+     return route.fulfill({status:202,json:{id:task.id,status:task.status}});
+   }
+   return route.fulfill({json:{enabled:true,configured:true,source,sourceLibrary:library,task,
+     mode:policy.autoSync&&policy.receiveEnabled&&policy.automaticAllowed?'automatic':'manual',
+     canReceive:manage&&policy.receiveEnabled,reception:{...policy,canManage:manage&&source==='publisher'}}});
+ });
+ const trigger=page.getByRole('button',{name:'接收设置',exact:true});
+ const panel=page.getByRole('dialog',{name:'Omni 灵感接收'});
+ const button=name=>panel.getByRole('button',{name,exact:true});
+ const toggle=panel.getByRole('switch',{name:'接收最新灵感'});
+ const interval=panel.getByLabel('同步周期',{exact:true});
+ const enter=async(address=url)=>{await page.goto(address);await trigger.click();await panel.waitFor();};
+ const save=async()=>{await button('保存设置').click();await panel.getByText('接收设置已保存。').waitFor();};
+ const capture=async name=>{
+   if(process.env.NOVART_RECEPTION_PREVIEW_DIR)await page.screenshot({path:path.join(process.env.NOVART_RECEPTION_PREVIEW_DIR,`rcv-${name}-${width}.png`)});
+ };
+ await enter();
+ assert.equal(await interval.inputValue(),'30');
+ await panel.getByText('8 个案例',{exact:true}).waitFor();
+ assert.ok(await panel.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight&&el.scrollWidth<=el.clientWidth;}));
+ await capture('auto');
+ await button('查看接收记录').click();
+ await panel.getByText(/新增 8 · 更新 2 · 移除 1 · 未变 190/).waitFor();
+ await button('返回接收设置').click();
+ await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});
+ assert.ok(await trigger.evaluate(el=>document.activeElement===el));
+ assert.equal(settings.length+syncs.length,0);
+ check(width+': reception status, history and keyboard dismissal are read only');
+ await trigger.click();await interval.selectOption('120');
+ await button('保存设置').evaluate(el=>{el.click();el.click();});
+ await panel.getByText('接收设置已保存。').waitFor();
+ assert.deepEqual(settings,[{libraryId:library.id,revision:3,receiveEnabled:true,autoSync:true,intervalMinutes:120}]);
+ await panel.getByRole('radio',{name:'手动接收'}).check();await save();
+ assert.equal(policy.autoSync,false);
+ await toggle.click();await save();await capture('paused');
+ assert.equal(policy.receiveEnabled,false);
+ assert.equal(await button('立即接收').isDisabled(),true);
+ await page.keyboard.press('Escape');await openLibrary(page);
+ assert.equal(await page.getByRole('button',{name:'接收最新灵感',exact:true}).isDisabled(),true);
+ assert.equal(await page.getByTestId('inspiration-case').count(),1);
+ const stopped={...previous,id:'paused-task',status:'FAILED',stopReason:'paused',receipt:null,error:'已暂停接收新灵感，已有案例保留。'};
+ task={...stopped,createdAt:now,expiresAt:null};policy.history=[stopped,previous];
+ await enter();
+ await button('查看接收记录').click();
+ await panel.getByText('已停止',{exact:true}).waitFor();
+ assert.equal(await page.getByText('更新需检查',{exact:true}).count(),0);
+ await button('返回接收设置').click();
+ assert.equal(await toggle.isChecked(),false);await toggle.click();
+ assert.ok(await panel.getByRole('radio',{name:'手动接收'}).isChecked());
+ await panel.getByRole('radio',{name:'自动接收'}).check();assert.equal(await interval.inputValue(),'120');
+ await save();assert.equal(syncs.length,0);assert.equal(settings.length,4);
+ check(width+': changes include only the shared-library scope and schedule, pause persists and blocks both manual buttons');
+ conflict=true;await interval.selectOption('15');await button('保存设置').click();
+ await panel.getByText(/未确认保存/).waitFor();
+ assert.equal(await interval.inputValue(),'60');assert.equal(settings.length,5);
+ check(width+': concurrent change is reread without replaying a stale draft');
+ task={...previous,createdAt:now,expiresAt:null};policy.history=[previous];
+ await enter();
+ lost=true;await button('立即接收').click();await panel.getByText(/接收请求暂未确认/).waitFor();
+ await button('刷新接收状态').click();await page.keyboard.press('Escape');await openLibrary(page);
+ assert.equal(await page.getByRole('button',{name:'接收最新灵感',exact:true}).isDisabled(),true);
+ assert.deepEqual(syncs,[library.id]);
+ lost=false;task=null;
+ await enter();await button('立即接收').evaluate(el=>{el.click();el.click();});
+ await button('接收中…').waitFor();await page.keyboard.press('Escape');await openLibrary(page);
+ await page.getByRole('button',{name:'正在接收…',exact:true}).waitFor();
+ assert.deepEqual(syncs,[library.id,library.id]);
+ check(width+': historical success cannot confirm a lost POST, rapid double click and activity panel share one scoped task');
+ task=null;policy.automaticAllowed=false;await enter();
+ assert.equal(await panel.getByRole('radio',{name:'自动接收'}).isDisabled(),true);
+ await panel.getByText('当前服务只允许手动接收。').waitFor();
+ policy.lastReceipt=null;policy.lastSyncAt=null;policy.history=[];
+ await enter();
+ await panel.getByText('待接收',{exact:true}).waitFor();
+ assert.equal(await panel.getByText('8 个案例',{exact:true}).count(),0);
+ await enter(origin+'/inspiration?workspaceId=brand-c');
+ assert.equal(await toggle.count(),0);assert.equal(await button('立即接收').count(),0);
+ await panel.getByText(/公司共享库采用手动接收/).waitFor();
+ source='archive';policy.lastReceipt={...receipt,source};policy.lastSyncAt=now;
+ await enter();
+ await panel.getByText(/当前仅核对固定归档/).waitFor();
+ assert.equal(await toggle.count(),0);assert.equal(await button('立即接收').count(),0);
+ await button('核对固定归档').waitFor();
+ await capture('archive');
+ assert.equal(settings.length,5);assert.equal(syncs.length,2);
+ check(width+': deployment ceilings, viewers and fixed archives cannot grant automatic reception');
+ await page.unroute(intercept);
+}
+
 async function start(){
  const pkg=fs.readdirSync(path.join(repo,'node_modules/.pnpm')).find(n=>/^esbuild@/.test(n)),esbuild=require(path.join(repo,'node_modules/.pnpm',pkg,'node_modules/esbuild'));
  const entry=path.join(directory,'entry.tsx'),nav=path.join(directory,'navigation.ts');
@@ -35,7 +151,7 @@ if(location.pathname==='/studio-editor'){
  readSolInspiration(params.get('inspiration')!,scope,new AbortController().signal,true).then(result=>root.render(<p>{result}</p>),error=>root.render(<p role="alert">{error.message}</p>));
 } else root.render(<QueryClientProvider client={cache}><main className="mx-auto max-w-7xl px-5 py-6 sm:px-8"><BrandContext workspaceId={brand.id} workspaceName={brand.name} workspaces={brands} query={location.search}/><Client wsId={brand.id} userId="fixture-user" workspaceName={brand.name} canEdit={brand.role!=='VIEWER'}/></main></QueryClientProvider>);`);
  await esbuild.build({entryPoints:[entry],outfile:path.join(directory,'app.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',tsconfig:path.join(repo,'apps/web/tsconfig.json'),nodePaths:[path.join(repo,'apps/web/node_modules')],define:{'process.env.NODE_ENV':'"development"','process.env':'{}'},logLevel:'silent',plugins:[{name:'local-nav',setup(build){build.onResolve({filter:/^next\/navigation$/},()=>({path:nav}));}}]});
- const css=spawnSync(process.execPath,[path.join(repo,'apps/web/node_modules/tailwindcss/lib/cli.js'),'-i',path.join(repo,'packages/ui/src/styles.css'),'-o',path.join(directory,'tokens.css'),'-c',path.join(repo,'apps/web/tailwind.config.ts'),'--content',['apps/web/src/app/inspiration/*.tsx','apps/web/src/app/(brandai)/_ui.tsx','packages/ui/src/**/*.{ts,tsx}'].map(v=>path.join(repo,v)).join(',')],{cwd:repo,encoding:'utf8',timeout:60000});assert.equal(css.status,0,css.stderr);
+ const css=spawnSync(process.execPath,[path.join(repo,'apps/web/node_modules/tailwindcss/lib/cli.js'),'-i',path.join(repo,'packages/ui/src/styles.css'),'-o',path.join(directory,'tokens.css'),'-c',path.join(repo,'apps/web/tailwind.config.ts'),'--content',['apps/web/src/app/inspiration/*.tsx','apps/web/src/components/OmniReceptionControls.tsx','apps/web/src/app/(brandai)/_ui.tsx','packages/ui/src/**/*.{ts,tsx}'].map(v=>path.join(repo,v)).join(',')],{cwd:repo,encoding:'utf8',timeout:60000});assert.equal(css.status,0,css.stderr);
  server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://127.0.0.1');
   if(url.pathname==='/inspiration'||url.pathname==='/studio-editor'){res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/tokens.css"></head><body><div id="root"></div><script src="/app.js"></script></body></html>');}
@@ -343,6 +459,7 @@ async function exerciseBoardsAndResearch(page,origin,width) {
   const context=await browser.newContext({viewport,locale:'zh-CN',reducedMotion:'reduce',serviceWorkers:'block'});
   await context.route('**/*',route=>{if(new URL(route.request().url()).origin!==origin){report.externalRequests.push(route.request().url());return route.abort();}return route.continue();});
   const page=await context.newPage();page.setDefaultTimeout(10000);page.on('pageerror',e=>report.errors.push(e.message));
+  await exerciseReception(page,origin,viewport.width);
   await page.goto(origin+'/inspiration?workspaceId=brand-a&caseId=same-case&libraryId='+library.id+'&revision=2');
   await page.getByRole('dialog',{name:'案例详情'}).getByRole('alert').getByText(/案例已撤回、版本已更新或不可访问/).waitFor();
   assert.equal(details.at(-1).revision,'2');check(viewport.width+': pinned citation cannot open another revision');

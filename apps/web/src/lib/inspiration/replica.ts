@@ -8,6 +8,7 @@ import { libraryScope, type LibraryInput, type LibraryScope } from './library-sc
 import { beginDailyReceipt, dailyReceiptsEnabled, recordDailyReceipt, DailyReceiptLimit } from './daily-receipts';
 import {isSnapshotRelease,assertSnapshotReadScope} from './snapshot-catalog';
 import type {SnapshotContinuation} from './snapshot-sync';
+import { InspirationSyncClaimLost } from './snapshot-tasks';
 
 type Tx = Prisma.TransactionClient;
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
@@ -137,6 +138,9 @@ export async function syncReplica(input: LibraryInput, signal: AbortSignal,befor
     await finishCheck(libraryId, 'content', startedAt, true);
     return result;
   } catch (error) {
+    // Pausing intake or transferring a lease invalidates this claim. The
+    // interrupted worker must not mark the shared publisher as unhealthy.
+    if (error instanceof InspirationSyncClaimLost) throw error;
     const code=error instanceof DailyReceiptLimit ? error.exceedsDay ? IMAGE_BATCH_LIMIT_CODE : DAILY_IMAGE_LIMIT_CODE : CONTENT_SYNC_ERROR;
     await finishCheck(libraryId, 'content', startedAt, false,code);
     throw error;
@@ -157,7 +161,10 @@ async function syncReplicaContent(library: LibraryScope, signal: AbortSignal,bef
     if(isSnapshotRelease(current))throw new Error('Snapshot discovery rollback');
   }else if(continuation.sessionId)throw new Error('snapshot_v3_disabled');
   if(c.transport!=='http')return;
-  const fetchPath=async(path:string,max:number)=>boundedBody(await fetch(`${c.baseUrl}${path}`,{headers:{Authorization:`Bearer ${c.token}`},redirect:'error',signal,cache:'no-store'}),max);
+  const fetchPath=async(path:string,max:number)=>{
+    await continuation.beforeFetch?.();
+    return boundedBody(await fetch(`${c.baseUrl}${path}`,{headers:{Authorization:`Bearer ${c.token}`},redirect:'error',signal,cache:'no-store'}),max);
+  };
   const latest=JSON.parse((await fetchPath('/latest',65536)).toString('utf8'));
   assertEnvelopeScope({...latest,schema_version:latest.schema_version??1},library,receiverOrigin());
   if(latest.status==='empty') {

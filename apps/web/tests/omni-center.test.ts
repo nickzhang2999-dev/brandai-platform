@@ -20,8 +20,11 @@ vi.mock("@/lib/inspiration/config", () => ({
   inspirationEnabled: doubles.enabled, receiveSource: doubles.source, contentSyncMode: doubles.mode,
 }));
 vi.mock("@/lib/inspiration/omni-admin-actions", () => ({
+  canManageReception: async () => true,
   omniActionScope: doubles.scope, queueOmniAction: doubles.queue, probeKind: "OMNI_CONNECTION_TEST",
 }));
+vi.mock("@/lib/inspiration/library", () => ({ sharedLibraryId: () => "company" }));
+vi.mock("@/lib/inspiration/replica", () => ({ lockLibrary: async () => {} }));
 import { GET, POST, PUT } from "@/app/api/admin/inspiration/omni/route";
 import { readOmniPolicy, readOmniSettings } from "@/lib/omni-policy";
 
@@ -33,7 +36,7 @@ const task = (id: string, resultJson: unknown, status = "SUCCEEDED") => ({
 const counters = { added: 4, updated: 1, removed: 2, unchanged: 25 };
 const receipt = { ...counters, source: "publisher", toReleaseId: "r2", fromReleaseId: "r1", newImages: 4, initializedImages: 0 };
 const policy: OmniPolicy = {
-  autoSync: true, intervalMinutes: 30, allowSearch: true, allowRead: true,
+  receiveEnabled: true, autoSync: true, intervalMinutes: 30, allowSearch: true, allowRead: true,
   allowPlan: true, allowImages: true, independentFallback: true,
 };
 const live = { libraryId: "company", workspaceId: "team", methodsConfigured: true, canSync: true, canProbe: true };
@@ -76,6 +79,16 @@ describe("Omni center policy", () => {
     await expect(readOmniPolicy()).rejects.toMatchObject({ status: 503 });
     expect((await GET()).status).toBe(503);
     expect(doubles.queue).not.toHaveBeenCalled();
+  });
+  it("accepts a pre-switch database record but never lets an older editor accidentally resume intake", async () => {
+    const { receiveEnabled, ...legacy } = policy;
+    doubles.settings.mockResolvedValue({ omniPolicy: { revision: 1, policy: legacy } });
+    expect(await readOmniPolicy()).toEqual(policy);
+    doubles.settings.mockResolvedValue({ omniPolicy: { revision: 2, policy: { ...legacy, receiveEnabled: false } } });
+    expect((await PUT(input({ revision: 2, policy: legacy }))).status).toBe(422);
+    expect(doubles.write).not.toHaveBeenCalled();
+    expect(OmniCenter.parse(await (await GET()).json()).publisher)
+      .toMatchObject({ canManage: true, canSync: false, automaticAllowed: true });
   });
   it("checks the administrator before reads, writes or queue submissions", async () => {
     doubles.admin.mockRejectedValue(new ApiException(403, "Admin access required"));

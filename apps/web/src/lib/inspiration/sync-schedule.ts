@@ -1,4 +1,5 @@
 import { prisma, type Prisma } from '@brandai/db';
+import type { OmniReceptionPreferences } from '@brandai/contracts';
 import { readOmniSettings } from '../omni-policy';
 import { contentSyncMode, inspirationEnabled, receiveSource, receiverOrigin } from './config';
 import { chinaDay } from './daily-receipts';
@@ -13,13 +14,13 @@ const manual: Schedule = { mode: 'manual', intervalMinutes: 0 };
 
 // The deployment can always require a manual click. The control center
 // governs only the active company library, never private workspace schedules.
-export async function librarySchedule(library: Pick<LibraryScope, 'kind' | 'id'>): Promise<Schedule> {
+export async function librarySchedule(library: Pick<LibraryScope, 'kind' | 'id'>, preferences?: OmniReceptionPreferences): Promise<Schedule> {
   if (contentSyncMode() !== 'automatic') return manual;
   if (library.kind === 'WORKSPACE') return { mode: 'automatic', intervalMinutes: 5 };
   if (!inspirationEnabled() || library.id !== sharedLibraryId() || !receiverOrigin() ||
       receiveSource('SHARED', library.id) !== 'publisher') return manual;
-  const { policy } = await readOmniSettings();
-  return policy.autoSync ? { mode: 'automatic', intervalMinutes: policy.intervalMinutes } : manual;
+  const policy = preferences ?? (await readOmniSettings()).policy;
+  return policy.receiveEnabled && policy.autoSync ? { mode: 'automatic', intervalMinutes: policy.intervalMinutes } : manual;
 }
 
 type ScheduleDB = Pick<Prisma.TransactionClient, 'inspirationLibrary' | 'inspirationLibraryIdentity' | 'brandWorkspace'>;
@@ -50,7 +51,7 @@ export async function queueDueCompanySync() {
   await prisma.$transaction(async tx => {
     await lockLibrary(tx, id);
     const { revision, policy } = await readOmniSettings(tx);
-    if (!policy.autoSync) return;
+    if (!policy.receiveEnabled || !policy.autoSync) return;
     const now = new Date();
     const state = await tx.inspirationState.findUnique({ where: { libraryId: id }, select: {
       lastSyncAt: true, lastSyncAttemptAt: true, syncError: true, lastSyncFailedAt: true,

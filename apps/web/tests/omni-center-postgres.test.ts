@@ -2,8 +2,10 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { Prisma, prisma } from "@brandai/db";
-import { OmniCenter } from "@brandai/contracts";
+import { InspirationReceiveStatus, OmniCenter } from "@brandai/contracts";
 import { GET, POST, PUT } from "@/app/api/admin/inspiration/omni/route";
+import { GET as overview, POST as receive, PUT as edit } from "@/app/api/workspaces/[wsId]/inspiration/sync/route";
+import { queueDueCompanySync } from "@/lib/inspiration/sync-schedule";
 import { readOmniSettings } from "@/lib/omni-policy";
 import { createChat } from "@/lib/inspiration/service";
 
@@ -98,3 +100,115 @@ it.skipIf(!db)("persists one concurrent policy edit, isolates library receipts a
     await prisma.user.deleteMany({ where: { id: { in: [owner, outsideAdmin, viewer] } } });
   }
 }, 15_000);
+
+it.skipIf(!db)("shares one intake policy, keeps observers read-only and invalidates outstanding work on pause", async () => {
+  if (db !== process.env.DATABASE_URL || new URL(db!).hostname !== "127.0.0.1" ||
+      new URL(db!).pathname !== "/sol_agent_test") throw Error("Dedicated loopback database required");
+  const admin = randomUUID(), viewer = randomUUID(), outsider = randomUUID();
+  const workspaceId = randomUUID(), libraryId = randomUUID();
+  const before = await prisma.appSetting.findUnique({ where: { id: "singleton" } });
+  const context = { params: Promise.resolve({ wsId: workspaceId }) };
+  const url = "http://127.0.0.1/api/workspaces/" + workspaceId + "/inspiration/sync";
+  const request = (method = "GET", body?: unknown, user = actor.id) => new Request(url, {
+    method, headers: { "content-type": "application/json", "X-Novart-User": user }, body: JSON.stringify(body),
+  });
+  const gallery = async () => InspirationReceiveStatus.parse(await (await overview(request(), context)).json());
+  const adminView = async () => OmniCenter.parse(await (await GET()).json());
+  const update = (value: unknown) => edit(request("PUT", value), context);
+  const where = { inspirationLibraryId: libraryId, kind: "INSPIRATION_SYNC" };
+  const blocked = vi.fn(() => { throw new Error("External requests are forbidden"); });
+  vi.stubGlobal("fetch", blocked);
+  try {
+    for (const [key, value] of Object.entries({
+      ADMIN_EMAILS: "", INSPIRATION_ENABLED: "true", INSPIRATION_CONTENT_SYNC_MODE: "automatic",
+      INSPIRATION_SHARED_LIBRARY_ID: libraryId, INSPIRATION_RECEIVER_ORIGIN: "https://receiver.example.invalid",
+      INSPIRATION_SHARED_PUBLISHER_TRANSPORT: "http", INSPIRATION_SHARED_PUBLISHER_URL: "https://publisher.example.invalid",
+      INSPIRATION_TRUSTED_KEYS_JSON: '{"local":"fixture-only"}', INSPIRATION_READ_TOKEN: "fixture-only",
+      SOL_OMNI_METHODS_ENABLED: "false",
+    })) vi.stubEnv(key, value);
+    await prisma.user.createMany({ data: [admin, viewer, outsider].map(id => ({
+      id, email: id + "@example.invalid", isActive: true, isAdmin: id !== viewer,
+    })) });
+    await prisma.brandWorkspace.create({ data: { id: workspaceId, ownerId: admin, name: "接收设置联验" } });
+    await prisma.membership.create({ data: { userId: viewer, workspaceId, role: "VIEWER" } });
+    await prisma.inspirationLibraryIdentity.create({ data: { id: libraryId, ownerId: admin } });
+    await prisma.inspirationLibrary.create({ data: { id: libraryId, ownerId: admin, kind: "SHARED" } });
+    const at = new Date(1_700_000_000_000);
+    await prisma.inspirationState.create({ data: { libraryId, lastSyncAt: at, activeRelease: "old" } });
+    const receipt = { source: "publisher", fromReleaseId: null, toReleaseId: "old", added: 5, removed: 0,
+      updated: 0, unchanged: 0, newImages: 3, initializedImages: 0 };
+    await prisma.inspirationLibraryTask.create({ data: {
+      ...where, workspaceId, status: "SUCCEEDED", inputJson: { private: "not-for-gallery" },
+      resultJson: { libraryId, receipt, private: "not-for-gallery" },
+    } });
+    actor.id = admin;
+    const old = await adminView();
+    const pause = { revision: old.revision, libraryId, receiveEnabled: false, autoSync: true, intervalMinutes: 60 };
+    expect((await gallery()).reception).toMatchObject({ canManage: true, automaticAllowed: true, lastReceipt: receipt });
+    expect((await update({ ...pause, allowImages: true })).status).toBe(422);
+    expect((await update({ ...pause, libraryId: "different" })).status).toBe(409);
+    expect((await edit(request("PUT", pause, viewer), context)).status).toBe(409);
+    actor.id = outsider;
+    expect((await update(pause)).status).toBe(404);
+    expect((await PUT(input({ revision: old.revision, policy: { ...old.policy, receiveEnabled: false } }))).status).toBe(403);
+    actor.id = viewer;
+    const limited = await gallery();
+    expect(limited).toMatchObject({ canReceive: false, reception: { canManage: false, history: [{ receipt }] } });
+    expect(JSON.stringify(limited)).not.toMatch(/not-for-gallery|allowImages|allowSearch/);
+    expect((await update(pause)).status).toBe(403);
+    actor.id = admin;
+    expect((await receive(request("POST"), context)).status).toBe(202);
+    const pending = await prisma.inspirationLibraryTask.findFirstOrThrow({ where: { ...where, status: "PENDING" } });
+    const edits = await Promise.all([update(pause), update(pause)]);
+    expect(edits.map(r => r.status).sort()).toEqual([200, 409]);
+    const paused = await adminView();
+    expect(paused.publisher).toMatchObject({ canSync: false, canManage: true, automaticAllowed: true });
+    expect(paused.policy).toEqual({ ...old.policy, receiveEnabled: false, intervalMinutes: 60 });
+    expect(paused.sync).toMatchObject({ id: pending.id, status: "FAILED", stopReason: "paused" });
+    expect(await gallery()).toMatchObject({ canReceive: false, reception: { receiveEnabled: false, lastReceipt: receipt },
+      task: { id: pending.id, stopReason: "paused" } });
+    expect((await receive(request("POST"), context)).status).toBe(409);
+    expect((await POST(input({ action: "sync", revision: paused.revision }, "POST"))).status).toBe(409);
+    expect((await PUT(input({ revision: old.revision, policy: old.policy }))).status).toBe(409);
+    await queueDueCompanySync();
+    expect(await prisma.inspirationLibraryTask.count({ where })).toBe(2);
+    expect((await PUT(input({ revision: paused.revision, policy: { ...paused.policy, receiveEnabled: true, autoSync: false } }))).status).toBe(200);
+    const manual = await gallery();
+    expect(manual).toMatchObject({ canReceive: true, mode: "manual", reception: { autoSync: false, intervalMinutes: 60 } });
+    await queueDueCompanySync();
+    expect(await prisma.inspirationLibraryTask.count({ where })).toBe(2);
+    expect((await receive(request("POST"), context)).status).toBe(202);
+    expect(await prisma.inspirationLibraryTask.findUnique({ where: { id: pending.id } })).toMatchObject({ status: "FAILED" });
+    vi.stubEnv("INSPIRATION_CONTENT_SYNC_MODE", "manual");
+    const automatic = { ...pause, revision: manual.reception!.revision, receiveEnabled: true };
+    expect((await update(automatic)).status).toBe(409);
+    vi.stubEnv("INSPIRATION_CONTENT_SYNC_MODE", "automatic");
+    expect((await update(automatic)).status).toBe(200);
+    expect(await gallery()).toMatchObject({ mode: "automatic", reception: { autoSync: true } });
+    expect((await adminView()).policy).toMatchObject({ receiveEnabled: true, autoSync: true, intervalMinutes: 60 });
+    await prisma.inspirationLibraryTask.createMany({ data: Array.from({ length: 5 }, () => ({
+      ...where, workspaceId, status: "FAILED" as const, error: "private-transport-error",
+    })) });
+    const recent = (await gallery()).reception!;
+    expect(recent.history).toHaveLength(5);
+    expect(JSON.stringify(recent.history)).not.toContain("private-transport-error");
+    expect(recent.lastReceipt).toEqual(receipt);
+    await prisma.inspirationState.update({ where: { libraryId }, data: { activeRelease: "other" } });
+    expect((await gallery()).reception?.lastReceipt).toBeNull();
+    expect(blocked).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    const owned = { id: "singleton", updatedById: admin };
+    if (before) await prisma.appSetting.updateMany({ where: owned, data: {
+      updatedById: before.updatedById, updatedAt: before.updatedAt,
+      omniPolicy: before.omniPolicy === null ? Prisma.DbNull : before.omniPolicy as Prisma.InputJsonValue,
+    } });
+    else await prisma.appSetting.deleteMany({ where: owned });
+    await prisma.inspirationLibraryTask.deleteMany({ where });
+    await prisma.inspirationLibrary.deleteMany({ where: { id: libraryId } });
+    await prisma.inspirationLibraryIdentity.deleteMany({ where: { id: libraryId } });
+    await prisma.brandWorkspace.deleteMany({ where: { id: workspaceId } });
+    await prisma.user.deleteMany({ where: { id: { in: [admin, outsider, viewer] } } });
+  }
+}, 20_000);

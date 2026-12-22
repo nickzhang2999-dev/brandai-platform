@@ -80,6 +80,17 @@ describe('automatic Omni intake', () => {
     await queueDueCompanySync();
     expect(f.create).not.toHaveBeenCalled();
   });
+  it('pauses even overdue automatic jobs and preserves private schedules and withdrawal reporting', async () => {
+    const { policy } = await readOmniSettings();
+    f.settings.mockResolvedValue({ omniPolicy: { revision: 1, policy: { ...policy, receiveEnabled: false } } });
+    f.state.mockResolvedValue({ lastSyncAt: ago(100) });
+    await queueDueCompanySync();
+    expect(f.create).not.toHaveBeenCalled();
+    expect(await automaticSyncAllowed(library, 'brand')).toBe(false);
+    expect(await librarySchedule({ kind: 'WORKSPACE', id: 'other' })).toMatchObject({mode: 'automatic'});
+    expect(inspirationSyncStatus({ lastSyncAt: ago(100), lastWithdrawalAt: ago(4) }, null, true, true, Date.now(), 'manual'))
+      .toMatchObject({ content: { state: 'healthy' }, withdrawals: { state: 'stale' } });
+  });
   it('does not duplicate pending work, auto-open a dormant library or bypass a receipt stop', async () => {
     f.state.mockResolvedValueOnce(null).mockResolvedValueOnce({ syncError: IMAGE_BATCH_LIMIT_CODE })
       .mockResolvedValueOnce({ syncError: DAILY_IMAGE_LIMIT_CODE, lastSyncFailedAt: ago(0.5) });

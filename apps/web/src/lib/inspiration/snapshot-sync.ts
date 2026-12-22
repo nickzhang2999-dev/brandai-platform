@@ -8,7 +8,7 @@ import {LibraryRecipient} from './publication-scope';
 import {createSnapshotImport,syncSnapshotTick} from './snapshot-import';
 import {validateSnapshotManifest} from './snapshot-protocol';
 
-export type SnapshotContinuation={sessionId?:string;workerId?:string;onSession?:(sessionId:string)=>Promise<void>};
+export type SnapshotContinuation={sessionId?:string;workerId?:string;beforeFetch?:()=>Promise<void>;onSession?:(sessionId:string)=>Promise<void>};
 
 function requireArchivePin(connection:PublisherConnection, releaseId:string, manifestSha256:string) {
   if(connection.transport==='preview-archive' && (connection.archive.releaseId!==releaseId ||
@@ -17,7 +17,10 @@ function requireArchivePin(connection:PublisherConnection, releaseId:string, man
 
 export async function synchronizeSnapshot(library:LibraryScope,signal:AbortSignal,beforeImport:()=>Promise<void>,continuation:SnapshotContinuation={}) {
   const config=syncConfig(library.kind,library.id);if(!config)throw new Error('Publisher is not configured');
-  const fetchPath=(path:string,max:number,phase:PublisherPhase)=>readPublisherPath(config,library.id,path,max,signal,phase);
+  const fetchPath=async(path:string,max:number,phase:PublisherPhase)=>{
+    await continuation.beforeFetch?.();
+    return readPublisherPath(config,library.id,path,max,signal,phase);
+  };
   let session=continuation.sessionId?await prisma.inspirationSnapshotImport.findUnique({where:{id:continuation.sessionId}}):null;
   if(continuation.sessionId&&(!session||session.libraryId!==library.id))throw new Error('snapshot_import_scope_mismatch');
   if(!session) {

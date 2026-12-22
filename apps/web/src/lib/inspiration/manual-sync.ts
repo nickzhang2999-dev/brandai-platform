@@ -1,11 +1,24 @@
 import type { Prisma } from '@brandai/db';
-import { ensureLibrary } from './library';
+import { ApiException } from '../api-exception';
+import { readOmniPolicy, receptionPaused } from '../omni-policy';
+import { receiveSource, receiverOrigin } from './config';
+import { ensureLibrary, sharedLibraryId } from './library';
 import type { LibraryScope } from './library-scope';
+
+// A company preference must not change a private library, a separately
+// addressed historical library or the fixed-archive verification path.
+export async function requireManualReception(library: LibraryScope, db?: Pick<Prisma.TransactionClient, 'appSetting'>) {
+  if (library.kind !== 'SHARED' || library.id !== sharedLibraryId() ||
+      receiveSource(library.kind, library.id) !== 'publisher') return;
+  if (!receiverOrigin()) throw new ApiException(503, '公司灵感库接收地址尚未配置。');
+  if (!(await readOmniPolicy(db)).receiveEnabled) throw new ApiException(409, receptionPaused);
+}
 
 // Both admin and workspace actions take the same library lock before calling
 // this helper. A running import keeps its original authority and queue identity.
 export async function queueManualSync(tx: Prisma.TransactionClient, library: LibraryScope,
   workspaceId: string, userId: string, fromOmniCenter = false) {
+  await requireManualReception(library, tx);
   await ensureLibrary(tx, library);
   const libraryId = library.id;
   await tx.inspirationState.upsert({ where: { libraryId }, create: { libraryId }, update: {} });

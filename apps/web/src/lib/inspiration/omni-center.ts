@@ -1,6 +1,7 @@
 import { InspirationReceiveReceipt, OmniCenter, OmniProbeResult, type OmniCenterTask, type OmniSettings } from "@brandai/contracts";
 import { prisma, type InspirationLibraryTask } from "@brandai/db";
-import { readOmniSettings } from "../omni-policy";
+import { automaticStopped, readOmniSettings, receptionPaused } from "../omni-policy";
+import { receptionStopReason } from "./sync-status";
 import { contentSyncMode, inspirationEnabled, receiveSource } from "./config";
 import { omniActionScope, probeKind } from "./omni-admin-actions";
 
@@ -17,7 +18,11 @@ function presentTask(row: Task | null, probe: boolean): OmniCenterTask | null {
   if (expired) return { ...task, message: "任务已超时。请先核对最新状态。" };
   if (task.status === "PENDING" || task.status === "RUNNING") return task;
   // Never relay provider messages, exception text, job inputs or credentials.
-  if (!probe) return { ...task, message: task.status === "FAILED" ? "接收未完成，请检查发布源和接收权限。" : null };
+  if (!probe) {
+    const stopReason = receptionStopReason(row.status, row.resultJson);
+    if (stopReason) return { ...task, stopReason, message: stopReason === "paused" ? receptionPaused : automaticStopped };
+    return { ...task, message: task.status === "FAILED" ? "接收未完成，请检查发布源和接收权限。" : null };
+  }
   const result = OmniProbeResult.safeParse(row.resultJson);
   if (!result.success) return { ...task, status: "FAILED", message: "连接测试没有可核实的结果。" };
   const tested = (s: string) => s === "connected" || s === "empty" ? true : s === "failed" ? false : null;
@@ -74,7 +79,8 @@ export async function getOmniCenter(userId: string, saved?: OmniSettings): Promi
     publisher: {
       source, enabled,
       automaticAllowed: !!shared && source === "publisher" && !!scope?.canSync && contentSyncMode() === "automatic",
-      canSync: !!shared && source === "publisher" && !!scope?.canSync,
+      canManage: !!shared && source === "publisher" && !!scope?.canSync,
+      canSync: !!shared && source === "publisher" && !!scope?.canSync && settings.policy.receiveEnabled,
       lastSyncAt: state?.lastSyncAt?.toISOString() ?? null,
       lastWithdrawalAt: state?.lastWithdrawalAt?.toISOString() ?? null,
       lastReceipt: shared && state?.lastSyncAt && success && success.updatedAt >= state.lastSyncAt
