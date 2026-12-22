@@ -14,6 +14,7 @@ import { OwnedGenerationCard } from "./OwnedGenerationCard";
 import type { createOwnedEditorApi, DecompositionTask, GenerationTask, PersistentImage } from "./owned-editor-api";
 
 import { SolComposer, type SolDesk } from "./SolDesk";
+import { imageEditDraft } from "./sol-image-handoff";
 import { SolMark } from "./SolPersonalization";
 
 type Draft = Omit<StudioConversationDraftInput, "revision">;
@@ -21,7 +22,9 @@ type Input = z.infer<typeof StudioConversationInput>;
 export class UnsentHomeDraftConflict extends Error {
   override name = "UnsentHomeDraftConflict";
 }
-export type OwnedConversationHandle = { ready(): boolean; flush(): Promise<void>; confirmed(): boolean; chooseCanvasTarget(reference: StudioConversationReference | null, implicit?: boolean): void; addReferences(refs: StudioConversationReference[], quickEditTargetId?: string): void; configureReferences(refs: StudioConversationReference[], managedHashes: string[], targetId?: string): void; restoreText(text: string): void; stageWritingPrompt(text: string): void; sizeSelection(): Draft["sizeSelection"]; quickEdit(ref: StudioConversationReference, text: string): Promise<void>; startHome(text: string, mutationId: string, refs: StudioConversationReference[]): Promise<void> };
+export type OwnedConversationHandle = { ready(): boolean; flush(): Promise<void>; confirmed(): boolean; chooseCanvasTarget(reference: StudioConversationReference | null, implicit?: boolean): void; addReferences(refs: StudioConversationReference[], quickEditTargetId?: string): void; configureReferences(refs: StudioConversationReference[], managedHashes: string[], targetId?: string): void; restoreText(text: string): void; stageWritingPrompt(text: string): void;
+  stageImageEdit(reference: StudioConversationReference, text: string): void;
+  sizeSelection(): Draft["sizeSelection"]; quickEdit(ref: StudioConversationReference, text: string): Promise<void>; startHome(text: string, mutationId: string, refs: StudioConversationReference[]): Promise<void> };
 type Props = { imageNotice?: string | null; desk?: SolDesk; start?: ReactNode; workspaceId: string; projectId: string; userId: string; readOnly: boolean;
   onHistoryReady?(hasConversation: boolean): void;
   resultReference?(task: GenerationTask, image: PersistentImage): StudioConversationReference;
@@ -254,6 +257,16 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
       if (!acceptedMessage || acceptedMessage.mutationId !== mutationId) throw new Error("首次创作还没确认提交结果，原需求仍保留。");
     },
     sizeSelection: () => structuredClone(draftRef.current.sizeSelection),
+    stageImageEdit(reference, text) {
+      requireOwnedConversationTargetEditable({ ready: readyRef.current, readOnly: latest.current.readOnly,
+        submitting: sendBusy.current, uncertain: !!pending.current || unknown });
+      if (writingPrompt !== null || composing.current || saveBusy.current || saveSnapshot.current)
+        throw new Error("请先确认对话改图里的输入并等待草稿保存，原要求仍在画布设计里。");
+      const next = imageEditDraft(draftRef.current, reference, text, ownedTargetId.current);
+      ownedTargetId.current = next.ownedTargetId;
+      updateDraft(next.draft);
+      setComposerCollapsed(false);
+    },
     stageWritingPrompt(text) {
       if (!readyRef.current || latest.current.readOnly || sendBusy.current || pending.current || composing.current || unknown) throw new Error("请先完成当前输入，并确认对话已恢复和上一份提交。");
       if (!text.trim()) throw new Error("没有可交接的文字。");

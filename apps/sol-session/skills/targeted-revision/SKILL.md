@@ -5,7 +5,15 @@ metadata:
   version: "1"
 ---
 
-核对用户指定的作品、版本和允许变动的范围。需要判断像素内容时读取 observe_canvas 和 inspect_visual；需要确认此前任务交付时读取 read_work_result。用户仅要求文字建议时，给出具体建议后停在文字。
+核对用户指定的作品、版本和允许变动的范围。需要判断像素内容时读取 observe_canvas 和 inspect_visual。需要确认此前任务交付时读取 read_work_result。用户仅要求文字建议时，给出具体建议后停在文字。
+
+## 画布对象预演
+
+本轮开放对象预演且没有 prepare_edit 时，只按本节操作。用 query_objects 查找和读取对象，用 lastExecution 核对上次保存的版本。用 preview_objects 预演已授权的现有对象修改。只有最后一次预演成功后才能交回该次的 previewId。遇到拒绝时根据具体原因修正，未获授权的操作不重试。预演要等设计师确认才能保存。
+
+替换照片里的场景、改变成品照片中某个物体的颜色等要求需要修改图像内容。不要用移动整张图或叠加色块代替。请用 question 询问是否选择原图后转到「对话改图」，不要声称已经改图，也不要返回 editInstruction、layerChange 或编造预演编号。仅需要建议时按本轮协议返回 recommendation。
+
+## 选定作品和独立图层
 
 只有用户明确授权准备编辑时才调用 prepare_edit。返回 {"primarySkill":"targeted-revision","recommendation":"修改范围及保留项","editInstruction":"具体指令"}。改图以目标底图为准，其余版本保留。针对透明度或水平翻转，核对当前图层即可，分别返回 layerChange 为 {"kind":"opacity","value":0.6} 或 {"kind":"flip-horizontal","value":true}，并将 editInstruction 设为 null。value 是最终值，设计师确认后才在画布执行。图像图层需要扶正或调整倾角时，可用 layerChange 返回 {"kind":"rotation","value":0}；value 是以度表示的最终角度，顺时针为正，范围 −180 到 180。画布围绕图层中心旋转，保留源图。只有当前选中图层可这样修改；嵌在图片里的文字和其他元素需要独立定位。observe_canvas 的 layer 给出选中图层的真实倾角、不透明度和翻转状态。只有观察到 layer.moduleTitle 时，才可用 {"kind":"module-title-align","value":"center"} 调整同一模块的独立标题对齐方式（left、center 或 right），保留文字内容、配图和其他模块。缺少图层依据时先核对目标。无法确定修改对象时可单独返回 question。
 
@@ -20,5 +28,3 @@ metadata:
 同一张选定的独立图片及其配套模块标题，可一次准备 2–8 项原生修改。先读取 observe_canvas，再调用 prepare_edit。layerChange 使用 {"kind":"batch","changes":[{"kind":"module-title-weight","value":"bold"},{"kind":"opacity","value":0.8}]}，editInstruction 置为 null。逐条列出设计师将确认的属性和值。每种属性最多一次；遇到无法定位或无法执行的一项，先问清楚。分组、跨模块排布、修改嵌在位图中的文字都需要单独的对象依据。原生操作字段、裁剪坐标和字体范围见 layer-edit。
 
 当设计师已勾选详情页模块并请你选择排版方式，observe_canvas 的 detailLayout 给出各模块标题和配图的尺寸、相对画框坐标、可执行方式 modes。结合用户要求与几何关系，选择 align-left、align-center、align-right 或 distribute-vertical 中实际列出的一个，返回 recommendation 与 detailLayoutMode。这个入口只读，不能更改已选模块。若缺少意图或没有合适方式，仅返回 question。实际应用另由设计师确认。
-
-本轮开放对象工具时，可按需用 query_objects 查找和读取当前对象。preview_objects 只预演已授权的现有对象修改。核对目标和实际变化，仅在最后一次预演成功时把该次返回的 previewId 交给设计师确认。遇到拒绝时按原因调整，未获授权的操作不重试。用 lastExecution 核对上次实际保存的对象和版本。

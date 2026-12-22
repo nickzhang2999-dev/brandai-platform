@@ -42,8 +42,11 @@ fn methods_enabled(job: &Value) -> bool {
         && job["repairOnly"] != true
 }
 
-fn tool_surface(methods: bool) -> Vec<&'static str> {
+fn tool_surface(methods: bool, facts: &Value) -> Vec<&'static str> {
     let mut tools = TOOLS.to_vec();
+    if object_tool_denial(facts, "prepare_edit").is_some() {
+        tools.retain(|tool| *tool != "prepare_edit");
+    }
     if methods {
         tools.extend(METHOD_TOOLS);
         tools.sort_unstable();
@@ -81,6 +84,9 @@ fn method_arg_error(name: &str, args: &Value) -> Option<&'static str> {
 fn object_tool_denial(facts: &Value, name: &str) -> Option<&'static str> {
     let disabled = |key: &str| facts.get(key).is_some_and(|value| value != true);
     match name {
+        // The object-preview channel cannot deliver an image edit instruction.
+        "prepare_edit" if facts["objectPreview"] == true =>
+            Some("本轮只能预演画布对象的修改。请用 preview_objects 核对真实变更。需要改动图片内容时请让设计师选择原图并转到对话改图。"),
         "query_objects" if disabled("objectQuery") =>
             Some("本轮不开放对象查询。需要画布依据时可用 observe_canvas 核对获准范围，未知属性不要猜测。"),
         "preview_objects" if facts["access"] != "prepare-edit" || disabled("objectPreview") =>
@@ -455,7 +461,8 @@ fn run() -> Result<Value> {
     let methods = methods_enabled(&v);
     if methods { cmd.env("SOL_DSH_METHOD_LOOKUP", "1"); }
     if v["streamEvidence"] == true { cmd.env("SOL_STREAM_EVIDENCE","1"); }
-    for (name, key) in [("query_objects", "SOL_DSH_QUERY_DENIED"), ("preview_objects", "SOL_DSH_PREVIEW_DENIED")] {
+    for (name, key) in [("query_objects", "SOL_DSH_QUERY_DENIED"), ("preview_objects", "SOL_DSH_PREVIEW_DENIED"),
+                        ("prepare_edit", "SOL_DSH_EDIT_DENIED")] {
         if let Some(next) = object_tool_denial(&v["facts"], name) {
             cmd.env(key, next);
         }
@@ -508,7 +515,7 @@ fn run() -> Result<Value> {
         json!({"cwd":work,"model":model,"provider":"sol-pilot","maxTokens":output_tokens}),
     )?;
     if hello["serverInfo"]["name"] != "deepseek-harness-sdk-runtime"
-        || hello["tools"] != json!(tool_surface(methods))
+        || hello["tools"] != json!(tool_surface(methods, &v["facts"]))
     {
         return Err("incorrect SDK or tool surface".into());
     }
@@ -586,8 +593,8 @@ mod tests {
         let mut expected = TOOLS.to_vec();
         expected.extend(["search_omni_methods", "read_omni_method"]);
         expected.sort_unstable();
-        assert_eq!(tool_surface(true), expected);
-        assert_eq!(tool_surface(false), TOOLS);
+        assert_eq!(tool_surface(true, &job["facts"]), expected);
+        assert_eq!(tool_surface(false, &job["facts"]), TOOLS);
         for field in ["repairOnly", "readOnly"] {
             let mut denied = job.clone();
             denied[field] = json!(true);
@@ -677,6 +684,25 @@ mod tests {
         let path = json!({"sessionId":"s","name":"read_skill_reference",
             "args":{"skill":"brand-poster","scene":"../private"}});
         assert!(skill_gate("s", &facts, &[], &path).is_err());
+    }
+
+    #[test]
+    fn object_preview_cannot_grant_an_image_edit() {
+        let req = json!({"sessionId":"s","name":"prepare_edit","args":{}});
+        for skill in ["targeted-revision", "design-critique"] {
+            let loaded = [skill.into()];
+            let canvas = json!({"access":"prepare-edit","objectPreview":true,"objectQuery":true});
+            assert!(!tool_surface(false, &canvas).contains(&"prepare_edit"));
+            assert!(tool_surface(false, &canvas).contains(&"preview_objects"));
+            let denied = skill_gate("s", &canvas, &loaded, &req).unwrap().unwrap();
+            assert_eq!(denied["code"], "access_denied");
+            assert!(denied["next"].as_str().unwrap().contains("对话改图"));
+            assert!(denied.get("target").is_none());
+            let image = json!({"access":"prepare-edit","objectPreview":false});
+            assert!(tool_surface(false, &image).contains(&"prepare_edit"));
+            assert!(skill_gate("s", &image, &loaded, &req).unwrap().is_none());
+            assert_eq!(scoped_read("s", &image, &req).unwrap()["mayPropose"], true);
+        }
     }
 
     #[test]

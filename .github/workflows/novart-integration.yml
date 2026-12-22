@@ -174,6 +174,7 @@ jobs:
                   'engine-export-includes-offscreen-images-from-the-full-document',
                   'gzip-save-reopen-retains-all-226-records-camera-stacking-text-and-brush'} <= set(engine['checks'])
           target_checks = {
+              'agent-image-edit-resolves-single-original-preserves-conflicts-and-never-auto-submits',
               'photo-review-one-opt-in-no-generation-no-mutation-retains-draft-on-cancel-and-invalidation',
               'switching-to-discussion-cancels-unsubmitted-direct-image-and-keeps-draft',
               'explicit-image-click-locks-composer-during-material-lookup',

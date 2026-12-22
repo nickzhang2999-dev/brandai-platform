@@ -7,6 +7,7 @@ import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, Files, Folder, Frame, H
   Plus, Scan, Search, Settings2, Shapes, SlidersHorizontal, SquarePen, Type, Upload, X } from "lucide-react";
 import { SolMark, solThemeInk, type SolPreferences } from "./SolPersonalization";
 import { objectName, type DeskMode, type DraftResearch } from "./sol-desk-draft";
+import { imageEditTarget, isImageEditRequest } from "./sol-image-handoff";
 import { ResearchOptions, researchLabel, type ResearchSettings } from "./SolResearchMode";
 import type { OwnedCanvasItem } from "../../lib/owned-canvas-model";
 import type { InspirationBoardReference, StudioConversationReference } from "@brandai/contracts";
@@ -35,6 +36,7 @@ export type SolDesk = {
   carry?: string;
   carryIds?: string[];
   resolveCarryImage?(): StudioConversationReference | undefined;
+  stageImageEdit?(text: string, shapeId: string): void;
   dismissCarry?(): void;
   switchWithDraft?(mode: DeskMode, text: string, ids: string[], target?: StudioConversationReference): void;
   bind(ids: string[]): void;
@@ -118,6 +120,7 @@ function Welcome({ desk, append }: {desk: SolDesk; append(text:string): void}) {
 type ComposerProps = {
   desk: SolDesk; value: string; onChange(text:string): void; maxLength: number;
   imageTarget?: StudioConversationReference;
+  canStageImage?: boolean;
   onCarryImage?(reference: StudioConversationReference): void;
   label: string; placeholder: string; onSend(): void; disabled: boolean; locked?: boolean;
   action: string; busy?: boolean; settings?: ReactNode; notice?: ReactNode; empty?: boolean;
@@ -205,15 +208,24 @@ export function SolComposer(p: ComposerProps) {
     if (ids.length > 32) { d.notice("一次最多引用 32 个对象。"); return; }
     d.bind(ids); d.highlight(); setPopup(undefined); input.current?.focus();
   }
-  function commit() {
+  const selected = d.selected ?? [];
+  const refs = d.ids.length ? d.ids : selected;
+  const offerEdit = !!(objects && p.canStageImage && d.stageImageEdit && !d.stale && !d.readOnly &&
+    isImageEditRequest(value) && (refs.length ? refs.some(id => byId.get(id)?.kind === "image") :
+      d.items.some(item => item.kind === "image")));
+  const target = offerEdit ? imageEditTarget(d.items, d.ids, selected) : undefined;
+  const action = offerEdit ? target ? "转到对话改图" : "选择要修改的原图" : p.action;
+  function commit(canvasOnly = false) {
     if (blocked || composing.current) return;
-    setPopup(undefined); p.onSend();
+    if (offerEdit && !canvasOnly && !target) { menu("find"); return; }
+    setPopup(undefined);
+    if (target && !canvasOnly) d.stageImageEdit?.(value, target.id);
+    else p.onSend();
   }
   const title = {mode: "工作方式", add: "添加", settings: "本轮设置", find: "引用画布对象", research: "灵感研究"};
   useEffect(() => {
     if (!p.research && popup==="research") setPopup(undefined);
   }, [p.research, popup]);
-  const selected = d.selected ?? [];
   const showChips = !image && d.ids.length > 0;
   const changed = d.pinned && JSON.stringify(d.ids) !== JSON.stringify(selected);
   const carryIds = !value && !d.stale && !d.readOnly && (!image || p.onCarryImage) ? d.carryIds ?? [] : [];
@@ -250,6 +262,10 @@ export function SolComposer(p: ComposerProps) {
     </div> : !image && changed && <div className="sd-hint">
       引用已固定<button type="button" className="sd-link" disabled={p.locked} onClick={() => d.bind(selected)}>改用当前选区</button>
     </div>}
+    {offerEdit && !blocked && <div className="sd-hint" role="status">
+      <span>{target ? "将带入" + objectName(target) + "和要求，转到对话改图后再确认发送。" : "请在画布上选一张未锁定的原图，再转到对话改图。"}</span>
+      <button type="button" className="sd-link" onClick={() => commit(true)}>仍用画布设计</button>
+    </div>}
     <div className="sd-box">
       {showChips && <div className="sd-chips" aria-label="已引用对象">
         {d.ids.slice(0,32).map(id => {
@@ -278,7 +294,7 @@ export function SolComposer(p: ComposerProps) {
             e.preventDefault(); menu(e.key === "@" ? "find" : "add"); return;
           }
           if (e.key === "Enter" && !e.altKey && !e.shiftKey && (d.prefs.send === "enter" || e.metaKey || e.ctrlKey)) {
-            e.preventDefault(); commit();
+            e.preventDefault(); if (!e.repeat) commit();
           }
         }}/>
       <div className="sd-actions">
@@ -294,8 +310,8 @@ export function SolComposer(p: ComposerProps) {
         </button>}
         <span className="sd-fill">{value.length >= p.maxLength * .9 && value.length + "/" + p.maxLength}</span>
         <button type="button" title="本轮设置" aria-label="本轮设置" aria-expanded={popup === "settings"} onClick={() => menu("settings")}><SlidersHorizontal/></button>
-        <button type="button" className="sd-send" aria-label={p.action} title={p.busy ? "处理中，补充要求不会自动发送" : p.action}
-          onClick={commit} disabled={blocked}><ArrowUp/></button>
+        <button type="button" className="sd-send" aria-label={action} title={p.busy ? "处理中，补充要求不会自动发送" : action}
+          onClick={() => commit()} disabled={blocked}><ArrowUp/></button>
       </div>
     </div>
     {popup && <div role="group" aria-label={title[popup]} className="sd-pop" onKeyDown={e => e.stopPropagation()} onMouseLeave={() => d.highlight()}>

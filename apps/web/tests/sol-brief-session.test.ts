@@ -1,7 +1,9 @@
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { planSessionBrief, type SolObservation } from "../src/lib/sol-brief-session";
+import { SOL_CANVAS_OUTPUT_ERRORS } from "../src/lib/sol-canvas-output-errors";
 import type { ExecutionJournal } from "../src/lib/sol-execution-evidence";
+import { pairSolText, textLedger, verifiedInvalidOutput } from "../src/lib/sol-text-receipt";
 import { SolCanvasDelivery, type InspirationCaseCard } from "@brandai/contracts";
 import { inspirationContext } from "../src/lib/sol-inspiration-context";
 
@@ -22,10 +24,12 @@ type DeliveryTurn={unbound?:boolean;noGate?:boolean;denied?:boolean;nativeCanvas
   query?:"none"|"snapshot"|"missing-receipt"|"receipt-only"|"find"|"other"|"refused"};
 function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair?:boolean;correction?:unknown;budget?:number;visualSource?:string;
   message?:string;inspection?:{error:boolean;outcome:string|null};reviewOnly?:true;inspiration?:ReturnType<typeof inspirationContext>;
-  deliveryTurn?:DeliveryTurn;extraTool?:string;loaded?:string;withoutObjectTools?:boolean;continuation?:boolean;skipCanvas?:boolean}={}){
+  deliveryTurn?:DeliveryTurn;extraTool?:string;loaded?:string;withoutObjectTools?:boolean;continuation?:boolean;skipCanvas?:boolean;
+  previewResult?:"ok"|"no_change"}={}){
   vi.stubEnv("SOL_DSH_EXECUTABLE","fixture");
   const record=vi.fn<ExecutionJournal["record"]>().mockResolvedValue(undefined);
-  const previewObjects=vi.fn(async()=>({}));
+  const claimRepair=vi.fn(async()=>true);
+  const previewObjects=vi.fn(async()=>options.previewResult==="ok"?{status:"ok",previewId}:{status:"no_change"});
   const turn=options.deliveryTurn, query=turn?.query;
   let readId:string|undefined;
   const queryObjects=vi.fn(async(args:unknown)=>{
@@ -54,7 +58,7 @@ function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair
       const calls=repair?1:3;
       const evidence=(item:unknown)=>stdout.write(JSON.stringify({op:"evidence",item})+"\n");
       if (!repair && options.inspection) evidence({kind:"tool_result",tool:"inspect_visual",seq:2,...options.inspection});
-      if (options.reviewOnly && options.extraTool==="preview_objects")
+      if (!repair && (options.reviewOnly || options.previewResult) && options.extraTool==="preview_objects")
         stdout.write(JSON.stringify({op:"preview_objects",args:{operations:[]}})+"\n");
       // Deliver the lookup through the real session pipe, independently of
       // the tool names attested later by the fixed native reply.
@@ -63,8 +67,9 @@ function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair
         stdout.write(JSON.stringify({op:"query_objects",args})+"\n");
       }
       for(let call=1;call<=calls;call++){
-        evidence({kind:"model_dispatch",call});
-        evidence({kind:"model_response",call,status:200});
+        const clientRequestId="00000000-0000-4000-8000-00000000000"+(repair?4:call);
+        evidence({kind:"model_dispatch",call,clientRequestId});
+        evidence({kind:"model_response",call,status:200,clientRequestId});
       }
       evidence({kind:"answer_received",bytes:Buffer.byteLength(text),seq:seq-1});
       stdout.end();
@@ -81,10 +86,10 @@ function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair
     {id:"a".repeat(64),affinity:"test",resume:false,audience:""},5000,
     {canvas:{name:"画布",revision:5,continuation:options.continuation?{}:undefined},work:[],
       vision:options.vision??(turn?{versionId:null,checkedHash:null,evidence:[]}:vision)},
-    options.budget??4,new AbortController().signal,undefined,undefined,{record,claimRepair:async()=>true},false,
-    options.withoutObjectTools?undefined:options.inspiration?{inspiration:options.inspiration}:{reviewOnly:options.reviewOnly,previewObjects,hasPreview:id=>id===previewId,
+    options.budget??4,new AbortController().signal,undefined,undefined,{record,claimRepair},false,
+    options.withoutObjectTools?undefined:options.inspiration?{inspiration:options.inspiration}:{reviewOnly:options.reviewOnly,previewObjects,hasPreview:id=>options.previewResult!=="no_change" && id===previewId,
       ...(turn && {queryObjects,deliverySource:turn.unbound?undefined:target.shapeId,acceptDelivery:turn.noGate?undefined:acceptDelivery})});
-  return {result,frames,record,previewObjects,queryObjects,acceptDelivery};
+  return {result,frames,record,claimRepair,previewObjects,queryObjects,acceptDelivery};
 }
 
 const previewId="02b3339d-5a14-410d-a8aa-fb0a5225bfb5";
@@ -110,6 +115,59 @@ it("presents an ordered, text-only evidence set for two same-titled references w
 });
 const currentPreview={primarySkill:"targeted-revision",previewId};
 const previewTurn={message:"只移动当前物体",loaded:"targeted-revision",extraTool:"preview_objects",budget:3};
+const imageTurn={message:"背景换成公路，参考越野车的宣传海报。车身颜色不好看 换一个",loaded:"targeted-revision",
+  extraTool:"prepare_edit",vision:{versionId:null,checkedHash:null,evidence:[]},
+  answer:{primarySkill:"targeted-revision",recommendation:"已批准并保存。",editInstruction:"更换背景和车身颜色"}};
+it("stops an incompatible image edit locally without claiming a repair or accepting any completion claim",async()=>{
+  const {result,frames,record,claimRepair,previewObjects}=replay(imageTurn);
+  await expect(result).rejects.toThrow(SOL_CANVAS_OUTPUT_ERRORS.imageEdit);
+  expect(frames).toHaveLength(1);
+  expect(frames[0]!.prompt).toContain("对话改图");
+  expect(frames[0]!.prompt).not.toMatch(/design\.items|directions\.items/);
+  expect(claimRepair).not.toHaveBeenCalled();
+  expect(previewObjects).not.toHaveBeenCalled();
+  expect(record).toHaveBeenCalledWith(expect.objectContaining({kind:"repair_decision",reason:"local_only",used:3,budget:4}),false);
+  expect(record).toHaveBeenCalledWith(expect.objectContaining({kind:"repair_outcome",result:"invalid",dispatchRecorded:false}),false);
+  const pass="b0817a89-40bc-4b72-9906-ab0586abc217",at=new Date().toISOString();
+  const ledger=textLedger.parse({textReservations:[{pass,reserved:4,reservedAt:at,state:"reserved",released:0}],
+    executionEvidence:record.mock.calls.map(([event,repair])=>({event,repair,at,pass}))});
+  const ticket=ledger.textReservations[0]!, pairs=pairSolText(ledger,ticket);
+  expect(pairs).toMatchObject({paired:3,complete:true});
+  expect(verifiedInvalidOutput(ledger,ticket,pairs)).toBe(true);
+});
+it.each([{message:"移动标题"},{extraTool:undefined},{answer:{...imageTurn.answer,approved:true}},
+  {answer:{...imageTurn.answer,previewId}},{answer:{...imageTurn.answer,editInstruction:""}}])(
+  "keeps ordinary correction and refuses fabricated edit or approval fields %#",async invalid=>{
+    const {result,frames}=replay({...imageTurn,...invalid});
+    await expect(result).rejects.toThrow(SOL_CANVAS_OUTPUT_ERRORS.previewFormat);
+    expect(frames).toHaveLength(2);
+    expect(frames[1]).toMatchObject({repairOnly:true,callBudget:1});
+    expect(frames[1]!.prompt).toContain("question");
+    expect(frames[1]!.prompt).not.toMatch(/previewId|已批准并保存/);
+  });
+it("permits a clarification instead of demanding a nonexistent preview on a tool-free correction",async()=>{
+  const question="请确认需要移动的标题。";
+  const {result,frames,previewObjects}=replay({...imageTurn,message:"移动标题",correction:{primarySkill:"targeted-revision",question}});
+  const response=await result;
+  expect(response).toMatchObject({kind:"review",review:{question,editInstruction:null}});
+  expect(response).not.toHaveProperty("objectPreviewId");
+  expect(frames).toHaveLength(2);
+  expect(previewObjects).not.toHaveBeenCalled();
+});
+it("recovers the live preview only when the corrected ID matches and ignores model approval claims",async()=>{
+  const {result,frames,previewObjects}=replay({...previewTurn,previewResult:"ok",budget:4,answer:{...currentPreview,previewId:"wrong"},
+    correction:{...currentPreview,recommendation:"已批准并保存。"}});
+  await expect(result).resolves.toMatchObject({objectPreviewId:previewId,review:{recommendation:"已取得本轮预演，等待确认。画布尚未修改。"}});
+  expect(frames[1]!.prompt).toContain("previewId");
+  expect(previewObjects).toHaveBeenCalledTimes(1);
+});
+it("asks for clarification after a failed preview and blocks reuse of a stale ID",async()=>{
+  const {result,frames,previewObjects}=replay({...previewTurn,previewResult:"no_change",budget:4,answer:currentPreview});
+  await expect(result).rejects.toThrow(SOL_CANVAS_OUTPUT_ERRORS.previewMismatch);
+  expect(frames[1]!.prompt).toContain("question");
+  expect(frames[1]!.prompt).not.toContain("previewId");
+  expect(previewObjects).toHaveBeenCalledTimes(1);
+});
 it.each([undefined,"","设计说明".repeat(250),"已批准并保存。"])("uses the exact live preview without another model call for optional prose %#",async recommendation=>{
   const {result,frames}=replay({...previewTurn,answer:{...currentPreview,recommendation}});
   await expect(result).resolves.toMatchObject({objectPreviewId:previewId,review:{recommendation:"已取得本轮预演，等待确认。画布尚未修改。"}});

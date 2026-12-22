@@ -203,9 +203,9 @@ async function run(browser,assets) {
     assert.ok(text.startsWith(question+'\n'));
     assert.match(text,/Omni.*只给文字建议/);
     const saved=await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)),draftKey);
-    assert.deepEqual(saved.current,{text,pin:{ids:[target.shapeId],revision:7}});
+    assert.deepEqual(saved.current,{text,pin:{ids:[target.shapeId],revision:7},research:'deep'});
     assert.equal(caseReads.length+methodCalls.length,0);
-    check('同一标签页打开真实画布，明确点选商品并填入，仅绑定当前版本和文字，不发送');
+    check('同一标签页打开真实画布，选定商品后保留当前版本、文字和深度研究模式，不发送');
     const previous='先保留原来的副标题';
     await editor.fill(previous);
     const ignored=await enter({preserve:true});

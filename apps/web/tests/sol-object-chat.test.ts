@@ -1,6 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { it, expect } from "vitest";
 import { canvasReceiptJournal, canvasTranscript, previousTaskId } from "../src/components/owned-canvas/sol-object-chat";
+import { SOL_CANVAS_OUTPUT_ERRORS as output } from "../src/lib/sol-canvas-output-errors";
+
+it("never echoes internal repair instructions in older turns or discards an independently saved preview",()=>{
+  const failed={
+    id:"sco_"+"1".repeat(64), status:"FAILED" as const, revision:3, selectedIds:[],
+    message:"背景换成公路，车身颜色换一个", error:"请提交最后一次有效预演的 previewId 和 recommendation。",
+  };
+  expect(canvasTranscript(failed).reply).toBe(output.imageEdit);
+  expect(canvasTranscript({...failed,message:"调整标题间距"}).reply).toContain("画布未修改");
+  expect(canvasTranscript({...failed,error:"需要重新核对图片权限。"}).reply).toBe("需要重新核对图片权限。");
+  expect(canvasTranscript({...failed,recoverablePreviewId:randomUUID()}).reply).toContain("已保留预演");
+  const executed=canvasTranscript({...failed,error:output.previewMismatch,execution:{revision:4,objects:[]}});
+  expect(executed.reply).toContain("已回读版本 4");
+  expect(executed).not.toHaveProperty("selectedIds");
+});
 
 it("keeps only the original receipt number, scoped to one viewer, workspace and project", () => {
   const data = new Map<string, string>();

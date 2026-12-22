@@ -7,6 +7,8 @@ import { runtimeEvent, SKILL_SCOPE_REJECTION, SOL_CONTEXT_RESUME_MESSAGE, SOL_CO
 import { PilotMediaPostNotSent, type PilotModel } from "./sol-pilot-binding";
 import { deliveryCorrection, deliveryInstructions, modelDelivery, modelDeliveryOffer, modelDeliverySize, permitsDeliveryCorrection } from "./sol-delivery-sizes";
 import { applyDeliveryRequest, deliveryMismatch, deliveryRequest } from "./sol-delivery-request";
+import { SOL_CANVAS_OUTPUT_ERRORS } from "./sol-canvas-output-errors";
+import { isImageEditRequest } from "./sol-image-edit-intent";
 import { z } from "zod";
 import { bindOmniProposals, type SessionMethods } from "./sol-method-proposal";
 import { methodResearchTurn } from "./sol-method-research";
@@ -195,6 +197,29 @@ class RepairableOutputError extends SolSessionReplyError {
   constructor(message:string, readonly skill?:z.infer<typeof SolSkillName>, readonly local?:LocalOutputRepair,
     readonly issue:RepairDecision["issue"]="fields"){super(message);}
 }
+// A text-only correction cannot convert an image edit into an object preview.
+// Close the incompatible fields locally using the normal invalid-output ledger.
+class ImageEditHandoffError extends RepairableOutputError {}
+const imageEditProposal=SolReview.pick({recommendation:true,maskEdge:true}).partial()
+  .extend({editInstruction:SolReview.shape.editInstruction.unwrap()}).strict();
+
+const objectInstructions = [
+  "修改画布时使用 targeted-revision。观察画布，按需 query_objects 查找及读取对象。读取 overview.endState 的目标约束。degrees 是绝对终值，扶正用 0。",
+  "仅对已有对象支持的操作使用 preview_objects。仅在可以纠正时根据回执调整参数，避免重复同一操作。最后一次预演成功且符合目标时返回 {primarySkill,previewId}，可附 recommendation。所有写入均待设计师确认。",
+  "无预演时，基于本轮观察的纯建议可返回 {primarySkill,recommendation}。资料不足、预演失败或没有净变化时只返回 {primarySkill,question}，说明情况并询问。已有渲染观察时用 inspect_visual，区分几何与整体设计证据。",
+  "本轮不调用 prepare_edit，不提交 editInstruction 或 layerChange。需要修改图片内部内容时只返回 {primarySkill,question}，说明请选中原图后用「对话改图」确认。禁止用移动整张图片代替图内修改，禁止声称已执行。",
+].join("\n");
+
+function objectCorrection(reads:z.infer<typeof reply>["reads"], previewSucceeded:boolean|undefined) {
+  const called=(name:z.infer<typeof SolReadTool>)=>reads.some(read=>read.source==="agent" && read.name===name);
+  const advice='只返回一个 JSON 对象，primarySkill 保持 "targeted-revision"。不能调用工具、改变授权或声称已执行。';
+  const ask="请只返回 {primarySkill,question}，说明缺少的条件并提问。修改图片内部内容请引导用户选择原图后用「对话改图」。";
+  if(called("preview_objects") && previewSucceeded)
+    return advice+"若最后一次成功预演符合需求，只返回 {primarySkill,previewId}，原样引用最后一次 preview_objects 成功回执中的 previewId。否则"+ask;
+  const canAdvise=!called("preview_objects") && !called("prepare_edit") && (called("observe_canvas") || called("query_objects"));
+  return advice+"本轮没有可提交的预演，不得编造编号。"+
+    (canAdvise?"若仅需提供建议，可依据已有观察返回 {primarySkill,recommendation}，否则":"")+ask;
+}
 function formatError(skill:z.infer<typeof SolSkillName>, label:string, issues:z.ZodIssue[], source?:unknown, design=false) {
   // Only schema-owned field names and error codes enter the journal or correction prompt.
   const issue=issues[0];
@@ -274,6 +299,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     !turn.inspectImage && !turn.compareEditFor && !turn.reference && !turn.locateEditRegion && !reviewingReturnedWork &&
     !rendered && !observation.vision.comparison && !observation.vision.editRegion &&
     checkedHash === null && observation.vision.versionId === null && evidence.length === 0;
+  const objectTurn=!!liveTools?.previewObjects && !canDeliver;
   const canCritique=turn.nativeCanvasOnly && (reviewOnly || liveTools?.previewObjects) && rendered?.receiptState==="valid" &&
     rendered.revision===observation.canvas.revision && rendered.width>0 && rendered.height>0 &&
     ((rendered.scope==="rendered_canvas" && !rendered.frameId) || (rendered.scope==="rendered_frame" && !!rendered.frameId)) &&
@@ -300,7 +326,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       "原图审阅按画面可见、已有资料、无法判断分别说明。资料注明出处，未提供时省略。禁止从黑白照断定原色或色偏、从反光断定材质。视觉工具的推测仍须标明不确定性。" : "",
     reviewOnly ? "本轮仅审阅所选画框，必须使用 design-critique。" :
     canDeliver && requested && liveTools?.deliverySource ? deliveryInstructions(liveTools.deliverySource, requested) :
-    liveTools?.previewObjects ? "修改画布时使用 targeted-revision。观察画布，按需 query_objects 查找及读取对象。读取 overview.endState 的目标约束。degrees 是绝对终值，扶正用 0。用 preview_objects 预演。仅在可以纠正时根据回执调整参数，避免重复同一操作。缺少信息或没有净变化时说明原因并提问。最终返回 {primarySkill,recommendation,previewId}，纯审稿可只返回 {primarySkill,recommendation}，资料不足时返回 {primarySkill,question}。所有写入均待设计师确认。已有渲染观察时用 inspect_visual，按画布版本区分几何与整体设计证据。" : turn.detailSelection ? "使用 targeted-revision 并读取 observe_canvas。detailLayout 提供所选模块各对象相对画框的位置、尺寸和可安全执行的 modes。结合本轮需求在可用方式中自主选择，返回 {recommendation:选择理由,detailLayoutMode:所选方式}；资料不足时返回 {question:需要确认的问题}。仅建议，不调用 prepare_edit。":turn.nativeCanvasOnly ? "用户仅授权原生画布操作。读取所选对象的实际参数，提出可确认的 layerChange；无法用现有图层完成时说明原因。可以使用已批准的布局经验。完成后由画布数据验证。" : "",
+    objectTurn ? objectInstructions : turn.detailSelection ? "使用 targeted-revision 并读取 observe_canvas。detailLayout 提供所选模块各对象相对画框的位置、尺寸和可安全执行的 modes。结合本轮需求在可用方式中自主选择，返回 {recommendation:选择理由,detailLayoutMode:所选方式}；资料不足时返回 {question:需要确认的问题}。仅建议，不调用 prepare_edit。":turn.nativeCanvasOnly ? "用户仅授权原生画布操作。读取所选对象的实际参数，提出可确认的 layerChange；无法用现有图层完成时说明原因。可以使用已批准的布局经验。完成后由画布数据验证。" : "",
     (turn.locateEditRegion || observation.vision.editRegion) ? "inspect_visual 的 editRegion 给出当前原稿的选区状态。只有状态为 located 时，才说明选区已准备。需要核对时，请指出缺少的区域或边界信息；可留下手工标注后使用的简短改图指令。" : "",
     facts.styleReferenceName ? "设计师选用的风格参考：" + facts.styleReferenceName : "",
     turn.audience ? "用户对上次受众问题的答复：" + turn.audience : "",
@@ -318,11 +344,11 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       (liveTools.directionGoal.revise.length===1 ? "在 directions.items 中只返回修改后的一项。" : "按原序返回 groupSize 项，保留位置可用“沿用原稿”占位。"),
     "按目标选择和组合技能。已提供的品牌、商品和项目快照可以直接使用，专业场景资料按需读取。用 primarySkill 标出实际加载的主技能。独立工具可以并行。",
     designStep,
-    !liveTools?.inspiration && !reviewOnly && !canDeliver && "design.rationale 是供设计师阅读的自由创意说明。design.items 只写逐稿执行内容，所用技法与来源关联写入 techniques。稿件确认后，服务端加入已核准的文案、素材和品牌约束。",
-    !liveTools?.inspiration && !reviewOnly && !canDeliver && "多张图会按逐稿方案独立生成。每项 direction 写清本稿构图、适用的用户要求和实际采用的项目经验，不引用其他稿的布置。title 是交付清单上的名称。工作区名、文件名和参考标题均为资料标识；画面新增文字以已确认文案为准。",
+    !liveTools?.inspiration && !reviewOnly && !liveTools?.previewObjects && "design.rationale 是供设计师阅读的自由创意说明。design.items 只写逐稿执行内容，所用技法与来源关联写入 techniques。稿件确认后，服务端加入已核准的文案、素材和品牌约束。",
+    !liveTools?.inspiration && !reviewOnly && !liveTools?.previewObjects && "多张图会按逐稿方案独立生成。每项 direction 写清本稿构图、适用的用户要求和实际采用的项目经验，不引用其他稿的布置。title 是交付清单上的名称。工作区名、文件名和参考标题均为资料标识；画面新增文字以已确认文案为准。",
     liveTools?.previousTextSkill && "可沿用本会话有回执的技能 "+liveTools.previousTextSkill.name+"，仅梳理上一轮建议或修订已有文字方向。新方案、图像观察、引用资料或准备执行时请加载并使用本轮技能。",
-    !reviewOnly && !canDeliver && "只要创意时可用 recommendation 和 directions.items（各含 title、idea）直接交付文字，可自由描述构图、视觉叙事和商业表达。每个 idea 最多 800 个字符，详略按需要决定。仅当缺失资料妨碍目标时，返回 {question: 一个明确的问题}。已有信息不用再问。只改某个文字方向时保留同组其余项。",
-    "本轮权限："+(liveTools?.inspiration?"只返回文字建议，不检索其他案例或方法，不生成或修改作品。":turn.access==="review"?"只审阅并给建议。":turn.access==="prepare-edit"?"审阅并准备所选作品的改稿方案；用户审核后执行。":"可以提出方案，设计师另行确认。"),
+    !reviewOnly && !liveTools?.previewObjects && "只要创意时可用 recommendation 和 directions.items（各含 title、idea）直接交付文字，可自由描述构图、视觉叙事和商业表达。每个 idea 最多 800 个字符，详略按需要决定。仅当缺失资料妨碍目标时，返回 {question: 一个明确的问题}。已有信息不用再问。只改某个文字方向时保留同组其余项。",
+    "本轮权限："+(liveTools?.inspiration?"只返回文字建议，不检索其他案例或方法，不生成或修改作品。":turn.access==="review"?"只审阅并给建议。":objectTurn?"仅核对和预演画布对象操作。":turn.access==="prepare-edit"?"审阅并准备所选作品的改稿方案；用户审核后执行。":"可以提出方案，设计师另行确认。"),
   ].filter(Boolean).join("\n");
   const payload = {callBudget,sessionId:binding.id,resume:binding.resume,facts:{...facts,...observation,
     ...(methods && {omniMethods:true}),objectQuery:!!liveTools?.queryObjects,objectPreview:!!liveTools?.previewObjects,
@@ -345,6 +371,9 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
   // Rust records inspect_visual even when it only reads this turn's empty
   // snapshot. It does not fetch pixels. Never count that as visual evidence.
   let emptyVisualReads=0, invalidVisualRead=false;
+  // A recorded call is not proof the preview ran successfully. Keep only
+  // the last host result for the correction prompt, never for authorization.
+  let previewSucceeded:boolean|undefined;
   let repairDispatchRecorded=false;
   const invoke=async (repairPrompt?:string)=>{
     const repair=repairPrompt!==undefined;
@@ -428,7 +457,10 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
           }
           if(frame.op==="query_objects" || frame.op==="preview_objects"){
             const handler=frame.op==="query_objects"?liveTools?.queryObjects:liveTools?.previewObjects;
-            return !repair && handler ? handler(frame.args) : {status:"disabled"};
+            if(repair || !handler)return {status:"disabled"};
+            const result=await handler(frame.args);
+            if(frame.op==="preview_objects")previewSucceeded=objectAt(result,[])?.status==="ok";
+            return result;
           }
           if(frame.op==="search_omni_methods" || frame.op==="read_omni_method"){
             if(repair || !methods || !researchLoaded || signal.aborted)return {status:"disabled"};
@@ -547,7 +579,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         search:undefined,model:r.model,audit:trace};
     }
     if(liveTools?.previewObjects && observation.canvas.continuation && !called("observe_canvas"))
-      throw new RepairableOutputError("请先调用 observe_canvas 核对原目标和当前对象，再回答。",skill,undefined,"observation");
+      throw new RepairableOutputError(SOL_CANVAS_OUTPUT_ERRORS.observation,skill,undefined,"observation");
     if(critique){
       if(!called("inspect_visual") || (reviewOnly && !called("observe_canvas")) || called("preview_objects") || called("prepare_edit") || called("prepare_generation"))
         throw new SolSessionReplyError("只读审稿需要本轮视觉观察，不能同时准备修改。");
@@ -581,6 +613,13 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     }
     if(liveTools?.previewObjects){
       if(canDeliver)throw new RepairableOutputError("请按本轮明确要求返回多尺寸 delivery 提案。尚未精确读取来源或依据不足时只返回 question，不可声称已经创建。",skill);
+      // Older runtimes could offer prepare_edit in a native object turn.
+      // It is neither a pixel-edit grant nor a substitute for a preview. Never
+      // divert a turn with a preview attempt (including a failed later attempt).
+      if(turn.nativeCanvasOnly && turn.access==="prepare-edit" && skill==="targeted-revision" &&
+         called("prepare_edit") && !called("prepare_generation") && !called("preview_objects") &&
+         previewSucceeded===undefined && imageEditProposal.safeParse(output).success && isImageEditRequest(turn.message))
+        throw new ImageEditHandoffError(SOL_CANVAS_OUTPUT_ERRORS.imageEdit,skill);
       // An acknowledgement names the live preview. Its prose is never used
       // as an approval or a change summary. A standalone answer still needs
       // a bounded recommendation backed by an observation.
@@ -588,12 +627,15 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         z.object({previewId:z.string().uuid(),recommendation:z.string().optional()}).strict(),
         z.object({previewId:z.undefined().optional(),recommendation:SolReview.shape.recommendation}).strict(),
       ]).safeParse(output);
-      if(!plan.success || (plan.data.previewId && (!called("preview_objects") || !liveTools.hasPreview?.(plan.data.previewId))) ||
-        (!plan.data.previewId && called("preview_objects")) ||
-        (!plan.data.previewId && !(observation.vision.rendered && called("inspect_visual")) &&
-          !called("query_objects") && !called("observe_canvas")))
-        throw new RepairableOutputError("请提交最后一次有效预演的 previewId 和 recommendation。",skill,undefined,
-          !plan.success ? "preview_format" : plan.data.previewId || called("preview_objects") ? "preview_mismatch" : "observation");
+      if(!plan.success)
+        throw new RepairableOutputError(SOL_CANVAS_OUTPUT_ERRORS.previewFormat,skill,undefined,"preview_format");
+      if(plan.data.previewId
+        ? !called("preview_objects") || !liveTools.hasPreview?.(plan.data.previewId)
+        : called("preview_objects"))
+        throw new RepairableOutputError(SOL_CANVAS_OUTPUT_ERRORS.previewMismatch,skill,undefined,"preview_mismatch");
+      if(!plan.data.previewId && !(observation.vision.rendered && called("inspect_visual")) &&
+          !called("query_objects") && !called("observe_canvas"))
+        throw new RepairableOutputError(SOL_CANVAS_OUTPUT_ERRORS.observation,skill,undefined,"observation");
       const recommendation=plan.data.previewId!==undefined ? "已取得本轮预演，等待确认。画布尚未修改。" : plan.data.recommendation;
       return {kind:"review" as const,objectPreviewId:plan.data.previewId,review:SolReview.parse(prose(recommendation)),model:r.model,audit:trace};
     }
@@ -743,7 +785,10 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     if(!(error instanceof RepairableOutputError))throw error;
     await journal?.record({kind:"invalid_output",detail:error.message},false);
     const local=error.local;
-    const recoverLocally=()=>local ? applyLocal(local,first,error.skill) : validate(first,error.skill,undefined,true);
+    const recoverLocally=()=>{
+      if(error instanceof ImageEditHandoffError)throw error;
+      return local ? applyLocal(local,first,error.skill) : validate(first,error.skill,undefined,true);
+    };
     if(!journal){
       signal.throwIfAborted();
       return recoverLocally();
@@ -754,7 +799,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       reason,used:first.providerCalls,budget:callBudget,remainingMs:Math.max(0,deadline-Date.now())},false);
     let reason:RepairDecision["reason"];
     if(signal.aborted)reason="cancelled";
-    else if(local && !local.fields.length)reason="local_only";
+    else if(error instanceof ImageEditHandoffError || local && !local.fields.length)reason="local_only";
     else if(first.providerCalls>=callBudget)reason="budget";
     else if(Date.now()>=deadline)reason="deadline";
     else {
@@ -780,6 +825,8 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
         ? "上次答复只有该字段需要文字修正："+fields[0]+"。只返回 JSON 对象 {\"value\":\"修正后的文字\"}。保留设计含义，勿调用工具。"
         : fields?.length
           ? "只修正以下不合格的字段："+fields.join("、")+"。返回 JSON 对象 {\"fields\":{\"字段路径\":\"修正后的值\"}}。比例可用 1:1、4:5、9:16、16:9、3:4。其余内容原样保留。勿调用工具。"
+          : objectTurn && (error.skill==="targeted-revision" || !canCritique)
+          ? objectCorrection(first.reads,previewSucceeded)
           : "上次文字答复的校验问题："+error.message+"。请结合本会话已有需求、已加载技能和已读取资料，自行修正后返回完整 JSON。本次只修正文稿，无工具执行权限。";
       const second=await invoke(prompt);
       phase="receipt_mismatch";

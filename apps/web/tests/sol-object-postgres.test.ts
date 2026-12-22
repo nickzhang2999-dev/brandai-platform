@@ -66,6 +66,7 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
       ["preview_objects",{operations:second}]],
   };
   const seen:string[]=[], observations:string[]=[], visualIds:string[]=[];
+  let firstObjectTools:string[]|undefined;
   let requests=0,scenario:keyof typeof scenarios="plan";
   let duringClaim:(()=>Promise<void>)|undefined;
   let cancellationStatus:number|undefined;
@@ -79,7 +80,8 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
       res.writeHead(500,{"Content-Type":"application/json"}).end("{}");
       return;
     }
-    const {messages}=JSON.parse(body) as {messages:{role:string;content:unknown}[]};
+    const {messages,tools}=JSON.parse(body) as {messages:{role:string;content:unknown}[];tools?:{function:{name:string}}[]};
+    if(!requests)firstObjectTools=tools?.map(tool=>tool.function.name);
     if(duringClaim){
       const check=duringClaim;duringClaim=undefined;
       await check().catch(()=>{cancellationStatus=-1;});
@@ -129,14 +131,14 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     expect(await readSolObjects(workspaceId,projectId,owner,mismatch.id))
       .toMatchObject({status:"FAILED",error:expect.stringContaining("画框选择不符")});
     // A queued pre-migration request remains readable, but {} must never authorize a new dispatch.
-    const old={...frame,mutationId:randomUUID()};
+    const old={...frame,selectedIds:[],mutationId:randomUUID()};
     const historical=await submitSolObjects(workspaceId,projectId,owner,old);
     await prisma.asyncTask.update({where:{id:historical.id},data:{
       inputJson:{userId:owner,bindingId:owner,request:{...old,inspect:{}}}}});
     expect(await readSolObjects(workspaceId,projectId,owner,historical.id)).toMatchObject({status:"PENDING"});
     await runSolObjects(historical.id);
     expect(await readSolObjects(workspaceId,projectId,owner,historical.id))
-      .toMatchObject({status:"FAILED",error:expect.stringContaining("重新确认审稿范围")});
+      .toMatchObject({status:"FAILED",selectedIds:[],error:expect.stringContaining("重新确认审稿范围")});
     expect(visualIds).toHaveLength(0);
     expect(requests).toBe(0);
     expect(await prisma.solPilotUsage.count({where:{bindingId:owner}})).toBe(0);
@@ -182,6 +184,8 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
     await runSolObjects(task.id);
     const planned=await readSolObjects(workspaceId,projectId,owner,task.id);
     expect(planned,planned?.error??"object task").toMatchObject({status:"SUCCEEDED",preview:{operations:batch}});
+    expect(firstObjectTools).toEqual(expect.arrayContaining(["query_objects","preview_objects"]));
+    expect(firstObjectTools).not.toContain("prepare_edit");
     expect(cancellationStatus).toBe(409);
     expect(liveActivity).toMatchObject({current:"model"});
     expect(planned?.activity?.current).toBeNull();
@@ -371,7 +375,7 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
       const row=await submitSolObjects(workspaceId,projectId,owner,{...ask,revision,mutationId:randomUUID()});
       await runSolObjects(row.id);
       const failure=await readSolObjects(workspaceId,projectId,owner,row.id);
-      expect(failure).toMatchObject({status:"FAILED",recoverablePreviewId:expect.any(String)});
+      expect(failure).toMatchObject({status:"FAILED",selectedIds:ask.selectedIds,recoverablePreviewId:expect.any(String)});
       expect(failure?.preview).toBeUndefined();
       const stored=await prisma.asyncTask.findUniqueOrThrow({where:{id:row.id}});
       expect(stored.inputJson,stored.error??"failed task").toMatchObject({canvasCheckpoint:{previewId:failure?.recoverablePreviewId,operations:second},

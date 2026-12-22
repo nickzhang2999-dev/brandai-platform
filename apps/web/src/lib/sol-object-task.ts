@@ -51,7 +51,7 @@ function taskView(row:{id:string;status:string;error:string|null;inputJson:unkno
   const saved=reviewOnly ? {...critiqueSchema.parse(row.resultJson??{}),preview:undefined,execution:undefined} : resultSchema.parse(row.resultJson??{});
   const checkpoint=!reviewOnly && row.status==="FAILED" && !saved.preview && SolCanvasPreview.safeParse(stored.canvasCheckpoint);
   return SolCanvasTaskView.parse({...(checkpoint && checkpoint.success && {recoverablePreviewId:checkpoint.data.previewId}),id:row.id,mutationId:request.mutationId,status:row.status,error:row.error,revision:request.revision,
-    activity:solWorkActivity(stored,row.status),
+    activity:solWorkActivity(stored,row.status),selectedIds:request.selectedIds,
     ...(row.status==="FAILED" && (row.resultJson as {cancelledBeforeStart?:unknown}|null)?.cancelledBeforeStart===true && {cancelledBeforeStart:true}),
     message:request.message,editIntent:reviewOnly ? undefined : stored.editIntent??resolveCanvasEdit(request)?.intent,
     parentTaskId:request.parentTaskId,candidateId:request.candidateId,

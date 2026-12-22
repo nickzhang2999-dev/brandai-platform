@@ -16,7 +16,9 @@ import { SolReviewRepair, reviewRepairs, type ReviewRepair } from "./SolReviewRe
 import { SolComposer, type SolDesk } from "./SolDesk";
 import { SolWorkProgress } from "./SolWorkProgress";
 import { SolMark } from "./SolPersonalization";
-import { canvasReceiptJournal, canvasTranscript, previousTaskId, type CanvasTurn } from "./sol-object-chat";
+import { canvasFailure, canvasReceiptJournal, canvasTranscript, previousTaskId, type CanvasTurn } from "./sol-object-chat";
+import { imageEditTarget } from "./sol-image-handoff";
+import { objectName } from "./sol-desk-draft";
 
 type Props={
   desk?:SolDesk;
@@ -493,6 +495,21 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   const recommendation=invalidReview && !row?.preview && row?.visualReceipt?.state==="valid"
     ? undefined : row?.recommendation;
   const turnText=desk && (recommendation || row?.question);
+  const failure=row && canvasFailure(row);
+  const restoreText=row?.status==="FAILED" && !readOnly && activePanel && !row.recoverablePreviewId && !row.preview &&
+    !row.visualReceipt && !row.parentTaskId && !parentTaskId && !message && !sourceStale && !row.execution
+    ? row.message : undefined;
+  // Resolve the previous turn first. A later selection can veto this match,
+  // but must never disambiguate an old request or supply a missing selection.
+  const imageItems=failure?.imageEdit && restoreText && desk?.stageImageEdit && !desk.stale && !reviewEntry &&
+    !sourceBriefId && !frameId && !constraints && !visual && !error && revision!==undefined ? savedDocument?.items : undefined;
+  const originalImage=imageItems && row?.revision===revision && row?.selectedIds
+    ? imageEditTarget(imageItems,row.selectedIds) : undefined;
+  // If the original is unknown (including a newer canvas), only a distinct,
+  // explicit choice of the current selection can start a new edit draft.
+  const currentImage=imageItems && (originalImage || desk?.selected?.length===1)
+    ? imageEditTarget(imageItems,selectedIds,desk?.selected) : undefined;
+  const recoverImage=originalImage && currentImage?.id!==originalImage.id ? undefined : currentImage;
   const withheld=!!row?.preview && kept===row.preview.previewId;
   const continueSummary=<>
     <p className="break-words">{row?.goal??linked?.goal??row?.message}</p>
@@ -548,16 +565,23 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
       <p role="status">已撤回排队任务，尚未开始执行。</p>
       {!readOnly && row.message && !message.trim() && <button className="sd-link min-h-8" type="button" disabled={frozen}
         onClick={()=>{setMessage(row.message!);setVisual(false);setConstraints(undefined);}}>重新编辑原要求</button>}
-    </div> : row?.error && <div className="space-y-1 text-xs leading-5">
-      <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-destructive">{row.recoveredFrom?"原会话中断 · ":""}{
-        row.error==="会话进程未正常结束" && row.activity?.recent.at(-1)?.action==="query_objects" &&
-        row.activity.recent.at(-1)?.result==="interrupted" && !row.execution && !row.visualReceipt && !row.visual
-          ? "查找画布对象时中断了。这次没有读取图片内容，也没有保存修改。可以重新编辑原问题，确认看图范围后再发送。"
-          : row.error}</p>
-      {row.status==="FAILED" && !readOnly && row.message && !row.recoverablePreviewId && !row.visualReceipt &&
-        !row.parentTaskId && !parentTaskId && !message.trim() && !sourceStale && !row.execution &&
+    </div> : row && failure && <div className={failure.imageEdit ? "space-y-1.5 rounded-xl border border-border bg-card p-3 text-sm leading-6" : "space-y-1 text-xs leading-5"}>
+      <p role="alert" className={failure.imageEdit ? undefined : "rounded-xl bg-destructive/10 p-3 text-destructive"}>
+        {row.recoveredFrom?"原会话中断 · ":""}{failure.message}</p>
+      {restoreText && (recoverImage ? <>
+        <p className="text-xs leading-5 text-muted-foreground">
+          {!originalImage ? "无法确认原图。可以改用当前选中的" : row.selectedIds?.length ? "将带入原图" : "画布上只有一张可编辑的图片，将带入"}「{objectName(recoverImage)}」和原要求。请核对后再发送，改图可能消耗额度。
+        </p>
+        <button type="button" className={button} disabled={frozen}
+          onClick={()=>desk?.stageImageEdit?.(restoreText,recoverImage.id)}>{originalImage?"带到对话改图":"用当前选图继续"}</button>
+      </> : <>
+        {failure.imageEdit && <p className="text-xs text-muted-foreground">{row.revision!==revision && "画布已更新，"}无法确认原图。请先在画布上选择要修改的图片。</p>}
         <button type="button" className="sd-link min-h-8" disabled={frozen}
-          onClick={()=>{setVisual(false);setConstraints(undefined);setMessage(row.message!);composer.current?.focus();}}>重新编辑原要求</button>}
+          onClick={()=>{
+            if (imageItems && desk?.switchWithDraft) return desk.switchWithDraft("image",restoreText,[]);
+            setVisual(false);setConstraints(undefined);setMessage(restoreText);composer.current?.focus();
+          }}>{imageItems && desk?.switchWithDraft ? "只带文字到对话改图" : "重新编辑原要求"}</button>
+      </>)}
     </div>}
     {desk && empty && latestPhoto!==undefined && revision===latestPhoto && savedDocument && !reviewEntry &&
       <button type="button" className="sd-link text-left text-xs" disabled={busy}
@@ -686,6 +710,8 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     {row?.visualReceipt && <SolVisualReceiptDetails receipt={row.visualReceipt}/>}
     </div>
     {desk?<SolComposer desk={desk} value={message} onChange={setMessage} maxLength={SOL_REQUEST_MAX_LENGTH}
+      canStageImage={!sourceStale && !visual && !constraints && !frameId && !goals && !reviewEntry &&
+        !parentTaskId && !candidateId && !pending.current && !unresolved.current && !photoQuestion}
       label="画布设计要求" placeholder={working?"先写下一条，完成后再发送":row || parentTaskId?"继续说说你的想法…":onDelivery && selectedIds.length?"试试「标题用春日，做一套主图、竖版海报和横幅」":"描述想调整的画面或文字…"}
       onSend={()=>void submit()} disabled={blocked} locked={readOnly} action={photoQuestion?"选择照片审阅范围":"准备画布操作"} busy={working}
       settings={<div className="space-y-3">

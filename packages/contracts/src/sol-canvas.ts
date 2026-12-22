@@ -137,6 +137,9 @@ export const SolCanvasDelivery = z.object({
 export type SolCanvasDelivery = z.infer<typeof SolCanvasDelivery>;
 export const SolCanvasTaskView=z.object({
   delivery: SolCanvasDelivery.optional(),
+  // Selection on this saved revision only. An omitted field is an older
+  // response, not evidence that the designer selected nothing.
+  selectedIds:SolObjectSelection.optional(),
   activity:SolWorkActivity.optional(),cancelledBeforeStart:z.literal(true).optional(),
   id:SolCanvasTaskId,mutationId:z.string().uuid().optional(),revision:z.number(),status:z.enum(["PENDING","RUNNING","FAILED","SUCCEEDED"]),
   message:canvasTask.shape.message.optional(),editIntent:canvasIntent.optional(),goal:z.string().max(4000).optional(),

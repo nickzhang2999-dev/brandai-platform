@@ -40,6 +40,76 @@ const executed = SolCanvasTaskView.parse({
   ...plan, execution: { revision: 8, objects: [revisedHeading, revisedProduct] },
 });
 
+const failedImageTurn={
+  ...task,status:"FAILED",message:"背景换成公路，参考越野车的宣传海报。车身颜色不好看 换一个",
+  error:"请提交最后一次有效预演的 previewId 和 recommendation。",
+};
+const car={id:"shape:car",kind:"image",x:0,y:0,w:600,h:600,rotation:0,opacity:1,imageNumber:1,
+  assetId:"asset-car",assetSha256:"a".repeat(64),url:"/car.png"};
+
+it.skipIf(!process.env.TEST_CHROME)("recovers an old failed image edit only as a draft with the sole original image",async()=>{
+  const {emptyOwnedDocument}=await import("../src/lib/owned-canvas-model");
+  await require("./sol-panel-browser.cjs")({
+    workspaceId,projectId,userId,endpoint,objectPanel:true,objectDesk:"image-recovery",
+    scope:{revision:7,selectedIds:[]},savedDocument:{...emptyOwnedDocument(),items:[car]},
+    handler:async()=>Response.json({...failedImageTurn,selectedIds:[]}),
+    exercise:async(page:Page,requests:unknown[])=>{
+      const handoff=page.getByRole("button",{name:"带到对话改图"});
+      const box=page.getByLabel("画布设计要求");
+      await page.getByText(/原图未改动/).waitFor();
+      await page.getByText(/只有一张可编辑的图片.*图片1/).waitFor();
+      expect(await page.getByText(/previewId|recommendation/).count()).toBe(0);
+      await box.fill("保留这条未发的草稿");
+      expect(await handoff.count()).toBe(0);
+      expect(await box.inputValue()).toBe("保留这条未发的草稿");
+      await box.clear();
+      expect(await page.evaluate("window.stagedImage")).toBeUndefined();
+      await handoff.click();
+      expect(await page.evaluate("window.stagedImage")).toEqual({text:failedImageTurn.message,shapeId:car.id});
+      await page.evaluate("window.reviseFixture(8)");
+      await page.getByText(/画布已更新，无法确认原图/).waitFor();
+      expect(await handoff.count()).toBe(0);
+      const choose=page.getByRole("button",{name:"用当前选图继续"});
+      expect(await choose.count()).toBe(0);
+      await page.evaluate("window.stagedImage=undefined");
+      await page.getByRole("button",{name:"只带文字到对话改图"}).click();
+      expect(await page.evaluate("window.textTransfer")).toEqual({mode:"image",text:failedImageTurn.message,ids:[]});
+      await page.evaluate("window.selectFixture({selectedIds:['shape:car']})");
+      await page.getByText(/改用当前选中的「图片1」/).waitFor();
+      expect(await page.evaluate("window.stagedImage")).toBeUndefined();
+      await choose.click();
+      expect(await page.evaluate("window.stagedImage")).toEqual({text:failedImageTurn.message,shapeId:car.id});
+      expect(requests).toHaveLength(0);
+    },
+  });
+},20000);
+
+it.skipIf(!process.env.TEST_CHROME)("never guesses the original subject from a later selection in a multi-image document",async()=>{
+  const {emptyOwnedDocument}=await import("../src/lib/owned-canvas-model");
+  const bag={...car,id:"shape:bag",imageNumber:2,assetId:"asset-bag",assetSha256:"b".repeat(64)};
+  let original:string[]|undefined=[];
+  await require("./sol-panel-browser.cjs")({
+    workspaceId,projectId,userId,endpoint,objectPanel:true,objectDesk:"image-recovery",
+    scope:{revision:7,selectedIds:[bag.id]},savedDocument:{...emptyOwnedDocument(),items:[car,bag]},
+    handler:async()=>Response.json({...failedImageTurn,selectedIds:original}),
+    exercise:async(page:Page,requests:unknown[])=>{
+      const handoff=page.getByRole("button",{name:"带到对话改图"});
+      for(const selection of [[],undefined,[car.id]]){
+        original=selection;
+        await page.reload();
+        await page.getByText(/无法确认原图/).waitFor();
+        expect(await handoff.count()).toBe(0);
+        expect(await page.evaluate("window.stagedImage")).toBeUndefined();
+        expect(await page.getByRole("button",{name:"用当前选图继续"}).count()).toBe(selection?.length ? 0 : 1);
+      }
+      await page.evaluate("window.selectFixture({selectedIds:['shape:car']})");
+      await handoff.click();
+      expect(await page.evaluate("window.stagedImage")).toEqual({text:failedImageTurn.message,shapeId:car.id});
+      expect(requests).toHaveLength(0);
+    },
+  });
+},20000);
+
 it.skipIf(!process.env.TEST_CHROME)("shows every area before expanding, distinguishes historical and mismatched render receipts",async()=>{
   const hash="2".repeat(64), requestId="svi_"+"7".repeat(32);
   const row=SolCanvasTaskView.parse({...task,status:"SUCCEEDED",recommendation:"请核对长带。",

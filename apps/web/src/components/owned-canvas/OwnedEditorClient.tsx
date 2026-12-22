@@ -38,6 +38,7 @@ import { SolObjectPanel } from "./SolObjectPanel";
 import { SolPosterBriefPanel, type SolPhotoQuestion } from "./SolPosterBriefPanel";
 import { locateArchivedWork } from "./sol-poster-work";
 import { isSolImageLayer, matchesSolImageLayer, solLayerArchive } from "./sol-layer-edit";
+import { imageEditTarget } from "./sol-image-handoff";
 import { OwnedProjectSidebar } from "./OwnedProjectSidebar";
 import { OwnedUploadBatch } from "./OwnedUploadBatch";
 import { captureDraftSource, carryDraftIds, type DeskTransfer } from "./sol-draft-transfer";
@@ -1419,6 +1420,34 @@ export function OwnedEditorClient({ inspirationId, imageNotice, workspaceId, pro
         return selectedOwnedConversationReferences(docRef.current,transferIds,materials)[0];
       },
       dismissCarry:()=>setCarry(undefined),
+      stageImageEdit: objects ? (text, shapeId) => {
+        if (!active || !alive.current || draft.stale || invalid || !canEdit || !writableRef.current ||
+            !document || docRef.current !== document || !view || viewRef.current?.revision !== view.revision ||
+            saveState !== "saved" || saveBlocked.current || pendingSave.current || sequence.current !== savedSequence.current ||
+            targetSendBlocked.current || !conversationRef.current || rework || maskingImage) {
+          setNotice("请先完成当前编辑，等画布保存后再转到对话改图。"); return;
+        }
+        const target = imageEditTarget(document.items, ids, selectedForBrief.current);
+        if (!target || target.id !== shapeId) {
+          setNotice("引用与画布选择不一致，请重新确认一张未锁定的原图。"); return;
+        }
+        const crop = target.crop;
+        if (target.rotation || target.opacity !== 1 || target.flipX || target.flipY ||
+            crop && (crop.x || crop.y || crop.w !== 1 || crop.h !== 1)) {
+          setNotice("对话改图读取整张原图，请先重置裁切、翻转、旋转或透明度。"); return;
+        }
+        try {
+          // A freshly inserted result can be on the canvas before the material list refreshes.
+          const results = generations.filter(task => task.projectId === projectId && !task.layerEdit &&
+            task.status === "SUCCEEDED" && task.resultState === "READY").flatMap(task => task.results);
+          const [reference] = selectedOwnedConversationReferences(document, [shapeId], [...materials, ...results]);
+          if (!reference) throw new Error("原图还没保存，请等图片保存后再选择。");
+          conversationRef.current.stageImageEdit(reference, text);
+          setCarry(undefined);
+          switchMode("image");
+          setNotice("已带入" + reference.name + "和修改要求，尚未发送。请核对后再发送。");
+        } catch (error) { setNotice(messageOf(error)); }
+      } : undefined,
       switchWithDraft(next,text,sourceIds,target) {
         const sameInput=kind===next || (kind==="plan" || kind==="discuss") && (next==="plan" || next==="discuss");
         setCarry(!sameInput && text.trim() ? {scope:solScope, mode:next, text, revision:view?.revision,

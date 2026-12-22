@@ -35,6 +35,46 @@ exports.runOwnedTargetChecks=async({page,surface,origin,check,fixtureSettled,set
   }
   await ready();await seed();await page.reload();await image('b').waitFor();await ready();
   {
+    setStage('agent-photo-change-stages-a-draft-without-submission');
+    const agent=page.getByRole('textbox',{name:'画布设计要求',exact:true});
+    const ask='背景换成公路，参考越野车的宣传海报。车身颜色不好看 换一个';
+    const canvasUrl=url=>url.pathname.endsWith('/sol-poster-brief') && url.searchParams.has('canvasTask');
+    const posts=[];
+    const watch=request=>{if(request.method()==='POST' && request.url().includes('/sol-poster-brief'))posts.push(request.url());};
+    page.on('request',watch);
+    await page.route(canvasUrl,route=>route.fulfill({body:'null',contentType:'application/json'}));
+    // The preceding resume fixture deliberately leaves a restored unsent brief.
+    await input().fill('');await saved();
+    await tool(page,'画布设计');
+    await agent.fill(ask);
+    await page.getByRole('button',{name:'选择要修改的原图',exact:true}).waitFor();
+    await agent.fill('');
+    await image('b').click();await surface.focus();await page.keyboard.press('Delete');
+    await image('b').waitFor({state:'detached'});await waitSaved(page);
+    assert.equal(await page.locator('[data-owned-id][data-selected=true]').count(),0);
+    const before=state().writes;
+    await agent.fill(ask);
+    const stage=page.getByRole('button',{name:'转到对话改图',exact:true});
+    await stage.waitFor();await agent.press('Enter');
+    await input().waitFor();await target('a');
+    assert.equal(await input().inputValue(),ask);
+    assert.equal(state().conversationDraft.text,ask);
+    assert.deepEqual(state().conversationDraft.references.map(r=>r.assetId),['target-a']);
+    await input().fill('对话改图中另一份未提交的草稿');await saved();
+    await tool(page,'画布设计');
+    assert.equal(await agent.inputValue(),ask);
+    await image('a').click();await stage.click();
+    await page.getByTestId('owned-notice').filter({hasText:'已有其他草稿'}).waitFor();
+    assert.equal(await agent.inputValue(),ask);
+    assert.equal(state().conversationDraft.text,'对话改图中另一份未提交的草稿');
+    assert.deepEqual(posts,[]);assert.equal(state().conversationPosts.length,0);
+    assert.equal(state().writes,before);
+    await agent.fill('');await tool(page,'对话改图');
+    await page.unroute(canvasUrl);page.off('request',watch);
+    resetComposer();await seed();await page.reload();await image('b').waitFor();await ready();
+    check('agent-image-edit-resolves-single-original-preserves-conflicts-and-never-auto-submits');
+  }
+  {
     setStage('change-mode-while-preparing-direct-image');
     await input().fill('用这张图准备主图');await saved();
     const workflowPath=url=>url.origin===origin && url.pathname==='/workflow';

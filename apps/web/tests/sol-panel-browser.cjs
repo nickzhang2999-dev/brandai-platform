@@ -15,6 +15,7 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     window.resetDesk=window.resetFixture=()=>{setDraft("");setReset(n=>n+1);};
     const desk={active:true,draft,setDraft,mode,switchMode,reset,readOnly:config.readOnly,stale:false,prefs:DEFAULT_SOL_PREFERENCES,
       ${objectPanel ? 'items:config.savedDocument?.items??[],ids:selection.selectedIds,' : 'items:[{id:selected.shapeId,kind:"image",name:"测试作品",url:"/product"}],ids:[selected.shapeId],'}
+      ${objectDesk==="image-recovery" ? 'selected:selection.selectedIds,stageImageEdit:(text,shapeId)=>{window.stagedImage={text,shapeId};},switchWithDraft:(mode,text,ids)=>{window.textTransfer={mode,text,ids};},' : ''}
       bind:noop,personalize:noop,plus:noop,notice:noop,highlight:noop,locate:noop,
       ${briefDesk==="persist" ? '...useSolDraft("omni-test","plan",[selected.shapeId],config.scope.documentRevision)' : ''}};`;
   const entry=(adminCenter ? [
