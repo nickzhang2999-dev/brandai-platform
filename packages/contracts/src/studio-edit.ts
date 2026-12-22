@@ -29,7 +29,12 @@ const archivedLayerRepaint = z.object({
   operation: z.literal("repaint-layer"),
   sourceSha256: z.string().regex(/^[0-9a-f]{64}$/),
 }).strict();
-export const StudioEditRequest = z.object({ imageUrl: source, generation, imageTool: z.union([StudioImageToolSpec, archivedLayerRepaint]).optional() }).strict().superRefine((input, ctx) => {
+export const StudioEditRequest = z.object({ imageUrl: source, generation, imageTool: z.union([StudioImageToolSpec, archivedLayerRepaint]).optional(),
+  inpaintContext: z.literal("review-region").optional(),
+}).strict().superRefine((input, ctx) => {
+  if (input.inpaintContext && input.imageTool?.operation !== "inpaint") {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["inpaintContext"], message: "Only a masked edit accepts a review region" });
+  }
   const refs = input.generation.aiConstraints?.referenceImages ?? [];
   if (input.imageTool?.operation === "repaint-layer" && !input.imageUrl.startsWith("data:image/png;base64,")) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["imageUrl"], message: "Archived layer repaint requires a PNG data URI" });

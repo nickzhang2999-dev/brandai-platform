@@ -1,5 +1,6 @@
 import type { Prisma } from "@brandai/db";
-import { StudioLayerRepairContext } from "@brandai/contracts";
+import { EditSizeEvidence, StudioLayerRepairContext } from "@brandai/contracts";
+import { z } from "zod";
 import { ApiException } from "./api";
 import type { StudioEditSourceSnapshot } from "./studio-generation-edit";
 
@@ -34,6 +35,9 @@ export async function inspectStudioLayerRepair(db: Db, workspaceId: string, proj
   return requireStudioLayerRepairParent(db, workspaceId, projectId, context.decompositionRequestId, source, lock);
 }
 
+const offset = z.number().int().min(0).max(8191);
+const reviewFrame = EditSizeEvidence.extend({ x: offset, y: offset });
+
 /** Internal AI-service evidence only. Do not copy arbitrary provider params or
  * treat pixel preservation as visual/semantic approval. Old AI responses have
  * no evidence; keep them compatible without inventing a successful check. */
@@ -54,6 +58,15 @@ export function studioImageToolPixelEvidence(operation: unknown, raw: Record<str
     || Number(raw.protectedPixelCount) < 0 || Number(raw.editedPixelCount) <= 0
     || Number(raw.protectedPixelCount) + Number(raw.editedPixelCount) !== width * height
     || typeof raw.maskSha256 !== "string" || !/^[a-f0-9]{64}$/.test(raw.maskSha256)) return {};
+  if (raw.changedPixelCount !== undefined && (!Number.isSafeInteger(raw.changedPixelCount)
+    || Number(raw.changedPixelCount) < 1 || Number(raw.changedPixelCount) > Number(raw.editedPixelCount))) return {};
+  const frame = raw.editFrame === undefined ? undefined : reviewFrame.safeParse(raw.editFrame);
+  if (frame && (!frame.success || raw.changedPixelCount === undefined
+    || frame.data.x + frame.data.inputWidth > width || frame.data.y + frame.data.inputHeight > height
+    || frame.data.inputWidth * frame.data.inputHeight < Number(raw.editedPixelCount)
+    || frame.data.returnedWidth < frame.data.inputWidth || frame.data.returnedHeight < frame.data.inputHeight)) return {};
   return { imageToolPixelEvidence: { sourcePixelProtection: "outside-mask", protectedPixelCount: Number(raw.protectedPixelCount),
+    ...(raw.changedPixelCount !== undefined && {changedPixelCount:Number(raw.changedPixelCount)}),
+    ...(frame?.success && {editFrame:frame.data}),
     editedPixelCount: Number(raw.editedPixelCount), maskSha256: raw.maskSha256, independentQuality: "not-reviewed" } };
 }

@@ -187,6 +187,19 @@ describe("real generation worker pre-provider ordering (isolated dependencies)",
     expect(f.stage.mock.calls[0][1].params).toMatchObject({ appliedBrandRuleCount: 0, appliedRuleIds: [], brandConstraintMode: "FREE", brandRuleApplicationReason: "IMAGE_TOOL" });
   });
 
+  it.each(["review","old-review","ordinary"])("only new confirmed reviews opt in to a localized edit: %s",async mode=>{
+    row.jobData.studioEdit={assetId:"source",sha256:"a".repeat(64),shapeId:"shape:source",width:1024,height:1024,recipeHash:"b".repeat(64)};
+    row.jobData.studioImageTool={operation:"inpaint",mask:"data:image/png;base64,YQ=="};
+    if(mode!=="ordinary")row.jobData.studioReviewOrigin={taskId:"sco_"+"a".repeat(64),area:2,revision:4};
+    if(mode==="review")row.jobData.studioInpaintContext="review-region";
+    f.editSource.mockResolvedValue({imageUrl:"data:image/png;base64,YQ=="});
+    f.edit.mockResolvedValue({versions:[{imageUrl:"data:image/png;base64,Yg==",width:1024,height:1024,params:{}}]});
+    await runGenerateJob(job());
+    expect(f.edit).toHaveBeenCalledOnce();
+    expect(f.generate).not.toHaveBeenCalled();
+    expect(f.edit.mock.calls[0][0].inpaintContext).toBe(mode==="review"?"review-region":undefined);
+  });
+
   it("records only the final policy's applied rules, with an explicit zero reason", async () => {
     await runGenerateJob(job());
     expect(f.stage.mock.calls[0][1].params).toMatchObject({ appliedBrandRuleCount: 0, brandConstraintMode: "FREE", brandRuleApplicationReason: "NO_APPLICABLE_RULES" });

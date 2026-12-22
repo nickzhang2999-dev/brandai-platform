@@ -60,7 +60,8 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
     const imageTool = processing.imageTool;
     const jobData=object(row.request.jobData);
     const layer=editSource?.decomposition;
-    const solMask=!!jobData.solPilotBindingId && (imageTool==="inpaint" || object(jobData.studioImageTool).operation==="inpaint");
+    const reviewMask=jobData.studioInpaintContext==="review-region";
+    const solMask=reviewMask || (!!jobData.solPilotBindingId && (imageTool==="inpaint" || object(jobData.studioImageTool).operation==="inpaint"));
     if (solMask) {
       const accepted=StudioEditSourceSnapshot.safeParse(jobData.studioEdit);
       if (!editSource || !accepted.success || !isDeepStrictEqual(accepted.data,editSource) || imageTool!=="inpaint" ||
@@ -138,6 +139,12 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
     }
     if (imageTool === "remove-background") await requireStudioTransparentForeground(final.body, signal);
     const pixelProtection=studioImageToolPixelEvidence(imageTool,object(params.imageToolPixelEvidence),final.width,final.height);
+    if (reviewMask) {
+      const frame=object(object(pixelProtection.imageToolPixelEvidence).editFrame);
+      const returned=object(params.imageToolProviderSize);
+      if (!jobData.studioReviewOrigin || !frame.inputWidth || frame.returnedWidth!==returned.width || frame.returnedHeight!==returned.height)
+        throw new ApiException(422,"局部修订的选区和尺寸回执不完整，未发布图片。");
+    }
     if (solMask && (!pixelProtection.imageToolPixelEvidence || sized?.resized || final.mimeType!=="image/png" ||
       final.width!==editSource?.width || final.height!==editSource?.height))
       throw new ApiException(422,"缺少所选区域的像素保护回执，原始结果保留，暂未发布。");
@@ -180,7 +187,7 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
           master: projectContext.master ? { assetId: projectContext.master.assetId, assetSha256: projectContext.master.assetSha256, versionId: projectContext.master.versionId } : null,
           materials: projectContext.materials.map(({ assetId, assetSha256, role, versionId }) => ({ assetId, assetSha256, role, versionId })) } } : {}),
         ...(sized ? { requestedSize: sized.requestedSize, providerSize: imageTool && params.imageToolProviderSize ? params.imageToolProviderSize : sized.providerSize, outputSize: { width: final.width, height: final.height },
-          sizeSource: conversationSize.sizeSource, outputSizeMethod: imageTool === "inpaint" ? "masked-source-pixel-composite" : imageTool === "remove-background" ? "preserve-alpha-source-size" : sized.resized ? "deterministic-contain" : "provider-native" } : {}),
+          sizeSource: conversationSize.sizeSource, outputSizeMethod: imageTool === "inpaint" ? "masked-source-pixel-composite" : imageTool === "remove-background" ? "preserve-alpha-source-size" : sized.method ?? "provider-native" } : {}),
         ...(layer ? {solLayerAlphaVerified:true} : {}),
         ...(editSource ? { source: { assetId: editSource.assetId, sha256: editSource.sha256,
           ...(editSource.versionId ? { versionId: editSource.versionId, generationId: editSource.sourceGenerationId } : {}), operation: layer ? "layer-repaint" : imageTool ?? "whole-image-edit" } } : {}),

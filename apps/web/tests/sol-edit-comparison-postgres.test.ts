@@ -99,7 +99,7 @@ it.skipIf(!db)("accepts only one explicitly masked repair for a verified area, e
     expect(await submit({...input,mutationId:accepted.value.mutationId})).toMatchObject({requestId:accepted.value.requestId});
     const jobs=await prisma.studioGenerationRequest.findMany({where:{projectId,documentRevision:5}});
     expect(jobs).toHaveLength(1);
-    expect(jobs[0]?.jobData).toMatchObject({studioReviewOrigin:reviewOrigin,studioImageTool:{operation:"inpaint"}});
+    expect(jobs[0]?.jobData).toMatchObject({studioReviewOrigin:reviewOrigin,studioInpaintContext:"review-region",studioImageTool:{operation:"inpaint"}});
     expect((await prisma.editorDocument.findUniqueOrThrow({where:{projectId}})).canvas).toBe(canvas);
   } finally {
     await prisma.asyncTask.deleteMany({where:{workspaceId:wsId,id:taskId}});

@@ -60,6 +60,7 @@ class StudioEditRequest(BaseModel):
     imageUrl: str = Field(max_length=_MAX_DATA_LENGTH)
     generation: StudioEditGeneration
     imageTool: StudioImageToolSpec | ArchivedLayerRepaint | None = None
+    inpaintContext: Literal["review-region"] | None = None
 
     @field_validator("imageTool", mode="before")
     @classmethod
@@ -70,6 +71,8 @@ class StudioEditRequest(BaseModel):
 
     @model_validator(mode="after")
     def private_images_only(self):
+        if "inpaintContext" in self.model_fields_set and (not self.inpaintContext or not self.imageTool or self.imageTool.operation != "inpaint"):
+            raise ValueError("Only a masked edit accepts a review region")
         refs = self.generation.aiConstraints.referenceImages if self.generation.aiConstraints else []
         if isinstance(self.imageTool, ArchivedLayerRepaint) and not self.imageUrl.startswith("data:image/png;base64,"):
             raise ValueError("Archived layer repaint requires a PNG data URI")

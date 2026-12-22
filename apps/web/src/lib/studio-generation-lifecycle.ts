@@ -183,6 +183,7 @@ export async function finishStudioGeneration(request: StudioRequest, status: "FA
       requestId: /^sgr_[a-f0-9]{32}$/.test(request.id) ? request.id : "unavailable",
       code: error.info.code, stage: error.info.stage, upstreamStatus: error.info.upstreamStatus,
       ...(error.info.imageIssue && {imageIssue:error.info.imageIssue}),
+      ...(error.info.editSize && {editSize:error.info.editSize}),
     });
   }
   return finished;

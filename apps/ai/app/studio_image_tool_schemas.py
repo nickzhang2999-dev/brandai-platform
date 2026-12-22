@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from .studio_workflow_schemas import ProjectId, ShapeId, Sha256, StudioWorkflowTarget
 
-STUDIO_IMAGE_TOOLS_REVISION = "studio-image-tools-r1"
+STUDIO_IMAGE_TOOLS_REVISION = "studio-image-tools-r2"
 STUDIO_IMAGE_TOOL_MASK_MAX_BYTES = 1024 * 1024
 STUDIO_IMAGE_TOOL_MAX_PIXELS = 16_777_216
 _MAX_LENGTH = ((STUDIO_IMAGE_TOOL_MASK_MAX_BYTES + 2) // 3) * 4 + 64

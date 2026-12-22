@@ -17,9 +17,11 @@ afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe("product visual-check service capability gate", () => {
   it("keeps existing mask tools usable but rechecks cached services for layer repaint support", async () => {
-    const masks={...editable,studioImageToolsRevision:"studio-image-tools-r1"};
-    f.fetch.mockImplementation(async () => Response.json(masks));
+    const masks={...editable,studioImageToolsRevision:"studio-image-tools-r2"};
+    f.fetch.mockImplementation(async () => Response.json({...masks,studioImageToolsRevision:"studio-image-tools-r1"}));
     const {resolveAiService}=await load();
+    await expect(resolveAiService({requireStudioImageTools:true})).rejects.toThrow();
+    f.fetch.mockImplementation(async () => Response.json(masks));
     await resolveAiService({requireStudioImageTools:true});
     await expect(resolveAiService({requireStudioLayerRepaint:true})).rejects.toThrow();
     f.fetch.mockImplementation(async () => Response.json({...masks,studioLayerRepaintRevision:"archived-rgba-repaint-r1"}));

@@ -323,7 +323,12 @@ def test_single_inpaint_response_uses_inline_data_and_reports_only_safe_reasons(
                 assert result.getpixel((20, 9)) == (18, 31, 64, 255)
         else:
             assert res.status_code == 502
-            assert res.json()["error"] == {"code":"PROVIDER_INVALID_RESPONSE","stage":"response","imageIssue":issue,"upstreamStatus":None}
+            expected = {"code":"PROVIDER_INVALID_RESPONSE","stage":"response","imageIssue":issue,"upstreamStatus":None}
+            if shape in ("low","ratio"):
+                width,height = image_tool_provider_size(96,64,"gpt-image-2")
+                expected["editSize"] = {"inputWidth":96,"inputHeight":64,"requestedWidth":width,"requestedHeight":height,
+                                        "returnedWidth":image.width,"returnedHeight":image.height}
+            assert res.json()["error"] == expected
             assert issue in caplog.text
     finally:
         app.dependency_overrides.clear(); app.dependency_overrides.update(old)
@@ -356,6 +361,81 @@ async def test_inpaint_preserves_source_media_type_and_never_punches_transparent
     assert out.getpixel((257, 300)) == (255, 165, 0, 255)
     assert out.getpixel((270, 305)) == before.getpixel((270, 305))
     assert out.getpixel((1279, 300)) == before.getpixel((1279, 300))
+
+
+def review_request(source, mask):
+    body = request("inpaint", data(mask)).model_dump(exclude_none=True)
+    body["generation"]["targets"][0].update(width=source.width, height=source.height)
+    return StudioEditRequest.model_validate({**body, "imageUrl":data(source), "inpaintContext":"review-region"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("box", [(165,239,267,545), (1120,0,1280,90), (0,476,200,720), (475,307,525,338)])
+async def test_review_patch_uses_one_native_frame_and_pastes_only_confirmed_pixels(box):
+    source = Image.new("RGBA", (1280,720), (8,73,121,255))
+    source.putpixel((box[0],box[1]), (2,3,4,255))
+    source.putpixel((1279,17), (91,36,47,0))
+    mask = Image.new("L", source.size, 0)
+    mask.paste(255, box)
+    mask.putpixel((box[0]+1,box[1]+1),128)
+    calls = []
+    png = Image.new("RGBA", (816,816), (244,19,20,255))
+    response = await run_studio_image_tool(review_request(source,mask), provider(png, calls=calls))
+    assert len(calls)==1
+    form = parts(calls[0])
+    version, = response.versions
+    frame = version.params["editFrame"]
+    x,y,side = frame["x"],frame["y"],frame["inputWidth"]
+    assert frame["inputHeight"]==side and 512 <= side <= 720
+    assert form["size"]==b"816x816" and frame["returnedWidth"]==frame["requestedWidth"]==816
+    assert x <= box[0] and y <= box[1] and x+side >= box[2] and y+side >= box[3]
+    crop = (x,y,x+side,y+side)
+    assert Image.open(io.BytesIO(form["image"])).tobytes()==source.crop(crop).tobytes()
+    binary = mask.point(lambda a:255 if a>128 else 0)
+    assert Image.open(io.BytesIO(form["mask"])).getchannel("A").tobytes()==binary.crop(crop).point(lambda a:255-a).tobytes()
+    out = Image.open(io.BytesIO(base64.b64decode(version.imageUrl.split(",")[1])))
+    expected = source.copy()
+    expected.paste((244,19,20,255), mask=binary)
+    assert out.size==source.size and out.tobytes()==expected.tobytes()
+    assert version.params["changedPixelCount"]==binary.histogram()[255]==version.params["editedPixelCount"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("size","issue"), [((511,511),"EDIT_RESOLUTION"), ((512,480),"EDIT_ASPECT"), ((512,512),"EDIT_NO_CHANGE")])
+async def test_review_patch_never_reposts_or_enlarges_small_return(size, issue):
+    from app.ai_failure import ImageResponseError, failure_response
+    source = Image.new("RGB", (1280,720), "red")
+    mask = Image.new("L", source.size)
+    mask.paste(255, (1,4,42,175))
+    calls = []
+    with pytest.raises(ImageResponseError) as raised:
+        await run_studio_image_tool(review_request(source,mask),provider(Image.new("RGB",size,"red"),calls=calls))
+    status,envelope = failure_response(raised.value,None)
+    assert status==502 and envelope["error"]["imageIssue"]==issue and len(calls)==1
+    if issue!="EDIT_NO_CHANGE":
+        assert envelope["error"]["editSize"]=={"inputWidth":512,"inputHeight":512,"requestedWidth":816,"requestedHeight":816,
+                                               "returnedWidth":size[0],"returnedHeight":size[1]}
+
+
+@pytest.mark.asyncio
+async def test_distant_review_regions_use_whole_frame_and_distinguish_changed_count():
+    source = Image.new("RGBA", (1280,720), "blue")
+    mask = Image.new("L", source.size)
+    mask.putpixel((0,0),255)
+    mask.putpixel((1279,719),255)
+    patch = source.copy()
+    patch.putpixel((1279,719),(190,0,0,255))
+    calls = []
+    version, = (await run_studio_image_tool(review_request(source,mask),provider(patch,calls=calls))).versions
+    assert len(calls)==1 and parts(calls[0])["size"]==b"1280x720"
+    assert version.params["editFrame"]["inputWidth"]==1280
+    assert version.params["editedPixelCount"]==2 and version.params["changedPixelCount"]==1
+
+
+@pytest.mark.parametrize("context", ["review-region", None, "auto"])
+def test_region_transport_does_not_accept_non_mask_edits(context):
+    with pytest.raises(ValueError):
+        StudioEditRequest.model_validate({**request().model_dump(exclude_none=True), "inpaintContext":context})
 
 
 def layer_request(source):

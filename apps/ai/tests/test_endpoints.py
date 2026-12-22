@@ -12,7 +12,7 @@ def test_health(client):
         "studioImageReceiptRevision": "studio-private-image-receipt-r1" if os.getenv("DEEPFLARE_NATIVE_IMAGE_RECEIPTS") else None,
         "providerRetryRevision": "single-provider-attempt-r2",
         "studioEditRevision": "studio-whole-image-edit-r1",
-        "studioImageToolsRevision": "studio-image-tools-r1",
+        "studioImageToolsRevision": "studio-image-tools-r2",
         "studioLayerRepaintRevision": "archived-rgba-repaint-r1",
         "studioDecompositionRevision": "studio-real-layer-single-attempt-r2",
         "studioDecompositionQueueRevision": "studio-layer-queue-r2",

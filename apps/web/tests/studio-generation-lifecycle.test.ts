@@ -49,6 +49,23 @@ describe("safe public generation failures", () => {
       expect(f.output).not.toHaveBeenCalled();
     } finally { warn.mockRestore(); }
   });
+  it("retains actual edit sizes in task history after failure but never arbitrary provider text",async()=>{
+    const editSize={inputWidth:512,inputHeight:512,requestedWidth:816,requestedHeight:816,returnedWidth:511,returnedHeight:511};
+    const claim=await claimStudioGeneration(row);
+    const error=new AiServiceFailure({code:"PROVIDER_INVALID_RESPONSE",stage:"response",upstreamStatus:null,imageIssue:"EDIT_RESOLUTION",editSize});
+    const warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
+    try {
+      await finishStudioGeneration(claim!, "FAILED", error);
+      expect(row.status).toBe("FAILED");
+      expect(row.error).toContain("送图 512×512，请求 816×816，收到 511×511。");
+      expect(warn).toHaveBeenCalledWith("[studio-generation] AI request failed",expect.objectContaining({editSize}));
+      expect(imageEditResponseMessage(row.error)).toBe(row.error);
+      expect(reviewRepairFailureMessage(row.error)).toBe(row.error);
+      for(const invalid of [row.error+"secret",row.error.replace("816","9999"),row.error.replace("512","0")])
+        expect(imageEditResponseMessage(invalid)).toBeUndefined();
+      expect(f.output).not.toHaveBeenCalled();
+    } finally {warn.mockRestore();}
+  });
   it("keeps legacy response and rate-limit diagnostics without guessing an edit outcome", () => {
     const old = new AiServiceFailure({ code:"PROVIDER_INVALID_RESPONSE", stage:"response", upstreamStatus:null }).message;
     const rate = new AiServiceFailure({ code:"PROVIDER_RATE_LIMITED", stage:"provider", upstreamStatus:429 }).message;

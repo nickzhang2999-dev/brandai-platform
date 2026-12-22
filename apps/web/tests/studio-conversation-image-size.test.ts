@@ -6,6 +6,23 @@ vi.mock("../src/lib/studio-generation-artifacts-image", () => ({
 }));
 import { sizeStudioConversationImage } from "../src/lib/studio-conversation-image-size";
 describe("conversation actual output pixels", () => {
+  it.each([[1279,720,1280,720],[720,1279,720,1280],[2560,1439,2560,1440]])(
+    "aligns rounded %i×%i without creating a transparent edge", async (w,h,width,height) => {
+      const body = await sharp({create:{width:w,height:h,channels:3,background:"#485360"}}).png().toBuffer();
+      const result = await sizeStudioConversationImage(body, {width,height}, AbortSignal.timeout(10000));
+      expect(result).toMatchObject({method:"rounding-alignment",providerSize:{width:w,height:h},resized:true});
+      const alpha = await sharp(result.body).ensureAlpha().extractChannel("alpha").raw().toBuffer();
+      expect(alpha.length).toBe(width*height);
+      expect(alpha.every(value=>value===255)).toBe(true);
+    });
+  it("retains real transparency and does not stretch a larger aspect gap", async () => {
+    const body = await sharp({create:{width:1279,height:720,channels:4,background:{r:0,g:0,b:0,alpha:0.5}}}).png().toBuffer();
+    const result = await sizeStudioConversationImage(body, {width:1280,height:720}, AbortSignal.timeout(10000));
+    const alpha = await sharp(result.body).extractChannel("alpha").raw().toBuffer();
+    expect(alpha.every(value=>value===128)).toBe(true);
+    const wide = await sizeStudioConversationImage(body, {width:1281,height:720}, AbortSignal.timeout(10000));
+    expect(wide.method).toBe("deterministic-contain");
+  });
   it("returns a real 1080×1920 PNG from a provider square without a paid call", async () => {
     const bytes = await sharp({ create: { width: 1024, height: 1024, channels: 4, background: "red" } }).png().toBuffer();
     const result = await sizeStudioConversationImage(bytes, { width: 1080, height: 1920 }, AbortSignal.timeout(10_000));

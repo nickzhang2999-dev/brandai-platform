@@ -101,6 +101,27 @@ describe("generation archive worker (unit fixtures; no provider or remote storag
     row.output.params.solLayerAlphaVerified=true; await runStudioGenerationArtifactJob(job());
     expect(row.status).toBe("SUCCEEDED");expect(f.version.mock.calls[0][0].create.params).not.toHaveProperty("solLayerAlphaVerified");
   });
+  it.each(["valid","out-of-frame","no-change","mismatched-size","missing"])("binds the review patch to its dimensions and changed pixels: %s",async scenario=>{
+    const source={assetId:"source",sha256:sha,width:48,height:32,shapeId:"shape:source",recipeHash:"b".repeat(64)};
+    row.request.jobData={studioEdit:source,studioImageTool:{operation:"inpaint"},studioInpaintContext:"review-region",
+      studioReviewOrigin:{taskId:"sco_"+sha,area:2,revision:1},targets:[{width:48,height:32}]};
+    const editFrame={x:scenario==="out-of-frame"?17:6,y:0,inputWidth:32,inputHeight:32,requestedWidth:816,requestedHeight:816,returnedWidth:816,returnedHeight:816};
+    const evidence={sourcePixelProtection:"outside-mask",protectedPixelCount:1500,editedPixelCount:36,maskSha256:"c".repeat(64),
+      changedPixelCount:scenario==="no-change"?0:16, independentQuality:"not-reviewed",...(scenario!=="missing" && {editFrame})};
+    row.output.params.studioPostprocess.imageTool="inpaint";
+    row.output.params.studioPostprocess.editSource=source;
+    row.output.params.imageToolPixelEvidence=evidence;
+    row.output.params.imageToolProviderSize={width:scenario==="mismatched-size"?512:816,height:816};
+    await runStudioGenerationArtifactJob(job());
+    if(scenario==="valid"){
+      expect(row.status).toBe("SUCCEEDED");
+      expect(f.version.mock.calls[0][0].create.params.imageToolPixelEvidence).toEqual(evidence);
+    }else{
+      expect(row.status).toBe("FAILED");
+      expect(f.upload).not.toHaveBeenCalled();
+      expect(f.version).not.toHaveBeenCalled();
+    }
+  });
   it.each(["valid", "missing-evidence", "wrong-source", "resized"])("requires the approved Sol mask and pixel protection before publication: %s", async scenario => {
     const source = { assetId: "source", sha256: sha, width: 48, height: 32, shapeId: "shape:source", recipeHash: "b".repeat(64) };
     const pixelEvidence = { sourcePixelProtection: "outside-mask", protectedPixelCount: 1500, editedPixelCount: 36, maskSha256: "c".repeat(64), independentQuality: "not-reviewed" };

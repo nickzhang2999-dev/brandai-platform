@@ -180,7 +180,7 @@ export async function prepareStudioGeneration(db: Prisma.TransactionClient, ws: 
     ...(accepted?.solKnowledgeBriefId && {solKnowledgeBriefId:accepted.solKnowledgeBriefId}),
     ...(accepted?.studioFidelityBrief && { studioFidelityBrief: accepted.studioFidelityBrief }),
     ...(accepted?.solIteration && {solIteration:accepted.solIteration}),
-    ...(accepted?.reviewOrigin && {studioReviewOrigin:accepted.reviewOrigin}),
+    ...(accepted?.reviewOrigin && {studioReviewOrigin:accepted.reviewOrigin, studioInpaintContext:"review-region" as const}),
     ...(accepted?.solReference && {solReference:accepted.solReference}),
     ...(accepted ? { targets: [{ key: "conversation", label: "对话输出", width: size.width, height: size.height }],
     studioConversationSize: { requestedSize: { width: size.width, height: size.height }, sizeSource: accepted.intent.sizeSource, method: "deterministic-contain" } } : {}),

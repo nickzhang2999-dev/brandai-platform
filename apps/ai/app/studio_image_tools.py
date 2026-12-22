@@ -14,7 +14,7 @@ from .providers.retry_policy import call_with_retry_policy
 from .schemas import GenerateResponse, GeneratedVersion
 from .studio_edit_schemas import ArchivedLayerRepaint, StudioEditRequest, studio_data_bytes, STUDIO_EDIT_MAX_BYTES
 from .studio_image_tool_schemas import STUDIO_IMAGE_TOOL_MAX_PIXELS
-from .ai_failure import ImageResponseError
+from .ai_failure import EditSizeEvidence, ImageResponseError
 
 
 def _image(body: bytes, *, png=False):
@@ -86,6 +86,28 @@ def inward_blend_weights(mask: Image.Image) -> Image.Image:
     return ImageChops.multiply(mask, blurred)
 
 
+def _review_frame(mask: Image.Image) -> tuple[int, int, int, int] | None:
+    """A single native-resolution crop with context around the whole selection.
+
+    Distributed or large selections need the original composition. No tiling,
+    extrapolation at the edge, or second submission on a failed patch.
+    """
+    left, top, right, bottom = mask.getbbox()
+    extent = max(right - left, bottom - top)
+    side = min(mask.width, mask.height, 1024, max(512, extent * 2))
+    if side < 512 or extent * 3 > side * 2 or side * side == mask.width * mask.height:
+        return None
+    x = max(0, min(mask.width - side, (left + right - side) // 2))
+    y = max(0, min(mask.height - side, (top + bottom - side) // 2))
+    return x, y, x + side, y + side
+
+
+def _png_url(image: Image.Image) -> str:
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
 def _scoped_edit_prompt(req: StudioEditRequest, instruction: str) -> str:
     generation = req.generation
     parts = [generation.systemPrompt] if generation.systemPrompt else []
@@ -105,6 +127,16 @@ def _scoped_edit_prompt(req: StudioEditRequest, instruction: str) -> str:
 async def run_studio_image_tool(req: StudioEditRequest, provider, *, brand_constrained=False) -> GenerateResponse:
     source, mask, provider_size = prepare_studio_image_tool(req, provider)
     tool = req.imageTool.operation
+    frame = _review_frame(mask) if mask is not None and req.inpaintContext == "review-region" else None
+    input_size = source.size
+    image_url = req.imageUrl
+    if frame:
+        patch = source.crop(frame).convert("RGBA")
+        input_size = patch.size
+        provider_size = image_tool_provider_size(*input_size, provider.model)
+        image_url = _png_url(patch)
+    if req.inpaintContext and any(a > b for a, b in zip(input_size, provider_size)):
+        raise HTTPException(422, "The review region cannot be edited at native resolution")
     payload = {"prompt": req.generation.sellingPoint, "width": provider_size[0], "height": provider_size[1],
                "studioImageTool": tool, "output_format": "png"}
     if tool == "repaint-layer":
@@ -118,10 +150,10 @@ async def run_studio_image_tool(req: StudioEditRequest, provider, *, brand_const
     elif tool == "remove-background":
         payload["background"] = "transparent"
     else:
-        payload["mask"] = req.imageTool.mask
+        payload["mask"] = _png_url(mask.crop(frame)) if frame else req.imageTool.mask
         if brand_constrained:
             payload["prompt"] = _scoped_edit_prompt(req, "Make the requested change inside the editable mask. Preserve the source composition and everything outside that region.")
-    ref = await call_with_retry_policy("never", provider.edit, req.imageUrl,
+    ref = await call_with_retry_policy("never", provider.edit, image_url,
                                       "REMOVE_BACKGROUND" if tool == "remove-background" else "INPAINT", payload)
     # Bounded data response only: no provider-returned URL may initiate SSRF.
     if isinstance(ref, str) and ref.startswith(("http://", "https://")):
@@ -138,16 +170,20 @@ async def run_studio_image_tool(req: StudioEditRequest, provider, *, brand_const
         w, h = frame
         left, right = result.width * h, result.height * w
         return abs(left - right) * 200 <= max(left, right)
-    if not same_aspect(source.size) and not same_aspect(provider_size):
-        raise ImageResponseError("Image tool returned a different aspect ratio", issue="EDIT_ASPECT")
-    if result.width < min(source.width, provider_size[0]) or result.height < min(source.height, provider_size[1]):
-        raise ImageResponseError("Image tool returned less than the accepted source or provider resolution", issue="EDIT_RESOLUTION")
+    sizes = EditSizeEvidence(inputWidth=input_size[0], inputHeight=input_size[1],
+                             requestedWidth=provider_size[0], requestedHeight=provider_size[1],
+                             returnedWidth=result.width, returnedHeight=result.height)
+    if not same_aspect(input_size) and not same_aspect(provider_size):
+        raise ImageResponseError("Image tool returned a different aspect ratio", issue="EDIT_ASPECT", edit_size=sizes)
+    if result.width < min(input_size[0], provider_size[0]) or result.height < min(input_size[1], provider_size[1]):
+        raise ImageResponseError("Image tool returned less than the accepted source or provider resolution",
+                                 issue="EDIT_RESOLUTION", edit_size=sizes)
     if tool == "remove-background":
         extrema = result.getchannel("A").getextrema()
         if extrema[0] != 0 or extrema[1] <= 0:
             raise ImageResponseError("Background-removal provider did not return a real foreground with transparent pixels")
-    if result.size != source.size:
-        result = result.resize(source.size, Image.Resampling.LANCZOS)
+    if result.size != input_size:
+        result = result.resize(input_size, Image.Resampling.LANCZOS)
     if tool == "repaint-layer":
         # A provider's transparent pixels have no usable paint. Keep source colour where
         # it supplied none, and copy the original opacity exactly once (no double blending).
@@ -175,17 +211,28 @@ async def run_studio_image_tool(req: StudioEditRequest, provider, *, brand_const
         # Server compositing preserves every unpainted decoded source pixel,
         # even if a provider edits outside its advertised mask.
         blend = inward_blend_weights(mask) if req.imageTool.maskEdge == "soft" else mask
+        if frame:
+            blend = blend.crop(frame)
         # An inpaint supplies paint, not an eraser. An empty patch must not
         # punch holes through the source, even inside an approved selection.
-        original = source.convert("RGBA")
+        original = patch if frame else source.convert("RGBA")
         if result.getchannel("A").getextrema()[0] < 255:
             paint = result.getchannel("A").point(lambda a: 255 if a else 0)
             blend = ImageChops.multiply(blend, paint)
         result = Image.composite(result, original, blend)
         # Compare all channels after compositing. Mask area is not proof that
         # the provider changed anything inside it, including with a soft edge.
-        if ImageChops.difference(original, result).getbbox(alpha_only=False) is None:
+        delta = ImageChops.difference(original, result)
+        changed = delta.getchannel("A")
+        for channel in ("R", "G", "B"):
+            changed = ImageChops.lighter(changed, delta.getchannel(channel))
+        changed_count = changed.width * changed.height - changed.histogram()[0]
+        if not changed_count:
             raise ImageResponseError("No visible change inside the selection", issue="EDIT_NO_CHANGE")
+        if frame:
+            canvas = source.convert("RGBA")
+            canvas.paste(result, frame)
+            result = canvas
     buffer = io.BytesIO(); result.save(buffer, format="PNG"); body = buffer.getvalue()
     if len(body) > STUDIO_EDIT_MAX_BYTES:
         raise HTTPException(422, "Image tool output exceeds the file budget")
@@ -193,7 +240,7 @@ async def run_studio_image_tool(req: StudioEditRequest, provider, *, brand_const
               "providerWidth": provider_output[0], "providerHeight": provider_output[1],
               "actualWidth": source.width, "actualHeight": source.height,
               "sourceWidth": source.width, "sourceHeight": source.height,
-              "scaleX": source.width / provider_output[0], "scaleY": source.height / provider_output[1],
+              "scaleX": input_size[0] / provider_output[0], "scaleY": input_size[1] / provider_output[1],
               "maskConvention": "white-edit-black-preserve" if mask is not None else None}
     if tool == "remove-background":
         params.update({"sourcePixelProtection": "rgb-with-provider-alpha", "rgbSource": "SOURCE",
@@ -203,6 +250,9 @@ async def run_studio_image_tool(req: StudioEditRequest, provider, *, brand_const
         params.update({"sourcePixelProtection": "source-alpha-and-transparent-rgba", "alphaSource": "SOURCE",
                        "sourceSha256": req.imageTool.sourceSha256, "independentQuality": "not-reviewed"})
     if mask is not None:
+        params["changedPixelCount"] = changed_count
+        if req.inpaintContext:
+            params["editFrame"] = {"x": frame[0] if frame else 0, "y": frame[1] if frame else 0, **sizes.model_dump()}
         if req.imageTool.maskEdge:
             params["maskEdge"] = req.imageTool.maskEdge
         histogram = mask.histogram()

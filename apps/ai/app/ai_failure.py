@@ -21,11 +21,24 @@ class AiFailureCore(BaseModel):
     upstreamStatus: int | None = Field(default=None, ge=400, le=599)
 
 
+class EditSizeEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    inputWidth: int = Field(ge=1, le=8192)
+    inputHeight: int = Field(ge=1, le=8192)
+    requestedWidth: int = Field(ge=1, le=3840)
+    requestedHeight: int = Field(ge=1, le=3840)
+    returnedWidth: int = Field(ge=1, le=8192)
+    returnedHeight: int = Field(ge=1, le=8192)
+
+
 class AiFailureInfo(AiFailureCore):
     imageIssue: ImageIssue | None = Field(default=None, exclude_if=lambda value: value is None)
+    editSize: EditSizeEvidence | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def check_issue(self):
+        if "editSize" in self.model_fields_set and (not self.editSize or self.imageIssue not in ("EDIT_RESOLUTION", "EDIT_ASPECT")):
+            raise ValueError("Size evidence requires a dimension failure")
         if "imageIssue" in self.model_fields_set and (
             not self.imageIssue or self.code != "PROVIDER_INVALID_RESPONSE"
             or self.stage != "response" or self.upstreamStatus is not None
@@ -43,9 +56,10 @@ class AiFailureResponse(BaseModel):
 class ImageResponseError(ValueError):
     """No usable image after a provider response; carries no provider text."""
 
-    def __init__(self, message: str, *, issue: ImageIssue | None = None):
+    def __init__(self, message: str, *, issue: ImageIssue | None = None, edit_size: EditSizeEvidence | None = None):
         super().__init__(message)
         self.issue = issue
+        self.edit_size = edit_size
 
 
 def provider_quota_exhausted(exc: BaseException) -> bool:
@@ -95,10 +109,12 @@ def failure_response(exc: Exception, request_id: str | None) -> tuple[int, dict]
         else:
             code = "PROVIDER_NETWORK"
     issue = exc.issue if isinstance(exc, ImageResponseError) and stage == "response" else None
-    info = AiFailureInfo(code=code, stage=stage, upstreamStatus=status, **({"imageIssue": issue} if issue else {}))
+    size = exc.edit_size if isinstance(exc, ImageResponseError) else None
+    info = AiFailureInfo(code=code, stage=stage, upstreamStatus=status, **({"imageIssue": issue} if issue else {}),
+                         **({"editSize": size} if size else {}))
     safe_id = request_id if request_id and re.fullmatch(r"s(?:gr|dr|vi|cm)_[a-f0-9]{32}", request_id) else "unavailable"
     # Format these allowlisted values into the message: default log formatters
     # discard `extra`. Never log exception text/body/URL/key/prompt or traceback.
-    logger.warning("ai.failure request=%s code=%s stage=%s upstream=%s imageIssue=%s",
-                   safe_id, info.code, info.stage, info.upstreamStatus, info.imageIssue)
+    logger.warning("ai.failure request=%s code=%s stage=%s upstream=%s imageIssue=%s editSize=%s",
+                   safe_id, info.code, info.stage, info.upstreamStatus, info.imageIssue, info.editSize)
     return (504 if isinstance(exc, httpx.TimeoutException) else 502), AiFailureResponse(error=info).model_dump()

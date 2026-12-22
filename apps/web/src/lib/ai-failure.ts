@@ -24,11 +24,25 @@ const imageMessages: Record<NonNullable<AiFailureInfo["imageIssue"]>, string> = 
 };
 const editOutcome = "未替换原图，系统不会自动重发。";
 const editResponseMessages = Object.values(imageMessages).map(reason => reason + editOutcome);
+function editSizeMessage(size: AiFailureInfo["editSize"]) {
+  return size ? `送图 ${size.inputWidth}×${size.inputHeight}，请求 ${size.requestedWidth}×${size.requestedHeight}，收到 ${size.returnedWidth}×${size.returnedHeight}。` : "";
+}
 
 // Generation history stores the public message, not the internal error code.
 // Match whole known messages only, including the original, less specific receipt.
 export function imageEditResponseMessage(error: string | null): string | undefined {
   if (error === messages.PROVIDER_INVALID_RESPONSE) return messages.PROVIDER_INVALID_RESPONSE;
+  // Reconstruct the entire message. Never display arbitrary text from a
+  // historical error, even when the prefix resembles a valid diagnosis.
+  const match = error?.match(/送图 (\d{1,4})×(\d{1,4})，请求 (\d{1,4})×(\d{1,4})，收到 (\d{1,4})×(\d{1,4})。/);
+  if (match) {
+    const [inputWidth,inputHeight,requestedWidth,requestedHeight,returnedWidth,returnedHeight] = match.slice(1).map(Number);
+    for (const imageIssue of ["EDIT_RESOLUTION", "EDIT_ASPECT"] as const) {
+      const parsed = AiFailureResponse.safeParse({schemaVersion:1,error:{code:"PROVIDER_INVALID_RESPONSE", stage:"response", upstreamStatus:null,
+        imageIssue,editSize:{inputWidth,inputHeight,requestedWidth,requestedHeight,returnedWidth,returnedHeight}}});
+      if (parsed.success && error === imageMessages[imageIssue] + editSizeMessage(parsed.data.error.editSize) + editOutcome) return error;
+    }
+  }
   return editResponseMessages.find(message => message === error);
 }
 
@@ -43,7 +57,7 @@ export function reviewRepairFailureMessage(error: string | null): string {
 export class AiServiceFailure extends Error {
   constructor(readonly info: AiFailureInfo) {
     super(info.code==="PROVIDER_INVALID_RESPONSE" && info.imageIssue
-      ? imageMessages[info.imageIssue] + editOutcome
+      ? imageMessages[info.imageIssue] + editSizeMessage(info.editSize) + editOutcome
       : messages[info.code]);
     this.name = "AiServiceFailure";
   }

@@ -4,6 +4,15 @@ import { AiServiceFailure, readAiFailure } from "../src/lib/ai-failure";
 
 const envelope = { schemaVersion: 1, error: { code: "PROVIDER_RATE_LIMITED", stage: "provider", upstreamStatus: 429 } };
 describe("bounded safe AI failure transport", () => {
+  it("allows only bounded dimensions attached to size failures", async()=>{
+    const editSize={inputWidth:720,inputHeight:720,requestedWidth:816,requestedHeight:816,returnedWidth:600,returnedHeight:600};
+    const error={code:"PROVIDER_INVALID_RESPONSE",stage:"response",upstreamStatus:null,imageIssue:"EDIT_RESOLUTION",editSize};
+    const result=await readAiFailure(Response.json({schemaVersion:1,error},{status:502}));
+    expect(result.message).toContain("收到 600×600");
+    for(const invalid of [{...error,imageIssue:"EDIT_IMAGE"},{...error,imageIssue:undefined},{...error,editSize:null},
+      ...[{requestedWidth:5000},{returnedWidth:0},{inputWidth:"720"},{returnedHeight:1.5},{message:"raw"}].map(patch=>({...error,editSize:{...editSize,...patch}}))])
+      expect(AiFailureResponse.safeParse({schemaVersion:1,error:invalid}).success).toBe(false);
+  });
   it.each([
     ["EDIT_PAYLOAD","无法读取"],["EDIT_REMOTE_ONLY","外部链接"],["EDIT_IMAGE","PNG"],
     ["EDIT_ASPECT","宽高比"],["EDIT_RESOLUTION","分辨率"],["EDIT_NO_CHANGE","没有可见变化"],

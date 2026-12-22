@@ -175,6 +175,8 @@ export interface GenerateJobData {
   studioFidelityBrief?: StudioFidelityBrief;
   studioEdit?: StudioEditSourceSnapshot;
   studioImageTool?: StudioImageToolSpec;
+  studioReviewOrigin?: import("@brandai/contracts").StudioReviewOrigin;
+  studioInpaintContext?: "review-region";
   studioImageToolInputHash?: string;
   studioConversationSize?: { requestedSize: { width: number; height: number }; sizeSource: string; method: "deterministic-contain" };
   /**
@@ -1418,7 +1420,10 @@ export async function runGenerateJob(
           const targetTransport = { ...imageTransport, signal: targetSignal };
           const imageTool = layer ? { operation:"repaint-layer" as const, sourceSha256:layer.assetSha256 } : job.data.studioImageTool;
           const result = studioEdit
-            ? StudioEditResponse.parse(await ai.studioEdit(StudioEditRequest.parse({ imageUrl: studioEdit.imageUrl, generation: request, ...(imageTool && {imageTool}) }), targetTransport))
+            ? StudioEditResponse.parse(await ai.studioEdit(StudioEditRequest.parse({ imageUrl: studioEdit.imageUrl, generation: request, ...(imageTool && {imageTool}),
+                ...(imageTool?.operation === "inpaint" && job.data.studioReviewOrigin && job.data.studioInpaintContext
+                  && { inpaintContext: job.data.studioInpaintContext }),
+              }), targetTransport))
             : GenerateResponse.parse(await ai.generate(request, targetTransport));
           if (studio) traceStudioDelivery("model_response_received", studio.id);
           targetSignal.throwIfAborted();
