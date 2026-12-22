@@ -66,6 +66,7 @@ if(location.pathname==='/studio-editor'){
    if(revision!==null&&revision!=='1')return json(res,{error:'案例已撤回、版本已更新或不可访问。'},404);
    if(![library.id,legacy.id].includes(id))return json(res,{error:'Missing source identity'},400);
    const current=card(ws,id===legacy.id?legacy:library);
+   current.imageResearchAllowed=current.analysisAllowed && mode!=='images-disabled';
    if(mode==='multi'){
     current.images.push(...['image-2','image-3'].map(imageId=>({...current.images[0],imageId})));
     current.claims.push({claimId:'claim',text:'图三的视觉观察',kind:'visual_observation',sourceIds:[],imageIds:['image-3']});
@@ -144,7 +145,17 @@ async function exerciseDraftHandoff(page,origin,width){
  assert.equal(await dialog.getByRole('button',{name:'带到 Sol'}).count(),0);
  assert.equal(await dialog.getByRole('checkbox').count(),0);
  await closeCase(dialog);
- check(width+': missing projects have an exit and browse-only cases never offer an analysis draft');
+ mode='images-disabled';await enter();
+ dialog=await openCase(page);
+ await dialog.getByText(/管理员已关闭原图研究/).waitFor();
+ assert.equal(await dialog.getByRole('checkbox').count(),0);
+ const preview=dialog.getByRole('group',{name:'查看案例图片'}).locator('img');
+ await preview.waitFor();
+ assert.equal(await preview.evaluate(async image=>{await image.decode();return image.naturalWidth>0;}),true);
+ assert.equal(await dialog.getByRole('button',{name:'带到 Sol'}).count(),1);
+ await closeCase(dialog);
+ assert.equal(posts.length,before);
+ check(width+': missing projects have an exit, browse-only cases never offer analysis and image restrictions preserve browsing');
  mode='multi';await enter();
  dialog=await openCase(page);
  const viewer=dialog.getByRole('group',{name:'查看案例图片'});

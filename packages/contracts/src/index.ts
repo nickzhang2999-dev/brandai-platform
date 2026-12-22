@@ -46,6 +46,7 @@ export * from "./brand-kit-import";
 export * from "./inspiration";
 export * from "./inspiration-board";
 export * from "./omni-analysis";
+export * from "./omni-center";
 export * from "./omni-asset-workflow";
 export * from "./omni-workflow-evidence";
 

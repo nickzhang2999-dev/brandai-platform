@@ -8,8 +8,9 @@ import { currentInspiration, inspirationContext, inspirationTextTurn, inspiratio
 import { createReferenceTool, userReferenceIntent } from "./sol-reference-tool";
 import { referenceLookupNotice } from "./sol-reference-notice";
 import { readDesignMemoryScope } from "./sol-memory";
-import { createOmniMethodTool, omniMethodKeysBound, omniReaderReady } from "./sol-omni-methods";
-import { asksForMethods, methodDraftsAsText, methodResearchTurn, requireMethodAttributions } from "./sol-method-research";
+import { createOmniMethodTool, omniMethodKeysBound, omniMethodsEnabled, omniReaderReady } from "./sol-omni-methods";
+import { allowsMethodPlanning, hasMethodUse, methodDraftsAsText, methodOutcome, methodResearchTurn, requireMethodAttributions, requiresMethodResearch } from "./sol-method-research";
+import { readOmniPolicy } from "./omni-policy";
 import { requireTextKnowledge, methodUnavailable, referencesCurrent, requireSessionKnowledge, sessionKnowledge, sessionKnowledgeCurrent, sessionKnowledgeTools, sessionLayerSourcesCurrent } from "./sol-session-knowledge";
 import { iterationInstruction, iterationOrigin, locateDelivery, matchGrant, readDelivery, requireIteration, type IterationOrigin } from "./sol-iteration";
 import { createHash, randomUUID } from "node:crypto";
@@ -232,6 +233,8 @@ function receipt(row: Row) {
     return parsed.success?[parsed.data]:[];
   });
   return SolPosterReceipt.parse({ ...(visualReceipts.length && {visualReceipts}),goalStatus,deliveryCount,memoryEvidence,memoryProduct:memoryEvidence?.length ? memoryProduct : undefined,
+    researchMode:input.conversation?.researchMode,
+    researchStatus:review?.audit.researchStatus ?? saved?.audit?.researchStatus,
     id: row.id, withdrawnAt, mutationId: input.mutationId, target: input.target,
     activity:withdrawnAt || sessionStopped ? undefined : solWorkActivity(inputJson,row.status),
     reworkReview: input.reworkReview,
@@ -354,7 +357,7 @@ async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:st
   }
   if(seenMethods && row.status==="SUCCEEDED"){
     const available=!r.withdrawnAt && !r.sessionStopped && !!r.review &&
-      omniMethodKeysBound({workspaceId,projectId,userId},seenMethods);
+      omniMethodKeysBound({workspaceId,projectId,userId},seenMethods) && allowsMethodPlanning(await readOmniPolicy());
     if(!available || !methodProof || methodProof!==(await import("./sol-omni-verification")).omniBriefDigest(row)) {
       // Never send restricted prose, selected images, past notes, or a usable
       // approval payload while a read is waiting for external authorization.
@@ -362,7 +365,7 @@ async function liveReceipt(row:Row,workspaceId:string,projectId:string,userId:st
         product:r.product,brand:r.brand,target:r.target,contextRevision:r.contextRevision,
         documentRevision:r.documentRevision,result:null,error:null,withdrawnAt:r.withdrawnAt,sessionStopped:r.sessionStopped,
         activity:r.activity,conversation:r.conversation && {...r.conversation,designNotes:undefined,question:null,questionKind:undefined},
-        methodAccess:available && !methodProof?"check":"unavailable"});
+        researchMode:r.researchMode,methodAccess:available && !methodProof?"check":"unavailable"});
     }
     requireMethodAttributions(r.review!,seenMethods);
     r.methodAccess="verified";
@@ -623,6 +626,12 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
     }
     if(input.conversation?.reference && userReferenceIntent(input.conversation.message).target)
       throw new ApiException(422,referenceConflict);
+    const requestedMode=input.conversation?.researchMode;
+    if(requestedMode && (input.reworkReview || requiredSession || posterPlanner(workspaceId)!=="dsh"))
+      throw new ApiException(422,"研究模式只用于 Sol 设计方案，请单独发起需求。");
+    if(input.conversation && (requestedMode==="deep" || requestedMode==="independent") &&
+      (userReferenceIntent(input.conversation.message).target || (requestedMode==="deep" && !methodResearchTurn(input.conversation))))
+      throw new ApiException(422,"研究模式和指定参考的范围冲突。请单独研究方法或选择原案例。");
     if (input.reworkReview) {
       const priorTurn = await tx.asyncTask.findFirst({ where: { kind, workspaceId, refId: projectId, AND: [
         { inputJson: { path: ["userId"], equals: userId } },
@@ -745,6 +754,13 @@ export async function createPosterBrief(workspaceId: string, projectId: string, 
         await tx.studioGeneratedMaterial.findFirst({where:{workspaceId,projectId,userId,assetId,sha256:input.target.assetSha256,
           requestId:{in:chain.ids},status:"SUCCEEDED"},select:{versionId:true}});
       const priorSources=previousRow ? savedSources(previousRow) : undefined;
+      // Never restore external material or its session checkpoint under an
+      // independent grant. Keep the old discussion intact for a deliberate return.
+      if(requestedMode==="independent" && (priorSources && !priorSources.currentOnly ||
+        [latest,previous].some(item=>item?.seenMethods || item?.seenInspiration || item?.seenReferences?.length || item?.memoryEvidence?.length)))
+        throw new ApiException(409,"原会话包含参考资料，请从新需求开始独立创作。");
+      if(requestedMode==="deep" && (priorSources || latest?.seenInspiration || layerTarget))
+        throw new ApiException(409,"请另开需求研究 Omni 方法，保留原会话的参考范围。");
       const changingToLocal=input.conversation.reference==="current-only" && !priorSources?.currentOnly;
       const validMemory=!previous || await sessionKnowledgeCurrent(tx,workspaceId,projectId,userId,previous);
       const priorView=priorSources && !priorSources.currentOnly ? await sourceView(tx,workspaceId,projectId,priorSources) : undefined;
@@ -1583,6 +1599,7 @@ export async function runPosterBrief(id: string) {
     const signal = AbortSignal.timeout(Math.max(1, Math.min(90_000, +expiresAt - Date.now())));
     const methodScope={workspaceId:row.workspaceId,projectId,userId};
     let methods:ReturnType<typeof createOmniMethodTool>|undefined;
+    let researchStatus:SolPosterReceipt["researchStatus"];
     let sources=inheritedSources;
     const referenceTool=createReferenceTool(validate,async (query,image,requiredDetails,depth)=>{
       const found=await searchPosterSources(row.workspaceId,projectId,query,row.createdAt,image,requiredDetails,depth);
@@ -1615,9 +1632,11 @@ export async function runPosterBrief(id: string) {
           requireMethodAttributions(ReviewResult.parse(resultJson).review,knowledge.methods);
         await knowledge.verifyMethods(signal,+expiresAt);
       }
+      const researchAudit=researchStatus && resultJson.audit && typeof resultJson.audit==="object"
+        ? {audit:{...resultJson.audit,researchStatus}} : {};
       const markSucceeded=(db:Prisma.TransactionClient)=>db.asyncTask.updateMany({
         where:{id,kind,status:"RUNNING",expiresAt:{gt:new Date()}},
-        data:{status:"SUCCEEDED",progress:100,resultJson:{...resultJson,...(ciphertext && {nativeCheckpoint:true})}}
+        data:{status:"SUCCEEDED",progress:100,resultJson:{...resultJson,...researchAudit,...(ciphertext && {nativeCheckpoint:true})}}
       });
       if(!checkpointScope && !observedPair){await markSucceeded(prisma);return;}
       await prisma.$transaction(async tx=>{
@@ -1662,9 +1681,24 @@ export async function runPosterBrief(id: string) {
       const turn=sessionParentId ? {...input.conversation,parentId:sessionParentId} : input.conversation;
       const allowMethods=!seenInspiration && planner==="dsh" && methodResearchTurn(turn) && !inheritedSources?.currentOnly &&
         !layerTarget && !returnedRequests?.length && !input.reworkReview && !referenceTool.hasTarget;
-      const readerReady=allowMethods && await omniReaderReady(methodScope);
-      if (allowMethods && asksForMethods(turn.message) && !readerReady)
+      const independent=turn.researchMode==="independent";
+      const deep=turn.researchMode==="deep";
+      const required=allowMethods && requiresMethodResearch(turn);
+      if((deep && !allowMethods) || independent && (seenInspiration || knowledge.methods || referenceTool.hasTarget ||
+          (inheritedSources && !inheritedSources.currentOnly) || sessionKnowledge.parse(row.inputJson).seenReferences?.length))
+        throw new ApiException(409,"研究范围已变化。请核对原材料并另开需求。");
+      const policy=allowMethods && (turn.researchMode || omniMethodsEnabled(methodScope)) ? await readOmniPolicy() : undefined;
+      const readerReady=!!policy && allowsMethodPlanning(policy) && await omniReaderReady(methodScope);
+      if ((required || knowledge.methods) && !readerReady)
         throw new ApiException(409,"当前无法查找 Omni 方法。本轮未发送模型请求，可以改为独立构思。");
+      const fallback=turn.researchMode==="auto" && allowMethods && !readerReady && !inheritedSources;
+      if(fallback && !policy?.independentFallback)
+        throw new ApiException(409,"Omni 暂不可用，自动转为独立构思已关闭。请自行选择独立创作。");
+      if(turn.researchMode)researchStatus=independent ? "independent" : fallback ? "fallback" : "skipped";
+      const checkMethods=async()=>{
+        await validate();
+        if(!allowsMethodPlanning(await readOmniPolicy()))throw new ApiException(409,methodUnavailable);
+      };
       if(checkpointScope){
         requireSolCheckpointKey();
         if(session.resume){
@@ -1703,7 +1737,7 @@ export async function runPosterBrief(id: string) {
       // contains only the current actor's confirmed session work and published files.
       const reviewEvidence=()=>planner==="dsh" && protectedReviewText(pilot) && observation ? reviewBudgetEvidence({
         reviewRequested:turn.access==="review" || !!origin,
-        researchRequested:!!seenInspiration || !!referenceTool.hasTarget || (!!turn.reference && turn.reference!=="current-only"),
+        researchRequested:required || !!seenInspiration || !!referenceTool.hasTarget || (!!turn.reference && turn.reference!=="current-only"),
         selectedLayerVersion:layerTarget?.fileVersion,iterationVersion:origin?.versionId,
         returnedRequests,work:observation.work,selectedVersion:observation.vision.versionId,targetSha256:input.target.assetSha256,
       }) : undefined;
@@ -1772,7 +1806,9 @@ export async function runPosterBrief(id: string) {
       const designNotes=session.designNotes ?? turn.message;
       const {copy:approvedCopy,excluded}=posterCopyPolicy(designNotes,facts.approvedCopy);
       async function plan(referenceStyle:string[]|undefined, referencePlanning:boolean, resume = session!.resume) {
-        if(reviewBudget || turn.detailSelection || seenInspiration)referencePlanning=false;
+        // Turning off the live method reader does not remove access to the
+        // existing case library. Only independent creation forbids both.
+        if(reviewBudget || turn.detailSelection || seenInspiration || independent)referencePlanning=false;
         const request=SolPosterModelInput.parse({...facts,approvedCopy,audience:session!.audience,designNotes,
           referencePlanning,referenceDate:row!.createdAt.toISOString().slice(0,10),referenceStyle});
         if(planner==="company"){
@@ -1793,7 +1829,7 @@ export async function runPosterBrief(id: string) {
         const abort=new AbortController();
         let checking=false;
         if(referencePlanning && !reviewBudget && readerReady){
-          methods??=createOmniMethodTool({scope:methodScope,validateTask:validate,remember:knowledge.rememberMethods,
+          methods??=createOmniMethodTool({scope:methodScope,validateTask:checkMethods,remember:knowledge.rememberMethods,
             signal:AbortSignal.any([abort.signal,signal]),deadline:+expiresAt!});
         }
         const monitor=setInterval(async()=>{
@@ -1812,13 +1848,17 @@ export async function runPosterBrief(id: string) {
           },
         }));
         const authorizeDispatch=async()=>{
-          await validate();
-          if((knowledge.methods || (allowMethods && asksForMethods(turn.message))) &&
+          if(methods)await checkMethods();
+          else await validate();
+          if((knowledge.methods || required) &&
               (methods?.exposedFailed() || !await omniReaderReady(methodScope)))
             throw new ApiException(409,methodUnavailable);
+          if(fallback && !(await readOmniPolicy()).independentFallback)
+            throw new ApiException(409,"自动转为独立构思已关闭。");
         };
-        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,reservation.reserved,abort.signal,textModel,referencePlanning ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,authorizeDispatch,reservation.pass),!!returnedRequests?.length,
-          {inspiration,omniMethods:referencePlanning?methods:undefined,readReference:referencePlanning?referenceTool.read:undefined,searchMemory:reviewBudget || turn.detailSelection || seenInspiration ? undefined : knowledge.recall,previousTextSkill,directionGoal:goal})
+        const cases=referencePlanning && !deep;
+        const dsh=await planSessionBrief(request,turn,{...session!,resume},Math.min(90_000,+expiresAt!-Date.now()),observation!,reservation.reserved,abort.signal,textModel,cases ? referenceTool.search : undefined,taskExecutionJournal(id,row!.workspaceId,authorizeDispatch,reservation.pass),!!returnedRequests?.length,
+          {inspiration,omniMethods:referencePlanning?methods:undefined,readReference:cases?referenceTool.read:undefined,searchMemory:reviewBudget || turn.detailSelection || seenInspiration || independent ? undefined : knowledge.recall,previousTextSkill,directionGoal:goal})
           .finally(()=>clearInterval(monitor));
         closeInvalidOutput=undefined;
         const tools=dsh.audit.reads.filter(read=>read.source==="agent").map(read=>read.name);
@@ -1828,8 +1868,19 @@ export async function runPosterBrief(id: string) {
             ...(dsh.audit.historicalSkill && {historicalSkill:dsh.audit.historicalSkill})},
         }));
         if(methods?.exposedFailed())throw new ApiException(409,methodUnavailable);
+        if(methods){
+          const outcome=methods.outcome();
+          const decision=methodOutcome(turn,outcome,outcome==="unavailable" && !knowledge.methods &&
+            !!policy?.independentFallback && (await readOmniPolicy()).independentFallback);
+          researchStatus=decision.status;
+          if(decision.question){
+            const question=decision.question;
+            return {review:{question,recommendation:question,evidence:[],editInstruction:null,versionId:null,checkedHash:null},
+              model:dsh.model,audit:dsh.audit,search:undefined};
+          }
+        }
         if(dsh.kind==="review")return {review:dsh.review,model:dsh.model,audit:dsh.audit,search:dsh.search};
-        if(seenInspiration || knowledge.methods || (methods && tools.includes("search_omni_methods")) || (allowMethods && asksForMethods(turn.message)))
+        if(seenInspiration || knowledge.methods || required)
           return {review:methodDraftsAsText(dsh),model:dsh.model,audit:dsh.audit,search:dsh.search};
         if(directionScope || resumedDirection)throw new SolSessionReplyError("本次只修改文字方向，请保留原组并返回指定项");
         if(dsh.kind==="design")return {reply:{design:dsh.design,model:dsh.model,search:dsh.search,totalTokens:undefined},audit:dsh.audit};
@@ -1874,14 +1925,15 @@ export async function runPosterBrief(id: string) {
           }
         }
         if(sources?.selected)await requireSelectedSource(prisma,row!.workspaceId,projectId,sources);
-        if(allowMethods && !needsSource && asksForMethods(turn.message) && !knowledge.methods && !review.question) {
+        if(required && !needsSource && !knowledge.methods && !review.question) {
           const gap="本次没有可核验的 Omni 方法。可以更换设计问题，或仅用项目资料继续。";
           review={recommendation:gap,question:gap,editInstruction:null,evidence:[],versionId:null,checkedHash:null};
         }
+        if(knowledge.methods && hasMethodUse(review))researchStatus="applied";
         await saveResult({review,model:pass.model,audit:pass.audit,...(sources && {sources})} as Prisma.InputJsonObject);
       }
       if(referenceTool.sources)sources=referenceTool.sources;
-      const modelSearch=!seenInspiration && !referenceTool.sources && !chosen && !sources?.currentOnly ? (pass.review?pass.search:pass.reply.search) : null;
+      const modelSearch=!independent && !deep && !seenInspiration && !referenceTool.sources && !chosen && !sources?.currentOnly ? (pass.review?pass.search:pass.reply.search) : null;
       if(modelSearch){
         await referenceTool.search(modelSearch);
         sources=referenceTool.sources??{search:modelSearch,candidates:[],selected:null,currentOnly:false};

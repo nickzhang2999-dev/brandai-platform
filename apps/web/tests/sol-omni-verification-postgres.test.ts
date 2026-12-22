@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
 import type { Job } from "bullmq";
-import { prisma } from "@brandai/db";
+import { Prisma, prisma } from "@brandai/db";
+import { readOmniSettings, saveOmniSettings } from "@/lib/omni-policy";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getTask } from "@/lib/async-tasks";
 import { createOmniMethodTool, type OmniMethodKey } from "@/lib/sol-omni-methods";
@@ -124,6 +125,30 @@ async function issue(id: string) {
     expect(results).toContainEqual({ status: "unavailable" });
     expect(await verifyOmniBrief(scope, row.id, one)).toEqual({ status: "unavailable" });
     expect(await issue(row.id)).not.toBe(one);
+  });
+
+  it("drops a ready proof after the admin pauses plan use and never reopens through an old ticket",async()=>{
+    const { row }=await seed();
+    const ticket=await issue(row.id);
+    http.mockResolvedValueOnce(response(detail));
+    await runOmniVerification(ticket);
+    const where={id:"singleton"};
+    const before=await prisma.appSetting.findUnique({where,select:{omniPolicy:true,updatedById:true,updatedAt:true}});
+    const settings=await readOmniSettings();
+    try {
+      const paused=await saveOmniSettings(ownerId,{revision:settings.revision,policy:{...settings.policy,allowPlan:false}});
+      const calls=http.mock.calls.length;
+      expect(await verifyOmniBrief(scope,row.id,ticket)).toEqual({status:"unavailable"});
+      expect(await verifyOmniBrief(scope,row.id)).toEqual({status:"unavailable"});
+      await saveOmniSettings(ownerId,{revision:paused.revision,policy:settings.policy});
+      expect(await verifyOmniBrief(scope,row.id,ticket)).toEqual({status:"unavailable"});
+      expect(await issue(row.id)).not.toEqual(ticket);
+      expect(http.mock.calls).toHaveLength(calls);
+    } finally {
+      if(before)await prisma.appSetting.update({where,data:{...before,
+        omniPolicy:before.omniPolicy===null ? Prisma.DbNull : before.omniPolicy as Prisma.InputJsonValue}});
+      else await prisma.appSetting.deleteMany({where});
+    }
   });
 
   it("the worker holds no project lock during HTTPS and discards late replies after withdrawal", async () => {

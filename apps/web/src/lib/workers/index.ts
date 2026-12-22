@@ -15,6 +15,7 @@
 import "./runtime-env";
 import { dispatchSolPrimary } from "../deepflare-v2/native-dispatch";
 import { createInspirationWorker } from "../inspiration/worker";
+import { startOmniProbeWorker } from "../inspiration/omni-probe";
 import { startSolResearchWorker } from "../sol-case-research";
 import { startSnapshotImageMeasurementWorker } from "../inspiration/snapshot-image-measurement-worker";
 import { createOmniAnalysisWorker } from "../omni-analysis/worker";
@@ -103,6 +104,7 @@ async function startWorkers() {
   }
   workers.push(
     createInspirationWorker(),
+    startOmniProbeWorker(),
     createOmniAnalysisWorker(),
     createStudioCopywritingWorker(),
     createStudioWritingWorker(),

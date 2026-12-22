@@ -1,5 +1,5 @@
-import { SolReview, type SolPosterInput, type SolDesignPlan, type SolPosterChoices } from "@brandai/contracts";
-import type { OmniMethodKey } from "./sol-omni-methods";
+import { SolReview, type SolPosterInput, type SolDesignPlan, type SolPosterChoices, type OmniPolicy, type SolResearchStatus } from "@brandai/contracts";
+import type { OmniMethodKey, OmniMethodOutcome } from "./sol-omni-methods";
 import { ApiException } from "./api-exception";
 import type { z } from "zod";
 
@@ -8,8 +8,38 @@ type Turn = NonNullable<SolPosterInput["conversation"]>;
 const decline=/((?:不(?:要|用|必)?|别|禁止|无需)\s*(?:再|去)?(?:用|查询?|搜索?|找|调用|参考|访问|借鉴|检索)?\s*omni|(?:只|仅)(?:使用|用|参考|看|依据|根据)(?:本|当前)?项目(?:资料|材料|素材))/iu;
 
 export function methodResearchTurn(turn:Turn) {
-  return (turn.access ?? "suggest")==="suggest" && !turn.inspectImage && !turn.nativeCanvasOnly &&
+  return turn.researchMode!=="independent" && (turn.access ?? "suggest")==="suggest" && !turn.inspectImage && !turn.nativeCanvasOnly &&
     !turn.compareEditFor && !turn.locateEditRegion && !turn.detailSelection && !turn.reference && !turn.inspiration && !decline.test(turn.message);
+}
+
+// Every method exposed in a Sol planning turn is subject to external detail
+// verification, even an unopened hit. A connection probe never grants plan use.
+export function allowsMethodPlanning(p: OmniPolicy) {
+  return p.allowSearch && p.allowRead && p.allowPlan;
+}
+
+export function requiresMethodResearch(turn:Turn) {
+  return turn.researchMode==="deep" || (turn.researchMode!=="independent" && asksForMethods(turn.message));
+}
+
+export function hasMethodUse(review?:z.infer<typeof SolReview>) {
+  return !!(review?.methodUses?.length || review?.directions?.items.some(item=>item.methodUses?.length));
+}
+
+type ResearchResult = { status: SolResearchStatus; question?: string };
+
+// An empty page, an unread hit and a provider failure have different recovery
+// paths. No second model turn or image approval is manufactured here.
+export function methodOutcome(turn:Turn, outcome:OmniMethodOutcome, fallbackAllowed:boolean):ResearchResult {
+  const required=requiresMethodResearch(turn);
+  if(outcome==="read") return {status:"read"};
+  if(outcome==="empty") return {status:"empty",...(required && {question:"没有找到匹配的 Omni 方法。请换个设计问题，或选择独立创作。"})};
+  if(outcome==="skipped" || outcome==="searched") return {status:outcome,...(required && {
+    question:outcome==="searched" ? "已找到候选，但本轮未核实方法详情。要调整研究问题，还是改用独立创作？" :
+      "本轮未取得 Omni 检索记录。请调整研究问题，或选择独立创作。",
+  })};
+  if(!required && fallbackAllowed && outcome==="unavailable") return {status:"fallback"};
+  throw new ApiException(409,"Omni 研究未完成，已停止本轮。请核对访问权限，或另开独立创作需求。");
 }
 
 export function asksForMethods(message:string) {

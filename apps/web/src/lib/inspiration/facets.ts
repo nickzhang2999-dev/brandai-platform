@@ -1,6 +1,8 @@
 import type { InspirationFacets } from '@brandai/contracts';
 import { posterPlanner } from '../deepflare-v2/feature';
 import { omniMethodsEnabled } from '../sol-omni-methods';
+import { allowsMethodPlanning } from '../sol-method-research';
+import { readOmniPolicy } from '../omni-policy';
 import { pilotScope, PilotBindingUnavailable } from '../sol-pilot-binding';
 import { readPilotBudget } from '../sol-pilot-budget';
 import { requireBoardProject } from './boards';
@@ -20,7 +22,7 @@ async function canAskForMethods(workspaceId: string, userId: string, projectId: 
   if (posterPlanner(workspaceId) !== 'dsh' || !omniMethodsEnabled({workspaceId,userId,projectId})) return false;
   try {
     const budget = await readPilotBudget({...pilotScope(workspaceId,userId), projectId});
-    return budget.text.state === 'available';
+    return budget.text.state === 'available' && allowsMethodPlanning(await readOmniPolicy());
   } catch (e) {
     if (e instanceof PilotBindingUnavailable) return false;
     throw e;

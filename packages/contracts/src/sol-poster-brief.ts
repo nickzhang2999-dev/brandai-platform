@@ -181,8 +181,14 @@ export const SOL_REQUEST_MAX_LENGTH = 4000;
 export const SolInspirationReferences = InspirationBoardReferences.refine(items => items.length > 0);
 export const SOL_RESEARCH_EXCERPT_LENGTH = 600;
 export const SolResearchId = InspirationId;
+// This is an instruction for a planning turn, never a grant or a stored tool result.
+export const SolResearchMode = z.enum(["auto", "deep", "independent"]);
+export type SolResearchMode = z.infer<typeof SolResearchMode>;
+export const SolResearchStatus = z.enum(["independent", "fallback", "skipped", "empty", "searched", "read", "applied"]);
+export type SolResearchStatus = z.infer<typeof SolResearchStatus>;
 const SolSessionTurn = z.object({
   message: z.string().trim().min(1).max(SOL_REQUEST_MAX_LENGTH),
+  researchMode: SolResearchMode.optional(),
   inspectImage:z.literal(true).optional(),
   nativeCanvasOnly:z.literal(true).optional(),
   detailSelection:SolDetailSelection.optional(),
@@ -195,7 +201,10 @@ const SolSessionTurn = z.object({
   inspiration: SolInspirationReferences.optional(),
   researchId: SolResearchId.optional(),
   audience: z.string().trim().min(1).max(160).optional(),
-}).strict().refine(turn=>!turn.researchId || !!turn.inspiration,
+}).strict().refine(turn => !turn.researchMode || ((turn.access ?? "suggest")==="suggest" && !turn.reference &&
+  !turn.inspectImage && !turn.inspiration && !turn.nativeCanvasOnly && !turn.detailSelection && !turn.compareEditFor && !turn.locateEditRegion),
+  {path:["researchMode"],message:"指定参考、看图和改稿沿用原授权，请单独选择研究模式。"})
+  .refine(turn=>!turn.researchId || !!turn.inspiration,
   {path:["researchId"],message:"研究摘要必须和原引用一起核对。"})
   .refine(turn => !turn.inspiration || (turn.access==="suggest" && !turn.reference && !turn.parentId &&
   !turn.inspectImage && !turn.direction && !turn.nativeCanvasOnly && !turn.detailSelection && !turn.locateEditRegion && !turn.compareEditFor),
@@ -270,6 +279,8 @@ export const SolMethodCheck = z.object({briefId, ticket:z.string().uuid().option
 export const SolMethodPending = z.object({ticket:z.string().uuid()}).strict();
 export const SolPosterReceipt = z.object({
   methodAccess:SolMethodAccess.optional(),
+  researchMode:SolResearchMode.optional(),
+  researchStatus:SolResearchStatus.optional(),
   activity:SolWorkActivity.optional(),
   visualReceipts:z.array(SolVisualExecutionReceipt).max(2).optional(),
   layerEdit:StudioLayerEditTarget.optional(),

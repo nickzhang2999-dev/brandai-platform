@@ -112,6 +112,7 @@ export async function omniReaderReady(scope: OmniScope): Promise<boolean> {
 }
 
 type Failure = "disabled" | "denied" | "unavailable" | "stale" | "limit" | "invalid_request" | "invalid_query";
+export type OmniMethodOutcome = Failure | "empty" | "read" | "searched" | "skipped";
 type ResponseData = { ok: false; status: Failure } | { ok: true; data: unknown };
 const remaining = (o: Options) => (o.signal?.aborted ? 0 : (o.deadline ?? Infinity) - Date.now());
 const route = (key: OmniMethodKey) => "/" + key.methodId + "?version=" + key.version;
@@ -164,6 +165,7 @@ export function createOmniMethodTool(options: ToolOptions) {
   const hits = new Map<string, OmniMethodKey>();
   const reads = new Set<string>();
   let searched = false;
+  let empty = false;
   let stopped: Failure | undefined;
   let allowance = 5000;
   const current = () => !!expected && binding(scope) === expected && sameReader(reader) && remaining(options) > 0;
@@ -207,7 +209,10 @@ export function createOmniMethodTool(options: ToolOptions) {
     const page = omniHits.safeParse(result.data);
     if (!page.success || page.data.items.some(i => parsed.data.validation && i.validation !== parsed.data.validation))
       return stop("unavailable");
-    if (!page.data.items.length) return { status: "empty" as const, items: [], hasMore: false };
+    if (!page.data.items.length) {
+      empty = true;
+      return { status: "empty" as const, items: [], hasMore: false };
+    }
     const keys = page.data.items.map(item => methodKey(expected!, item));
     const items = page.data.items.map(({ problem, design_move, validation, match_reason }) => ({
       methodRef: "M-" + randomBytes(12).toString("hex"), problem, keep: design_move.keep, validation, matchReason: match_reason,
@@ -253,6 +258,14 @@ export function createOmniMethodTool(options: ToolOptions) {
       return !stopped && current() && key?.detailHash ? { ...key } : undefined;
     },
     exposedFailed: () => hits.size > 0 && (!!stopped || !current()),
+    // Only validated service responses count. The model's claims and even the
+    // presence of a tool call in its activity log are insufficient.
+    outcome(): OmniMethodOutcome {
+      if (stopped) return stopped;
+      if (empty) return "empty";
+      if ([...hits.values()].some(hit => hit.detailHash)) return "read";
+      return hits.size ? "searched" : "skipped";
+    },
   };
 }
 

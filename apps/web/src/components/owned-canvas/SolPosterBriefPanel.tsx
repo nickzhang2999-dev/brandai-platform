@@ -12,6 +12,8 @@ import { SolCanvasCommand, solDetailPageIssueText, type SolDetailPageCheck } fro
 import { SolDesignMemory, SolMemoryEvidence } from "./SolDesignMemory";
 import { SolGenerationInputAudit } from "./SolGenerationInputAudit";
 import { SolMethodReview } from "./SolMethodReview";
+import { ResearchStatus, researchLabel, type ResearchSettings } from "./SolResearchMode";
+import type { DraftResearch } from "./sol-desk-draft";
 import { SolInspirationDraft, SolInspirationList } from "./SolInspirationDraft";
 import { SolCaseResearch } from "./SolCaseResearch";
 import type { MeasuredLayout } from "../../lib/sol-memory-layout";
@@ -193,6 +195,8 @@ export function SolPosterBriefPanel(input: Props) {
   const [detailLayoutReady,setDetailLayoutReady]=useState(false);
   const [submittedLayers,setSubmittedLayers]=useState<string[]>([]);
   const [methodsReady,setMethodsReady]=useState(false);
+  const [methodPlan,setMethodPlan]=useState(false), [methodFallback,setMethodFallback]=useState(true);
+  const [localResearch,setLocalResearch]=useState<DraftResearch>();
   const [pilotReady,setPilotReady]=useState(false);
   const [bindingUnavailable,setBindingUnavailable]=useState(false);
   const [agentMode,setAgentMode]=useState(false);
@@ -212,7 +216,9 @@ export function SolPosterBriefPanel(input: Props) {
   const [reuse,setReuse]=useState(false);
   const [fresh,setStartFresh]=useState(false), [appearanceReady,setAppearanceReady]=useState(false);
   const inspiration=desk?.inspiration;
-  const startFresh=fresh || !!inspiration;
+  const preference=desk?.chooseResearch ? desk.research : localResearch;
+  const standalone=preference==="standalone" && !discuss && !props.layerSelection && !props.rework;
+  const startFresh=fresh || !!inspiration || standalone;
   const canText=pilotActionAvailable(budget,"text",pilotReady);
   const canGenerate=!discuss && pilotActionAvailable(budget,"generate",appearanceReady);
   const canEdit=!discuss && pilotActionAvailable(budget,"edit");
@@ -227,10 +233,13 @@ export function SolPosterBriefPanel(input: Props) {
   const selectedSourceKey=sourceChoice==="current-only" ? sourceChoice : sourceChoice?.id;
   const lastForProduct = rows[0]?.target.shapeId === props.selectionId && rows[0]?.target.assetSha256 === props.selectionHash ? rows[0] : undefined;
   const styleParent=editTarget?.parentId?rows.find(row=>row.id===editTarget.parentId):lastForProduct;
-  const selectedStyleId = styleChoice ?? (startFresh ? "" : styleParent?.styleReference?.assetId ?? "");
+  const selectedStyleId = standalone ? "" : styleChoice ?? (startFresh ? "" : styleParent?.styleReference?.assetId ?? "");
   const question=lastForProduct && !lastForProduct.withdrawnAt && !stale(lastForProduct) ? lastForProduct.conversation?.question : null;
   const asksAudience=!!question && lastForProduct?.conversation?.questionKind!=="brief";
   const latest = rows[0];
+  const researchMode=preference==="standalone" ? "independent" : preference ??
+    (!startFresh && latest?.researchMode==="independent" ? "independent" : "auto");
+  const chooseResearch=desk?.chooseResearch ?? setLocalResearch;
   const stoppableBriefId = ready && !props.readOnly && latest?.conversation && !latest.sessionStopped ? latest.id : undefined;
   const savedDirection=visibleRows.find(row=>row.id===remembered && !row.withdrawnAt && !stale(row))?.result?.choices;
   const intent = posterFollowUp(message);
@@ -274,7 +283,7 @@ export function SolPosterBriefPanel(input: Props) {
     panelEpoch.current++;
   },[access,inspectImage,locateEditRegion,returnFor,iteration,sourceChoice,selectedStyleId,reuse,inspiration,
     startFresh,editTarget,compareTarget,props.layerSelection,props.selectionAssetId,props.rework,
-    canInspect,canEdit,canGenerate,canText,maskReady,agentMode,sessionMode]);
+    canInspect,canEdit,canGenerate,canText,maskReady,agentMode,sessionMode,preference,researchMode,methodsReady,methodPlan,methodFallback]);
   useLayoutEffect(()=>{
     panelEpoch.current++;
     if(props.activePanel!==false && desk?.active!==false)return;
@@ -297,6 +306,7 @@ export function SolPosterBriefPanel(input: Props) {
     setResolvingEdit(false);selectingEdit.current++;
     if(deskReset===previousReset.current)return;
     previousReset.current=deskReset;
+    setLocalResearch(undefined);
     setSourceChoice(undefined);setStyleChoice(null);setReuse(false);setAudience("");
     setStartFresh(true);setDeskStart(lastBrief.current);setShowAll(false);setFocusId(undefined);setNotice("");
   },[deskEnabled,deskReset,desk?.mode]);
@@ -352,6 +362,8 @@ export function SolPosterBriefPanel(input: Props) {
     const textReady=res.headers.get("X-Sol-Pilot")==="1";
     const nextBudget=readCanvasBudget(res.headers.get("X-Sol-Pilot-Budget"));
     setMethodsReady(res.headers.get("X-Sol-Omni-Methods")==="1");
+    setMethodPlan(res.headers.get("X-Sol-Omni-Plan")!=="0");
+    setMethodFallback(res.headers.get("X-Sol-Omni-Fallback")!=="0");
     setPilotReady(textReady);
     setBindingUnavailable(res.headers.get("X-Sol-Pilot-Binding")==="unavailable");
     latestBudget.current=nextBudget;
@@ -490,6 +502,24 @@ export function SolPosterBriefPanel(input: Props) {
     (discuss && (!sessionMode || !agentMode || !!props.layerSelection || !!pending)));
   const deskBlocked=channelBlocked || !!(desk?.stale && !comparisonReady && !reworkSelected);
   const photo=discuss ? props.photoQuestion : undefined;
+  const planning=ready && sessionMode && agentMode && access==="suggest" && !pending && !inspiration &&
+    !props.layerSelection && !rework && !compareTarget && !editTarget && !photo && followUp.kind==="plan";
+  const inherited=(!startFresh && latest) || undefined;
+  const selectedReference=!startFresh && !!sourceChoice;
+  const restricted=inspectImage || selectedReference || !!inherited?.inspiration;
+  const deepIssue=!methodsReady || !methodPlan ? "本项目暂未开放 Omni 方法研究，请选择自动研究或独立创作。" :
+    inherited?.references ? "上轮已指定参考范围，请从新需求开始深度研究。" : undefined;
+  const priorResearch=inherited && (inherited.methodAccess || inherited.inspiration || inherited.memoryEvidence?.length ||
+    (inherited.references && !inherited.references.currentOnly));
+  const researchIssue=!planning ? undefined : researchMode!=="auto" && restricted ?
+    "指定参考与看图有单独的使用范围。请先取消勾选或从新需求开始，或切回自动研究。" :
+    researchMode==="deep" ? deepIssue : researchMode==="independent" && priorResearch ?
+    "上一轮引用了案例、方法或设计记忆。独立创作需从新需求开始，保留当前输入。" : undefined;
+  const research:ResearchSettings | undefined=planning && !standalone && (!restricted || researchMode!=="auto") ?
+    {value:researchMode, disabled:!!input.readOnly || busy, deepIssue, fallback:methodFallback, onChange:chooseResearch} : undefined;
+  const researchNote=planning && (researchIssue || (standalone ? "已填入你的选择。新需求独立构思，清空草稿可退出。" :
+    research && (!methodsReady || !methodPlan) && researchMode==="auto" ?
+      (methodFallback ? "Omni 暂未开放，本次不检索实时方法。" : "Omni 暂未开放，服务异常时请手动选择独立创作。") : undefined));
   const photoMatches=!!photo && !desk?.stale && !props.layerSelection && photo.shapeId===props.selectionId &&
     photo.hash===props.selectionHash && photo.assetId===props.selectionAssetId && photo.revision===props.canvasRevision;
   const canReviewPhoto=photoMatches && ready && !input.readOnly && !busy && !deskBlocked && canInspect && pilotReady &&
@@ -517,7 +547,7 @@ export function SolPosterBriefPanel(input: Props) {
       if (epoch===panelEpoch.current) props.onEndPhotoQuestion?.(true);
     } else if (request.reworkReview) props.onCloseRework?.();
     else if (!request.conversation?.compareEditFor && !request.conversation?.detailSelection) {
-      if(!desk || (epoch===panelEpoch.current && !pending && latestDraft.current===message))setMessage("");
+      if(!desk || (epoch===panelEpoch.current && !pending && latestDraft.current===message)){setMessage("");setLocalResearch(undefined);}
       if(!desk || epoch===panelEpoch.current){
         setSourceChoice(undefined);setAudience("");setReuse(false);setStartFresh(false);
       }
@@ -527,7 +557,7 @@ export function SolPosterBriefPanel(input: Props) {
     const epoch=panelEpoch.current;
     const scope = lifetime.current;
     if (confirmPhoto ? !canReviewPhoto : !!photo) return;
-    if (!scope || scope.signal.aborted || locked.current || input.readOnly || !ready || resolvingEdit || unresolvedSelection || deskBlocked) return;
+    if (!scope || scope.signal.aborted || locked.current || input.readOnly || !ready || resolvingEdit || unresolvedSelection || deskBlocked || researchIssue) return;
     locked.current = true; setBusy(true); setError("");
     try {
       if (confirmPhoto && photo) {
@@ -611,8 +641,8 @@ export function SolPosterBriefPanel(input: Props) {
         }
       }
       const prior=savedDirection ?? (last && !last.withdrawnAt && !stale(last)?last.result?.choices:undefined);
-      const carry=reuse?prior:undefined;
-      if(!props.layerSelection && !comparison && reuse && !carry)throw new Error("原构图已失效，请重新选择。");
+      const carry=reuse && !standalone?prior:undefined;
+      if(!props.layerSelection && !comparison && reuse && !standalone && !carry)throw new Error("原构图已失效，请重新选择。");
       if(!props.layerSelection && editTarget?.parentId && !startFresh && editTarget.parentId!==last?.id)throw new Error("会话已有新版本，请重新选择要改的作品。");
       if(!props.layerSelection && editTarget?.parentId && !startFresh && selectedStyleId && !props.styleOptions.some(style=>style.assetId===selectedStyleId))
         throw new Error("原会话的风格参考已变化，请核对项目资料，或为这个版本开始新的改稿会话。");
@@ -625,6 +655,7 @@ export function SolPosterBriefPanel(input: Props) {
           comparison ? {conversation:{access:"review",inspectImage:true,compareEditFor:comparison.briefId,message:comparisonRequest}} : {
           ...(selectedStyleId && {styleAssetId: selectedStyleId}),
           ...(sessionMode && {conversation:{...(agentMode && {access:nativeCanvas?"prepare-edit":access,...(nativeCanvas ? {nativeCanvasOnly:true} : inspectImage ? {inspectImage:true} : {}),
+            ...(planning && !restricted && {researchMode}),
             ...(locate && {locateEditRegion:true})}),message:message.trim() || (sourceChoice ? "按选定的资料更新简报。" : "为选中的商品规划一张推广海报。"),
             parentId:startFresh ? undefined : editTarget?editTarget.parentId:nativeCanvas?lastForProduct?.id:last?.id, reference:startFresh?undefined:sourceChoice, direction:carry, audience:asksAudience && !startFresh ? audience.trim() || undefined : undefined}}),
         }) });
@@ -888,7 +919,7 @@ export function SolPosterBriefPanel(input: Props) {
   }
 
   const inspirationBlocked=!!inspiration && !pending && !rework && !!(discuss || props.layerSelection || !agentMode || !sessionMode || compareTarget || editTarget);
-  const blocked=input.readOnly || !ready || busy || deskBlocked || inspirationBlocked || (rework ? !reworkReady : !(props.layerSelection ? maySubmitLayer : maySubmitWork));
+  const blocked=input.readOnly || !ready || busy || deskBlocked || inspirationBlocked || !!researchIssue || (rework ? !reworkReady : !(props.layerSelection ? maySubmitLayer : maySubmitWork));
   const action=busy ? "提交中…" : rework ? "请 "+assistant+" 准备返工方案" : pending ? "确认上次提交" : props.layerSelection ? "准备图层改稿" : compareTarget ? "确认使用 1 次视觉检查" : followUp.kind==="edit" || followUp.kind==="edit-delivery" ? "准备修改这张图" : followUp.kind==="status" ? "查看本组进度" : followUp.kind==="stop" ? "选择要取消的任务" : followUp.kind==="clarify" || followUp.kind==="choose-delivery" ? "核对修改对象" : agentMode ? "发送给 "+assistant : "生成海报简报";
   const confirm=<button type="button" className={solAction} disabled={blocked} onClick={()=>void submit()}>
          {busy ? <LoaderCircle size={15} className="motion-safe:animate-spin" aria-hidden/> : <ArrowUp size={15} aria-hidden/>}
@@ -908,6 +939,16 @@ export function SolPosterBriefPanel(input: Props) {
         <button type="button" className="underline" disabled={busy} onClick={props.onCloseRework}>退出返工交接</button>
       </section>;
   const options=<>
+        {!desk && research && <label className="block font-medium">灵感研究
+          <select className={solField} value={research.value} disabled={research.disabled}
+            onChange={event=>research.onChange(event.target.value as ResearchSettings["value"])}>
+            {(["auto","deep","independent"] as const).map(mode=>
+              <option key={mode} value={mode} disabled={mode==="deep" && !!deepIssue}>{researchLabel[mode]}</option>)}
+          </select>
+          {deepIssue && <span className="text-xs font-normal text-muted-foreground">{deepIssue}</span>}
+        </label>}
+        {!desk && researchNote && <p role="status">{researchNote}</p>}
+        {standalone ? <p>仅使用自己的设计选择。清空当前输入后可调整研究方式。</p> : <>
         {agentMode && !discuss && !compareTarget && <>
           <label className="block font-medium">这次要 {assistant} 做什么
             <select className={solField} value={access} onChange={e=>{setAccess(e.target.value as typeof access);if(e.target.value==="canvas"){setInspectImage(false);setLocateEditRegion(false);}setEditTarget(null);setUnresolvedSelection(null);}}>
@@ -959,6 +1000,7 @@ export function SolPosterBriefPanel(input: Props) {
           disabled={!!editTarget && !editTarget.parentId} onChange={e=>{setStartFresh(e.target.checked);if(!e.target.checked)setDeskStart(undefined);}}/>从新需求开始</label>}
         {(savedDirection || (latest?.result && !stale(latest) && !latest.withdrawnAt)) && <label className="flex items-center gap-2"><input type="checkbox" checked={reuse}
           onChange={e=>setReuse(e.target.checked)}/>沿用{savedDirection ? "本项目已记住" : "上一份"}的构图</label>}
+        </>}
   </>;
   const selectionStatus=<>
         {compareTarget && <section aria-label="确认视觉对照" className="space-y-2 rounded-xl border border-primary/25 bg-accent-soft p-3">
@@ -1026,6 +1068,8 @@ export function SolPosterBriefPanel(input: Props) {
     return <article key={row.id} data-brief-id={row.id} className={desk?"min-w-0 space-y-2 [overflow-wrap:anywhere] focus-visible:outline-primary":solRecord}>
       {desk && questionText}
       {header}
+      {!row.methodAccess && !row.withdrawnAt && !stale(row) && !row.sessionStopped &&
+        <ResearchStatus mode={row.researchMode} status={row.researchStatus}/>}
       {row.inspiration && !row.withdrawnAt && !stale(row) && <details className={solNote}>
         <summary>指定灵感参考 · {row.inspiration.length} 条 · 仅讨论文字</summary>
         {row.researchIncluded && <p>含已核对引用的研究摘要</p>}
@@ -1036,6 +1080,18 @@ export function SolPosterBriefPanel(input: Props) {
       {row.methodAccess ? <>
         {!desk && questionText}
         <SolMethodReview key={journal+row.id+row.mutationId} row={row} userId={props.userId} endpoint={endpoint}
+          independent={researchMode==="independent"}
+          prepare={agentMode && sessionMode && methodPlan && methodsReady && !props.readOnly &&
+            !props.layerSelection && !rework && !pending && !resolvingEdit && !unresolvedSelection &&
+            !editTarget && !compareTarget && !rows.some(active) ? (text)=>{
+              if(locked.current || latestDraft.current || inspiration || !props.selectionHash || !props.selectionId || desk?.stale)return;
+              setSourceChoice(undefined);setStyleChoice("");setReuse(false);setAudience("");setAccess("suggest");
+              setInspectImage(false);setLocateEditRegion(false);setIteration(null);setReturnFor(null);
+              setStartFresh(true);setDeskStart(lastBrief.current);setShowAll(false);setFocusId(undefined);setNotice("");
+              desk?.bind([props.selectionId]);setMessage(text);chooseResearch("standalone");setComposerOpen(true);
+            } : undefined}
+          prepareIssue={message || inspiration ? "已保留你的草稿。清空后可填入新需求。" :
+            !props.selectionHash || !props.selectionId || desk?.stale ? "请先在画布选中一张已保存的商品图。" : undefined}
           active={open && ready && !busy && !error && props.activePanel!==false && desk?.active!==false} auto={latest?.id===row.id}/>
         {row.withdrawnAt ? <p>方案已撤回</p> : !props.readOnly &&
           <button type="button" disabled={busy} className="underline" onClick={()=>void stop({action:"withdraw-brief",briefId:row.id})}>撤回方案</button>}
@@ -1206,15 +1262,17 @@ export function SolPosterBriefPanel(input: Props) {
         {handoff}
         {props.inspirationId && <SolInspirationDraft key={journal+props.inspirationId} id={props.inspirationId}
           selectionKey={JSON.stringify([props.selectionId,props.selectionHash,desk.selected])} active={desk.active && !discuss}
-          workspaceId={props.workspaceId} projectId={props.projectId} userId={props.userId} methodsReady={methodsReady}
+          workspaceId={props.workspaceId} projectId={props.projectId} userId={props.userId} methodsReady={methodsReady && methodPlan}
           ready={ready} hasDraft={!!message.trim() || !!inspiration} hasProduct={!!props.selectionHash && !props.layerSelection}
           blocked={!!(props.readOnly || pending || busy || locked.current || rows.some(active) || rework || !agentMode || !sessionMode || resolvingEdit)}
-          insert={(text,references,researchId)=>{
+          insert={(text,references,researchId,method)=>{
             if (locked.current || latestDraft.current.trim() || inspiration) return false;
             setSourceChoice(undefined);setStyleChoice("");setReuse(false);setAudience("");setAccess("suggest");
             setInspectImage(false);setLocateEditRegion(false);setCompareTarget(null);setEditTarget(null);setIteration(null);
             setUnresolvedSelection(null);setStartFresh(true);setDeskStart(lastBrief.current);setShowAll(false);setFocusId(undefined);
-            desk.switchMode("plan");desk.bind(desk.selected??[]);desk.setDraft(text,references??null,researchId);setComposerOpen(true);return true;
+            desk.switchMode("plan");desk.bind(desk.selected??[]);desk.setDraft(text,references??null,researchId);
+            if(method)chooseResearch(methodsReady && methodPlan?"deep":"independent");
+            setComposerOpen(true);return true;
           }}/>}
         {inspiration && !photo && <section className="space-y-2 rounded-xl border border-border p-3 text-xs leading-5">
           <p>{inspirationBlocked ? "请回到设计方案，选中商品后发送，或移除本次参考。" : "仅使用所选案例的文字资料。不会发送图片、生成或改图。"}</p>
@@ -1224,6 +1282,8 @@ export function SolPosterBriefPanel(input: Props) {
             onClick={()=>{desk.setDraft(message,null);setStartFresh(true);}}>{desk.researchId?"移除参考和摘要，保留问题":"移除本次参考，保留文字"}</button>
         </section>}
         {selectionStatus}
+        {researchIssue && (priorResearch || inherited?.references) && <button type="button" className="sd-link text-xs" disabled={busy || !!pending}
+          onClick={()=>{setStartFresh(true);setSourceChoice(undefined);setStyleChoice("");setReuse(false);}}>从新需求开始，保留当前输入</button>}
         {!rework && !props.layerSelection && sessionMode && !compareTarget && followQuestion}
         {pending && <div role="status" className={solNote}>
           <p>上次提交结果待核对。请先刷新记录，补充内容会留在输入框中。</p>
@@ -1250,13 +1310,20 @@ export function SolPosterBriefPanel(input: Props) {
           </button>
         </div>
       </section> : <SolComposer desk={comparisonReady && compareTarget ? {...desk, stale:false, ids:[compareTarget.shapeId]} : desk} label="设计需求" placeholder={placeholder} maxLength={SOL_REQUEST_MAX_LENGTH}
-        value={message} onChange={value=>desk.setDraft(value,inspiration,desk.researchId)} onSend={()=>void submit()} action={discuss?"只讨论作品":action}
+        research={research}
+        value={message} onChange={value=>{
+          desk.setDraft(value,inspiration,desk.researchId);
+          if(!value && preference && !inspiration) {
+            if(preference==="standalone")setLocalResearch(undefined);
+            else chooseResearch(preference);
+          }
+        }} onSend={()=>void submit()} action={discuss?"只讨论作品":action}
         disabled={blocked || explicitAction || (!message.trim() && !sourceChoice && !audience.trim())}
         busy={busy || rows.some(active)} locked={input.readOnly}
         empty={ready && !displayRows.length && !pending && !rework && !compareTarget}
-        notice={inspectImage ? (canInspect?"已允许本次检查所选图片一次":"视觉检查暂不可用，请取消勾选后再发") :
+        notice={researchNote || (inspectImage ? (canInspect?"已允许本次检查所选图片一次":"视觉检查暂不可用，请取消勾选后再发") :
           rows.some(active) && message.trim() ? "补充内容已留在输入框，当前任务不会自动采用。" :
-          startFresh ? "新对话，不沿用上一轮要求" : undefined}
+          startFresh ? "新对话，不沿用上一轮要求" : undefined)}
         settings={<div className="space-y-3 text-xs leading-5 [overflow-wrap:anywhere]">
           {!inspiration && !rework && !props.layerSelection && sessionMode && options}
           {quotas}

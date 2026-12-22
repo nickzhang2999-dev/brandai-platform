@@ -6,6 +6,7 @@ import { openAiTokenOptions } from '../openai-model-options';
 import { InspirationFailure, readInspirationResponse } from './failure';
 import type { ModelImage } from './selected-images';
 import { claimsForImages } from './catalog';
+import { requireOmniImages } from '../omni-policy';
 
 export const EvidenceAnswer = z.object({ sections:z.array(z.object({text:z.string().min(1).max(3000),caseId:z.string(),claimIds:z.array(z.string()).min(1).max(20)}).strict()).min(1).max(12),limitations:z.string().max(1000) }).strict();
 // Upstream usage is advisory metadata; malformed values must not break a valid answer's DB write.
@@ -51,6 +52,7 @@ export async function answerEvidence(question:string,cases:InspirationCaseCard[]
   // publisher to withdraw evidence. Recheck before handing bytes to fetch.
   signal.throwIfAborted();
   await beforeSend?.();
+  if(images.length)await requireOmniImages();
   signal.throwIfAborted();
   let response:Response;
   try {response=await fetch(endpoint,{method:'POST',redirect:'error',signal,headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(body)});}

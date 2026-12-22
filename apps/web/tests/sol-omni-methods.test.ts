@@ -33,6 +33,27 @@ async function find(tool: ReturnType<typeof turn>, sample = search) {
 }
 
 describe("preview method scope", () => {
+  it("distinguishes an actual read from an unverified hit, empty page and transport failure",async()=>{
+    const session=turn();
+    expect(session.outcome()).toBe("skipped");
+    const ref=await find(session);
+    expect(session.outcome()).toBe("searched");
+    http.mockResolvedValueOnce(response(detail));
+    expect(await session.read({methodRef:ref})).toMatchObject({status:"read"});
+    expect(session.outcome()).toBe("read");
+    const empty=turn();
+    http.mockResolvedValueOnce(response({items:[],has_more:false}));
+    await empty.search({q:"边光"});
+    expect(empty.outcome()).toBe("empty");
+    const blocked=turn();
+    http.mockResolvedValueOnce(response({},403));
+    await blocked.search({q:"留白"});
+    expect(blocked.outcome()).toBe("denied");
+    const unavailable=turn();
+    http.mockRejectedValueOnce(Error("network unavailable"));
+    await unavailable.search({q:"色彩"});
+    expect(unavailable.outcome()).toBe("unavailable");
+  });
   it.each([
     ["VITE_GIT_BRANCH", "main"], ["NOVART_DATA_SCOPE", "production"], ["BRANDAI_QUEUE_PREFIX", "main"],
     ["SOL_PILOT_USER_ID", "other"], ["SOL_PILOT_BINDING_ID", ""], ["SOL_DSH_ENABLED", "0"],

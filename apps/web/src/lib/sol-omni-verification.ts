@@ -10,6 +10,8 @@ import {
 import { enqueueStudioCopywriting } from "./studio-copywriting-queue";
 import { requireArtifactWrite } from "./studio-generation-artifacts";
 import { hashStudioPayload } from "./studio-generation-policy";
+import { readOmniSettings } from "./omni-policy";
+import { allowsMethodPlanning } from "./sol-method-research";
 
 // Internal outbox only. Never return the task row, proof or keys to the browser.
 const kind = "SOL_OMNI_METHOD_VERIFY_V1";
@@ -18,6 +20,7 @@ const unavailable = { status: "unavailable" } as const;
 type Check = typeof unavailable | { status: "pending"; ticket: string } | { status: "verified"; proof: string };
 const ticketInput = z.object({
   briefId: SolMethodCheck.shape.briefId, userId: z.string().min(1), proof: z.string().regex(/^[0-9a-f]{64}$/),
+  policyRevision:z.number().int().positive().safe().optional(),
 }).strict();
 const sourceInput = z.object({
   userId: z.string(), pilotBindingId: z.string(), planner: z.literal("dsh"),
@@ -33,12 +36,15 @@ export function omniBriefDigest(row: { id: string; inputJson: unknown; resultJso
 // Use the same workspace lock and ordering as stopPosterWork. No outbound I/O
 // inside this transaction. A failed local check must never grant a new ticket.
 async function withBrief<T>(scope: OmniScope, briefId: string,
-  act: (tx: Prisma.TransactionClient, proof: string, keys: OmniMethodKey[]) => Promise<T>) {
+  act: (tx: Prisma.TransactionClient, proof: string, keys: OmniMethodKey[], revision:number) => Promise<T>) {
   const { workspaceId, userId, projectId } = scope;
   return prisma.$transaction(async tx => {
     await tx.$executeRaw`SET LOCAL lock_timeout = '450ms'`;
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(20261126, hashtext(${workspaceId}))::text`;
     await requireArtifactWrite(tx, workspaceId, projectId, userId);
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtext('app-settings:omni'))`;
+    const {policy,revision}=await readOmniSettings(tx);
+    if (!allowsMethodPlanning(policy)) throw new Error("Method access paused");
     const user = await tx.user.findUnique({ where: { id: userId }, select: { isActive: true } });
     const row = await tx.asyncTask.findFirst({
       where: { id: briefId, kind: SOL_TASK_KIND, workspaceId, refId: projectId, status: "SUCCEEDED",
@@ -51,7 +57,7 @@ async function withBrief<T>(scope: OmniScope, briefId: string,
         !omniMethodKeysBound(scope, saved.data.seenMethods)) throw new Error("Unavailable brief");
     const chain = await sessionWork(tx, workspaceId, projectId, userId, saved.data.session.id);
     if (chain.stopped || chain.withdrawn) throw new Error("Unavailable session");
-    return act(tx, omniBriefDigest(row), saved.data.seenMethods);
+    return act(tx, omniBriefDigest(row), saved.data.seenMethods,revision);
   }, { maxWait: 400, timeout: 1300 });
 }
 
@@ -61,9 +67,9 @@ export async function verifyOmniBrief(scope: OmniScope, briefId: string, ticket?
   if (!omniMethodsEnabled(scope) || !SolMethodCheck.safeParse({ briefId, ticket }).success) return unavailable;
   const { workspaceId, userId, projectId } = scope;
   try {
-    return await withBrief<Check>(scope, briefId, async (tx, proof) => {
+    return await withBrief<Check>(scope, briefId, async (tx, proof, _keys, revision) => {
       const now = new Date();
-      const input = { userId, briefId, proof };
+      const input = { userId, briefId, proof, ...(revision && {policyRevision:revision}) };
       const slot = { workspaceId, refId: projectId, kind, inputJson: { equals: input },
         refCount: 0, expiresAt: { gt: now } };
       if (ticket) {
@@ -123,8 +129,8 @@ export async function runOmniVerification(id: string) {
     const scope = { workspaceId, projectId: task.refId, userId: input.userId };
     const live = () => ({ ...slot, status: "RUNNING" as const, inputJson: { equals: input }, refId: scope.projectId,
       expiresAt: { equals: task.expiresAt, gt: new Date() } });
-    const inspect = async (finish = false) => withBrief(scope, input.briefId, async (tx, proof, keys) => {
-      if (proof !== input.proof) throw new Error("Brief changed");
+    const inspect = async (finish = false) => withBrief(scope, input.briefId, async (tx, proof, keys, revision) => {
+      if (proof !== input.proof || revision!==(input.policyRevision ?? 0)) throw new Error("Brief changed");
       if (finish) {
         const expiry = new Date(Math.min(deadline, Date.now() + proofMs));
         const result = await tx.asyncTask.updateMany({

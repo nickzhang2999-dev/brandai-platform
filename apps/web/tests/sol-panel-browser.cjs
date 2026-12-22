@@ -6,7 +6,7 @@ const {chromium}=require("playwright");
 const web=path.resolve(__dirname,"..");
 const fromWeb=createRequire(path.join(web,"package.json"));
 const fromVite=createRequire(createRequire(fromWeb.resolve("vitest/package.json")).resolve("vite/package.json"));
-module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,handoff=false,briefDesk=false,objectPanel=false,objectDesk=false,savedDocument,memoryHandler,researchHandler,editTargets={},generations=[],styleOptions=[],readOnly=false,maskSource,exercise}){
+module.exports=async function check({workspaceId,projectId,userId,scope,endpoint,handler,detail=false,handoff=false,briefDesk=false,adminCenter=false,objectPanel=false,objectDesk=false,savedDocument,memoryHandler,researchHandler,editTargets={},generations=[],styleOptions=[],readOnly=false,maskSource,exercise}){
   const deskImport='import {DEFAULT_SOL_PREFERENCES} from "./src/components/owned-canvas/SolPersonalization";';
   const deskFixture=`
     const [draft,setDraft]=React.useState(""),[mode,switchMode]=React.useState("${objectPanel?"objects":"plan"}"),[reset,setReset]=React.useState(0);
@@ -15,8 +15,13 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     window.resetDesk=window.resetFixture=()=>{setDraft("");setReset(n=>n+1);};
     const desk={active:true,draft,setDraft,mode,switchMode,reset,readOnly:config.readOnly,stale:false,prefs:DEFAULT_SOL_PREFERENCES,
       ${objectPanel ? 'items:config.savedDocument?.items??[],ids:selection.selectedIds,' : 'items:[{id:selected.shapeId,kind:"image",name:"测试作品",url:"/product"}],ids:[selected.shapeId],'}
-      bind:noop,personalize:noop,plus:noop,notice:noop,highlight:noop,locate:noop};`;
-  const entry=(objectPanel ? [
+      bind:noop,personalize:noop,plus:noop,notice:noop,highlight:noop,locate:noop,
+      ${briefDesk==="persist" ? '...useSolDraft("omni-test","plan",[selected.shapeId],config.scope.documentRevision)' : ''}};`;
+  const entry=(adminCenter ? [
+    'import {createRoot} from "react-dom/client";',
+    'import {OmniCenterPanel} from "./src/app/(admin)/admin/inspiration/OmniCenterPanel";',
+    'createRoot(document.getElementById("root")).render(<OmniCenterPanel/>);',
+  ] : objectPanel ? [
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolObjectPanel} from "./src/components/owned-canvas/SolObjectPanel";',
     objectDesk ? deskImport : '',
@@ -34,6 +39,7 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolPosterBriefPanel} from "./src/components/owned-canvas/SolPosterBriefPanel";',
     briefDesk ? deskImport : '',
+    briefDesk==="persist" ? 'import {useSolDraft} from "./src/components/owned-canvas/sol-desk-draft";' : '',
     handoff ? 'import {SolObjectPanel} from "./src/components/owned-canvas/SolObjectPanel";' : '',
     detail ? 'import {OwnedCanvas} from "./src/components/owned-canvas/OwnedCanvas";' : '',
     'import {OwnedImageMask} from "./src/components/owned-canvas/OwnedImageMask";',
@@ -80,13 +86,13 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
       if(pathname==="/bundle.css")return route.fulfill({contentType:"text/css",body:bundle.outputFiles.find(f=>f.path.endsWith(".css"))?.text??""});
       const dispatch=pathname===endpoint?handler:pathname===endpoint.replace(/sol-poster-brief$/,"sol-design-memory")?memoryHandler:pathname===endpoint.replace(/sol-poster-brief$/,"sol-case-research")?researchHandler:null;
       if(!dispatch)return route.fulfill({status:404});
-      const isPost=req.method()==="POST";
+      const isPost=req.method()==="POST" || req.method()==="PUT";
       if(isPost)requests.push(req.postDataJSON());
       const response=await dispatch(new Request(req.url(),{method:req.method(),headers:{...await req.allHeaders(),origin:base},body:isPost?req.postData():undefined}));
       await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
     });
     await page.goto(base);
-    if(!objectPanel && !briefDesk)await page.locator("summary").first().click();
+    if(!adminCenter && !objectPanel && !briefDesk)await page.locator("summary").first().click();
     if(exercise)return await exercise(page,requests);
     if(memoryHandler){
       const note="留白让包装成为视觉中心";

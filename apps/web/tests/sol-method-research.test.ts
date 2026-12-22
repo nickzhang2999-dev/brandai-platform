@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { SolDesignPlan } from "@brandai/contracts";
-import { asksForMethods, methodDraftsAsText, methodResearchTurn, requireMethodAttributions } from "@/lib/sol-method-research";
+import { OmniPolicy, SolDesignPlan, SolPosterInput } from "@brandai/contracts";
+import { asksForMethods, allowsMethodPlanning, methodDraftsAsText, methodOutcome, methodResearchTurn, requireMethodAttributions, requiresMethodResearch } from "@/lib/sol-method-research";
 import { bindOmniProposals } from "@/lib/sol-method-proposal";
 import type { OmniMethodKey } from "@/lib/sol-omni-methods";
 
@@ -52,5 +52,34 @@ describe("Omni method intake",()=>{
     ])expect(()=>bindOmniProposals(input,tools)).toThrow();
     expect(()=>bindOmniProposals({methodUses:[use]})).toThrow();
     expect(()=>bindOmniProposals({methodUses:[use]},{...tools,resolve:()=>({...key,detailHash:undefined})})).toThrow();
+  });
+});
+describe("explicit Sol research scopes",()=>{
+  const turn={message:"先规划系列海报。",access:"suggest" as const};
+  const deep={...turn,researchMode:"deep" as const};
+  it("requires a real method detail for a deep turn and never converts a refusal into an independent result",()=>{
+    expect(requiresMethodResearch(deep)).toBe(true);
+    expect(methodOutcome(deep,"read",true)).toEqual({status:"read"});
+    for (const status of ["empty","skipped","searched"] as const)
+      expect(methodOutcome(deep,status,true).question).toBeTruthy();
+    const auto={...turn,researchMode:"auto" as const};
+    expect(methodOutcome(auto,"unavailable",true)).toEqual({status:"fallback"});
+    expect(()=>methodOutcome(auto,"unavailable",false)).toThrow();
+    expect(()=>methodOutcome(deep,"unavailable",true)).toThrow();
+    for(const failure of ["denied","stale","disabled"] as const)
+      expect(()=>methodOutcome(auto,failure,true)).toThrow();
+    expect(methodResearchTurn({...turn,message:"查 Omni 方法",researchMode:"independent"})).toBe(false);
+  });
+  it("never broadens mandatory sources, review or editing to method planning",()=>{
+    const schema=SolPosterInput.shape.conversation.unwrap();
+    expect(schema.safeParse(deep).success).toBe(true);
+    for(const extra of [{access:"prepare-edit"},{access:"review"},{reference:"current-only"},
+        {inspectImage:true},{researchMode:"follow-any-source"},{researchStatus:"applied"}])
+      expect(schema.safeParse({...deep,...extra}).success).toBe(false);
+    const policy=OmniPolicy.parse({autoSync:false,intervalMinutes:30,allowSearch:true,allowRead:true,
+      allowPlan:true,allowImages:false,independentFallback:true});
+    expect(allowsMethodPlanning(policy)).toBe(true);
+    for(const key of ["allowSearch","allowRead","allowPlan"] as const)
+      expect(allowsMethodPlanning({...policy,[key]:false})).toBe(false);
   });
 });

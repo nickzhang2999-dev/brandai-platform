@@ -10,6 +10,7 @@ export type InspirationLibraryCreateResult = z.infer<typeof InspirationLibraryCr
 export const InspirationCaseCard = z.object({
   libraryId: InspirationId.optional(),
   caseId: InspirationId, revision: z.number().int().positive(), title: z.string(), summary: z.string(), brandOrTeam: z.string(), analysisAllowed: z.boolean(),
+  imageResearchAllowed: z.boolean().optional(),
   tags: z.record(z.array(z.string())),
   contentType: z.enum(['advertisement','reference','unknown']).optional(),
   taxonomyStatus: z.enum(['reviewed','provided','legacy']).optional(),

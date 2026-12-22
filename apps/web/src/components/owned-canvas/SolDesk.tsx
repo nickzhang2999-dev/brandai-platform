@@ -6,7 +6,8 @@ import { ArrowDown, ArrowUp, AtSign, Check, ChevronDown, Files, Folder, Frame, H
   Image as ImageIcon, Images, Layers, LockKeyhole, MessageCircle, PanelRightClose, PenLine,
   Plus, Scan, Search, Settings2, Shapes, SlidersHorizontal, SquarePen, Type, Upload, X } from "lucide-react";
 import { SolMark, solThemeInk, type SolPreferences } from "./SolPersonalization";
-import { objectName, type DeskMode } from "./sol-desk-draft";
+import { objectName, type DeskMode, type DraftResearch } from "./sol-desk-draft";
+import { ResearchOptions, researchLabel, type ResearchSettings } from "./SolResearchMode";
 import type { OwnedCanvasItem } from "../../lib/owned-canvas-model";
 import type { InspirationBoardReference, StudioConversationReference } from "@brandai/contracts";
 import { solDeskWidth } from "./sol-personal";
@@ -20,6 +21,8 @@ export type SolDesk = {
   draft: string;
   inspiration?:InspirationBoardReference[];
   researchId?:string;
+  research?:DraftResearch;
+  chooseResearch?(preference:DraftResearch):void;
   setDraft(value: string, references?:InspirationBoardReference[] | null, researchId?:string): void;
   items: OwnedCanvasItem[];
   ids: string[];
@@ -118,10 +121,11 @@ type ComposerProps = {
   onCarryImage?(reference: StudioConversationReference): void;
   label: string; placeholder: string; onSend(): void; disabled: boolean; locked?: boolean;
   action: string; busy?: boolean; settings?: ReactNode; notice?: ReactNode; empty?: boolean;
+  research?: ResearchSettings;
   extra?: ReactNode; inputRef?: RefObject<HTMLTextAreaElement | null>;
   onCompose?(active:boolean): void;
 };
-type Menu = "mode" | "add" | "settings" | "find";
+type Menu = "mode" | "add" | "settings" | "find" | "research";
 export function SolComposer(p: ComposerProps) {
   const { desk: d, value, onChange } = p;
   const node = useRef<HTMLDivElement>(null), inner = useRef<HTMLTextAreaElement>(null);
@@ -205,7 +209,10 @@ export function SolComposer(p: ComposerProps) {
     if (blocked || composing.current) return;
     setPopup(undefined); p.onSend();
   }
-  const title = {mode: "工作方式", add: "添加", settings: "本轮设置", find: "引用画布对象"};
+  const title = {mode: "工作方式", add: "添加", settings: "本轮设置", find: "引用画布对象", research: "灵感研究"};
+  useEffect(() => {
+    if (!p.research && popup==="research") setPopup(undefined);
+  }, [p.research, popup]);
   const selected = d.selected ?? [];
   const showChips = !image && d.ids.length > 0;
   const changed = d.pinned && JSON.stringify(d.ids) !== JSON.stringify(selected);
@@ -280,6 +287,11 @@ export function SolComposer(p: ComposerProps) {
         <button type="button" className="sd-mode" title={modes[d.mode][1]} aria-label={"工作方式 · " + modes[d.mode][0]} aria-expanded={popup === "mode"} onClick={() => menu("mode")}>
           {objects ? "Agent" : modes[d.mode][0]}<ChevronDown size={13}/>
         </button>
+        {p.research && <button type="button" className="sd-mode sd-research" title={"灵感研究 · " + researchLabel[p.research.value]}
+          aria-label={"灵感研究 · " + researchLabel[p.research.value]} aria-expanded={popup==="research"}
+          disabled={p.research.disabled} onClick={() => menu("research")}>
+          {researchLabel[p.research.value].slice(0,2)}<span>{researchLabel[p.research.value].slice(2)}</span><ChevronDown size={13}/>
+        </button>}
         <span className="sd-fill">{value.length >= p.maxLength * .9 && value.length + "/" + p.maxLength}</span>
         <button type="button" title="本轮设置" aria-label="本轮设置" aria-expanded={popup === "settings"} onClick={() => menu("settings")}><SlidersHorizontal/></button>
         <button type="button" className="sd-send" aria-label={p.action} title={p.busy ? "处理中，补充要求不会自动发送" : p.action}
@@ -316,6 +328,9 @@ export function SolComposer(p: ComposerProps) {
         {p.settings}
         <button type="button" className="sd-option" onClick={() => { setPopup(undefined); d.personalize(); }}><Settings2 size={16}/>助手与对话偏好</button>
       </div>}
+      {popup === "research" && p.research && <ResearchOptions {...p.research} onChange={choice=>{
+        p.research?.onChange(choice);setPopup(undefined);input.current?.focus();
+      }}/>}
     </div>}
   </div>;
 }

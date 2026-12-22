@@ -102,7 +102,9 @@ function CaseGallery({ item, canEdit, selectedImages, onImages, current, setCurr
         <Button type="button" variant="outline" size="icon" aria-label="下一张图片" className="rounded-full" disabled={current === count - 1} onClick={() => select(current + 1)}><ChevronRight className="size-4" aria-hidden /></Button>
       </div>
     </div>}
-    {item.analysisAllowed && count > 0 && <fieldset disabled={!canEdit} className="mt-4 min-w-0">
+    {item.analysisAllowed && count > 0 && item.imageResearchAllowed === false &&
+      <p className="mt-4 text-xs leading-5 text-muted-foreground">管理员已关闭原图研究。你仍可浏览图片，也可根据案例文字提问。</p>}
+    {item.analysisAllowed && count > 0 && item.imageResearchAllowed !== false && <fieldset disabled={!canEdit} className="mt-4 min-w-0">
       <legend className="text-sm font-medium">选图追问</legend>
       <p className="mt-1 text-xs leading-5 text-muted-foreground">最多选择两张图。关闭详情后可向灵感助手提问，发送时才会提交选图。</p>
       <div className="mt-2 flex max-h-20 flex-wrap gap-2 overflow-auto">{item.images.map((img, index) => {

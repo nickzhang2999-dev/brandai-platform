@@ -1,5 +1,5 @@
 import { prisma, type Prisma } from '@brandai/db';
-import { ApiException } from '../api';
+import { ApiException } from '../api-exception';
 import { InspirationLibraryNotReady, type LibraryScope } from './library-scope';
 export {sourceLibrary} from './library-scope';
 function validatedLibraryId(value:string|undefined) {

@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { SOL_REQUEST_MAX_LENGTH, SolInspirationReferences, SolObjectSelection, SolResearchId, type InspirationBoardReference } from "@brandai/contracts";
+import { SOL_REQUEST_MAX_LENGTH, SolInspirationReferences, SolObjectSelection, SolResearchId, SolResearchMode, type InspirationBoardReference } from "@brandai/contracts";
 import type { OwnedCanvasItem } from "../../lib/owned-canvas-model";
 import { ownedImageName } from "../../lib/owned-canvas-model";
 import { canvasReceiptJournal } from "./sol-object-chat";
@@ -26,7 +26,10 @@ export function rememberDeskChoice(scope: string, choice: DeskMode) {
 }
 
 type Pin = { ids: string[]; revision: number };
-type Draft = { text: string; pin?: Pin; inspiration?:InspirationBoardReference[]; researchId?:string };
+// A preference travels only with an unsent draft. Standalone is narrower than
+// independent: an empty parent, no inherited references, no previous direction.
+export type DraftResearch = SolResearchMode | "standalone";
+type Draft = { text: string; pin?: Pin; inspiration?:InspirationBoardReference[]; researchId?:string; research?: DraftResearch };
 type Slot = { current: Draft; previous?: Draft };
 const blank = (): Slot => ({ current: { text: "" } });
 
@@ -41,6 +44,7 @@ export function parseSlot(raw: string | null): Slot {
     const { revision, ids } = draft.pin;
     if (!Number.isSafeInteger(revision)) throw Error();
     return { text: draft.text, pin: { revision, ids: SolObjectSelection.parse(ids) },
+      ...(draft.text && !draft.inspiration && draft.research && {research:draft.research==="standalone" ? "standalone" : SolResearchMode.parse(draft.research)}),
       ...(draft.inspiration!==undefined && {inspiration:SolInspirationReferences.parse(draft.inspiration),
         researchId:SolResearchId.optional().parse(draft.researchId)}) };
   };
@@ -87,6 +91,10 @@ export function useSolDraft(scope: string, kind: "objects" | "plan", selected: s
     storageError: state.lost, draft: current.text, previous: previous?.text,
     inspiration:kind==="plan" ? current.inspiration : undefined,
     researchId:kind==="plan" ? current.researchId : undefined,
+    research:kind==="plan" ? current.research : undefined,
+    chooseResearch(research: DraftResearch) {
+      if(kind==="plan")save(slot => slot.current.inspiration ? slot : { ...slot, current: {...slot.current, research} });
+    },
     setDraft(value: string, references?:InspirationBoardReference[] | null, researchId?:string) {
       // While rewriting a question the editor explicitly passes its attachments,
       // even with empty text. A programmatic setDraft("") still clears the slot.
@@ -94,7 +102,8 @@ export function useSolDraft(scope: string, kind: "objects" | "plan", selected: s
         const keep=kind==="plan" && (value || references);
         const inspiration=keep ? (references===undefined ? slot.current.inspiration : references??undefined) : undefined;
         return { ...slot, current: { text:value, pin:value || inspiration ? slot.current.pin ?? pin(selected) : undefined,
-          inspiration,researchId:inspiration ? (references===undefined ? slot.current.researchId : researchId) : undefined } };
+          inspiration,researchId:inspiration ? (references===undefined ? slot.current.researchId : researchId) : undefined,
+          research:keep && !inspiration ? slot.current.research : undefined } };
       });
     },
     bind(value: string[]) { save(slot => ({...slot, current: { ...slot.current, pin: pin(value) } })); },

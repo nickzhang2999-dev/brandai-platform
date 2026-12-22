@@ -4,6 +4,7 @@ import { cancelQueuedSolObjects, approveSolObjects, recoverSolObjects, readSolOb
 import { isWorkbenchSameOrigin } from "@/lib/workbench-origin";
 import { readWorkbenchJson } from "@/lib/workbench-request";
 import { omniMethodsEnabled } from "@/lib/sol-omni-methods";
+import { readOmniPolicy } from "@/lib/omni-policy";
 import { readMethodBrief, readCanvasBrief, posterBriefPage, inspectPosterDrafts, createPosterBrief, confirmPosterAppearance, confirmPosterSet, confirmSolEdit, prepareSolCanvas, stopPosterWork } from "@/lib/sol-poster-brief";
 import { ZodError } from "zod";
 import { nativeDispatchEnabled, posterPlanner } from "@/lib/deepflare-v2/feature";
@@ -45,12 +46,15 @@ async function handle(req: Request, ctx: Context) {
         }
       }
       const ready=budget?.text.state==="available" || budget?.text.state==="exhausted";
+      const policy=ready && posterPlanner(wsId)==="dsh" ? await readOmniPolicy() : undefined;
       return Response.json(rows, { headers: {
       ...(budget && {"X-Sol-Pilot-Budget":JSON.stringify(budget)}),
       ...(bindingUnavailable && {"X-Sol-Pilot-Binding":"unavailable"}),
       "Cache-Control": "no-store", "X-Sol-Pilot":ready ? "1" : "0", "X-Sol-Conversation":posterPlanner(wsId) ? "1" : "0",
       "X-Sol-Agent":ready && posterPlanner(wsId)==="dsh" ? "1":"0",
-      "X-Sol-Omni-Methods":ready && omniMethodsEnabled({workspaceId:wsId,projectId,userId:user.id}) ? "1":"0",
+      "X-Sol-Omni-Methods":policy?.allowSearch && policy.allowRead && omniMethodsEnabled({workspaceId:wsId,projectId,userId:user.id}) ? "1":"0",
+      "X-Sol-Omni-Plan":policy?.allowPlan ? "1":"0",
+      "X-Sol-Omni-Fallback":policy?.independentFallback ? "1":"0",
       "X-Sol-Detail-Layout":canArrangeDetail ? "1":"0",
       "X-Sol-Layer-Edit":budget?.text.state==="available" && budget.edit.state==="available" && posterPlanner(wsId)==="dsh" && nativeDispatchEnabled(wsId) ? "1":"0",
       "X-Sol-Masked-Edit":maskedEdit ? "1" : "0",

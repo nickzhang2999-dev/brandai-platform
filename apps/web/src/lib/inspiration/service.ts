@@ -1,5 +1,6 @@
 import { Prisma, prisma } from '@brandai/db';
 import { isDeepStrictEqual } from 'node:util';
+import { requireOmniImages } from '../omni-policy';
 import type { InspirationCaseCard, InspirationChatQuota, InspirationChatState, InspirationListResponse } from '@brandai/contracts';
 import { InspirationSelectedImage } from '@brandai/contracts';
 import { ApiException } from '../api';
@@ -8,6 +9,7 @@ import { contentSyncMode, inspirationEnabled, receiveSource } from './config';
 import { PublishedCase } from './protocol';
 import { catalogMetadata, catalogKeywordScore, claimsForImages, pageCatalog, type CatalogFilters, type CatalogPage } from './catalog';
 import { inspirationSyncStatus } from './sync-status';
+import { librarySchedule } from './sync-schedule';
 import { ensureLibrary, resolveLibrary, sourceLibrary } from './library';
 import {isSnapshotRelease,snapshotCatalogPage,assertSnapshotReadScope} from './snapshot-catalog';
 
@@ -42,16 +44,17 @@ export async function listCases(workspaceId:string, filters:CatalogFilters={},li
     withdrawalSequence:0,lastSyncAt:null,error:null,cases:[],searchMode:'keyword-tags',matchedCount:0,hasMore:false,nextCursor:null,
     syncStatus:inspirationSyncStatus(null,null,false,false,Date.now(),contentSyncMode())};
   const library=await resolveLibrary(workspaceId,libraryId),source=receiveSource(library.kind,library.id),configured=source!=='unconfigured';
+  const {mode,intervalMinutes}=await librarySchedule(library);
   const {state,release,records}=await activeRecords(library,{skipSnapshotRecords:true});
   if(isSnapshotRelease(release)) {
     assertSnapshotReadScope(release!,library);
     const paged=await snapshotCatalogPage(library.id,release!.releaseId,filters,page);
-    const syncStatus={...inspirationSyncStatus(state,release!.manifestHash,enabled,configured,Date.now(),contentSyncMode()),source};
+    const syncStatus={...inspirationSyncStatus(state,release!.manifestHash,enabled,configured,Date.now(),mode,intervalMinutes),source};
     return {sourceLibrary:sourceLibrary(library),enabled,syncConfigured:configured,activeRelease:{id:release!.releaseId,sequence:release!.sequence,createdAt:release!.createdAt.toISOString()},caseCount:paged.caseCount,withdrawalSequence:state?.withdrawalSequence??0,lastSyncAt:state?.lastSyncAt?.toISOString()??null,error:[syncStatus.content.error,syncStatus.withdrawals.error].filter(Boolean).join(' ')||null,cases:paged.records.map(row=>card(workspaceId,row.body,library.id)),searchMode:'keyword-tags',matchedCount:paged.matchedCount,hasMore:paged.hasMore,nextCursor:paged.nextCursor,syncStatus};
   }
   const all=records.map(r=>card(workspaceId,r.body,library.id));
   const paged=pageCatalog(all,filters,page);
-  const syncStatus={...inspirationSyncStatus(state,release?.manifestHash ?? null,enabled,configured,Date.now(),contentSyncMode()),source};
+  const syncStatus={...inspirationSyncStatus(state,release?.manifestHash ?? null,enabled,configured,Date.now(),mode,intervalMinutes),source};
   return {sourceLibrary:sourceLibrary(library),enabled,syncConfigured:configured,activeRelease:release?{id:release.releaseId,sequence:release.sequence,createdAt:release.createdAt.toISOString()}:null,caseCount:all.length,withdrawalSequence:state?.withdrawalSequence ?? 0,lastSyncAt:state?.lastSyncAt?.toISOString() ?? null,error:[syncStatus.content.error,syncStatus.withdrawals.error].filter(Boolean).join(' ') || null,cases:paged.cases,searchMode:'keyword-tags' as const,matchedCount:paged.matchedCount,hasMore:paged.hasMore,nextCursor:paged.nextCursor,syncStatus};
 }
 export async function getCase(workspaceId:string, caseId:string, revision?:number,libraryId?:string) {
@@ -147,6 +150,7 @@ export async function createChat(workspaceId:string,userId:string,input:ChatInpu
   if(new Set([...(input.caseIds??[]),...(input.selectedImages??[]).map(i=>i.caseId)]).size>8)throw new ApiException(422,'每轮最多选择 8 个案例。');
   const same=await prisma.inspirationChat.findUnique({where:{workspaceId_userId_requestId:{workspaceId,userId,requestId:input.requestId}}});
   if(same) { if(!sameInput(same,input)) throw new ApiException(409,'请求标识已被其他内容使用。'); return same; }
+  if(input.selectedImages?.length)await requireOmniImages();
   const conversationId=input.conversationId ?? crypto.randomUUID();
   const previous=input.conversationId?await prisma.inspirationChat.findFirst({where:{workspaceId,userId,conversationId},select:{libraryId:true}}):null;
   if(input.conversationId&&!previous)throw new ApiException(404,'对话不存在。');
@@ -161,6 +165,7 @@ export async function createChat(workspaceId:string,userId:string,input:ChatInpu
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`inspiration-budget:${owner.ownerId}`}))`;
     const existing=await tx.inspirationChat.findUnique({where:{workspaceId_userId_requestId:{workspaceId,userId,requestId:input.requestId}}});
     if(existing) {if(!sameInput(existing,input))throw new ApiException(409,'请求标识已被其他内容使用。');return existing;}
+    if(input.selectedImages?.length)await requireOmniImages(tx);
     const createdAt=new Date();
     const quota=await chatQuota(owner.ownerId,userId,tx,createdAt);
     if(!quota.tenantRemaining || !quota.userRemaining) {

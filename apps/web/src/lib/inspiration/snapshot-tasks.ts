@@ -1,6 +1,6 @@
 import type { ReceiptBase } from './snapshot-receipt';
 export const SNAPSHOT_INTENT_MS=24*60*60_000;
-export type SnapshotTaskInput={trigger?:string;userId?:string;workspaceId?:string;snapshotSessionId?:string;snapshotStartedAt?:string;snapshotChunks?:number;syncClaimId?:string;receiptBase?:ReceiptBase|null};
+export type SnapshotTaskInput={trigger?:string;userId?:string;workspaceId?:string;fromOmniCenter?:boolean;snapshotSessionId?:string;snapshotStartedAt?:string;snapshotChunks?:number;syncClaimId?:string;receiptBase?:ReceiptBase|null};
 export class InspirationSyncClaimLost extends Error {constructor(){super('inspiration_sync_claim_lost');}}
 export function continueSnapshotInput(input:SnapshotTaskInput,sessionId:string,now=new Date()):SnapshotTaskInput {
   if(!/^[A-Za-z0-9-]{1,128}$/.test(sessionId)||input.snapshotSessionId&&input.snapshotSessionId!==sessionId)throw new Error('snapshot_intent_conflict');

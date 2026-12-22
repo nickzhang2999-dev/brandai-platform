@@ -1,4 +1,5 @@
 import {PublisherReadError} from './publisher-fetch';
+import { imageResearchDisabled } from '../omni-policy';
 import { randomUUID } from 'node:crypto';
 import { Prisma,prisma } from '@brandai/db';
 import { InspirationSelectedImage } from '@brandai/contracts';
@@ -15,10 +16,12 @@ import { chinaDay, DailyReceiptLimit } from './daily-receipts';
 import { DAILY_IMAGE_LIMIT_CODE,dailyImageLimitMessage, IMAGE_BATCH_LIMIT_CODE, IMAGE_BATCH_LIMIT_MESSAGE } from './sync-status';
 import {continueSnapshotInput,InspirationSyncClaimLost,type SnapshotTaskInput} from './snapshot-tasks';
 import { startReceipt, finishReceipt } from './snapshot-receipt';
+import { automaticSyncAllowed, librarySchedule, queueDueCompanySync } from './sync-schedule';
 
 const terminalError='灵感任务未完成，请检查接入配置或稍后重试。';
 const safeMessages=new Set(['案例已撤回或更新。','历史引用已撤回或更新，请重新选择案例。','历史对话中没有这个序号的案例，请重新选择。','引用内容已更新，请重新提问。','灵感问答模型未配置。','请先在 Nova 后台配置支持 OpenAI 协议的问答模型。','模型地址需为受信任 HTTPS 接口。','模型回答被截断，请缩小问题范围。','模型引用了未检索到的证据，回答未保存。','引用上下文过大，请减少选定案例。','所选案例未授权外部模型分析，可继续本地浏览。']);
 safeMessages.add('所选图片缺少可引用的证据，请更换图片或按案例提问。');
+safeMessages.add(imageResearchDisabled);
 export async function runInspirationChat(id:string,stopSignal?:AbortSignal) {
   const startedAt=Date.now();
   const row=await prisma.inspirationChat.findUnique({where:{id}});if(!row || row.status!=='PENDING')return;
@@ -143,6 +146,7 @@ export async function runInspirationChat(id:string,stopSignal?:AbortSignal) {
 }
 export function createInspirationWorker() {
   let stopped=false,busy=false,withdrawalBusy=false;const abort=new AbortController(),attempted=new Map<string,number>();
+  let nextCompanyCheck=0;
   async function tick() {
     if(stopped || busy || !inspirationEnabled())return;busy=true;
     try {
@@ -175,17 +179,22 @@ export function createInspirationWorker() {
           if(current?.status!=='RUNNING'||!current.expiresAt||current.expiresAt.getTime()<=Date.now()||current.expiresAt.getTime()!==task.expiresAt?.getTime()
             ||(current.inputJson as SnapshotTaskInput|null)?.syncClaimId!==claimId)throw new InspirationSyncClaimLost();
         };
+        let mode=contentSyncMode();
         try {
           const library=task.inspirationLibraryId?await prisma.inspirationLibrary.findUnique({where:{id:task.inspirationLibraryId}}):null;
           if(!library)throw new Error('Publication recipient mismatch');
+          mode=(await librarySchedule(library)).mode;
           let input:SnapshotTaskInput=claimedInput;
           const recheck=async()=>{
             await assertClaim();
             if(!inspirationEnabled()||!syncConfigured(library.kind,library.id))throw new Error('Library receiver access changed');
             if(input?.trigger==='manual') {
               if(!input.userId)throw new Error('Library receiver access changed');
-              await requireLibraryReceiver(library,input.workspaceId||task.workspaceId,input.userId);
-            }else if(contentSyncMode()!=='automatic')throw new Error('Library receiver access changed');
+              if(input.fromOmniCenter){
+                const {validateAdminSync}=await import('./omni-admin-actions');
+                await validateAdminSync(input.userId,input.workspaceId||task.workspaceId,library.id);
+              }else await requireLibraryReceiver(library,input.workspaceId||task.workspaceId,input.userId);
+            }else if(!await automaticSyncAllowed(library,task.workspaceId))throw new Error('Library receiver access changed');
             await assertClaim();
           };
           await recheck();
@@ -199,7 +208,7 @@ export function createInspirationWorker() {
           }});
           if(outcome&&!outcome.complete) {
             const waiting=outcome.status.startsWith('WAITING_');
-            const error=outcome.status==='WAITING_CAPACITY'?'灵感库存储容量不足，已保存接收进度，已有内容保留。':outcome.status==='WAITING_DAILY_QUOTA'?dailyImageLimitMessage(contentSyncMode()):null;
+            const error=outcome.status==='WAITING_CAPACITY'?'灵感库存储容量不足，已保存接收进度，已有内容保留。':outcome.status==='WAITING_DAILY_QUOTA'?dailyImageLimitMessage(mode):null;
             await prisma.inspirationLibraryTask.updateMany({where:claimWhere(),data:{status:waiting?'FAILED':'PENDING',expiresAt:new Date(Date.now()+6*60000),error,resultJson:{libraryId:library.id,snapshotSessionId:outcome.sessionId,phase:outcome.status,bytesThisTick:outcome.bytes,objectsThisTick:outcome.objects,...(waiting?{failureCode:outcome.status==='WAITING_DAILY_QUOTA'?DAILY_IMAGE_LIMIT_CODE:'SNAPSHOT_CAPACITY'}:{})}}});
           }else {
             const receipt=input.receiptBase ? await finishReceipt(library,input.receiptBase).catch(()=>null) : null;
@@ -213,7 +222,7 @@ export function createInspirationWorker() {
           const dailyLimit=error instanceof DailyReceiptLimit;
           const oversize=dailyLimit&&error.exceedsDay;
           const failureCode=oversize?IMAGE_BATCH_LIMIT_CODE:dailyLimit?DAILY_IMAGE_LIMIT_CODE:scope?'LIBRARY_SCOPE_MISMATCH':access?'RECEIVER_ACCESS_CHANGED':timedOut?'SYNC_TIMEOUT':'SYNC_FAILED';
-          const message=oversize?IMAGE_BATCH_LIMIT_MESSAGE:dailyLimit?dailyImageLimitMessage(contentSyncMode()):scope?'发布包与当前灵感库的接收范围不一致，请联系管理员检查库配置。':access?'接收权限已变化，请由当前灵感库管理员重新确认。':timedOut?'灵感接收超时，已有内容保留。':terminalError;
+          const message=oversize?IMAGE_BATCH_LIMIT_MESSAGE:dailyLimit?dailyImageLimitMessage(mode):scope?'发布包与当前灵感库的接收范围不一致，请联系管理员检查库配置。':access?'接收权限已变化，请由当前灵感库管理员重新确认。':timedOut?'灵感接收超时，已有内容保留。':terminalError;
           const diagnostic=error instanceof PublisherReadError?{phase:error.phase,reason:error.reason,attempts:error.attempts,...(error.status?{httpStatus:error.status}:{})}:{};
           console.warn('[inspiration-sync] failed',{failureCode,...diagnostic});
           await prisma.inspirationLibraryTask.updateMany({where:claimWhere(),data:{status:'FAILED',error:message,resultJson:{failureCode,...diagnostic}}});
@@ -225,15 +234,20 @@ export function createInspirationWorker() {
         // larger than the full day requires manual confirmation after republishing.
         const dayStart=new Date(`${chinaDay()}T00:00:00+08:00`);
         const due=await prisma.inspirationState.findMany({where:{
+          library:{kind:'WORKSPACE'},
           OR:[{lastSyncAt:null},{lastSyncAt:{lt:new Date(Date.now()-5*60000)}}],
           AND:[{OR:[{syncError:null},{syncError:{notIn:[IMAGE_BATCH_LIMIT_CODE,DAILY_IMAGE_LIMIT_CODE]}},
             {syncError:DAILY_IMAGE_LIMIT_CODE,lastSyncFailedAt:{lt:dayStart}}]}],
         },include:{library:true},take:20});
         for(const state of due) {
           if(!syncConfigured(state.library.kind,state.libraryId)||Date.now()-(attempted.get(state.libraryId)??0)<5*60000)continue;attempted.set(state.libraryId,Date.now());
-          const workspaceId=state.library.legacyWorkspaceId||(await prisma.brandWorkspace.findFirst({where:{ownerId:state.library.ownerId},select:{id:true}}))?.id;
+          const workspaceId=state.library.legacyWorkspaceId;
           if(!workspaceId)continue;
           await prisma.$transaction(async tx=>{await lockWorkspace(tx,state.libraryId);const pending=await tx.inspirationLibraryTask.count({where:{inspirationLibraryId:state.libraryId,kind:'INSPIRATION_SYNC',status:{in:['PENDING','RUNNING']}}});if(!pending)await tx.inspirationLibraryTask.create({data:{workspaceId,inspirationLibraryId:state.libraryId,kind:'INSPIRATION_SYNC',expiresAt:new Date(Date.now()+6*60000),inputJson:{trigger:'automatic'}}});});
+        }
+        if(Date.now()>=nextCompanyCheck){
+          nextCompanyCheck=Date.now()+30_000;
+          await queueDueCompanySync();
         }
       }
     } finally {busy=false;}

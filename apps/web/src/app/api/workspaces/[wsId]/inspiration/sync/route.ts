@@ -6,7 +6,9 @@ import { chatQuota, requireEnabled } from '@/lib/inspiration/service';
 import { contentSyncMode, inspirationEnabled, receiveSource, syncConfigured } from '@/lib/inspiration/config';
 import { lockWorkspace } from '@/lib/inspiration/replica';
 import { InspirationReceiveReceipt, InspirationReceiveStatus } from '@brandai/contracts';
-import { canReceiveLibrary, ensureLibrary, resolveLibrary, sourceLibrary } from '@/lib/inspiration/library';
+import { canReceiveLibrary, resolveLibrary, sourceLibrary } from '@/lib/inspiration/library';
+import { queueManualSync } from '@/lib/inspiration/manual-sync';
+import { librarySchedule } from '@/lib/inspiration/sync-schedule';
 import {dailyImageLimitMessage,isDailyImageLimitMessage,IMAGE_BATCH_LIMIT_MESSAGE} from '@/lib/inspiration/sync-status';
 import { requestedLibraryId } from '@/lib/inspiration/library-query';
 import { ownerCanInitializeSharedLibrary } from '@/lib/inspiration/library-setup';
@@ -28,11 +30,13 @@ export async function GET(request: Request, { params }: { params: Promise<{ wsId
     const user = await requireInspirationUser(request,'read'), { wsId } = await params;
     const { role, workspace } = await requireWorkspaceRole(wsId, user.id, 'VIEWER');
     const requestedId = requestedLibraryId(request);
-    const enabled = inspirationEnabled(), mode = contentSyncMode();
+    const enabled = inspirationEnabled();
+    let mode = contentSyncMode();
     let library: LibraryScope | null = null;
     if (enabled) {
       try {
         library = await resolveLibrary(wsId, requestedId);
+        mode = (await librarySchedule(library)).mode;
       } catch (error) {
         const missing = error instanceof InspirationLibraryNotReady ||
           (requestedId !== undefined && error instanceof ApiException && error.status === 404);
@@ -87,24 +91,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ wsI
     if (!syncConfigured(library.kind,library.id)) throw new ApiException(503, '知识发布连接尚未配置。');
     const task = await prisma.$transaction(async tx => {
       await lockWorkspace(tx,library.id);
-      await ensureLibrary(tx,library);
-      await tx.inspirationState.upsert({ where: { libraryId:library.id }, create: { libraryId:library.id }, update: {} });
-      const existing = await tx.inspirationLibraryTask.findFirst({ where: { inspirationLibraryId: library!.id, kind: 'INSPIRATION_SYNC', status: { in: ['PENDING', 'RUNNING'] }, expiresAt: { gt: new Date() } } });
-      // A click also confirms a queued task from an older automatic worker.
-      // Keep its identity instead of creating a second importer.
-      if(existing){
-        // A running importer keeps the actor/brand whose authority it validates.
-        // The queue's original workspace identity is immutable. The confirmed
-        // consumer context is independently pinned with the actor in inputJson.
-        if(existing.status==='PENDING') {
-          // Reconfirm the actor without resetting an in-progress fixed snapshot
-          // or its overall deadline. A racing chunk must keep its newer state.
-          const previous=existing.inputJson&&typeof existing.inputJson==='object'&&!Array.isArray(existing.inputJson)?existing.inputJson:{};
-          await tx.inspirationLibraryTask.updateMany({where:{id:existing.id,status:'PENDING',updatedAt:existing.updatedAt},data:{inputJson:{...previous,trigger:'manual',userId:user.id,workspaceId:wsId}}});
-        }
-        return existing;
-      }
-      return tx.inspirationLibraryTask.create({ data: {workspaceId:wsId,inspirationLibraryId:library.id,kind:'INSPIRATION_SYNC', expiresAt: new Date(Date.now() + 6 * 60000), inputJson: { trigger: 'manual', userId: user.id,workspaceId:wsId } } });
+      return queueManualSync(tx, library, wsId, user.id);
     });
     return ok({ id: task.id, status: task.status }, { status: 202 });
   } catch (error) { return handleError(error); }

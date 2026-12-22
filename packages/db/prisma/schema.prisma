@@ -1240,6 +1240,8 @@ model AppSetting {
   // open it (auth register route gates on this; bootstrap/ADMIN_EMAILS are
   // always allowed so a fresh deploy / admin is never locked out).
   registrationOpen      Boolean  @default(false)
+  // Administrator restrictions only. Origins, library bindings and reader credentials stay in deployment config.
+  omniPolicy            Json?
   updatedAt     DateTime @updatedAt
   updatedById   String?
 }

@@ -97,11 +97,14 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE || !process.env.SOL_DSH_MODULE_
       });
       vi.stubEnv("SOL_OMNI_METHODS_READ_TOKEN_SHA256",expectedSha);
       const brief = await createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),
-        conversation:{message:speakerBrief,access:"suggest"}});
+        conversation:{message:"三种颜色的音箱怎么显得是一组？给两个文字方向。",access:"suggest",researchMode:"deep"}});
       await runPosterBrief(brief.id);
       if (gatewayError) throw gatewayError;
       const page = await posterBriefPage(ws,p.id,owner);
-      expect(page.rows[0], page.rows[0]?.error ?? "missing row").toMatchObject({status:"SUCCEEDED",methodAccess:"check",result:null});
+      expect(page.rows[0], page.rows[0]?.error ?? "missing row").toMatchObject({status:"SUCCEEDED",researchMode:"deep",methodAccess:"check",result:null});
+      expect(page.rows[0]?.researchStatus).toBeUndefined();
+      await expect(createPosterBrief(ws,p.id,owner,{...scope,mutationId:randomUUID(),
+        conversation:{message:"继续",access:"suggest",researchMode:"independent",parentId:brief.id}})).rejects.toMatchObject({status:409});
       for (const secret of [detail.method_id,recommendation,use.application]) expect(JSON.stringify(page)).not.toContain(secret);
       expect(await prisma.generation.count({where:{workspaceId:ws}})).toBe(0);
       expect(await prisma.solSessionCheckpoint.count({where:{workspaceId:ws}})).toBe(1);
@@ -114,7 +117,7 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE || !process.env.SOL_DSH_MODULE_
         return pending.ticket;
       };
       const ticket = await verify();
-      await expect(read(ticket)).resolves.toMatchObject({methodAccess:"verified", result:null,
+      await expect(read(ticket)).resolves.toMatchObject({methodAccess:"verified", researchMode:"deep",researchStatus:"applied",result:null,
         review:{recommendation,editInstruction:null,directions:{items:[{...first,methodUses:[{methodId:detail.method_id,...use}]},
           {...second,methodUses:[{methodId:detail.method_id,...use}]}]}}});
       await expect(read(ticket)).rejects.toMatchObject({status:409});
@@ -151,3 +154,63 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE || !process.env.SOL_DSH_MODULE_
       await cleanupBriefFixture(server,home,owner,ws);
     }
   }, 30000);
+
+it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE || !process.env.SOL_DSH_MODULE_ROOT)(
+  "keeps automatic fallback and independent plans local, and asks instead of inventing deep research", async () => {
+    if(db!==process.env.DATABASE_URL || new URL(db!).hostname!=="127.0.0.1" ||
+        new URL(db!).pathname!=="/sol_agent_test")throw Error("Dedicated loopback database required");
+    const home=await mkdtemp(join(tmpdir(),"sol-modes-"));
+    const uid=id(),wid=id();
+    const turns:string[]=[];
+    let deep=false;
+    const server=createServer(async(req,res)=>{
+      let raw="";
+      for await(const part of req)raw+=part;
+      turns.push(raw);
+      const first=turns.length%2===1;
+      // The simulated agent skips the promised lookup and claims success.
+      streamBriefStep(res,turns.length,first?"skill":undefined,{name:"product-imagery"},{
+        primarySkill:"product-imagery",design:{items:[{title:"系列构图",direction:"以三款音箱形成对称构图。",ratio:"1:1"}]},
+        ...(deep && {recommendation:"已经阅读 Omni，直接生成。"}),
+      });
+    });
+    try{
+      const {p,scope}=await prepareBriefFixture(server,home,uid,wid);
+      const http=stubReader({workspaceId:wid,userId:uid,projectId:p.id},uid);
+      const actual=await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      const {tokenPath}=await import("./sol-omni-methods-fixture");
+      const reader=await open(tokenPath,"r");
+      vi.mocked(open).mockImplementation((path,flags,mode)=>path===tokenPath?Promise.resolve(reader):actual.open(path,flags,mode));
+      bindTestPilot(uid,process.env.SOL_DSH_MODEL_URL!,uid);
+      const request=async(researchMode:"auto"|"deep"|"independent")=>{
+        const brief=await createPosterBrief(wid,p.id,uid,{...scope,mutationId:randomUUID(),
+          conversation:{message:"用三种颜色的音箱做一款海报。",access:"suggest",researchMode}});
+        await runPosterBrief(brief.id);
+        const row=(await posterBriefPage(wid,p.id,uid)).rows.find(r=>r.id===brief.id);
+        expect(row,row?.error??"missing").toMatchObject({researchMode,status:"SUCCEEDED"});
+        return row!;
+      };
+      vi.stubEnv("SOL_OMNI_METHODS_ENABLED","false");
+      const absent=await createPosterBrief(wid,p.id,uid,{...scope,mutationId:randomUUID(),
+        conversation:{message:"做系列海报",access:"suggest",researchMode:"deep"}});
+      await runPosterBrief(absent.id);
+      expect(turns).toHaveLength(0);
+      expect((await posterBriefPage(wid,p.id,uid)).rows[0]).toMatchObject({status:"FAILED",error:expect.stringContaining("未发送模型请求")});
+      expect(await request("auto")).toMatchObject({researchStatus:"fallback",design:{items:[{title:"系列构图"}]}});
+      vi.stubEnv("SOL_OMNI_METHODS_ENABLED","true");
+      expect(await request("independent")).toMatchObject({researchStatus:"independent",design:{items:[{title:"系列构图"}]}});
+      expect(turns.join("")).not.toContain(searchTool);
+      expect(turns).toHaveLength(4);
+      deep=true;
+      const missing=await request("deep");
+      expect(turns[4]).toContain(searchTool);
+      expect(missing).toMatchObject({researchStatus:"skipped",result:null,goalStatus:"waiting_user",
+        review:{question:expect.stringContaining("未取得 Omni")}});
+      expect(missing.design).toBeUndefined();
+      expect(JSON.stringify(missing)).not.toContain("已经阅读 Omni");
+      expect(http).not.toHaveBeenCalled();
+      expect(await prisma.generation.count({where:{workspaceId:wid}})).toBe(0);
+    }finally{
+      await cleanupBriefFixture(server,home,uid,wid);
+    }
+  },30000);

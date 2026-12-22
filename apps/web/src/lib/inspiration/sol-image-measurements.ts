@@ -6,6 +6,7 @@ import { getCase } from "./service";
 import { PublishedCase, sha256 } from "./protocol";
 import { readInspirationImage } from "./image-store";
 import { readSnapshotImageMeasurements } from "./snapshot-image-measurements";
+import { readOmniPolicy } from "../omni-policy";
 import { hashStudioPayload } from "../studio-generation-policy";
 
 export const measurementKey=(libraryId:string,caseId:string,version:string,imageId:string)=>
@@ -69,6 +70,9 @@ export async function addKnownImageMeasurements(ws:string,item:SolResearchCase,c
   if(!compute || !first || first.measurements || !currentImages.has(first.imageId))return;
   const bound=PublishedCase.parse(step.row.body).images.find(i=>i.image_id===first.imageId);
   if(!bound)return;
+  // Cached measurements are metadata. Inspecting the source file is a
+  // distinct permission, checked only when this turn needs to read pixels.
+  if(!(await readOmniPolicy()).allowImages)return;
   const file=await readInspirationImage(step.row,bound.path,step.activeRelease,snapshot);
   if(!file)return;
   const bytes=Buffer.from(file.bytes);

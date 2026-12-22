@@ -7,6 +7,8 @@ import { liveSourceCards, sameSource } from "./sol-poster-references";
 import { OmniMethodKey, omniMethodKeysBound, recheckOmniMethods } from "./sol-omni-methods";
 import { SolDecompositionTarget } from "./sol-decomposition-identity";
 import { currentInspiration, inspirationUnavailable } from "./sol-inspiration-context";
+import { readOmniPolicy } from "./omni-policy";
+import { allowsMethodPlanning } from "./sol-method-research";
 
 export const sessionKnowledge=z.object({
   memoryProduct:SolMemoryProduct.optional(),
@@ -34,7 +36,8 @@ export async function sessionLayerSourcesCurrent(db:Prisma.TransactionClient,wor
 
 export async function sessionKnowledgeCurrent(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,state:Knowledge) {
   if(state.seenInspiration && !await currentInspiration(workspaceId,userId,state.seenInspiration,state.seenResearchId))return false;
-  if(state.seenMethods && !omniMethodKeysBound({workspaceId,projectId,userId},state.seenMethods))return false;
+  if(state.seenMethods && (!omniMethodKeysBound({workspaceId,projectId,userId},state.seenMethods) ||
+    !allowsMethodPlanning(await readOmniPolicy(db))))return false;
   if(state.memoryScopeVersion && state.memoryScopeVersion!==await designMemoryScopeVersion(db,workspaceId,projectId,userId,state.memoryProduct))return false;
   return await sessionLayerSourcesCurrent(db,workspaceId,projectId,userId,state.seenLayers) && await referencesCurrent(db,workspaceId,projectId,state.seenReferences);
 }
@@ -59,7 +62,8 @@ export const methodUnavailable = "本轮 Omni 方法已变化或暂时无法核�
 // restoring the checkpoint and before committing a new text-only response.
 export async function requireTextKnowledge(db:Prisma.TransactionClient,workspaceId:string,projectId:string,userId:string,raw:unknown,checkComparisonHistory=true) {
   const state=sessionKnowledge.parse(raw);
-  if(state.seenMethods && !omniMethodKeysBound({workspaceId,projectId,userId},state.seenMethods))
+  if(state.seenMethods && (!omniMethodKeysBound({workspaceId,projectId,userId},state.seenMethods) ||
+    !allowsMethodPlanning(await readOmniPolicy(db))))
     throw new ApiException(409,methodUnavailable);
   await requireBriefMemoryScope(db,workspaceId,projectId,userId,state);
   if(!await sessionLayerSourcesCurrent(db,workspaceId,projectId,userId,state.seenLayers))

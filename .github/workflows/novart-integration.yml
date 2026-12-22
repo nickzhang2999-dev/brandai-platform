@@ -405,9 +405,12 @@ jobs:
           pnpm -F web exec vitest run --no-file-parallelism --reporter=default --reporter=json \
             --outputFile="$RUNNER_TEMP/sol-browser.json" \
             tests/sol-object-panel-browser.test.ts tests/sol-design-canvas-browser.test.ts \
-            tests/sol-desk-browser.test.ts tests/sol-personal-browser.test.ts tests/sol-proof-inspection.test.ts
+            tests/sol-desk-browser.test.ts tests/sol-personal-browser.test.ts tests/sol-proof-inspection.test.ts \
+            tests/sol-omni-center-browser.test.ts
           node -e 'const r = require(process.argv[1])
-            if (!r.success || r.numPassedTests < 54 || r.numPassedTests !== r.numTotalTests)
+            if (!r.success || r.numPassedTests < 54 || r.numPassedTests !== r.numTotalTests ||
+                !r.testResults.some(t => t.name.endsWith("/sol-omni-center-browser.test.ts") &&
+                  t.assertionResults.some(a => a.status === "passed")))
               throw Error("Incomplete Sol browser suite")' "$RUNNER_TEMP/sol-browser.json"
           export NOVART_CHROMIUM_EXECUTABLE="$TEST_CHROME"
           NOVART_OWNED_PRODUCT_MASTER=1 node scripts/check-sol-master.cjs
@@ -611,6 +614,14 @@ jobs:
           export SOL_AGENT_TEST_DB="$DATABASE_URL"
           pnpm -F @brandai/db exec prisma migrate deploy
           pnpm -F web exec vitest run tests/sol-pilot-budget-postgres.test.ts tests/sol-continuous-pilot-postgres.test.ts tests/sol-object-product-postgres.test.ts
+          # The policy tests share a singleton. Do not race them against other fixtures.
+          pnpm -F web exec vitest run --no-file-parallelism tests/omni-center-postgres.test.ts tests/omni-actions-postgres.test.ts \
+            --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/omni-policy.json"
+          node -e 'const r = require(process.env.RUNNER_TEMP + "/omni-policy.json")
+            if (!r.success || r.numPassedTests !== r.numTotalTests ||
+                !["omni-center", "omni-actions"].every(s => r.testResults.some(t =>
+                  t.name.endsWith("/" + s + "-postgres.test.ts") && t.assertionResults.some(a => a.status === "passed"))))
+              throw Error("Incomplete Omni policy suite")'
           # Use the image's own DSH runtime. All providers are isolated fixtures.
           docker run --rm -i --network host --entrypoint sh --workdir /app/apps/web \
             -e DATABASE_URL -e SOL_AGENT_TEST_DB -e AUTH_SECRET "$WEB_IMAGE" -eu <<'SH'

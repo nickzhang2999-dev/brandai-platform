@@ -18,7 +18,8 @@ export function SolInspirationList({items}:{items:(InspirationBoardReference & {
 // text, inherit a previous approval, or submit when the canvas opens.
 export function SolInspirationDraft(props:{
   id:string; userId:string; workspaceId:string; projectId:string; active:boolean; ready:boolean;
-  selectionKey:string; hasProduct:boolean; blocked:boolean; hasDraft:boolean; methodsReady:boolean; insert:(text:string,references?:InspirationBoardReference[],researchId?:string)=>boolean;
+  selectionKey:string; hasProduct:boolean; blocked:boolean; hasDraft:boolean; methodsReady:boolean;
+  insert:(text:string,references?:InspirationBoardReference[],researchId?:string,method?:boolean)=>boolean;
 }) {
   const {id, workspaceId, projectId, userId} = props;
   const [preview,setPreview] = useState<ReturnType<typeof inspirationDraft>>();
@@ -54,7 +55,7 @@ export function SolInspirationDraft(props:{
       if (ctrl.signal.aborted) return;
       if (new URL(window.location.href).searchParams.get("inspiration")!==id ||
         now.selectionKey!==props.selectionKey || now.methodsReady!==props.methodsReady ||
-        !now.active || !now.ready || now.blocked || !now.hasProduct || now.hasDraft || !now.insert(text,references,researchId)) {
+        !now.active || !now.ready || now.blocked || !now.hasProduct || now.hasDraft || !now.insert(text,references,researchId,method)) {
         setError("选区或草稿已变化，请核对后再填入。");return;
       }
       close();

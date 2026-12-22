@@ -61,6 +61,19 @@
 .sd-box>textarea::placeholder {color:rgb(var(--muted-fg)/.84)}
 .sd-actions {margin-top:5px;gap:1px}
 .sd-actions .sd-mode {padding:0 6px;color:rgb(var(--fg));gap:4px;font-size:13px}
+.sd-actions .sd-research {gap:0;color:var(--desk-ink)}
+.sd-actions .sd-research svg {margin-left:3px}
+.sd-pop .sd-option .sd-research-option {white-space:normal;overflow-wrap:anywhere;min-width:0}
+.sol-desk .sd-pop .sd-option:disabled:has(.sd-research-option) {opacity:1;color:var(--desk-muted)}
+@container (max-width:385px) {
+  .sd-actions:has(.sd-research) {flex-wrap:wrap}
+  .sd-actions:has(.sd-research) .sd-mode {padding:0 4px;font-size:12px}
+  .sd-actions:has(.sd-research) .sd-fill:not(:empty) {order:-1;flex:0 0 100%}
+  .sd-actions .sd-fill:not(:empty)+button {margin-left:auto}
+}
+@container (max-width:325px) {
+  .sd-actions .sd-research>span {display:none}
+}
 .sd-fill {flex:1;text-align:right;font-size:10px;color:var(--desk-muted)}
 .sd-actions .sd-send {margin-left:4px;border-radius:50%;background:rgb(var(--fg));color:rgb(var(--card))}
 .sol-desk .sd-actions .sd-send:not(:disabled):hover {color:rgb(var(--card));background:var(--desk-ink)}
