@@ -1582,11 +1582,13 @@ export function OwnedEditorClient({ inspirationId, imageNotice, workspaceId, pro
         if (source && writableRef.current && !saveBlocked.current) setMaster({ source, id, scope: solScope });
       } : undefined} onImageAction={(action, ids) => void imageAction(action, ids)} imageTools={imageTools} selectSolLayersIndividually={solBriefEnabled} /> : <div className="grid h-full place-content-center text-sm text-muted-foreground">{saveError ? "画布未能打开，原数据没有被修改。" : "正在读取项目…"}</div>}
         {resizingImage && document && <OwnedImageResize document={document} item={resizingImage} readOnly={!canEdit} onClose={() => setResizingImage(null)} onStore={async (file, sourceShapeId) => { if (!writableRef.current || uploadOperation.current || uploadBusy.current) throw new Error("请先确认正在上传的图片。"); uploadOperation.current = { file, sourceShapeId, mutationId: crypto.randomUUID() }; setPendingUpload(true); const completed = await runUpload(); if (!completed) throw new Error("上传结果尚未确认，图片文件仍保留，请在任务中继续读取。"); }} />}
-        {maskingImage && <OwnedImageMask key={`${maskingImage.item.id}:${maskingImage.material.assetSha256}:${maskingImage.sol?.briefId ?? maskingImage.decompositionRequestId ?? "general"}`} source={maskingImage.material} name={`图片${maskingImage.item.imageNumber ?? ""}`} readOnly={!canEdit}
+        {maskingImage && <OwnedImageMask key={JSON.stringify([maskingImage.item.id,maskingImage.material.assetSha256,maskingImage.sol?.briefId,maskingImage.decompositionRequestId,maskingImage.repair?.origin])} source={maskingImage.material} name={`图片${maskingImage.item.imageNumber ?? ""}`} readOnly={!canEdit}
           {...(maskingImage.repair && {
             title:"修正图区 "+maskingImage.repair.origin.area+" · 版本 "+maskingImage.repair.origin.revision,
             suggestion:maskingImage.repair.target.defectBox,finding:maskingImage.repair.finding,
-            description:"核对原图并涂抹要修改的部分。仅修改紫色区域，区外保留原像素。将向图片模型发送这张原图、蒙版和下方要求，另存新图。",
+            reviewPending:pendingImageTool,
+            description:pendingImageTool ? "选区和说明已锁定。只查询上次修正结果，不会重复提交。" :
+              "涂抹要修改的部分。仅修改紫色选区，区外保留原像素。确认后将原图、选区和说明发送给图片模型，另存新图。",
             initialInstruction:"仅修正选区内多余或异常的结构，沿周边纹理自然补全。保留商品原有形态、颜色与光影。",
             confirmLabel:pendingImageTool?"检查上次修正":"确认局部修正一次"
           })}

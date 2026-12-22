@@ -11,6 +11,7 @@ import { emptyOwnedDocument, type OwnedCanvasItem } from "../src/lib/owned-canva
 import { composeMaster } from "../src/lib/owned-master";
 import { inspectSavedCanvas } from "../src/lib/sol-canvas-vision";
 import { canvasRepairTargets, canvasReviewEvidence, canvasStructureChecks, guardCanvasRecommendation } from "../src/lib/sol-canvas-fidelity";
+import { defectPixels } from "../src/lib/sol-defect-box";
 import { canvasReviewFinding, measureFrameRows } from "../src/lib/sol-frame-review";
 import { newSolVisualExecution, type SolVisualExecution } from "../src/lib/sol-visual-receipt";
 
@@ -226,12 +227,17 @@ it("rejects ambiguous coverage, including source-pixel rounding, stale dimension
     expect(inspect(hint,overlay)).toEqual([]);
 });
 
+it("maps a partial local hint to its actual source pixels without extending the selected area",()=>{
+  expect(defectPixels([130,230,195,535],{width:1280,height:720})).toEqual({left:166,top:165,w:84,h:221});
+  expect(defectPixels([800,500,1000,1000],{width:333,height:500})).toEqual({left:266,top:250,w:67,h:250});
+});
+
 it("retains both drafts and prioritizes a visible structural contradiction over the overview and provider verdict", async()=>{
   const {plan,receipt,evidence}=await inspectPosters([overview,second,first]);
   expect(plan.constraints.map(c=>c.id)).toEqual(["review","structure-1","structure-2"]);
   for (const row of plan.constraints.slice(1)) {
     const instruction=row.attribute+row.expected;
-    for (const word of ["数量","连接","附属","遮挡","unknown","fail"]) expect(instruction).toContain(word);
+    for (const word of ["数量","连接","附属","遮挡","unknown","fail","本图区","千分比","两端","完整","省略"]) expect(instruction).toContain(word);
   }
   expect(receipt.state).toBe("valid");
   expect(evidence[0]).toContain("下垂带");

@@ -32,13 +32,13 @@ exports.run = async ({context, origin, fixture, fixturePng, contracts, check, se
   const target = {shapeId:'shape:'+source.assetId, assetSha256:source.assetSha256};
   const visualHash = hash('synthetic-render'), requestId = 'svi_' + hash('fixture').slice(0,32);
   const originLink = {taskId:'sco_' + hash('canvas-review'), revision, area:2};
-  let invalid = true, task, receiptAvailable=false, historical;
+  let invalid = true, task, receiptAvailable=false, historical, showHint=true;
   const row = () => ({
     id:originLink.taskId, status:'SUCCEEDED', revision, error:null,
     message:'核对两稿的结构差异', recommendation:'请复核第二稿左侧的长带。',
     visual:{scope:'rendered_canvas', revision, renderSha256:visualHash, width:450, height:120,
       evidence:['同图结构观察 · 图区 1 · 参照商品没有长带','可见结构有差异 · 图区 2 · 左侧出现一条多余的长带'],
-      repairTargets:[{...target, area:2, defectBox:[100,100,250,650], ...(invalid && {assetSha256:originals[0].assetSha256})}]},
+      repairTargets:[{...target, area:2, ...(showHint && {defectBox:[100,100,250,650]}), ...(invalid && {assetSha256:originals[0].assetSha256})}]},
     visualReceipt:{requestId, inputSha256:visualHash, scope:'rendered_canvas', state:'valid', serviceDispatch:'attempted',
       provider:{requestId,dispatch:'attempted'}, localReservation:'reserved', settlement:'pending', updatedAt:new Date().toISOString()},
   });
@@ -100,6 +100,7 @@ exports.run = async ({context, origin, fixture, fixturePng, contracts, check, se
   const button = name => page.getByRole('button',{name,exact:true});
   const open = button('修正图区 2'), confirm = button('确认局部修正一次');
   const suggestion = button('采用建议框');
+  const verified = page.getByRole('checkbox',{name:/已核对选区/});
   const mask = page.getByTestId('owned-inpaint-mask');
   const enter = async () => {
     await page.goto(origin+'/studio-editor');
@@ -147,28 +148,83 @@ exports.run = async ({context, origin, fixture, fixturePng, contracts, check, se
     assert.equal(await page.getByAltText('待修改原图').getAttribute('src'),source.url);
     assert.equal(await confirm.isDisabled(),true);
     await suggestion.click();
-    assert.equal(await confirm.isEnabled(),true);
-    await button('撤销涂抹').click();
     assert.equal(await confirm.isDisabled(),true);
-    const box = await mask.boundingBox();
-    await page.mouse.move(box.x + box.width*.64, box.y + box.height*.35);
-    await page.mouse.down();
-    await page.mouse.move(box.x + box.width*.66, box.y + box.height*.61, {steps:5});
-    await page.mouse.up();
+    await verified.check();
+    assert.equal(await confirm.isEnabled(),true);
+    await page.getByRole('textbox',{name:'蒙版修改说明'}).fill('只修正选中的长带，保留旁边商品。');
+    assert.equal(await verified.isChecked(),false);
+    assert.equal(await confirm.isDisabled(),true);
+    await verified.check();
+    const paint = async (x,from,to) => {
+      const rect = await mask.boundingBox();
+      await page.mouse.move(rect.x+rect.width*x,rect.y+rect.height*from);
+      await page.mouse.down();
+      await page.mouse.move(rect.x+rect.width*x,rect.y+rect.height*to,{steps:5});
+      await page.mouse.up();
+    };
+    const painted = (x,y)=>mask.evaluate((canvas,[x,y])=>canvas.getContext('2d').getImageData(x,y,1,1).data[3]>0,[x,y]);
+    assert.equal(await painted(34,45),true);
+    assert.equal(await painted(34,91),false);
+    await paint(.17,.6,.85);
+    assert.equal(await painted(34,91),true);
+    assert.equal(await verified.isChecked(),false);
+    assert.equal(await confirm.isDisabled(),true);
+    await verified.check();
+    await button('撤销涂抹').click();
+    assert.equal(await painted(34,91),false);
+    assert.equal(await painted(34,45),true);
+    assert.equal(await verified.isChecked(),false);
+    await verified.check();
+    await button('清空').click();
+    assert.equal(await painted(34,45),false);
+    assert.equal(await confirm.isDisabled(),true);
+    await paint(.65,.35,.61);
+    assert.equal(await painted(34,45),false);
+    assert.equal(await painted(130,52),true);
+    assert.equal(await verified.isChecked(),false);
+    await verified.check();
     assert.equal(await confirm.isEnabled(),true);
     await button('关闭蒙版工具').click();
     await mask.waitFor({state:'hidden'});
     assert.deepEqual(posts,[]);
     check('review-repair-rejects-wrong-source-and-never-sends-on-open-paint-or-cancel');
+    setStage('review-repair-without-hint');
+    showHint=false;
+    await enter();
+    await open.click();
+    await page.getByRole('slider',{name:'蒙版画笔范围',disabled:false}).waitFor();
+    assert.equal(await suggestion.count(),0);
+    await paint(.4,.1,.85);
+    assert.equal(await confirm.isDisabled(),true);
+    await verified.check();
+    assert.equal(await confirm.isEnabled(),true);
+    await button('关闭蒙版工具').click();
+    assert.deepEqual(posts,[]);
+    check('review-repair-verifies-each-final-mask-with-or-without-a-hint');
     setStage('review-repair-submit-one-mask');
+    showHint=true;
+    await enter();
     await open.click();
     await suggestion.click();
+    assert.equal(await verified.isChecked(),false);
+    assert.equal(await confirm.isDisabled(),true);
+    await verified.check();
     assert.deepEqual(posts,[]);
     await confirm.click();
     await page.getByRole('dialog').getByRole('alert').waitFor();
-    assert.deepEqual(posts,[base+'/studio-image-tools']);
     assert.equal(submissions.length,1);
     const [input]=submissions;
+    const exact=res=>new URL(res.url()).searchParams.get('mutationId')===input.mutationId && res.request().method()==='GET';
+    assert.equal(await page.getByRole('textbox',{name:'蒙版修改说明'}).isDisabled(),true);
+    assert.equal(await button('清空').isDisabled(),true);
+    assert.equal(await button('撤销涂抹').isDisabled(),true);
+    await paint(.65,.35,.61);
+    assert.equal(await painted(130,52),false);
+    const query=page.waitForResponse(exact);
+    await button('检查上次修正').click();
+    assert.equal((await query).status(),404);
+    await page.getByRole('dialog').getByText(/修正请求尚未确认/).waitFor();
+    assert.deepEqual(posts,[base+'/studio-image-tools']);
     assert.equal(input.operation,'inpaint');
     assert.deepEqual(input.target,target);
     assert.deepEqual(input.reviewOrigin,originLink);
@@ -201,7 +257,6 @@ exports.run = async ({context, origin, fixture, fixturePng, contracts, check, se
     assert.deepEqual(await pending(),input);
     assert.deepEqual(posts,[base+'/studio-image-tools']);
     assert.equal(saved,canvas);
-    const exact=res=>new URL(res.url()).searchParams.get('mutationId')===input.mutationId && res.request().method()==='GET';
     const missing=page.waitForResponse(exact);
     await recover.click();
     assert.equal((await missing).status(),404);

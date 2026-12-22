@@ -46,8 +46,9 @@ function draftRegions(scene:OwnedExportScene, materials:ReadonlySet<string>, ava
 export function canvasStructureChecks(scene:OwnedExportScene, materials:ReadonlySet<string>, available:number):VisualFidelityConstraint[] {
   return draftRegions(scene,materials,available).map(({compare,location},i)=>({
     id:"structure-"+(i+1),source:"user",strength:"soft",target:"图区 "+(i+1)+"（"+location+"）",
-    attribute:"仅以本次渲染左上角为起点定位，对照"+compare+"。区域只供定位，先确认两边清楚可见、确属同一主体，勿将装饰、阴影、不同商品或风格参考当作部件。",
-    expected:"逐幅独立核对可见部件数量、连接点和连接关系、额外或缺失的附属物。observation 写本幅部位与现象，evidence 写对照区位置、对应结构及差异。可见不符用 fail。主体不明、遮挡、裁切或视角导致证据不足用 unknown 并说明原因。不得推测不可见部分。仅在 fail 且能定位单个局部问题时可附 defectBox 数组 [左,上,右,下]，按本图区自身宽高的千分比整数，从左上算起。无法定位时省略。"
+    attribute:"按整张渲染图的百分比找到本图区，对照"+compare+"。区域只供定位，先确认两边清楚可见、确属同一主体，勿将装饰、阴影、不同商品或风格参考当作部件。",
+    expected:"逐幅独立核对可见部件数量、连接点和连接关系、额外或缺失的附属物。observation 写本幅部位与现象，evidence 写对照区位置、对应结构及差异。可见不符用 fail。主体不明、遮挡、裁切或视角导致证据不足用 unknown 并说明原因。不得推测不可见部分。"+
+      "仅在 fail 且能完整定位单个局部问题时可附 defectBox 数组 [左,上,右,下]。以本图区左上角为 [0,0]、右下角为 [1000,1000]，按本图区自身宽高的千分比填整数。细长部件先沿轮廓核对两端、转折和连接点，再框住完整可见范围。若只能定位一段、边界不清或框超过本图区四分之一，省略框并保留文字依据。"
   }));
 }
 
