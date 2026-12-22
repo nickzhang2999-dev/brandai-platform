@@ -124,6 +124,17 @@ jobs:
           import json
           from pathlib import Path
           root = Path('apps/web/.novart-ui-artifacts')
+          reception_checks = {
+              f'{width}: {scenario}'
+              for width in (1440, 390)
+              for scenario in (
+                  'reception status, history and keyboard dismissal are read only',
+                  'changes include only the shared-library scope and schedule, pause persists and blocks both manual buttons',
+                  'concurrent change is reread without replaying a stale draft',
+                  'historical success cannot confirm a lost POST, rapid double click and activity panel share one scoped task',
+                  'deployment ceilings, viewers and fixed archives cannot grant automatic reception',
+              )
+          }
           inspiration_checks = {
               'inspiration-receive-fixture.json': (38, {
                   'desktop: fixed archive clearly labeled, replay and legacy unknown are distinct',
@@ -132,7 +143,7 @@ jobs:
                   'first initialization confirms a lost reply from the authoritative status and leaves reception to the next click',
                   'an ordinary user with an uninitialized-company error never sees the owner action',
               }),
-              'inspiration-library-fixture.json': (46, {
+              'inspiration-library-fixture.json': (46 + len(reception_checks), reception_checks | {
                   '390: board opens the pinned image and preserves it through reload',
                   '390: copies and removes a reference, cancel preserves board, revision checked on delete and stale writes rejected',
                   '390: editable cited research handoff, no-match/unknown/unavailable excluded, exhausted quota disables send',
@@ -156,6 +167,8 @@ jobs:
               assert report['passed'] is True and report['isolated'] is True, filename
               assert report['realBackend'] is False and report['realProvider'] is False and report['realAuthentication'] is False, filename
               assert report['providerCalls'] == 0 and len(report['checks']) == expected, filename
+              if filename == 'inspiration-library-fixture.json':
+                  assert len(set(report['checks'])) == expected, filename
               assert not report['externalRequests'] and not report['unexpectedRequests'] and not report['errors'], filename
               assert required <= set(report['checks']), (filename, required - set(report['checks']))
               if filename in ('inspiration-catalog-fixture.json', 'inspiration-paging-fixture.json'):
