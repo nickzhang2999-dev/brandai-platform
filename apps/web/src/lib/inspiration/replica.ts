@@ -9,6 +9,7 @@ import { beginDailyReceipt, dailyReceiptsEnabled, recordDailyReceipt, DailyRecei
 import {isSnapshotRelease,assertSnapshotReadScope} from './snapshot-catalog';
 import type {SnapshotContinuation} from './snapshot-sync';
 import { InspirationSyncClaimLost } from './snapshot-tasks';
+import { isLiveOwner, LIVE_LIBRARY } from './preview-libraries';
 
 type Tx = Prisma.TransactionClient;
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
@@ -215,6 +216,11 @@ async function syncReplicaContent(library: LibraryScope, signal: AbortSignal,bef
 }
 export async function syncWithdrawals(input:LibraryInput,signal:AbortSignal) {
   const library=libraryScope(input),libraryId=library.id;
+  if (libraryId === LIVE_LIBRARY) {
+    const identity = await prisma.inspirationLibraryIdentity.findUnique({where:{id:libraryId}});
+    if (library.kind !== 'SHARED' || !isLiveOwner(library.ownerId) || identity?.ownerId !== library.ownerId)
+      throw new Error('Publication recipient mismatch');
+  }
   const startedAt = await beginCheck(libraryId, 'withdrawals');
   try {
     const c=syncConfig(library.kind,library.id);if(!c)throw new Error('Publisher is not configured');

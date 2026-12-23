@@ -21,7 +21,7 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
   const entry=(adminCenter ? [
     'import {createRoot} from "react-dom/client";',
     'import {OmniCenterPanel} from "./src/app/(admin)/admin/inspiration/OmniCenterPanel";',
-    'createRoot(document.getElementById("root")).render(<OmniCenterPanel/>);',
+    'createRoot(document.getElementById("root")).render(<OmniCenterPanel '+(adminCenter==="setup"?'setupLibraryId="synthetic-setup"':'')+'/>);',
   ] : objectPanel ? [
     'import React from "react"; import {createRoot} from "react-dom/client";',
     'import {SolObjectPanel} from "./src/components/owned-canvas/SolObjectPanel";',
@@ -78,7 +78,7 @@ module.exports=async function check({workspaceId,projectId,userId,scope,endpoint
     const page=await browser.newPage();
     page.on("pageerror",error=>pageErrors.push(error));
     page.setDefaultTimeout(8000);
-    const base="http://127.0.0.1:26490";
+    const base=adminCenter==="setup"?"http://127.0.0.1:26493":"http://127.0.0.1:26490";
     const requests=[];
     await page.route(base+"/**",async route=>{
       const req=route.request(),pathname=new URL(req.url()).pathname;

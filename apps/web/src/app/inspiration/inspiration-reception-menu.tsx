@@ -6,19 +6,16 @@ import { Button } from "@brandai/ui";
 import type { InspirationReceiveStatus, InspirationReceptionUpdate, OmniReceptionPreferences } from "@brandai/contracts";
 import { OmniReceptionControls } from "@/components/OmniReceptionControls";
 import type { ReceiveController } from "./inspiration-receive";
+import { automaticReception, ReceiveProgress, ReceiveSummary, receiveTime } from "./inspiration-receive-summary";
 
 type Reception = NonNullable<InspirationReceiveStatus["reception"]>;
-
-function time(value: string | null) {
-  return value ? new Date(value).toLocaleString("zh-CN", { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "暂无记录";
-}
 
 function RecentReceipts({ history }: Pick<Reception, "history">) {
   if (!history.length) return <p className="py-5 text-sm text-muted-foreground">暂无接收记录</p>;
   return <ol className="divide-y divide-border text-xs leading-5">
     {history.map(({ id, status, updatedAt, receipt, error, stopReason }) => <li key={id} className="py-3">
       <div className="flex items-center justify-between gap-2">
-        <time dateTime={updatedAt} className="font-medium">{time(updatedAt)}</time>
+        <time dateTime={updatedAt} className="font-medium">{receiveTime(updatedAt)}</time>
         {stopReason ? <span className="text-muted-foreground">已停止</span>
           : status === "FAILED" ? <span className="text-destructive">未完成</span>
           : <span className="text-accent-deep">{receipt?.source === "archive" ? "固定归档核对" : "已完成"}</span>}
@@ -71,11 +68,12 @@ export function ReceptionMenu({ receive, needsAttention }: { receive: ReceiveCon
   const publisher = data.source === "publisher" && data.configured;
   const editable = publisher && config.canManage;
   const stale = draft && (draft.revision !== config.revision || draft.libraryId !== libraryId);
-  const mode = data.mode === "automatic" ? `每 ${config.intervalMinutes} 分钟接收` : "采用手动接收";
+  const automatic = automaticReception(data);
+  const mode = automatic ? `每 ${config.intervalMinutes} 分钟检查一次发布源` : "采用手动接收";
   const last = config.lastReceipt?.source === data.source ? config.lastReceipt : null;
   const label = archive ? "固定归档" : !publisher ? "未配置" : paused ? "已暂停"
     : submitting || running ? "正在接收" : unconfirmed ? "待确认" : needsAttention ? "需检查"
-    : !config.lastSyncAt || !last ? "待接收" : data.mode === "automatic" ? "自动接收" : "手动接收";
+    : !config.lastSyncAt || !last ? "待接收" : automatic ? "自动接收" : "手动接收";
   const dot = label === "自动接收" ? "bg-success" : label === "手动接收" || label === "待确认" || label === "需检查"
     ? "bg-warning" : label === "正在接收" || archive ? "bg-primary" : "bg-muted-foreground/60";
 
@@ -118,6 +116,7 @@ export function ReceptionMenu({ receive, needsAttention }: { receive: ReceiveCon
           <Button size="icon" variant="ghost" type="button" aria-label="关闭接收设置" disabled={saving} className="-mr-2 rounded-full"
             onClick={() => setOpen(false)}><X className="size-4" aria-hidden /></Button>
         </header>
+        {running && task && <ReceiveProgress task={task} />}
         {history ? <RecentReceipts history={config.history} /> : <>
           {editable ? <fieldset disabled={saving || submitting || !!stale} className="min-w-0">
             <legend className="sr-only">公司共享库接收设置</legend>
@@ -128,12 +127,7 @@ export function ReceptionMenu({ receive, needsAttention }: { receive: ReceiveCon
               : paused ? "公司共享库已暂停接收，已有案例可以继续浏览。"
               : `公司共享库${mode}，由管理员调整设置。`}
           </p>}
-          <dl className="space-y-2 rounded-2xl bg-muted px-4 py-3 text-xs tabular-nums">
-            <div className="flex justify-between gap-2"><dt className="text-muted-foreground">{!last ? "最近成功记录" : archive ? "最近核对" : "最近成功接收"}</dt>
-              <dd>{time(config.lastSyncAt)}</dd></div>
-            <div className="flex justify-between gap-2"><dt className="text-muted-foreground">当次新增</dt>
-              <dd>{last ? `${last.added} 个案例` : "暂无统计"}</dd></div>
-          </dl>
+          <ReceiveSummary data={data} awaiting={submitting || running || !!unconfirmed} needsAttention={needsAttention} />
           {stale ? <p role="alert" className="mt-3 text-xs text-destructive">设置已更新，请先放弃旧修改再重新选择。</p>
             : draft ? <p role="status" className="mt-3 text-xs text-muted-foreground">保存后将对整个公司共享库生效。</p>
             : (feedback || notice || (!task?.stopReason && task?.error)) && <p role="status" className="mt-3 text-xs leading-5 text-muted-foreground">{notice || feedback || task?.error}</p>}

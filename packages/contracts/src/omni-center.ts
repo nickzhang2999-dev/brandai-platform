@@ -32,7 +32,7 @@ export type OmniProbeInput = z.infer<typeof OmniProbeInput>;
 
 export const OmniProbeResult = z.object({
   publisher: z.enum(["connected", "empty", "failed", "disabled", "archive"]),
-  methods: z.enum(["connected", "empty", "failed", "disabled"]),
+  methods: z.enum(["connected", "empty", "failed", "disabled", "search-only", "detail-verified"]),
 }).strict();
 export type OmniProbeResult = z.infer<typeof OmniProbeResult>;
 
@@ -60,7 +60,7 @@ export const OmniCenter = OmniSettings.extend({
     lastWithdrawalAt: z.string().datetime().nullable(),
     lastReceipt: z.object({ added: count, updated: count, removed: count, unchanged: count }).strict().nullable(),
   }).strict(),
-  methods: z.object({ configured: z.boolean() }).strict(),
+  methods: z.object({ configured: z.boolean(), probeOnly: z.boolean().optional() }).strict(),
   canProbe: z.boolean(),
   probe: OmniCenterTask.nullable(),
   sync: OmniCenterTask.nullable(),

@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { InspirationLibraryCreateResult, InspirationReceiveStatus, InspirationReceptionSaved, InspirationReceptionUpdate } from "@brandai/contracts";
 import { Button } from "@brandai/ui";
 import { ApiFetchError, apiFetch } from "@/lib/client";
+import { automaticReception, ReceiveProgress } from "./inspiration-receive-summary";
 
 const active = (status?: string) => status === "PENDING" || status === "RUNNING";
 
@@ -188,7 +189,8 @@ export default function InspirationReceive({ receive, setupOnly, setupFallback }
           : status.isError || !status.data?.configured ? "连接确认后可查看接收范围和更新方式。"
           : paused ? "暂停期间不会接收新案例，后台仍会检查撤回记录。"
           : status.data?.sourceLibrary?.kind === "SHARED"
-          ? status.data.mode === "automatic" ? "公司灵感库定期检查发布源。也可以手动接收已发布的案例。" : "公司灵感库手动接收已发布的案例。后台单独检查撤回记录。"
+          ? (status.data.reception ? automaticReception(status.data) : status.data.mode === "automatic")
+            ? "公司灵感库定期检查发布源。也可以手动接收已发布的案例。" : "公司灵感库手动接收已发布的案例。后台单独检查撤回记录。"
           : status.data?.sourceLibrary?.kind === "WORKSPACE"
             ? "接收与当前品牌匹配的已发布案例，仅更新当前品牌私有库；公司共享库需由管理员另行接入。"
             : "读取当前灵感库的接收范围和后台状态，确认后可接收已发布案例。"}
@@ -205,10 +207,10 @@ export default function InspirationReceive({ receive, setupOnly, setupFallback }
     {!status.isError && notice && notice!==disabledReason && <p role="status" className="mt-3 text-xs leading-5 text-muted-foreground">{notice}</p>}
     {task && <div className="mt-3 border-t border-border pt-3 text-xs leading-5" aria-live="polite">
       {unconfirmed && <p className="mb-1 font-medium">上次记录</p>}
-      {running ? <p role="status" className="text-muted-foreground">{task.status === "PENDING" ? "已进入后台队列" : "正在拉取并校验知识包"}，可以刷新或离开页面，任务会继续。最迟处理至 {task.expiresAt ? new Date(task.expiresAt).toLocaleTimeString("zh-CN") : "暂无时限记录"}。</p>
+      {running ? <ReceiveProgress task={task} />
         : task.stopReason ? <p role="status" className="text-muted-foreground">{task.error || "上次接收任务已按设置停止。"}</p>
         : expired || task.status === "FAILED" ? <p role="alert" className="text-destructive">{expired ? "本次接收已超时，请先刷新状态；确认未完成后可再次点击接收。" : task.error || "本次接收未完成，可以再次点击接收。"} 已有案例保留。</p>
-          : <ReceiptSummary receipt={task.receipt} />}
+          : <ReceiptSummary receipt={!receive.data?.source || task.receipt?.source === receive.data.source ? task.receipt : null} />}
       <p className="mt-1 text-muted-foreground">最近状态时间：{new Date(task.updatedAt).toLocaleString("zh-CN")}</p>
     </div>}
   </section>;

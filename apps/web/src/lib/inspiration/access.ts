@@ -10,7 +10,7 @@ export async function requireLibraryReceiver(library:LibraryScope,workspaceId:st
   if(!user?.isActive)throw new Error('Library receiver access changed');
   try {
     const {role}=await requireWorkspaceRole(workspaceId,userId,'VIEWER');
-    const current=await resolveLibrary(workspaceId,library.id);
+    const current=await resolveLibrary(workspaceId,library.id,prisma,'receive');
     if(current.kind!==library.kind||current.ownerId!==library.ownerId||!await canReceiveLibrary(current,user,role))throw new Error('Library receiver access changed');
   }catch(error){
     if(error&&typeof error==='object'&&'status' in error&&[403,404].includes(Number(error.status)))throw new Error('Library receiver access changed');

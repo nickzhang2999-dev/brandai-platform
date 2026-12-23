@@ -1,6 +1,7 @@
 import { OmniProbeInput, OmniProbeResult } from '@brandai/contracts';
 import { prisma } from '@brandai/db';
-import { createOmniMethodTool, type OmniScope } from '../sol-omni-methods';
+import { probeOmniMethodAccess } from '../sol-omni-methods';
+import { setupPublisherId } from './preview-libraries';
 import { boundedBody, inspirationEnabled, receiverOrigin, syncConfig } from './config';
 import { sharedLibraryId } from './library';
 import type { LibraryScope } from './library-scope';
@@ -56,21 +57,13 @@ export async function probePublisher(library: LibraryScope, signal: AbortSignal,
   } catch { return 'failed'; }
 }
 
-export async function probeMethods(scope: OmniScope, signal: AbortSignal, validate: Validate): Promise<OmniProbeResult['methods']> {
-  try {
-    const reader = createOmniMethodTool({ scope, signal, validateTask: validate, remember: async () => {} });
-    const result = await reader.search({ q: '构图' });
-    return result.status === 'found' ? 'connected' : result.status === 'empty' ? 'empty' : 'failed';
-  } catch { return 'failed'; }
-}
-
 const failure = '连接测试未完成，请检查权限与服务配置。';
 export async function dispatchOmniProbe(stop: AbortSignal) {
   if (!inspirationEnabled() || stop.aborted) return;
-  const libraryId = sharedLibraryId();
-  if (!libraryId) return;
+  const ids = [sharedLibraryId(), setupPublisherId()].filter((id):id is string => !!id);
+  if (!ids.length) return;
   const now = new Date();
-  const where = { kind: probeKind, inspirationLibraryId: libraryId };
+  const where = { kind: probeKind, inspirationLibraryId: { in: ids } };
   await prisma.inspirationLibraryTask.updateMany({
     where: { ...where, status: { in: ['PENDING', 'RUNNING'] }, expiresAt: { lte: now } },
     data: { status: 'FAILED', error: failure },
@@ -78,8 +71,10 @@ export async function dispatchOmniProbe(stop: AbortSignal) {
   const row = await prisma.inspirationLibraryTask.findFirst({
     where: { ...where, status: 'PENDING', expiresAt: { gt: now } }, orderBy: { createdAt: 'asc' },
   });
-  if (!row?.expiresAt) return;
-  const slot = { ...where, id: row.id, workspaceId: row.workspaceId };
+  if (!row?.expiresAt || !row.inspirationLibraryId) return;
+  const libraryId = row.inspirationLibraryId;
+  const setup = libraryId === setupPublisherId();
+  const slot = { ...where, inspirationLibraryId: libraryId, id: row.id, workspaceId: row.workspaceId };
   const claim = await prisma.inspirationLibraryTask.updateMany({
     where: { ...slot, status: 'PENDING', updatedAt: row.updatedAt, expiresAt: { gt: new Date() } },
     data: { status: 'RUNNING', progress: 10 },
@@ -91,7 +86,7 @@ export async function dispatchOmniProbe(stop: AbortSignal) {
     const signal = AbortSignal.any([stop, AbortSignal.timeout(Math.max(1, Math.min(12_000, +row.expiresAt - Date.now())))]);
     const current = async () => {
       signal.throwIfAborted();
-      const targets = await checkedOmniTargets(input.userId, row.workspaceId, input.projectId);
+      const targets = await checkedOmniTargets(input.userId, row.workspaceId, input.projectId, setup);
       if (!targets || targets.library.id !== libraryId || targets.revision !== input.revision ||
           targets.publisher !== input.publisher || targets.methods !== input.methods ||
           (!input.publisher && !input.methods) || (input.methods && (!input.projectId || !targets.scope)) ||
@@ -104,12 +99,12 @@ export async function dispatchOmniProbe(stop: AbortSignal) {
     const validate = async () => { await current(); };
     const [publisher, methods] = await Promise.all([
       input.publisher ? probePublisher(targets.library, signal, validate) : targets.source === 'archive' ? 'archive' : 'disabled',
-      input.methods && targets.scope ? probeMethods(targets.scope, signal, validate) : 'disabled',
+      input.methods && targets.scope ? probeOmniMethodAccess(targets.scope, signal, validate, targets.allowRead) : 'disabled',
     ]);
     await validate();
-    const resultJson = OmniProbeResult.parse({ publisher, methods });
+    const resultJson = OmniProbeResult.parse({ publisher, methods: methods === 'connected' ? 'detail-verified' : methods });
     const ok = ['connected', 'empty'];
-    const passed = (!input.publisher || ok.includes(publisher)) && (!input.methods || ok.includes(methods));
+    const passed = (!input.publisher || ok.includes(publisher)) && (!input.methods || ok.includes(methods) || methods === 'search-only');
     await prisma.inspirationLibraryTask.updateMany({
       where: running(), data: { status: passed ? 'SUCCEEDED' : 'FAILED', progress: 100, resultJson, error: passed ? null : failure },
     });

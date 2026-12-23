@@ -1,6 +1,8 @@
 import {PublisherReadError} from './publisher-fetch';
 import { imageResearchDisabled, receptionPaused } from '../omni-policy';
+import { ApiException } from '../api-exception';
 import { requireManualReception } from './manual-sync';
+import { hasLivePublisherSettings } from './preview-libraries';
 import { randomUUID } from 'node:crypto';
 import { Prisma,prisma } from '@brandai/db';
 import { InspirationSelectedImage } from '@brandai/contracts';
@@ -181,17 +183,17 @@ export function createInspirationWorker() {
             ||(current.inputJson as SnapshotTaskInput|null)?.syncClaimId!==claimId)throw new InspirationSyncClaimLost();
         };
         let mode=contentSyncMode();
+        let input:SnapshotTaskInput=claimedInput;
         try {
           const library=task.inspirationLibraryId?await prisma.inspirationLibrary.findUnique({where:{id:task.inspirationLibraryId}}):null;
           if(!library)throw new Error('Publication recipient mismatch');
           mode=(await librarySchedule(library)).mode;
-          let input:SnapshotTaskInput=claimedInput;
           const recheck=async()=>{
             await assertClaim();
             if(!inspirationEnabled()||!syncConfigured(library.kind,library.id))throw new Error('Library receiver access changed');
             if(input?.trigger==='manual') {
               if(!input.userId)throw new Error('Library receiver access changed');
-              await requireManualReception(library);
+              await requireManualReception(library,undefined,!!input.fromOmniCenter);
               if(input.fromOmniCenter){
                 const {validateAdminSync}=await import('./omni-admin-actions');
                 await validateAdminSync(input.userId,input.workspaceId||task.workspaceId,library.id);
@@ -208,10 +210,23 @@ export function createInspirationWorker() {
             const saved=await prisma.inspirationLibraryTask.updateMany({where:claimWhere(),data:{inputJson:input}});
             if(!saved.count)throw new InspirationSyncClaimLost();
           }});
+          if(outcome && outcome.complete!==(outcome.status==='ACTIVE'))throw new Error('snapshot_completion_mismatch');
           if(outcome&&!outcome.complete) {
-            const waiting=outcome.status.startsWith('WAITING_');
-            const error=outcome.status==='WAITING_CAPACITY'?'灵感库存储容量不足，已保存接收进度，已有内容保留。':outcome.status==='WAITING_DAILY_QUOTA'?dailyImageLimitMessage(mode):null;
-            await prisma.inspirationLibraryTask.updateMany({where:claimWhere(),data:{status:waiting?'FAILED':'PENDING',expiresAt:new Date(Date.now()+6*60000),error,resultJson:{libraryId:library.id,snapshotSessionId:outcome.sessionId,phase:outcome.status,bytesThisTick:outcome.bytes,objectsThisTick:outcome.objects,...(waiting?{failureCode:outcome.status==='WAITING_DAILY_QUOTA'?DAILY_IMAGE_LIMIT_CODE:'SNAPSHOT_CAPACITY'}:{})}}});
+            // Only an unfinished transfer can progress on the next tick.
+            // A stopped task keeps its durable import for a later authorized receive.
+            const stop=outcome.status==='WAITING_CAPACITY'
+              ? {code:'SNAPSHOT_CAPACITY',message:'灵感库存储容量不足，已保存接收进度，已有内容保留。'}
+              : outcome.status==='WAITING_DAILY_QUOTA'
+                ? {code:DAILY_IMAGE_LIMIT_CODE,message:dailyImageLimitMessage(mode)}
+                : outcome.status==='BLOCKED_DAILY_CAPACITY'
+                  ? {code:IMAGE_BATCH_LIMIT_CODE,message:IMAGE_BATCH_LIMIT_MESSAGE}
+                  : null;
+            if(!stop && !['VALIDATING','DOWNLOADING'].includes(outcome.status))throw new Error('snapshot_unexpected_phase');
+            await prisma.inspirationLibraryTask.updateMany({where:claimWhere(),data:{
+              status:stop?'FAILED':'PENDING',expiresAt:new Date(Date.now()+6*60000),error:stop?.message??null,
+              resultJson:{libraryId:library.id,snapshotSessionId:outcome.sessionId,phase:outcome.status,
+                bytesThisTick:outcome.bytes,objectsThisTick:outcome.objects,...(stop?{failureCode:stop.code}:{})},
+            }});
           }else {
             const receipt=input.receiptBase ? await finishReceipt(library,input.receiptBase).catch(()=>null) : null;
             await prisma.inspirationLibraryTask.updateMany({where:claimWhere(),data:{status:'SUCCEEDED',progress:100,error:null,resultJson:{libraryId:library.id,receipt}}});
@@ -223,7 +238,8 @@ export function createInspirationWorker() {
             return;
           }
           const scope=error instanceof Error&&error.message==='Publication recipient mismatch';
-          const access=error instanceof Error&&error.message==='Library receiver access changed';
+          const access=(error instanceof Error&&error.message==='Library receiver access changed')||
+            (error instanceof ApiException&&error.status===403);
           const timedOut=error instanceof Error&&['AbortError','TimeoutError'].includes(error.name);
           const dailyLimit=error instanceof DailyReceiptLimit;
           const oversize=dailyLimit&&error.exceedsDay;
@@ -231,7 +247,8 @@ export function createInspirationWorker() {
           const message=oversize?IMAGE_BATCH_LIMIT_MESSAGE:dailyLimit?dailyImageLimitMessage(mode):scope?'发布包与当前灵感库的接收范围不一致，请联系管理员检查库配置。':access?'接收权限已变化，请由当前灵感库管理员重新确认。':timedOut?'灵感接收超时，已有内容保留。':terminalError;
           const diagnostic=error instanceof PublisherReadError?{phase:error.phase,reason:error.reason,attempts:error.attempts,...(error.status?{httpStatus:error.status}:{})}:{};
           console.warn('[inspiration-sync] failed',{failureCode,...diagnostic});
-          await prisma.inspirationLibraryTask.updateMany({where:claimWhere(),data:{status:'FAILED',error:message,resultJson:{failureCode,...diagnostic}}});
+          const blocked=oversize&&input.snapshotSessionId?{snapshotSessionId:input.snapshotSessionId,phase:'BLOCKED_DAILY_CAPACITY'}:{};
+          await prisma.inspirationLibraryTask.updateMany({where:claimWhere(),data:{status:'FAILED',error:message,resultJson:{failureCode,...diagnostic,...blocked}}});
         }
       }
       await prisma.inspirationLibraryTask.updateMany({where:{kind:'INSPIRATION_SYNC',status:{in:['PENDING','RUNNING']},expiresAt:{lte:new Date()}},data:{status:'FAILED',error:'同步任务已超时，请重试。'}});
@@ -239,7 +256,8 @@ export function createInspirationWorker() {
         // A temporary shortage resets at China midnight. An indivisible release
         // larger than the full day requires manual confirmation after republishing.
         const dayStart=new Date(`${chinaDay()}T00:00:00+08:00`);
-        const due=await prisma.inspirationState.findMany({where:{
+        // Switching on the shared preview feed must not enable private feeds.
+        const due=hasLivePublisherSettings()?[]:await prisma.inspirationState.findMany({where:{
           library:{kind:'WORKSPACE'},
           OR:[{lastSyncAt:null},{lastSyncAt:{lt:new Date(Date.now()-5*60000)}}],
           AND:[{OR:[{syncError:null},{syncError:{notIn:[IMAGE_BATCH_LIMIT_CODE,DAILY_IMAGE_LIMIT_CODE]}},

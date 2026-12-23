@@ -1,7 +1,8 @@
 import { prisma } from '@brandai/db';
 import { ApiException } from '../api-exception';
 import { readOmniSettings } from '../omni-policy';
-import { omniMethodsEnabled, type OmniScope } from '../sol-omni-methods';
+import { omniMethodsEnabled, omniProbeEnabled, type OmniScope } from '../sol-omni-methods';
+import { setupPublisherId, LIVE_LIBRARY, isLiveOwner } from './preview-libraries';
 import { inspirationEnabled, receiveSource, receiverOrigin } from './config';
 import { sharedLibraryId } from './library';
 import { queueManualSync } from './manual-sync';
@@ -19,13 +20,14 @@ async function activeAdmin(userId: string) {
 
 // The caller must be an administrator AND a member of a brand using the
 // configured company library. No tenant or project identifier comes from the UI.
-async function receiver(userId: string, expectedWorkspace?: string) {
-  const id = sharedLibraryId();
+async function receiver(userId: string, expectedWorkspace?: string, setup = false) {
+  const id = setup ? setupPublisherId() : sharedLibraryId();
   if (!id || !await activeAdmin(userId)) return null;
   const library = await prisma.inspirationLibrary.findUnique({
     where: { id }, select: { kind: true, ownerId: true, owner: { select: { isActive: true } } },
   });
   if (library?.kind !== 'SHARED' || !library.owner.isActive) return null;
+  if (id === LIVE_LIBRARY && !isLiveOwner(library.ownerId)) return null;
   const byOwner = { ownerId: library.ownerId,
     ...(library.ownerId !== userId && { memberships: { some: { userId } } }) };
   const preferred = expectedWorkspace || process.env.DEEPFLARE_V2_WORKSPACE_IDS?.trim();
@@ -50,12 +52,12 @@ async function receiver(userId: string, expectedWorkspace?: string) {
   return { workspaceId: workspace.id, library: current };
 }
 
-// A health check only asks for one fixed catalog term and discards the
-// response. Keep the same pilot, workspace and active project access checks
+// A health check uses one fixed catalog term and optionally its first versioned
+// detail. Keep the same pilot, workspace and active project access checks
 // as the normal read path, even though no project data leaves DeepFlare.
 async function methodScope(workspaceId: string, projectId?: string): Promise<OmniScope | null> {
   const userId = process.env.SOL_PILOT_USER_ID;
-  if (!userId || process.env.SOL_OMNI_METHODS_ENABLED !== 'true' ||
+  if (!userId || (process.env.SOL_OMNI_METHODS_ENABLED !== 'true' && process.env.SOL_OMNI_METHODS_PROBE_ENABLED !== 'true') ||
       workspaceId !== process.env.DEEPFLARE_V2_WORKSPACE_IDS?.trim()) return null;
   const pilot = await prisma.user.findUnique({ where: { id: userId }, select: { isActive: true } });
   if (!pilot?.isActive) return null;
@@ -66,41 +68,42 @@ async function methodScope(workspaceId: string, projectId?: string): Promise<Omn
   });
   if (!project) return null;
   const scope = { workspaceId, userId, projectId: project.id };
-  return omniMethodsEnabled(scope) ? scope : null;
+  return omniProbeEnabled(scope) ? scope : null;
 }
 
-export async function canManageReception(userId: string, libraryId: string, workspaceId?: string) {
-  return inspirationEnabled() && !!receiverOrigin() && sharedLibraryId() === libraryId &&
-    receiveSource('SHARED', libraryId) === 'publisher' && !!await receiver(userId, workspaceId);
+export async function canManageReception(userId: string, libraryId: string, workspaceId?: string, setup = false) {
+  return inspirationEnabled() && !!receiverOrigin() && (setup ? setupPublisherId() : sharedLibraryId()) === libraryId &&
+    receiveSource('SHARED', libraryId) === 'publisher' && !!await receiver(userId, workspaceId, setup);
 }
 
 export async function validateAdminSync(userId: string, workspaceId: string, libraryId: string) {
-  if (!await canManageReception(userId, libraryId, workspaceId))
+  if (!await canManageReception(userId, libraryId, workspaceId, libraryId === setupPublisherId()))
     throw new Error('Library receiver access changed');
 }
 
-export async function checkedOmniTargets(userId: string, workspaceId?: string, projectId?: string) {
-  const current = await receiver(userId, workspaceId);
+export async function checkedOmniTargets(userId: string, workspaceId?: string, projectId?: string, setup = false) {
+  const current = await receiver(userId, workspaceId, setup);
   if (!current) return null;
   const { library } = current;
   const { revision, policy } = await readOmniSettings();
   const source = receiveSource('SHARED', library.id);
   const publisher = inspirationEnabled() && source === 'publisher' && !!receiverOrigin();
-  const scope = await methodScope(current.workspaceId, projectId);
+  const scope = setup ? null : await methodScope(current.workspaceId, projectId);
   const methods = inspirationEnabled() && policy.allowSearch && !!scope;
-  return { ...current, revision, scope, source, publisher, methods };
+  return { ...current, revision, scope, source, publisher, methods, allowRead: policy.allowRead };
 }
 
-export async function omniActionScope(userId: string) {
-  const targets = await checkedOmniTargets(userId);
+export async function omniActionScope(userId: string, setup = false) {
+  const targets = await checkedOmniTargets(userId, undefined, undefined, setup);
   if (!targets) return null;
   const { workspaceId, library, scope, publisher, methods } = targets;
   return { workspaceId, libraryId: library.id, canSync: publisher,
-    canProbe: publisher || methods, methodsConfigured: !!scope };
+    canProbe: publisher || methods, methodsConfigured: !!scope && omniMethodsEnabled(scope),
+    probeOnly: !!scope && !omniMethodsEnabled(scope) };
 }
 
-export async function queueOmniAction(userId: string, action: 'probe' | 'sync', revision: number) {
-  const targets = await checkedOmniTargets(userId);
+export async function queueOmniAction(userId: string, action: 'probe' | 'sync', revision: number, setup = false) {
+  const targets = await checkedOmniTargets(userId, undefined, undefined, setup);
   if (!targets) throw unavailable();
   const { workspaceId, library, scope, publisher, methods } = targets;
   if (revision !== targets.revision) throw stale();
@@ -110,7 +113,7 @@ export async function queueOmniAction(userId: string, action: 'probe' | 'sync', 
     await tx.$executeRaw`SET LOCAL lock_timeout = '450ms'`;
     await lockLibrary(tx, library.id);
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('app-settings:omni'))`;
-    if ((await readOmniSettings(tx)).revision !== revision || library.id !== sharedLibraryId()) throw stale();
+    if ((await readOmniSettings(tx)).revision !== revision || library.id !== (setup ? setupPublisherId() : sharedLibraryId())) throw stale();
     if (action === 'sync') {
       const task = await queueManualSync(tx, library, workspaceId, userId, true);
       return { id: task.id, status: task.status };

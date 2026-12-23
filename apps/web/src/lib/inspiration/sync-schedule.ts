@@ -4,6 +4,7 @@ import { readOmniSettings } from '../omni-policy';
 import { contentSyncMode, inspirationEnabled, receiveSource, receiverOrigin } from './config';
 import { chinaDay } from './daily-receipts';
 import { sharedLibraryId } from './library';
+import { hasLivePublisherSettings, isLiveOwner, LIVE_LIBRARY, previewLiveStage } from './preview-libraries';
 import type { LibraryScope } from './library-scope';
 import { lockLibrary } from './replica';
 import { DAILY_IMAGE_LIMIT_CODE, IMAGE_BATCH_LIMIT_CODE } from './sync-status';
@@ -16,7 +17,7 @@ const manual: Schedule = { mode: 'manual', intervalMinutes: 0 };
 // governs only the active company library, never private workspace schedules.
 export async function librarySchedule(library: Pick<LibraryScope, 'kind' | 'id'>, preferences?: OmniReceptionPreferences): Promise<Schedule> {
   if (contentSyncMode() !== 'automatic') return manual;
-  if (library.kind === 'WORKSPACE') return { mode: 'automatic', intervalMinutes: 5 };
+  if (library.kind === 'WORKSPACE') return hasLivePublisherSettings() ? manual : { mode: 'automatic', intervalMinutes: 5 };
   if (!inspirationEnabled() || library.id !== sharedLibraryId() || !receiverOrigin() ||
       receiveSource('SHARED', library.id) !== 'publisher') return manual;
   const policy = preferences ?? (await readOmniSettings()).policy;
@@ -30,6 +31,7 @@ async function companyReceiver(db: ScheduleDB, id: string, workspaceId?: string)
     where: { id }, select: { kind: true, ownerId: true, owner: { select: { isActive: true } } },
   });
   if (library?.kind !== 'SHARED' || !library.owner.isActive) return null;
+  if (id === LIVE_LIBRARY && (!isLiveOwner(library.ownerId) || previewLiveStage() !== 'active')) return null;
   const identity = await db.inspirationLibraryIdentity.findUnique({ where: { id } });
   if (identity?.ownerId !== library.ownerId) return null;
   return db.brandWorkspace.findFirst({
@@ -54,10 +56,12 @@ export async function queueDueCompanySync() {
     if (!policy.receiveEnabled || !policy.autoSync) return;
     const now = new Date();
     const state = await tx.inspirationState.findUnique({ where: { libraryId: id }, select: {
-      lastSyncAt: true, lastSyncAttemptAt: true, syncError: true, lastSyncFailedAt: true,
+      lastSyncAt: true, lastSyncAttemptAt: true, syncError: true, lastSyncFailedAt: true, activeRelease: true,
     } });
     // A dormant installation may not start its first import by upgrading.
     if (!state && revision === 0) return;
+    // A timer may follow a verified manual import, never bootstrap the feed.
+    if (id === LIVE_LIBRARY && (!state?.activeRelease || !state.lastSyncAt)) return;
     if (state?.syncError === IMAGE_BATCH_LIMIT_CODE) return;
     const quotaReset = state?.syncError === DAILY_IMAGE_LIMIT_CODE;
     if (quotaReset && (!state.lastSyncFailedAt || chinaDay(state.lastSyncFailedAt) >= chinaDay(now))) return;

@@ -4,11 +4,17 @@ import { readOmniPolicy, receptionPaused } from '../omni-policy';
 import { receiveSource, receiverOrigin } from './config';
 import { ensureLibrary, sharedLibraryId } from './library';
 import type { LibraryScope } from './library-scope';
+import { isLiveOwner, LIVE_LIBRARY, previewLiveStage } from './preview-libraries';
 
 // A company preference must not change a private library, a separately
 // addressed historical library or the fixed-archive verification path.
-export async function requireManualReception(library: LibraryScope, db?: Pick<Prisma.TransactionClient, 'appSetting'>) {
-  if (library.kind !== 'SHARED' || library.id !== sharedLibraryId() ||
+export async function requireManualReception(library: LibraryScope, db?: Pick<Prisma.TransactionClient, 'appSetting'>, fromCenter = false) {
+  if (library.id === LIVE_LIBRARY) {
+    const stage = previewLiveStage();
+    if (library.kind !== 'SHARED' || !isLiveOwner(library.ownerId) ||
+        !(stage === 'active' || (stage === 'staging' && fromCenter)) || receiveSource('SHARED', library.id) !== 'publisher')
+      throw new ApiException(403, '当前接收范围已变化，请刷新后核对。');
+  } else if (library.kind !== 'SHARED' || library.id !== sharedLibraryId() ||
       receiveSource(library.kind, library.id) !== 'publisher') return;
   if (!receiverOrigin()) throw new ApiException(503, '公司灵感库接收地址尚未配置。');
   if (!(await readOmniPolicy(db)).receiveEnabled) throw new ApiException(409, receptionPaused);
@@ -18,7 +24,7 @@ export async function requireManualReception(library: LibraryScope, db?: Pick<Pr
 // this helper. A running import keeps its original authority and queue identity.
 export async function queueManualSync(tx: Prisma.TransactionClient, library: LibraryScope,
   workspaceId: string, userId: string, fromOmniCenter = false) {
-  await requireManualReception(library, tx);
+  await requireManualReception(library, tx, fromOmniCenter);
   await ensureLibrary(tx, library);
   const libraryId = library.id;
   await tx.inspirationState.upsert({ where: { libraryId }, create: { libraryId }, update: {} });

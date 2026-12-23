@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { continueSnapshotInput, SNAPSHOT_INTENT_MS, InspirationSyncClaimLost,type SnapshotTaskInput } from '../src/lib/inspiration/snapshot-tasks';
 const f = vi.hoisted(() => ({taskFind: vi.fn(), taskMany: vi.fn(), taskCurrent: vi.fn(), taskUpdate: vi.fn(), chatFind: vi.fn(), chatUpdate: vi.fn(), library: vi.fn(), states: vi.fn(), sync: vi.fn(), withdrawals: vi.fn(), receiver: vi.fn(), transaction: vi.fn()}));
 const setting = vi.hoisted(() => vi.fn());
+const adminCheck = vi.hoisted(() => vi.fn());
+vi.mock('../src/lib/inspiration/omni-admin-actions', () => ({validateAdminSync: adminCheck}));
 vi.mock('@brandai/db', () => ({Prisma:{AnyNull:'synthetic-json-null'},prisma: {
   appSetting: { findUnique: setting },
   inspirationLibraryTask: {findFirst: f.taskFind, findMany: f.taskMany, findUnique:f.taskCurrent,updateMany: f.taskUpdate}, inspirationChat: {findFirst: f.chatFind, updateMany: f.chatUpdate},
   inspirationLibrary: {findUnique: f.library}, inspirationState: {findMany: f.states}, $transaction: f.transaction,
 }}));
-vi.mock('../src/lib/inspiration/config', () => ({contentSyncMode: () => 'manual', receiveSource: () => 'publisher', receiverOrigin: () => 'https://receiver.example.invalid', inspirationEnabled: () => true, syncConfigured: () => true}));
+vi.mock('../src/lib/inspiration/config', () => ({contentSyncMode: () => process.env.INSPIRATION_CONTENT_SYNC_MODE, receiveSource: () => 'publisher', receiverOrigin: () => 'https://receiver.example.invalid', inspirationEnabled: () => true, syncConfigured: () => true}));
 vi.mock('../src/lib/inspiration/service', () => ({currentCases: vi.fn()}));
 vi.mock('../src/lib/inspiration/snapshot-receipt', () => ({startReceipt: async()=>null,finishReceipt:vi.fn()}));
 vi.mock('../src/lib/inspiration/provider', () => ({answerEvidence: vi.fn()}));
@@ -16,6 +18,9 @@ vi.mock('../src/lib/inspiration/access', () => ({requireLibraryReceiver: f.recei
 vi.mock('../src/lib/inspiration/retrieval', () => ({retrieveInspirationCases: vi.fn()}));
 vi.mock('../src/lib/inspiration/replica', () => ({syncReplica: f.sync, syncWithdrawals: f.withdrawals, lockWorkspace: vi.fn()}));
 import { createInspirationWorker } from '../src/lib/inspiration/worker';
+import { ARCHIVE_LIBRARY, LIVE_LIBRARY, PREVIEW_ORIGIN } from '../src/lib/inspiration/preview-libraries';
+import { DailyReceiptLimit } from '../src/lib/inspiration/daily-receipts';
+import { DAILY_IMAGE_LIMIT_CODE, DAILY_IMAGE_LIMIT_MANUAL, IMAGE_BATCH_LIMIT_CODE, IMAGE_BATCH_LIMIT_MESSAGE } from '../src/lib/inspiration/sync-status';
 
 const now = new Date('2026-11-06T06:00:00Z');
 let worker: ReturnType<typeof createInspirationWorker> | undefined;
@@ -23,12 +28,45 @@ const task = () => ({id: 'synthetic-task', workspaceId: 'synthetic-workspace', i
 beforeEach(() => {
   vi.resetAllMocks();vi.useFakeTimers();vi.setSystemTime(now);vi.stubEnv('INSPIRATION_SNAPSHOT_V3_ENABLED', 'true');
   vi.stubEnv('INSPIRATION_SHARED_LIBRARY_ID', 'synthetic-library');
+  vi.stubEnv('INSPIRATION_CONTENT_SYNC_MODE', 'manual');
   f.taskMany.mockResolvedValue([]);f.taskFind.mockResolvedValue(null);f.taskUpdate.mockResolvedValue({count: 1});f.chatFind.mockResolvedValue(null);f.chatUpdate.mockResolvedValue({count: 0});
   f.library.mockResolvedValue({id: 'synthetic-library', kind: 'SHARED', ownerId: 'synthetic-owner', legacyWorkspaceId: null});f.states.mockResolvedValue([]);f.receiver.mockResolvedValue(undefined);
   f.taskCurrent.mockImplementation(async()=>{const claim=[...f.taskUpdate.mock.calls].reverse().find(([call])=>call.data.inputJson?.syncClaimId)?.[0];return claim?{status:'RUNNING',expiresAt:claim.where.expiresAt,inputJson:claim.data.inputJson}:null;});
 });
 afterEach(async () => {await worker?.close();worker = undefined;vi.useRealTimers();vi.unstubAllEnvs();});
+function configurePreview(active: boolean) {
+  for (const [key, value] of Object.entries({
+    VITE_GIT_BRANCH:'df-2-sol',NOVART_DATA_SCOPE:'novart_preview_df_2_sol',BRANDAI_QUEUE_PREFIX:'brandai-df-2-sol',
+    SOL_PILOT_USER_ID:'synthetic-owner',INSPIRATION_SHARED_SETUP_OWNER_ID:'synthetic-owner',
+    INSPIRATION_ENABLED:'true',INSPIRATION_SHARED_PUBLISHER_TRANSPORT:'preview-archive',
+    INSPIRATION_RECEIVER_ORIGIN:PREVIEW_ORIGIN,INSPIRATION_SHARED_SETUP_LIBRARY_ID:LIVE_LIBRARY,
+    INSPIRATION_SHARED_LIBRARY_ID:active?LIVE_LIBRARY:ARCHIVE_LIBRARY,
+    INSPIRATION_CONTENT_SYNC_MODE:active?'automatic':'manual',
+    INSPIRATION_SHARED_PUBLISHER_URL:'',INSPIRATION_SHARED_PUBLISHER_STORAGE_CONFIG:'',
+  })) vi.stubEnv(key,value);
+}
 describe('fixed-root bounded worker continuation', () => {
+  it.each([false,true])('restricts staging imports to the admin center at execution (fromCenter=%s)', async fromOmniCenter => {
+    configurePreview(false);
+    const current=task();
+    f.taskFind.mockResolvedValueOnce({...current,inspirationLibraryId:LIVE_LIBRARY,inputJson:{...current.inputJson,fromOmniCenter}});
+    f.library.mockResolvedValueOnce({id:LIVE_LIBRARY,kind:'SHARED',ownerId:'synthetic-owner',legacyWorkspaceId:null});
+    worker=createInspirationWorker();await vi.advanceTimersByTimeAsync(1);
+    expect(adminCheck).toHaveBeenCalledTimes(Number(fromOmniCenter));
+    expect(f.sync).toHaveBeenCalledTimes(Number(fromOmniCenter));
+    expect(f.receiver).not.toHaveBeenCalled();
+    if(!fromOmniCenter)expect(f.taskUpdate).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({
+      status:'FAILED',resultJson:{failureCode:'RECEIVER_ACCESS_CHANGED'},
+    })}));
+  });
+  it('runs automatic company scheduling without discovering private workspace content or stopping withdrawals', async () => {
+    configurePreview(true);
+    f.states.mockResolvedValue([{libraryId:LIVE_LIBRARY,library:{id:LIVE_LIBRARY,kind:'SHARED'}}]);
+    worker=createInspirationWorker();await vi.advanceTimersByTimeAsync(1);
+    expect(f.states.mock.calls.some(([arg])=>arg.where?.library?.kind==='WORKSPACE')).toBe(false);
+    expect(f.transaction).toHaveBeenCalledOnce();
+    expect(f.withdrawals).toHaveBeenCalledOnce();
+  });
   it('keeps root and start time while bounding chunk count and elapsed lifetime', () => {
     const first = continueSnapshotInput({trigger: 'manual', userId: 'synthetic-user'}, 'fixed-session', now);
     const next = continueSnapshotInput(first, 'fixed-session', new Date(now.getTime() + 6000));
@@ -75,6 +113,33 @@ describe('fixed-root bounded worker continuation', () => {
     worker = createInspirationWorker();await vi.advanceTimersByTimeAsync(1);
     expect(f.taskUpdate).toHaveBeenCalledWith(expect.objectContaining({data: expect.objectContaining({status: 'FAILED', resultJson: expect.objectContaining({snapshotSessionId: 'fixed-session', failureCode: 'SNAPSHOT_CAPACITY'})})}));
     expect(f.taskUpdate.mock.calls.some(([arg]) => arg.data.status === 'SUCCEEDED')).toBe(false);
+  });
+  it('keeps an oversized signed release blocked with its original session and never loops the task', async () => {
+    f.taskFind.mockResolvedValueOnce(task());
+    f.sync.mockImplementationOnce(async (_library, _signal, _recheck, continuation) => {
+      await continuation.onSession('fixed-session');
+      throw new DailyReceiptLimit(501, 500, 500);
+    });
+    worker = createInspirationWorker();await vi.advanceTimersByTimeAsync(10001);
+    expect(f.sync).toHaveBeenCalledOnce();
+    expect(f.taskUpdate).toHaveBeenCalledWith(expect.objectContaining({data: expect.objectContaining({
+      status: 'FAILED', error: IMAGE_BATCH_LIMIT_MESSAGE,
+      resultJson: expect.objectContaining({snapshotSessionId: 'fixed-session', phase: 'BLOCKED_DAILY_CAPACITY', failureCode: IMAGE_BATCH_LIMIT_CODE}),
+    })}));
+    expect(f.taskUpdate.mock.calls.some(([arg]) => ['PENDING','SUCCEEDED'].includes(arg.data.status))).toBe(false);
+  });
+  it.each([
+    ['WAITING_DAILY_QUOTA', DAILY_IMAGE_LIMIT_CODE, DAILY_IMAGE_LIMIT_MANUAL],
+    ['BLOCKED_DAILY_CAPACITY', IMAGE_BATCH_LIMIT_CODE, IMAGE_BATCH_LIMIT_MESSAGE],
+    ['UNKNOWN', 'SYNC_FAILED', expect.any(String)],
+  ])('only schedules resumable phases, never %s', async (status, failureCode, error) => {
+    f.taskFind.mockResolvedValueOnce(task());
+    f.sync.mockResolvedValue({sessionId:'fixed-session', status, complete:false, bytes:0, objects:0});
+    worker = createInspirationWorker();await vi.advanceTimersByTimeAsync(1);
+    expect(f.taskUpdate).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({
+      status:'FAILED', error, resultJson:expect.objectContaining({failureCode}),
+    })}));
+    expect(f.taskUpdate.mock.calls.some(([arg]) => ['PENDING','SUCCEEDED'].includes(arg.data.status))).toBe(false);
   });
   it('keeps legacy success behavior when the additive v3 switch is off', async () => {
     vi.stubEnv('INSPIRATION_SNAPSHOT_V3_ENABLED', 'false');f.taskFind.mockResolvedValueOnce(task());f.sync.mockResolvedValue(undefined);

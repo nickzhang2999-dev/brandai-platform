@@ -170,12 +170,28 @@ suite('snapshot v3 isolated PostgreSQL persistence',()=>{
     expect(await prisma.inspirationImageReceipt.findUnique({where:{ownerId_sha256:{ownerId:owner,sha256:f.object.sha256}}})).toBeNull();
     expect(await prisma.inspirationRelease.count({where:{libraryId:library.id}})).toBe(0);
     await prisma.inspirationImageReceipt.delete({where:{ownerId_sha256:{ownerId:owner,sha256:'0'.repeat(64)}}});
-    expect((await syncSnapshotTick(library,f.options)).complete).toBe(true);expect(f.options.fetchObject).toHaveBeenCalledTimes(1);
+    const retry=await createSnapshotImport(library,bytes(f.manifest),keys);
+    expect(retry.id).toBe(f.session.id);
+    expect((await syncSnapshotTick(library,{...f.options,sessionId:retry.id})).complete).toBe(true);
+    expect(f.options.fetchObject).toHaveBeenCalledTimes(1);
+    expect(f.options.fetchPart).toHaveBeenCalledTimes(f.parts.length);
   });
   it('waits on a finite capacity bound before fetching bytes and resumes when explicitly changed',async()=>{
-    const f=await setup();vi.stubEnv('INSPIRATION_SNAPSHOT_STAGING_BYTES','1');
-    expect((await syncSnapshotTick(library,f.options)).status).toBe('WAITING_CAPACITY');expect(f.options.fetchObject).not.toHaveBeenCalled();
-    vi.stubEnv('INSPIRATION_SNAPSHOT_STAGING_BYTES','1048576');expect((await syncSnapshotTick(library,f.options)).complete).toBe(true);
+    const f=await setup();
+    const total=f.manifest.parts.reduce((n,p)=>n+p.size,f.manifest.image_bytes);
+    vi.stubEnv('INSPIRATION_SNAPSHOT_STAGING_BYTES',String(total-1));
+    expect(await syncSnapshotTick(library,f.options)).toMatchObject({status:'WAITING_CAPACITY',objects:0,bytes:0});
+    expect(f.options.fetchPart).not.toHaveBeenCalled();
+    expect(f.options.fetchObject).not.toHaveBeenCalled();
+    expect(await prisma.inspirationRelease.count({where:{libraryId:library.id}})).toBe(0);
+    expect(await prisma.inspirationImageReceipt.count({where:{ownerId:owner}})).toBe(0);
+    const retry=await createSnapshotImport(library,bytes(f.manifest),keys);
+    expect(retry).toMatchObject({id:f.session.id,status:'WAITING_CAPACITY',leaseOwner:null,leaseUntil:null});
+    vi.stubEnv('INSPIRATION_SNAPSHOT_STAGING_BYTES',String(total));
+    expect((await syncSnapshotTick(library,{...f.options,sessionId:retry.id})).complete).toBe(true);
+    expect((await syncSnapshotTick(library,f.options)).complete).toBe(true);
+    expect(f.options.fetchObject).toHaveBeenCalledTimes(1);
+    expect(f.options.fetchPart).toHaveBeenCalledTimes(f.parts.length);
   });
   it('rechecks withdrawals committed during download before counting visible images',async()=>{
     const f=await setup(1);f.options.fetchObject.mockImplementationOnce(async()=>{

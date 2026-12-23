@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import type { PublishedCase } from './protocol';
 import type { LibraryInput } from './library-scope';
+import { LIVE_LIBRARY } from './preview-libraries';
+
+const internalSources = new Set(['potw','adsofbrands','bpando','itsnicethat','huaban','zcool','behance']);
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
@@ -75,6 +78,10 @@ export function assertPublicationScope(value: PublishedCase, input: LibraryInput
   const publication = validatePublicationBinding(value), basis = publication?.basis;
   if(library.kind==='SHARED') {
     if(!basis||basis.schema_version===1||!origin||basis.recipient.origin!==origin||basis.recipient.library_id!==library.id)throw new Error('Publication recipient mismatch');
+    if (library.id === LIVE_LIBRARY) {
+      const grants = basis.schema_version === 3 ? basis.images.map(item => item.grant) : [basis];
+      if (grants.some(grant => !internalSources.has(grant.source_id))) throw new Error('Source outside approved preview scope');
+    }
   }else if(basis&&(basis.schema_version!==1||!origin||basis.recipient.origin!==origin||basis.recipient.workspace_id!==library.legacyWorkspaceId))throw new Error('Publication recipient mismatch');
   return publication;
 }

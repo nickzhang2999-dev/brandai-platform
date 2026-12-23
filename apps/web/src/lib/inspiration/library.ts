@@ -1,6 +1,7 @@
 import { prisma, type Prisma } from '@brandai/db';
 import { ApiException } from '../api-exception';
 import { InspirationLibraryNotReady, type LibraryScope } from './library-scope';
+import { LIVE_LIBRARY, isLiveOwner, previewLiveStage } from './preview-libraries';
 export {sourceLibrary} from './library-scope';
 function validatedLibraryId(value:string|undefined) {
   const id=value?.trim();
@@ -17,12 +18,17 @@ export function sharedLibrarySetupId() {
   return setup||active;
 }
 /** Caller must first check brand membership. Storage ownership never follows a client ID. */
-export async function resolveLibrary(workspaceId:string,requestedId?:string|null,db:Prisma.TransactionClient=prisma):Promise<LibraryScope> {
+export async function resolveLibrary(workspaceId:string,requestedId?:string|null,db:Prisma.TransactionClient=prisma,usage:'read'|'receive'='read'):Promise<LibraryScope> {
   const workspace=await db.brandWorkspace.findUnique({where:{id:workspaceId},select:{ownerId:true}});
   if(!workspace)throw new ApiException(404,'品牌不存在。');
   const configured=sharedLibraryId(),id=requestedId||configured||workspaceId;
   const library=await db.inspirationLibrary.findUnique({where:{id}});
   if(library?.kind==='SHARED'&&library.ownerId===workspace.ownerId){
+    if (id === LIVE_LIBRARY) {
+      const stage = previewLiveStage();
+      if (!isLiveOwner(library.ownerId) || !(stage === 'active' || (stage === 'staging' && usage === 'receive')))
+        throw new ApiException(404, '灵感库不可访问。');
+    }
     const identity=await db.inspirationLibraryIdentity.findUnique({where:{id:library.id}});
     if(identity?.ownerId!==library.ownerId)throw new ApiException(503,'公司灵感库的接收身份不一致。');
     return library;

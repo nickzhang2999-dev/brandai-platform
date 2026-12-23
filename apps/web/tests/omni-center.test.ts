@@ -25,7 +25,8 @@ vi.mock("@/lib/inspiration/omni-admin-actions", () => ({
 }));
 vi.mock("@/lib/inspiration/library", () => ({ sharedLibraryId: () => "company" }));
 vi.mock("@/lib/inspiration/replica", () => ({ lockLibrary: async () => {} }));
-import { GET, POST, PUT } from "@/app/api/admin/inspiration/omni/route";
+import { GET as getStatus, POST, PUT } from "@/app/api/admin/inspiration/omni/route";
+const GET = () => getStatus(new Request('http://localhost/api/admin/inspiration/omni'));
 import { readOmniPolicy, readOmniSettings } from "@/lib/omni-policy";
 
 const at = new Date("2026-12-22T04:05:06.000Z");
@@ -123,6 +124,19 @@ describe("Omni center policy", () => {
 });
 
 describe("Omni center receipts", () => {
+  it.each([
+    ["SNAPSHOT_CAPACITY", "暂存空间不足"],
+    ["DAILY_IMAGE_LIMIT", "今日剩余接收额度"],
+    ["IMAGE_BATCH_EXCEEDS_DAY", "初始化版本和图片数"],
+    ["unknown-private", "检查发布源和接收权限"],
+  ])("explains %s without exposing the worker payload", async (failureCode, reason) => {
+    doubles.task.mockImplementation(async ({ where }) => where.kind === "OMNI_CONNECTION_TEST" ? null :
+      task("sync", { failureCode, message: "private-network-url" }, "FAILED"));
+    const view = OmniCenter.parse(await (await GET()).json());
+    expect(view.sync?.message).toContain(reason);
+    expect(JSON.stringify(view)).not.toContain("private");
+  });
+
   it("exposes only validated, scope-bound counts and per-channel probe outcomes", async () => {
     const response = await GET();
     expect(response.headers.get("cache-control")).toContain("no-store");
@@ -171,6 +185,17 @@ describe("Omni center receipts", () => {
     expect(view.probe?.methods).toBeUndefined();
     expect(JSON.stringify(view)).not.toContain("private");
   });
+  it.each([
+    ["connected", "历史检索成功，详情尚未核实"],
+    ["search-only", "仅验证检索"],
+    ["detail-verified", "方法检索与版本详情已核对"],
+  ])("keeps the recorded method verification level for %s", async (methods, note) => {
+    doubles.task.mockImplementation(async ({where}) => where.kind === "OMNI_CONNECTION_TEST"
+      ? task("probe", {publisher:"disabled",methods}) : null);
+    const view = OmniCenter.parse(await (await GET()).json());
+    expect(view.probe?.message).toContain(note);
+  });
+
   it.each(["sync", "probe"])("queues %s without sending or claiming an outcome", async action => {
     doubles.queue.mockResolvedValue({ id: "ticket", status: "PENDING", inputJson: "private" });
     const response = await POST(input({ action, revision: 4 }, "POST"));

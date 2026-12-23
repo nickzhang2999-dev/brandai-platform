@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { automaticSyncAllowed, librarySchedule, queueDueCompanySync } from '@/lib/inspiration/sync-schedule';
 import { DAILY_IMAGE_LIMIT_CODE, IMAGE_BATCH_LIMIT_CODE, inspirationSyncStatus } from '@/lib/inspiration/sync-status';
-import { probeMethods, probePublisher } from '@/lib/inspiration/omni-probe';
+import { probePublisher } from '@/lib/inspiration/omni-probe';
 import { readOmniSettings } from '@/lib/omni-policy';
 import { sha256 } from '@/lib/inspiration/protocol';
 
@@ -18,7 +18,6 @@ vi.mock('@brandai/db', () => {
   };
   return { prisma: db };
 });
-vi.mock('@/lib/sol-omni-methods', () => ({ createOmniMethodTool: () => ({ search: f.search, read: f.read }) }));
 const library = { id: 'active', kind: 'SHARED' as const, ownerId: 'owner', legacyWorkspaceId: null };
 const recipient = { origin: 'https://receiver.example.invalid', library_id: library.id, kind: 'library' };
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
@@ -138,15 +137,5 @@ describe('read-only Omni connection diagnostics', () => {
     validate.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'));
     expect(await probe()).toBe('failed');
     expect(fakeFetch).toHaveBeenCalledTimes(3);
-  });
-  it('never uses method details or sends project data in the search', async () => {
-    f.search.mockResolvedValueOnce({ status: 'found' }).mockResolvedValueOnce({ status: 'empty' })
-      .mockResolvedValueOnce({ status: 'denied' }).mockRejectedValueOnce(new Error('secret exception'));
-    const scope = { userId: 'actor', workspaceId: 'brand', projectId: 'private-project-id' };
-    for (const expected of ['connected', 'empty', 'failed', 'failed'])
-      expect(await probeMethods(scope, new AbortController().signal, validate)).toBe(expected);
-    expect(f.search.mock.calls).toEqual(Array(4).fill([{ q: '构图' }]));
-    expect(f.read).not.toHaveBeenCalled();
-    expect(fakeFetch).not.toHaveBeenCalled();
   });
 });

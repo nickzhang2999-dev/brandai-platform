@@ -5,6 +5,7 @@ import { getOmniCenter } from "@/lib/inspiration/omni-center";
 import { queueOmniAction } from "@/lib/inspiration/omni-admin-actions";
 import { readReceiptJson } from "@/lib/inspiration/receipt-auth";
 import { saveOmniSettings } from "@/lib/omni-policy";
+import { setupPublisherId } from "@/lib/inspiration/preview-libraries";
 
 const headers = { "Cache-Control": "private, no-store" };
 
@@ -17,10 +18,18 @@ function readInput(request: Request) {
   return readReceiptJson(request);
 }
 
-export async function GET() {
+function setupTarget(request: Request) {
+  const params = new URL(request.url).searchParams;
+  if (!params.size) return false;
+  if (params.size !== 1 || params.get("target") !== "setup" || !setupPublisherId())
+    throw new ApiException(409, "新库试接收范围已变化，请刷新后核对。");
+  return true;
+}
+
+export async function GET(request: Request) {
   try {
     const user = await requireAdmin();
-    return ok(await getOmniCenter(user.id), { headers });
+    return ok(await getOmniCenter(user.id, undefined, setupTarget(request)), { headers });
   } catch (error) { return handleError(error); }
 }
 
@@ -28,8 +37,9 @@ export async function PUT(request: Request) {
   try {
     const user = await requireAdmin();
     const input = parse(OmniSettings, await readInput(request));
-    const saved = await saveOmniSettings(user.id, input);
-    return ok(await getOmniCenter(user.id, saved), { headers });
+    const setup = setupTarget(request);
+    const saved = await saveOmniSettings(user.id, input, undefined, setup);
+    return ok(await getOmniCenter(user.id, saved, setup), { headers });
   } catch (error) { return handleError(error); }
 }
 
@@ -37,7 +47,8 @@ export async function POST(request: Request) {
   try {
     const user = await requireAdmin();
     const { action, revision } = parse(OmniCenterAction, await readInput(request));
-    const task = await queueOmniAction(user.id, action, revision);
+    const task = setupTarget(request) ? await queueOmniAction(user.id, action, revision, true)
+      : await queueOmniAction(user.id, action, revision);
     return ok(OmniCenterAccepted.parse({ taskId: task.id }), { status: 202, headers });
   } catch (error) { return handleError(error); }
 }

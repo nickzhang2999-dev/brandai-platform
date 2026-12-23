@@ -1,4 +1,5 @@
 import type { InspirationLibraryCreateInput } from '@brandai/contracts';
+import { ARCHIVE_LIBRARY, LIVE_LIBRARY, isLiveOwner, previewLiveStage } from './preview-libraries';
 import { prisma } from '@brandai/db';
 import { ApiException } from '../api';
 import { receiverOrigin, syncConfigured } from './config';
@@ -61,6 +62,9 @@ export async function ownerCanInitializeSharedLibrary(userId: string, requestedI
 /** Caller authenticates either an administrator or the explicitly configured owner. */
 export async function initializeSharedLibrary(input: InspirationLibraryCreateInput, options?: { ownerSelfSetup: true }) {
   if (input.libraryId !== sharedLibrarySetupId()) throw new ApiException(409, '请先配置指定的公司灵感库。');
+  if (input.libraryId === LIVE_LIBRARY && (options?.ownerSelfSetup || previewLiveStage() !== 'staging' ||
+      !input.workspaceId || !isLiveOwner(input.ownerId)))
+    throw new ApiException(403, '请在预览站管理后台核对新库与原公司的绑定。');
   let target: number | undefined;
   if (options?.ownerSelfSetup) {
     const configured = ownerSharedLibrarySetup(input.ownerId);
@@ -69,6 +73,12 @@ export async function initializeSharedLibrary(input: InspirationLibraryCreateInp
   }
   return prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`inspiration-library:${input.libraryId}`}))`;
+    if (input.libraryId === LIVE_LIBRARY) {
+      const original = await tx.inspirationLibrary.findUnique({where:{id:ARCHIVE_LIBRARY}});
+      const identity = await tx.inspirationLibraryIdentity.findUnique({where:{id:ARCHIVE_LIBRARY}});
+      if (original?.kind !== 'SHARED' || original.ownerId !== input.ownerId || identity?.ownerId !== original.ownerId)
+        throw new ApiException(409, '原库归属未核对，请勿切换。');
+    }
     // Revalidate and pin ownership through commit, including concurrent transfers.
     if (input.workspaceId) {
       const brands = await tx.$queryRaw<Array<{ ownerId: string }>>`SELECT "ownerId" FROM "BrandWorkspace" WHERE "id"=${input.workspaceId} FOR SHARE`;

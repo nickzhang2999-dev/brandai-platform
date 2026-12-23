@@ -81,7 +81,7 @@ export async function recordDailyReceipt(tx: Tx, input: ReceiptInput, now = new 
 }
 /** Only an explicitly named, bounded first import may be recorded separately
  * from daily gains. Pending CAS bytes never qualify as historical baseline. */
-export async function recordSnapshotDailyReceipt(tx:Tx,input:ReceiptInput,now=new Date()) {
+export async function recordSnapshotDailyReceipt(tx:Tx,input:ReceiptInput & {signedImageCount:number},now=new Date()) {
   if(!RECEIPT_TARGETS.includes(input.target as typeof RECEIPT_TARGETS[number]))throw new Error('invalid_daily_receipt_target');
   const raw=process.env.INSPIRATION_SNAPSHOT_BOOTSTRAP?.trim();
   if(raw) {
@@ -94,8 +94,10 @@ export async function recordSnapshotDailyReceipt(tx:Tx,input:ReceiptInput,now=ne
       const state=await tx.inspirationState.findUnique({where:{libraryId:input.libraryId},select:{activeRelease:true}});
       if(!state?.activeRelease) {
         // Explicit first-import provenance applies even below today's allowance.
-        // The bound covers the whole distinct snapshot, not only previously unseen hashes.
-        if(new Set(input.hashes).size>Number(p.maxImages))throw new Error('snapshot_initialization_image_limit');
+        // Withdrawals can shrink the visible receipt set, never the signed
+        // inventory that the operator allowed this library to initialize.
+        if(!Number.isSafeInteger(input.signedImageCount)||input.signedImageCount<new Set(input.hashes).size||
+          input.signedImageCount>Number(p.maxImages))throw new Error('snapshot_initialization_image_limit');
         const fresh=await freshReceiptHashes(tx,input.ownerId,input.hashes);
         const initializationId=`${input.libraryId}:${input.releaseId}`;
         for(let start=0;start<fresh.length;start+=1000)await tx.inspirationImageReceipt.createMany({data:fresh.slice(start,start+1000).map(sha256=>({ownerId:input.ownerId,sha256,receivedDay:null,receivedAt:now,libraryId:input.libraryId,releaseId:input.releaseId,initializationId}))});

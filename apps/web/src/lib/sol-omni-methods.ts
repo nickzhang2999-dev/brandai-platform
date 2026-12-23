@@ -1,10 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
-import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { boundedBody } from "./inspiration/config";
 import { pilotAccount } from "./sol-pilot-binding";
+import { isCurrentOmniReader, readOmniSecret } from "./sol-omni-reader";
 import {
   OMNI_ORIGIN_HASH, OmniMethodKey, detailHash, methodKey, modelDetail,
   omniDetail, omniDigest, omniHits, omniRead, omniSearch, sameMethod,
@@ -12,6 +10,7 @@ import {
 
 export { OmniMethodKey };
 export type OmniScope = { workspaceId: string; userId: string; projectId: string };
+type Access = "research" | "probe";
 type Options = { signal?: AbortSignal; deadline?: number; validateTask?: () => Promise<void> };
 type ToolOptions = Options & {
   scope: OmniScope;
@@ -25,9 +24,11 @@ const recipient = z.object({
 
 // The preview library and its dedicated reader have no fallback to the asset
 // archive, model credentials or workbench cookies. Safe to check on Web.
-function previewLibrary(workspaceId: string, userId: string) {
+function previewLibrary(workspaceId: string, userId: string, access: Access = "research") {
   const e = process.env;
-  if (e.SOL_OMNI_METHODS_ENABLED !== "true" || e.VITE_GIT_BRANCH !== "df-2-sol" ||
+  const enabled = e.SOL_OMNI_METHODS_ENABLED === "true" ||
+    (access === "probe" && e.SOL_OMNI_METHODS_PROBE_ENABLED === "true");
+  if (!enabled || e.VITE_GIT_BRANCH !== "df-2-sol" ||
       e.NOVART_DATA_SCOPE !== "novart_preview_df_2_sol" || e.BRANDAI_QUEUE_PREFIX !== "brandai-df-2-sol" ||
       !workspaceId || workspaceId.includes(",") || e.DEEPFLARE_V2_WORKSPACE_IDS?.trim() !== workspaceId ||
       !pilotAccount(workspaceId, userId) || !/^[a-zA-Z0-9_-]{1,80}$/.test(e.SOL_PILOT_BINDING_ID ?? "") || e.SOL_DSH_ENABLED !== "1" ||
@@ -37,15 +38,20 @@ function previewLibrary(workspaceId: string, userId: string) {
   } catch { return null; }
 }
 
-function binding({ workspaceId, userId, projectId }: OmniScope) {
-  const library = previewLibrary(workspaceId, userId);
+function binding({ workspaceId, userId, projectId }: OmniScope, access: Access = "research") {
+  const library = previewLibrary(workspaceId, userId, access);
   if (!library || !projectId) return null;
-  return omniDigest(JSON.stringify([OMNI_ORIGIN_HASH, library, process.env.SOL_PILOT_BINDING_ID,
-    workspaceId, userId, projectId]));
+  const identity = JSON.stringify([OMNI_ORIGIN_HASH, library, process.env.SOL_PILOT_BINDING_ID,
+    workspaceId, userId, projectId]);
+  return omniDigest(access === "probe" ? "probe:" + identity : identity);
 }
 
 export function omniMethodsEnabled(scope: OmniScope) {
   return !!binding(scope);
+}
+
+export function omniProbeEnabled(scope: OmniScope) {
+  return !!binding(scope, "probe");
 }
 
 // This only validates a local binding. A positive result must never be used as
@@ -60,10 +66,7 @@ export function omniMethodKeysBound(scope: OmniScope, keys: readonly OmniMethodK
 function workerReader() {
   const e = process.env;
   const file = e.SOL_OMNI_METHODS_READ_TOKEN_FILE, sha = e.SOL_OMNI_METHODS_READ_TOKEN_SHA256;
-  if ((e.DF_WORKER_ROLE ?? "all") !== "all" || e.NODE_TLS_REJECT_UNAUTHORIZED === "0" ||
-      !/(?:^|[\\/])src[\\/]lib[\\/]workers[\\/]index\.ts$/.test(process.argv[1] ?? "") ||
-      !file || !isAbsolute(file) || !sha || !/^[0-9a-f]{64}$/.test(sha)) return null;
-  return { file, sha };
+  return file && sha && isCurrentOmniReader({file, sha}) ? { file, sha } : null;
 }
 
 export function omniWorkerMethodsEnabled(scope: OmniScope) {
@@ -84,19 +87,6 @@ export function omniVerificationWorkerWorkspace() {
   return previewLibrary(workspaceId, process.env.SOL_PILOT_USER_ID ?? "") && workerReader() ? workspaceId : null;
 }
 
-async function readSecret({ file, sha }: { file: string; sha: string }) {
-  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || (stat.mode & 0o077) || stat.size < 32 || stat.size > 514) return null;
-    const data = Buffer.alloc(515);
-    const { bytesRead } = await handle.read(data);
-    if (bytesRead !== stat.size) return null;
-    const token = data.toString("utf8", 0, bytesRead).replace(/\r?\n$/, "");
-    return /^[!-~]{32,512}$/.test(token) && omniDigest(token) === sha ? token : null;
-  } finally { await handle.close(); }
-}
-
 // Check the mounted reader before reserving text for a method request. No
 // network probe, no secret in the result, and no cached grant for later GETs.
 export async function omniReaderReady(scope: OmniScope): Promise<boolean> {
@@ -104,7 +94,7 @@ export async function omniReaderReady(scope: OmniScope): Promise<boolean> {
   const reader = workerReader();
   if (!expected || !reader) return false;
   try {
-    if (!await readSecret(reader)) return false;
+    if (!await readOmniSecret(reader)) return false;
     return sameReader(reader) && binding(scope) === expected;
   } catch {
     return false;
@@ -117,18 +107,19 @@ type ResponseData = { ok: false; status: Failure } | { ok: true; data: unknown }
 const remaining = (o: Options) => (o.signal?.aborted ? 0 : (o.deadline ?? Infinity) - Date.now());
 const route = (key: OmniMethodKey) => "/" + key.methodId + "?version=" + key.version;
 
-async function get(scope: OmniScope, expected: string, path: string, options: Options, allowance: number): Promise<ResponseData> {
+async function get(scope: OmniScope, expected: string, path: string, options: Options, allowance: number,
+  access: Access = "research"): Promise<ResponseData> {
   const reader = workerReader();
-  if (!reader || binding(scope) !== expected) return { ok: false, status: "disabled" };
+  if (!reader || binding(scope, access) !== expected) return { ok: false, status: "disabled" };
   const timeout = Math.floor(Math.min(2000, remaining(options), allowance));
   if (!(timeout > 0)) return { ok: false, status: "limit" };
   const timer = AbortSignal.timeout(timeout);
   const signal = options.signal ? AbortSignal.any([options.signal, timer]) : timer;
   try {
-    const token = await readSecret(reader);
+    const token = await readOmniSecret(reader);
     if (!token) return { ok: false, status: "disabled" };
     signal.throwIfAborted();
-    const valid = () => sameReader(reader) && binding(scope) === expected;
+    const valid = () => sameReader(reader) && binding(scope, access) === expected;
     if (!valid()) return { ok: false, status: "disabled" };
     const res = await fetch(process.env.SOL_OMNI_METHODS_ORIGIN + "/knowledge/emergence/v1/methods" + path, {
       method: "GET", redirect: "error", cache: "no-store", credentials: "omit", signal,
@@ -159,8 +150,14 @@ async function get(scope: OmniScope, expected: string, path: string, options: Op
  * handle. The host persists the exact scope BEFORE returning text to DSH.
  */
 export function createOmniMethodTool(options: ToolOptions) {
+  return methodTool(options, "research");
+}
+
+// The probe variant is private to the fixed diagnostic below. A DSH tool
+// caller cannot opt into it, even if it can control all search arguments.
+function methodTool(options: ToolOptions, access: Access) {
   const { scope, validateTask, remember } = options;
-  const expected = binding(scope);
+  const expected = binding(scope, access);
   const reader = workerReader();
   const hits = new Map<string, OmniMethodKey>();
   const reads = new Set<string>();
@@ -168,7 +165,7 @@ export function createOmniMethodTool(options: ToolOptions) {
   let empty = false;
   let stopped: Failure | undefined;
   let allowance = 5000;
-  const current = () => !!expected && binding(scope) === expected && sameReader(reader) && remaining(options) > 0;
+  const current = () => !!expected && binding(scope, access) === expected && sameReader(reader) && remaining(options) > 0;
   const stop = (status: Failure) => ({ status: stopped ??= status });
   // Serialize tool frames, including duplicate/concurrent calls, so the GET
   // budget excludes model thinking time but cannot be spent twice.
@@ -187,7 +184,7 @@ export function createOmniMethodTool(options: ToolOptions) {
     await validateTask();
     if (!current()) return { ok: false, status: "disabled" };
     const start = performance.now();
-    const response = await get(scope, expected!, path, options, allowance);
+    const response = await get(scope, expected!, path, options, allowance, access);
     allowance -= performance.now() - start;
     if (!current()) return { ok: false, status: "disabled" };
     await validateTask();
@@ -267,6 +264,25 @@ export function createOmniMethodTool(options: ToolOptions) {
       return hits.size ? "searched" : "skipped";
     },
   };
+}
+
+// Exercise the same bounded, read-only path as a planning turn. The diagnostic
+// never saves a method, grants plan use or exposes the project or method text.
+export async function probeOmniMethodAccess(
+  scope: OmniScope, signal: AbortSignal, validate: () => Promise<void>, allowRead: boolean,
+): Promise<"connected" | "empty" | "failed" | "search-only"> {
+  try {
+    const reader = methodTool({ scope, signal, validateTask: validate, remember: async () => {} }, "probe");
+    const page = await reader.search({ q: "构图" });
+    if (page.status === "empty") return "empty";
+    if (page.status !== "found" || !page.items[0]) return "failed";
+    if (allowRead !== true) return "search-only";
+    const { methodRef } = page.items[0];
+    const detail = await reader.read({ methodRef });
+    return detail.status === "read" && reader.resolve(methodRef) ? "connected" : "failed";
+  } catch {
+    return "failed";
+  }
 }
 
 // Every shown method, including a search hit never opened, must remain readable.

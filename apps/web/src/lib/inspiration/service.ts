@@ -5,6 +5,7 @@ import type { InspirationCaseCard, InspirationChatQuota, InspirationChatState, I
 import { InspirationSelectedImage } from '@brandai/contracts';
 import { ApiException } from '../api';
 import { activeRecords } from './replica';
+import { LIVE_LIBRARY } from './preview-libraries';
 import { contentSyncMode, inspirationEnabled, receiveSource } from './config';
 import { PublishedCase } from './protocol';
 import { catalogMetadata, catalogKeywordScore, claimsForImages, pageCatalog, type CatalogFilters, type CatalogPage } from './catalog';
@@ -16,7 +17,9 @@ import {isSnapshotRelease,snapshotCatalogPage,assertSnapshotReadScope} from './s
 export function requireEnabled() { if(!inspirationEnabled()) throw new ApiException(503,'灵感库尚未启用，请联系管理员完成接入。'); }
 export function card(workspaceId:string, value:unknown,libraryId=workspaceId): InspirationCaseCard {
   const c=PublishedCase.parse(value);
-  const analysisAllowed=[c,...c.sources,...c.images].every(entity=>(entity.permissions as {analysis?:string}|undefined)?.analysis==='allowed');
+  // The live feed grants internal viewing and bookmarking only. Source-side
+  // analysis flags alone cannot authorize a transfer to a model provider.
+  const analysisAllowed=libraryId!==LIVE_LIBRARY && [c,...c.sources,...c.images].every(entity=>(entity.permissions as {analysis?:string}|undefined)?.analysis==='allowed');
   return {libraryId,caseId:c.case_id,revision:c.revision,title:c.title,summary:c.summary_zh,brandOrTeam:c.brand_or_team,analysisAllowed,...catalogMetadata(c),
     images:c.images.map(i=>({imageId:i.image_id,sourceId:i.source_id,url:`/api/workspaces/${encodeURIComponent(workspaceId)}/inspiration/cases/${encodeURIComponent(c.case_id)}/images/${encodeURIComponent(i.image_id)}?cachePolicy=2&revision=${c.revision}&libraryId=${encodeURIComponent(libraryId)}`})),
     sources:c.sources.map(s=>({sourceId:s.source_id,url:s.url})),claims:c.claims.map(x=>({claimId:x.claim_id,kind:x.kind,text:x.text,sourceIds:x.source_ids,imageIds:x.image_ids}))};

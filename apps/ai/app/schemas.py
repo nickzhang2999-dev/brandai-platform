@@ -991,6 +991,7 @@ from .inspiration_board_schemas import (
     InspirationBoard, InspirationBoardList, InspirationBoardResult, InspirationFacets,
 )
 from .omni_analysis_schemas import OmniAnalysisInput, OmniAnalysisSuggestion, OmniAnalysisResult, OmniAnalysisJob, OmniAnalysisConfig
+from .omni_center_schemas import OmniCenter, OmniProbeResult
 
 from .brand_kit_import_schemas import *  # noqa: F403 — mirrored additive BFF contracts
 from .brand_deletion_schemas import BrandDeletionCounts, BrandDeletionPreview, BrandDeletionInput, BrandDeletionResult

@@ -1,12 +1,26 @@
 import { InspirationReceiveReceipt, OmniCenter, OmniProbeResult, type OmniCenterTask, type OmniSettings } from "@brandai/contracts";
 import { prisma, type InspirationLibraryTask } from "@brandai/db";
 import { automaticStopped, readOmniSettings, receptionPaused } from "../omni-policy";
-import { receptionStopReason } from "./sync-status";
+import { DAILY_IMAGE_LIMIT_CODE, DAILY_IMAGE_LIMIT_MANUAL, IMAGE_BATCH_LIMIT_CODE, receptionStopReason } from "./sync-status";
 import { contentSyncMode, inspirationEnabled, receiveSource } from "./config";
 import { omniActionScope, probeKind } from "./omni-admin-actions";
 
 const taskFields = { id: true, status: true, updatedAt: true, expiresAt: true, resultJson: true } as const;
 type Task = Pick<InspirationLibraryTask, keyof typeof taskFields>;
+
+function receiveFailure(result: Task["resultJson"]) {
+  const code = result && typeof result === "object" && !Array.isArray(result) ? result.failureCode : null;
+  switch (code) {
+    case "SNAPSHOT_CAPACITY":
+      return "本批所需的暂存空间不足。请核对暂存上限和数据库可用空间，再继续接收。已有内容保留。";
+    case DAILY_IMAGE_LIMIT_CODE:
+      return DAILY_IMAGE_LIMIT_MANUAL;
+    case IMAGE_BATCH_LIMIT_CODE:
+      return "本批超过整日接收上限。首次导入请核对初始化版本和图片数，日常更新请联系发布方拆分批次。";
+    default:
+      return "接收未完成，请检查发布源和接收权限。";
+  }
+}
 
 function presentTask(row: Task | null, probe: boolean): OmniCenterTask | null {
   if (!row) return null;
@@ -16,21 +30,31 @@ function presentTask(row: Task | null, probe: boolean): OmniCenterTask | null {
     id: row.id, status: expired ? "FAILED" : row.status, at: row.updatedAt.toISOString(), message: null,
   };
   if (expired) return { ...task, message: "任务已超时。请先核对最新状态。" };
-  if (task.status === "PENDING" || task.status === "RUNNING") return task;
+  if (task.status === "PENDING" || task.status === "RUNNING") {
+    const detail = row.resultJson;
+    if (!probe && detail && typeof detail === "object" && !Array.isArray(detail)) {
+      if (detail.phase === "VALIDATING") task.message = "正在核对本批清单和分片，已有灵感仍可使用。";
+      if (detail.phase === "DOWNLOADING") task.message = "正在分批接收图片，全部核对后才会更新内容。";
+    }
+    return task;
+  }
   // Never relay provider messages, exception text, job inputs or credentials.
   if (!probe) {
     const stopReason = receptionStopReason(row.status, row.resultJson);
     if (stopReason) return { ...task, stopReason, message: stopReason === "paused" ? receptionPaused : automaticStopped };
-    return { ...task, message: task.status === "FAILED" ? "接收未完成，请检查发布源和接收权限。" : null };
+    return { ...task, message: task.status === "FAILED" ? receiveFailure(row.resultJson) : null };
   }
   const result = OmniProbeResult.safeParse(row.resultJson);
   if (!result.success) return { ...task, status: "FAILED", message: "连接测试没有可核实的结果。" };
   const tested = (s: string) => s === "connected" || s === "empty" ? true : s === "failed" ? false : null;
-  const publisher = tested(result.data.publisher), methods = tested(result.data.methods);
+  const publisher = tested(result.data.publisher), methods = ["search-only","detail-verified"].includes(result.data.methods) ? true : tested(result.data.methods);
   const failed = task.status === "FAILED" || publisher === false || methods === false || !(publisher || methods);
   const notes: string[] = [];
   if (result.data.publisher === "empty") notes.push("发布源可达，暂无发布。");
   if (result.data.methods === "empty") notes.push("方法服务可达，本次检索为空。");
+  if (result.data.methods === "search-only") notes.push("仅验证检索，未获准阅读方法详情。");
+  if (result.data.methods === "connected") notes.push("历史检索成功，详情尚未核实。");
+  if (result.data.methods === "detail-verified") notes.push("方法检索与版本详情已核对。");
   if (failed) notes.push("部分连接未通过，请检查部署和授权。");
   return { ...task, status: failed ? "FAILED" : "SUCCEEDED", publisher, methods, message: notes.join("") || null };
 }
@@ -45,9 +69,9 @@ function visibleCounts(task: Task | null, libraryId: string, source: string, act
 }
 
 /** Only the current authorized shared library may contribute task or release history. */
-export async function getOmniCenter(userId: string, saved?: OmniSettings): Promise<OmniCenter> {
+export async function getOmniCenter(userId: string, saved?: OmniSettings, setup = false): Promise<OmniCenter> {
   const settings = saved ?? await readOmniSettings();
-  const scope = await omniActionScope(userId);
+  const scope = await omniActionScope(userId, setup);
   const enabled = inspirationEnabled();
   const source = scope ? receiveSource("SHARED", scope.libraryId) : "unconfigured";
   const shared = scope && enabled ? scope.libraryId : null;
@@ -69,7 +93,7 @@ export async function getOmniCenter(userId: string, saved?: OmniSettings): Promi
         inputJson: { path: ["revision"], equals: settings.revision },
         AND: [
           { inputJson: { path: ["publisher"], equals: scope.canSync } },
-          { inputJson: { path: ["methods"], equals: scope.methodsConfigured && settings.policy.allowSearch } },
+          { inputJson: { path: ["methods"], equals: !!(scope.methodsConfigured || scope.probeOnly) && settings.policy.allowSearch } },
         ] },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: taskFields,
     }) : null,
@@ -78,7 +102,7 @@ export async function getOmniCenter(userId: string, saved?: OmniSettings): Promi
     ...settings,
     publisher: {
       source, enabled,
-      automaticAllowed: !!shared && source === "publisher" && !!scope?.canSync && contentSyncMode() === "automatic",
+      automaticAllowed: !setup && !!shared && source === "publisher" && !!scope?.canSync && contentSyncMode() === "automatic",
       canManage: !!shared && source === "publisher" && !!scope?.canSync,
       canSync: !!shared && source === "publisher" && !!scope?.canSync && settings.policy.receiveEnabled,
       lastSyncAt: state?.lastSyncAt?.toISOString() ?? null,
@@ -86,7 +110,7 @@ export async function getOmniCenter(userId: string, saved?: OmniSettings): Promi
       lastReceipt: shared && state?.lastSyncAt && success && success.updatedAt >= state.lastSyncAt
         ? visibleCounts(success, shared, source, state.activeRelease) : null,
     },
-    methods: { configured: !!scope?.methodsConfigured },
+    methods: { configured: !!scope?.methodsConfigured, ...(scope?.probeOnly && {probeOnly:true}) },
     canProbe: !!shared && !!scope?.canProbe,
     probe: presentTask(probe, true),
     sync: presentTask(sync, false),

@@ -2,8 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { BlockList } from 'node:net';
 import { dataScope } from '../../../runtime-data-scope.mjs';
 
-const libraryId = 'df-2-sol-open-design-201';
-const origin = 'https://df-2-sol-brandai-platform.geole.me';
+import { ARCHIVE_LIBRARY as libraryId, PREVIEW_ORIGIN as origin, previewLiveStage } from './preview-libraries';
 const hash = /^[a-f0-9]{64}$/;
 const privateIPv4 = new BlockList();
 privateIPv4.addSubnet('10.0.0.0', 8);
@@ -27,11 +26,12 @@ export function previewArchiveScope() {
   const env = process.env;
   const manifestSha256 = env.INSPIRATION_PREVIEW_ARCHIVE_MANIFEST_SHA256 ?? '';
   const planSha256 = env.INSPIRATION_PREVIEW_ARCHIVE_PLAN_SHA256 ?? '';
+  const originalBinding = env.INSPIRATION_CONTENT_SYNC_MODE === 'manual' &&
+    env.INSPIRATION_SHARED_LIBRARY_ID === libraryId && env.INSPIRATION_SHARED_SETUP_LIBRARY_ID === libraryId;
   if (env.VITE_GIT_BRANCH !== 'df-2-sol' || dataScope() !== 'novart_preview_df_2_sol' ||
       env.INSPIRATION_ENABLED !== 'true' || env.INSPIRATION_SNAPSHOT_V3_ENABLED !== 'true' ||
-      env.INSPIRATION_CONTENT_SYNC_MODE !== 'manual' ||
+      (!originalBinding && !previewLiveStage()) ||
       env.INSPIRATION_SHARED_PUBLISHER_TRANSPORT !== 'preview-archive' ||
-      env.INSPIRATION_SHARED_LIBRARY_ID !== libraryId || env.INSPIRATION_SHARED_SETUP_LIBRARY_ID !== libraryId ||
       !env.SOL_PILOT_USER_ID || env.INSPIRATION_SHARED_SETUP_OWNER_ID !== env.SOL_PILOT_USER_ID ||
       env.INSPIRATION_RECEIVER_ORIGIN !== origin ||
       !hash.test(manifestSha256) || !hash.test(planSha256)) {

@@ -2,6 +2,8 @@ import { dataScope } from '../../../runtime-data-scope.mjs';
 import { z } from 'zod';
 import type { ObjectStorageReader } from '../s3';
 import { previewArchiveScope } from './preview-archive-scope';
+import { ARCHIVE_LIBRARY, hasLivePublisherSettings, LIVE_LIBRARY } from './preview-libraries';
+import { livePublisher, type LivePublisher } from './live-publisher';
 
 export const inspirationEnabled = () => process.env.INSPIRATION_ENABLED === 'true';
 // Defaults retain the trial profile. Operator overrides stay within A's signed
@@ -34,6 +36,7 @@ export function receiverOrigin(): string | null {
 }
 type LibraryKind = 'WORKSPACE'|'SHARED';
 export type PublisherConnection =
+  | LivePublisher
   | { transport:'http'; baseUrl:string; token:string; keys:Record<string,string> }
   | { transport:'storage'; libraryId:string; storage:ObjectStorageReader; keys:Record<string,string> }
   | { transport:'preview-archive'; archive:ReturnType<typeof previewArchiveScope>; keys:Record<string,string> };
@@ -61,6 +64,11 @@ function readStoragePublisher(raw:string):ObjectStorageReader {
 }
 
 export function syncConfig(kind:LibraryKind='WORKSPACE', libraryId?:string):PublisherConnection|null {
+  // Resolve the dedicated reader before touching the legacy credential or
+  // trust set. Never retry an unknown shared library with a different reader.
+  if (libraryId === LIVE_LIBRARY) return kind === 'SHARED' ? livePublisher() : null;
+  if (kind === 'SHARED' && hasLivePublisherSettings() &&
+      (libraryId !== ARCHIVE_LIBRARY || process.env.INSPIRATION_SHARED_PUBLISHER_TRANSPORT !== 'preview-archive')) return null;
   const value = (kind==='SHARED'?process.env.INSPIRATION_SHARED_PUBLISHER_URL:process.env.INSPIRATION_PUBLISHER_URL)?.trim();
   const token = process.env.INSPIRATION_READ_TOKEN?.trim();
   const keys = JSON.parse(process.env.INSPIRATION_TRUSTED_KEYS_JSON || '{}') as Record<string,string>;

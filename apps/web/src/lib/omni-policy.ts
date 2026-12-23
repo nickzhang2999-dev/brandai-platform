@@ -1,6 +1,7 @@
 import { InspirationReceptionUpdate, OmniSettings, type OmniPolicy } from "@brandai/contracts";
 import { prisma, type Prisma } from "@brandai/db";
 import { ApiException } from "./api-exception";
+import { setupPublisherId } from "./inspiration/preview-libraries";
 
 // This is a ceiling on existing deployment permissions, never a credential or
 // a grant. Revision zero means the administrator has not changed the defaults.
@@ -53,7 +54,7 @@ export const automaticStopped = "已改为手动接收，原自动任务已停�
 const staleSettings = () => new ApiException(409, "Omni 设置已更新，请刷新后重新确认。");
 
 /** Both editors share one revision. The gallery may change only intake preferences. */
-export async function saveOmniSettings(userId: string, input: OmniSettings | InspirationReceptionUpdate, workspaceId?: string) {
+export async function saveOmniSettings(userId: string, input: OmniSettings | InspirationReceptionUpdate, workspaceId?: string, setup = false) {
   const before = await readOmniSettings();
   const { revision } = input;
   if (before.revision !== revision) throw staleSettings();
@@ -68,13 +69,22 @@ export async function saveOmniSettings(userId: string, input: OmniSettings | Ins
     policy = { ...before.policy, receiveEnabled, autoSync, intervalMinutes };
   }
   const prior = before.policy;
+  if (setup) {
+    // Trial intake may only pause/resume. The archive never inherits a live
+    // sync schedule, and this control cannot enable methods or image analysis.
+    libraryId = setupPublisherId() ?? undefined;
+    if (!libraryId || workspaceId || !("policy" in input) ||
+        (Object.keys(prior) as (keyof OmniPolicy)[]).some(key => key !== "receiveEnabled" && policy[key] !== prior[key]))
+      throw staleSettings();
+  }
   if (libraryId || policy.receiveEnabled !== prior.receiveEnabled || policy.autoSync !== prior.autoSync ||
       policy.intervalMinutes !== prior.intervalMinutes) {
     const { sharedLibraryId } = await import("./inspiration/library");
     const { canManageReception } = await import("./inspiration/omni-admin-actions");
     const { contentSyncMode } = await import("./inspiration/config");
     libraryId ??= sharedLibraryId() ?? undefined;
-    if (!libraryId || !await canManageReception(userId, libraryId, workspaceId))
+    if (!libraryId || !(setup ? await canManageReception(userId, libraryId, workspaceId, true) :
+        await canManageReception(userId, libraryId, workspaceId)))
       throw new ApiException(403, "当前账号或发布源不允许修改接收设置。");
     if (contentSyncMode() !== "automatic" && ((!prior.autoSync && policy.autoSync) || prior.intervalMinutes !== policy.intervalMinutes))
       throw new ApiException(409, "当前部署仅允许手动接收，请刷新后重新确认。");

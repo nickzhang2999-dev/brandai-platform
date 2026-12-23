@@ -91,7 +91,7 @@ async function stagePart(lease:Lease,descriptor:SnapshotPartDescriptor,part:Snap
 
 /** Aggregate metadata in SQL, never collect all image buffers or all part bodies. */
 async function checkInventory(tx:Tx,sessionId:string,manifest:SnapshotManifest){
-  const [counts]=await tx.$queryRaw<Array<{records:bigint;uniqueCases:bigint;images:bigint;imageBytes:bigint;missing:bigint;conflicts:bigint}>>`
+  const [counts]=await tx.$queryRaw<Array<{records:bigint;uniqueCases:bigint;images:bigint;imageBytes:bigint;missing:bigint;missingBytes:bigint;conflicts:bigint}>>`
     WITH parts AS (SELECT "libraryId","partHash" FROM "InspirationSnapshotImportPart" WHERE "importId"=${sessionId}),
     entries AS (SELECT e."caseId" FROM "InspirationSnapshotCatalogEntry" e JOIN parts p USING("libraryId","partHash")),
     objects AS (SELECT o.* FROM "InspirationSnapshotPartObject" o JOIN parts p USING("libraryId","partHash")),
@@ -100,9 +100,13 @@ async function checkInventory(tx:Tx,sessionId:string,manifest:SnapshotManifest){
     SELECT (SELECT count(*) FROM entries) records,(SELECT count(DISTINCT "caseId") FROM entries) "uniqueCases",
       count(*) images,coalesce(sum(o.size),0)::bigint "imageBytes",
       count(*) FILTER(WHERE c.sha256 IS NULL) missing,
+      coalesce(sum(o.size) FILTER(WHERE c.sha256 IS NULL),0)::bigint "missingBytes",
       count(*) FILTER(WHERE o.variants<>1 OR (c.sha256 IS NOT NULL AND (c.size,c.mime,c.width,c.height) IS DISTINCT FROM (o.size,o.mime,o.width,o.height))) conflicts
     FROM unique_objects o LEFT JOIN "InspirationSnapshotObject" c USING("libraryId",sha256)`;
   if(!counts||Number(counts.records)!==manifest.records_count||counts.records!==counts.uniqueCases||Number(counts.images)!==manifest.image_count||Number(counts.imageBytes)!==manifest.image_bytes||counts.conflicts!==0n)throw new Error('snapshot_inventory_mismatch');
+  // All parts are staged. Include other releases' footprint, but never count
+  // a shared image or an already downloaded part twice when resuming.
+  if(counts.missingBytes>0n && await occupiedBytes(tx,manifest.recipient.library_id)+Number(counts.missingBytes)>stagingLimit())throw new CapacityLimit();
   return Number(counts.missing);
 }
 
@@ -145,7 +149,8 @@ async function activate(library:LibraryScope,lease:Lease,manifest:SnapshotManife
         AND NOT (${JSON.stringify(state.withdrawn)}::jsonb ? e."caseId")`;
     if(!dailyReceiptsEnabled(library.ownerId))throw new Error('snapshot_daily_receipts_required');
     const policy=await beginDailyReceipt(tx,library.ownerId);
-    await recordSnapshotDailyReceipt(tx,{ownerId:library.ownerId,libraryId:library.id,releaseId:manifest.release_id,hashes:hashes.map(r=>r.sha256),target:policy.target});
+    await recordSnapshotDailyReceipt(tx,{ownerId:library.ownerId,libraryId:library.id,releaseId:manifest.release_id,
+      signedImageCount:manifest.image_count,hashes:hashes.map(r=>r.sha256),target:policy.target});
     // Permission/lease changes during metadata and ledger work roll back all
     // writes, including receipts. No slow I/O is permitted in this callback.
     await fenced(tx,lease);await beforeActivate(tx);
@@ -175,6 +180,9 @@ export async function syncSnapshotTick(library:LibraryScope,options:SnapshotTick
   const lease:Lease={id:claimed.id,libraryId:library.id,workerId:options.workerId,epoch:claimed.leaseEpoch},manifest=claimed.manifest as unknown as SnapshotManifest;
   const canTake=(size:number)=>objects<maxObjects&&bytes+size<=maxBytes&&Date.now()-started<maxMs;
   try{
+    // The signed inventory alone is a lower bound, even on an empty library.
+    // Reject an impossible import before reading any part or image payload.
+    if(manifest.parts.reduce((total,part)=>total+part.size,manifest.image_bytes)>stagingLimit())throw new CapacityLimit();
     for(let ordinal=claimed.nextPart;ordinal<manifest.parts.length;ordinal++){
       options.signal?.throwIfAborted();const descriptor=manifest.parts[ordinal]!;if(!canTake(descriptor.size))break;
       const cached=await prisma.inspirationSnapshotCatalogPart.findUnique({where:{libraryId_sha256:{libraryId:library.id,sha256:descriptor.sha256}}});

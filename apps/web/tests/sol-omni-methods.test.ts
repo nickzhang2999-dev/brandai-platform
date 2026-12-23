@@ -1,9 +1,14 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SolDesignPlan } from "@brandai/contracts";
+import { bindOmniProposals } from "@/lib/sol-method-proposal";
+import { methodDraftsAsText, requireMethodAttributions } from "@/lib/sol-method-research";
+import { omniDigest } from "@/lib/sol-omni-methods-protocol";
+import { readOmniSecret } from "@/lib/sol-omni-reader";
 import {
   createOmniMethodTool, omniMethodKeysBound, omniMethodsEnabled, omniWorkerMethodsEnabled,
-  recheckOmniMethods, type OmniMethodKey,
+  omniProbeEnabled, omniReaderReady, omniVerificationWorkerWorkspace, probeOmniMethodAccess, recheckOmniMethods, type OmniMethodKey,
 } from "@/lib/sol-omni-methods";
 import { scope, library, url, token, tokenPath, http, fakeFile, search, detail, response, stubReader, resetReader } from "./sol-omni-methods-fixture";
 
@@ -79,11 +84,59 @@ describe("preview method scope", () => {
     process.argv[1] = "/app/apps/web/src/lib/workers/index.ts";
     vi.stubEnv("DF_WORKER_ROLE", "generate");
     expect(await turn().search({ q: "系列" })).toEqual({ status: "disabled" });
+    vi.stubEnv("DF_WORKER_ROLE", undefined);
+    expect(await omniReaderReady(scope)).toBe(false);
+    expect(await turn().search({ q: "系列" })).toEqual({ status: "disabled" });
     expect(open).not.toHaveBeenCalled();
     expect(http).not.toHaveBeenCalled();
   });
 
+  it("keeps the case and method mounts distinct and rejects mixed path and fingerprint pairs", async () => {
+    const methods = { file: tokenPath, sha: omniDigest(token) };
+    const value = "synthetic-case-reader-only-placeholder";
+    const cases = { file: tokenPath + "_cases", sha: omniDigest(value) };
+    vi.stubEnv("INSPIRATION_LIVE_READ_TOKEN_FILE", cases.file);
+    vi.stubEnv("INSPIRATION_LIVE_READ_TOKEN_SHA256", cases.sha);
+    expect(await readOmniSecret({ ...methods, sha: cases.sha })).toBeNull();
+    expect(await readOmniSecret({ ...cases, sha: methods.sha })).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+    expect(await omniReaderReady(scope)).toBe(true);
+    fakeFile(value + "\r\n");
+    expect(await readOmniSecret(cases)).toBe(value);
+    vi.stubEnv("DF_WORKER_ROLE", "generate");
+    expect(await readOmniSecret(cases)).toBeNull();
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects path aliases and duplicate digests before either reader opens a file", async () => {
+    const methods = { file: tokenPath, sha: omniDigest(token) };
+    const cases = { file: tokenPath + "_cases", sha: "f".repeat(64) };
+    vi.stubEnv("INSPIRATION_LIVE_READ_TOKEN_FILE", tokenPath.replace("/secrets/", "/secrets/./"));
+    vi.stubEnv("INSPIRATION_LIVE_READ_TOKEN_SHA256", cases.sha);
+    expect(omniWorkerMethodsEnabled(scope)).toBe(false);
+    expect(await omniReaderReady(scope)).toBe(false);
+    expect(await readOmniSecret({ file: process.env.INSPIRATION_LIVE_READ_TOKEN_FILE!, sha: cases.sha })).toBeNull();
+    vi.stubEnv("INSPIRATION_LIVE_READ_TOKEN_FILE", cases.file);
+    vi.stubEnv("INSPIRATION_LIVE_READ_TOKEN_SHA256", methods.sha);
+    expect(await readOmniSecret({ ...cases, sha: methods.sha })).toBeNull();
+    expect(await turn().search({q:"系列"})).toMatchObject({status:"disabled"});
+    expect(open).not.toHaveBeenCalled();
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it("discards a response if a case mount conflicts with the method identity during the read", async () => {
+    const reader = turn();
+    http.mockImplementationOnce(async () => {
+      vi.stubEnv("INSPIRATION_LIVE_READ_TOKEN_SHA256", omniDigest(token));
+      return response(search);
+    });
+    expect(await reader.search({ q: "系列" })).toEqual({ status: "disabled" });
+    expect(reader.remember).not.toHaveBeenCalled();
+    expect(http).toHaveBeenCalledOnce();
+  });
+
   it.each([
+    [token, 0o600, true], [token, 0o500, true], [token, 0o000, true],
     [token, 0o644, true], [token, 0o400, false], ["x".repeat(36), 0o400, true], ["x".repeat(515), 0o400, true],
     ["x".repeat(31), 0o400, true], [token + "\n" + "another-secret", 0o400, true],
   ] as const)("rejects invalid reader files (%#) before sending", async (value, mode, regular) => {
@@ -95,7 +148,127 @@ describe("preview method scope", () => {
   });
 });
 
+describe("preview method probe", () => {
+  const probe = (allowRead = true, validate = async () => {}) =>
+    probeOmniMethodAccess(scope, new AbortController().signal, validate, allowRead);
+
+  it("only reports connected after following a scoped search hit to an active, matching detail", async () => {
+    http.mockResolvedValueOnce(response(search)).mockResolvedValueOnce(response(detail));
+    expect(await probe()).toBe("connected");
+    expect(http.mock.calls.map(([target]) => target)).toEqual([
+      url + "?q=%E6%9E%84%E5%9B%BE&offset=0&limit=3", url + "/" + detail.method_id + "?version=1",
+    ]);
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
+  it("can check the fixed route before model authorization without granting a research turn or reopening a brief", async () => {
+    const earlier = turn();
+    await find(earlier);
+    const hit = earlier.remember.mock.calls[0]![0][0]!;
+    vi.stubEnv("SOL_OMNI_METHODS_ENABLED", "false");
+    vi.stubEnv("SOL_OMNI_METHODS_PROBE_ENABLED", "true");
+    expect(omniProbeEnabled(scope)).toBe(true);
+    expect(omniProbeEnabled({ ...scope, userId: "other" })).toBe(false);
+    expect(omniMethodsEnabled(scope)).toBe(false);
+    expect(omniWorkerMethodsEnabled(scope)).toBe(false);
+    expect(await omniReaderReady(scope)).toBe(false);
+    expect(omniVerificationWorkerWorkspace()).toBeNull();
+    expect(await recheckOmniMethods(scope, [hit])).toBe(false);
+    expect(await turn().search({ q: "系列" })).toEqual({ status: "disabled" });
+    http.mockResolvedValueOnce(response(search)).mockResolvedValueOnce(response(detail));
+    expect(await probe()).toBe("connected");
+    expect(omniMethodKeysBound(scope, [hit])).toBe(false);
+    expect(earlier.exposedFailed()).toBe(true);
+    expect(http).toHaveBeenCalledTimes(3);
+  });
+
+  it("discards a probe-only response if the deployment turns the diagnostic off", async () => {
+    vi.stubEnv("SOL_OMNI_METHODS_ENABLED", "false");
+    vi.stubEnv("SOL_OMNI_METHODS_PROBE_ENABLED", "true");
+    http.mockImplementationOnce(async () => {
+      vi.stubEnv("SOL_OMNI_METHODS_PROBE_ENABLED", "false");
+      return response(search);
+    });
+    expect(await probe()).toBe("failed");
+    expect(omniProbeEnabled(scope)).toBe(false);
+    expect(await probe()).toBe("failed");
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it("distinguishes empty and search-only access without opening a detail", async () => {
+    http.mockResolvedValueOnce(response({ items: [], has_more: false })).mockResolvedValueOnce(response(search));
+    expect(await probe()).toBe("empty");
+    expect(await probe(false)).toBe("search-only");
+    expect(http).toHaveBeenCalledTimes(2);
+    for (const [target] of http.mock.calls) expect(String(target)).toContain("/methods?q=");
+  });
+
+  it("does not fall through to another method on withdrawal, stale version, or invalid evidence", async () => {
+    const page = { ...search, items: [...search.items, { ...search.items[0], method_id: "em_" + "b".repeat(32) }] };
+    for (const denied of [response({}, 403), response({}, 404), response({ ...detail, current_version: 2 }),
+      response({ ...detail, evidence: [] })]) {
+      http.mockResolvedValueOnce(response(page)).mockResolvedValueOnce(denied);
+      expect(await probe()).toBe("failed");
+    }
+    expect(http).toHaveBeenCalledTimes(8);
+  });
+
+  it("rechecks access between requests and discards replies after revocation", async () => {
+    let revoked = false;
+    const validate = async () => { if (revoked) throw new Error("unavailable"); };
+    http.mockImplementationOnce(async () => { revoked = true; return response(search); });
+    expect(await probe(true, validate)).toBe("failed");
+    expect(http).toHaveBeenCalledOnce();
+    revoked = false;
+    http.mockResolvedValueOnce(response(search)).mockImplementationOnce(async () => { revoked = true; return response(detail); });
+    expect(await probe(true, validate)).toBe("failed");
+    expect(http).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe("method search, observation, and per-turn limits", () => {
+  it("binds two synthetic hypotheses to their own text drafts and isolates a withdrawn source at reopen", async () => {
+    const methods = turn();
+    const edge = {
+      ...search.items[0]!, method_id: "em_" + "b".repeat(32), problem: "暗背景中如何看清深色提手",
+      design_move: { keep: "保留完整轮廓", vary: ["边光强度", "距离"] },
+      principle: "用两段边光分离背景", new_inference: "避免整圈描边", test: "放大检查材质",
+    };
+    const { match_reason, ...edgeSummary } = edge;
+    const second = {
+      ...detail, ...edgeSummary, fails_when: ["亮边遮盖材质"],
+      evidence: [{ ...detail.evidence[0], ref: "o3", revision: 4, observation: "提手两侧较暗。" }],
+    };
+    const first = { ...detail, evidence: [{ ...detail.evidence[0], ref: "o3", revision: 3 }] };
+    http.mockResolvedValueOnce(response({ items: [search.items[0], { ...edgeSummary, match_reason }], has_more: false }))
+      .mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response(second));
+    const page = await methods.search({ q: "构图", medium: "海报" });
+    if (page.status !== "found") throw new Error("expected method candidates");
+    const items = [
+      { title: "三色系列", ratio: "4:5", direction: "同款三色共用视觉中心。",
+        methodUses: [{ methodRef: page.items[0]!.methodRef, application: "统一标题位置", check: "窄幅裁切后重新排版" }] },
+      { title: "暗色细节", ratio: "4:5", direction: "提手两侧保留留白。",
+        methodUses: [{ methodRef: page.items[1]!.methodRef, application: "两段短边光", check: "材质消失则减弱亮度" }] },
+    ];
+    const bind = () => SolDesignPlan.parse(bindOmniProposals({ design: { items } }, methods).design);
+    expect(bind).toThrow("unverified method");
+    for (const [index, item] of page.items.entries()) {
+      const read = await methods.read({ methodRef: item.methodRef });
+      expect(read).toMatchObject({ status: "read", method: { validation: "hypothesis", application_evidence_count: 0,
+        evidence: [{ ref: "o3", revision: index + 3 }] } });
+    }
+    const review = methodDraftsAsText({ design: bind() });
+    const keys = page.items.map(item => methods.resolve(item.methodRef)!);
+    requireMethodAttributions(review, keys);
+    expect(review.directions?.items.map(item => item.methodUses?.[0]?.methodId)).toEqual([first.method_id, second.method_id]);
+    expect(review.editInstruction).toBeNull();
+    expect(review).not.toHaveProperty("design");
+    expect(() => requireMethodAttributions(review, [keys[0]!])).toThrow();
+    http.mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response({}, 404)).mockResolvedValueOnce(response(first));
+    expect(await recheckOmniMethods(scope, keys)).toBe(false);
+    expect(await recheckOmniMethods(scope, [keys[0]!])).toBe(true);
+  });
+
   it("only sends permitted terms to the pinned GET routes; only read details are adoptable", async () => {
     const tool = turn();
     const ref = await find(tool);

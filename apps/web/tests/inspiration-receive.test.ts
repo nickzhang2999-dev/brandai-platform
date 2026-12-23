@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ReceiveProgress, ReceiveSummary, receiveTime } from '../src/app/inspiration/inspiration-receive-summary';
 import {DAILY_IMAGE_LIMIT_AUTOMATIC,DAILY_IMAGE_LIMIT_MANUAL} from '../src/lib/inspiration/sync-status';
 import { InspirationReceiveStatus } from '@brandai/contracts';
 const mocks=vi.hoisted(()=>({ user:vi.fn(), role:vi.fn(), find:vi.fn(), create:vi.fn(), update:vi.fn(), upsert:vi.fn(), lock:vi.fn(), transaction:vi.fn(), enabled:vi.fn(), configured:vi.fn(), resolve:vi.fn(), ownerSetupReady:vi.fn() }));
@@ -31,6 +34,83 @@ beforeEach(()=>{
   mocks.transaction.mockImplementation((fn)=>{const next=tail.then(()=>fn({inspirationState:{upsert:mocks.upsert},inspirationLibraryTask:{findFirst:mocks.find,create:mocks.create,updateMany:mocks.update}}));tail=next.catch(()=>{});return next;});
 });
 afterEach(()=>vi.useRealTimers());
+
+describe('gallery reception evidence', () => {
+  const checked = '2026-11-02T05:45:00Z', changed = '2026-11-02T05:10:00Z';
+  const estimate = '2026-11-02T06:15:00Z';
+  function publisher() {
+    const receipt = { source: 'publisher', fromReleaseId: 'a', toReleaseId: 'a',
+      added: 0, updated: 0, removed: 0, unchanged: 7, newImages: 0, initializedImages: 0 };
+    const current = { id: 'current', status: 'SUCCEEDED', updatedAt: checked, error: null, receipt };
+    return InspirationReceiveStatus.parse({
+      enabled: true, configured: true, source: 'publisher', mode: 'automatic', canReceive: false,
+      sourceLibrary: { kind: 'SHARED', id: 'company' },
+      task: { ...current, createdAt: checked, expiresAt: null },
+      reception: { revision: 1, receiveEnabled: true, autoSync: true, intervalMinutes: 30,
+        canManage: false, automaticAllowed: true, lastSyncAt: checked, lastReceipt: receipt,
+        history: [current, { ...current, id: 'older', updatedAt: changed,
+          receipt: { ...receipt, removed: 1 } }] },
+    });
+  }
+  const render = (data: InspirationReceiveStatus, awaiting = false, needsAttention = false) =>
+    renderToStaticMarkup(createElement(ReceiveSummary, { data, awaiting, needsAttention }));
+
+  it('distinguishes a successful no-change check from the most recent removal and an estimated check for a viewer', () => {
+    const html = render(publisher());
+    for (const text of ['Omni 发布源', '0 个案例', receiveTime(checked), receiveTime(changed), receiveTime(estimate)])
+      expect(html).toContain(text);
+    expect(html).not.toContain('<button');
+  });
+
+  it('does not turn old, failed or other-source receipts into current counts or changes', () => {
+    const data = publisher(), config = data.reception!;
+    config.lastReceipt = null;
+    config.history[1]!.receipt!.source = 'archive';
+    expect(render(data)).toContain('暂无统计');
+    expect(render(data)).toContain('暂无可核实记录');
+    config.history[1]!.receipt!.source = 'publisher';
+    config.history[1]!.status = 'FAILED';
+    expect(render(data)).not.toContain(receiveTime(changed));
+    config.history = [];
+    config.lastSyncAt = null;
+    expect(render(data)).toContain('暂无记录');
+    expect(render(data)).not.toContain('0 个案例');
+  });
+
+  it('keeps schedule preferences separate from an active automatic publisher', () => {
+    const data = publisher();
+    data.mode = 'manual';
+    data.reception!.automaticAllowed = false;
+    expect(render(data)).toContain('仅预设');
+    expect(render(data)).not.toContain('预计下次检查');
+    data.source = 'archive';
+    expect(render(data)).toContain('固定归档');
+    expect(render(data)).not.toMatch(/仅预设|预计下次检查|Omni 发布源|0 个案例/);
+    data.source = 'publisher';
+    data.reception!.receiveEnabled = false;
+    expect(render(data)).not.toMatch(/仅预设|预计下次检查/);
+  });
+
+  it('withholds next-check estimates on unresolved, failed or overdue work', () => {
+    const data = publisher();
+    expect(render(data, true)).not.toContain(receiveTime(estimate));
+    expect(render(data, false, true)).not.toContain(receiveTime(estimate));
+    data.task!.status = 'FAILED';
+    expect(render(data)).toContain('待后台确认');
+    vi.setSystemTime(new Date('2026-11-02T06:20:00Z'));
+    expect(render(publisher())).not.toContain(receiveTime(estimate));
+  });
+
+  it('uses elapsed time and never shows a renewable batch deadline as a completion time', () => {
+    const task = publisher().task!;
+    task.status = 'RUNNING';
+    task.expiresAt = '2026-11-02T06:06:00Z';
+    const html = renderToStaticMarkup(createElement(ReceiveProgress, { task }));
+    expect(html).toContain('已提交 15 分钟');
+    expect(html).toContain('可离开页面');
+    expect(html).not.toContain('最迟');
+  });
+});
 
 describe('one-click workspace-scoped inspiration reception',()=>{
   it('rejects a stale tab on read and requires the authenticated page identity before every queue write',async()=>{
