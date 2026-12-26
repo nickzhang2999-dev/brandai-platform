@@ -565,7 +565,12 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
     await choices.nth(1).waitFor();
     for(const [i,f] of frames.entries()) {
       const content=await choices.nth(i).innerText();
-      assert.ok(content.includes(headingId(f)) && content.includes(frameId(f)) && content.includes(title));
+      const choice=current.candidates[i], heading=item(movedDoc,headingId(f));
+      assert.equal(choice.id,headingId(f));
+      assert.equal(choice.frameId,frameId(f));
+      const frameLabel=(f.w===f.h?'方形':'横向')+' · '+f.w+' × '+f.h;
+      assert.ok(content.includes(headingId(f)) && content.includes(title),content);
+      assert.ok(content.includes('画框 '+frameLabel) && content.includes('位置 ('+heading.x+', '+heading.y+')'),content);
     }
     await screenshot('04-clarification');
     check('pointer-drag-persists-before-current-revision-search-and-two-title-choices');
