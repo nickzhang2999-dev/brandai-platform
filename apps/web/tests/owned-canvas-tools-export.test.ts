@@ -103,6 +103,10 @@ describe("owned tools self-contained export", () => {
     const document = scene([item("frame", { kind: "frame", w: 300, h: 200 })]);
     expect(await exportOwnedSvg(document, { pngResolution: 2, frameId: "shape:frame" })).toContain('width="300" height="200" viewBox="0 0 300 200"');
   });
+  it("drops floating-point noise at a frame edge without rounding away a genuine fractional extent", () => {
+    const document = scene([item("frame", { kind: "frame", w: 1408.001, h: 720 * 1.1 })]);
+    expect(getOwnedBounds(document, { frameId: "shape:frame" })).toEqual({ x: 0, y: 0, w: 1409, h: 792 });
+  });
 
   it("lets a single-image raster tool omit group siblings without changing normal group export", () => {
     const document = scene([item("image", { kind: "image", url: "/image.png", groupId: "group:one" }), item("text", { kind: "text", text: "sibling", groupId: "group:one" })]);

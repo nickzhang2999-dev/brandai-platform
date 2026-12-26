@@ -37,6 +37,7 @@ import { recordUsage } from "./usage";
 import { z } from "zod";
 import { archivedBrandRuleCount,checkArchivedBrief,prepareSolGenerationPrompt,promptSha256,readGenerationInputAudit,solDraftHasExcludedCopy,type GenerationInputAudit } from "./sol-generation-input";
 import { posterCopyPolicy } from "./sol-poster-copy";
+import { solGenerationSize, solGenerationSizeIssue } from "./sol-generation-size";
 import { directionGoal } from "./sol-brief-goal";
 import { PosterSources, asSourceKey, searchPosterSources, sourceView, readReferenceEvidence, requireSelectedResearch, requireSelectedSource, sameSource } from "./sol-poster-references";
 import { planSessionBrief, requireSolSessionLog, SessionBinding, SolSessionReplyError, type SolTextSkill } from "./sol-brief-session";
@@ -887,6 +888,8 @@ async function preparePosterDrafts(tx:Prisma.TransactionClient,workspaceId:strin
   if(ledger.stopped || (view.planningRecord?.planner==="dsh" && ledger.ids.length+roles.filter(role=>!ids[role]).length>SOL_IMAGE_LIMIT))
     throw new ApiException(409,"任务已终止或已用完四次出图额度。");
   const userRequest = session.designNotes ?? input.conversation?.message ?? "";
+  const sizeIssue = view.design && solGenerationSizeIssue(view.design, input.conversation?.message);
+  if (sizeIssue) throw new ApiException(422, sizeIssue);
   const copy=posterCopyPolicy(userRequest,facts.approvedCopy);
   const descriptors=view.result && {appearance:["商品外观海报",view.result.choices.appearance],scene:["商品使用场景海报",view.result.choices.scene],detail:["商品卖点细节海报",view.result.choices.detail]} as const;
   const pending=roles.filter(role=>!ids[role]).map(role=>{
@@ -900,7 +903,7 @@ async function preparePosterDrafts(tx:Prisma.TransactionClient,workspaceId:strin
   if(conflicts.length)throw new ApiException(422,conflicts.join("、")+"的画面文字仍包含本轮排除的文案，请修改对应方案后再确认。");
   const bundled = (view.design?.items.length ?? roles.length) > 1;
   const prepared=pending.map(({role,item,label,composition})=>{
-    const sizeSelection = { ratioKey:item?.ratio ?? "1:1", resolutionTier:"1K" } as const;
+    const { sizeSelection, requestedSize } = solGenerationSize(item?.ratio);
     try{
       const compiled=prepareSolGenerationPrompt(
         {title:label,direction:composition,ratio:sizeSelection.ratioKey,techniques:item?.techniques},
@@ -909,7 +912,7 @@ async function preparePosterDrafts(tx:Prisma.TransactionClient,workspaceId:strin
           legacyPurpose:!item},
         evidence,
       );
-      return {role,label,composition,sizeSelection,...compiled};
+      return {role,label,composition,sizeSelection,requestedSize,...compiled};
     }catch(error){
       if(error instanceof ApiException)
         throw new ApiException(error.status,"第 "+(posterRoles.indexOf(role)+1)+" 稿 · "+error.message);
@@ -943,7 +946,7 @@ export async function inspectPosterDrafts(workspaceId:string,projectId:string,us
       const ids=view.deliveries ?? (view.imageSet ? Object.values(view.imageSet) : view.imageRequestId ? [view.imageRequestId] : []);
       const requests=await tx.studioGenerationRequest.findMany({where:{workspaceId,projectId,userId,id:{in:ids}},
         select:{id:true,prompt:true,sizeSelection:true,artifacts:{where:{workspaceId,projectId,userId,status:"SUCCEEDED"},
-          select:{versionId:true,sha256:true,version:{select:{params:true}}}}}});
+          select:{versionId:true,sha256:true,version:{select:{params:true,width:true,height:true}}}}}});
       return {briefId:row.id,accepted:ids.map(id=>{
         const req=requests.find(r=>r.id===id);
         if(!req)throw new ApiException(409,"原生成请求无法核对。");
@@ -951,6 +954,7 @@ export async function inspectPosterDrafts(workspaceId:string,projectId:string,us
         return {requestId:id,acceptedPrompt:canReadOriginal?req.prompt:null,acceptedPromptSha256,size:req.sizeSelection,
           audit:canReadOriginal?readGenerationInputAudit(row.resultJson,id):null,
           archives:req.artifacts.filter(a=>a.versionId).map(a=>({versionId:a.versionId,sha256:a.sha256,
+            width:a.version?.width ?? null,height:a.version?.height ?? null,
             appliedBrandRuleCount:archivedBrandRuleCount(a.version?.params),provider:checkArchivedBrief(a.version?.params,acceptedPromptSha256)}))};
       })};
     }
@@ -960,7 +964,7 @@ export async function inspectPosterDrafts(workspaceId:string,projectId:string,us
     const roles=view.design ? posterRoles.slice(0,view.design.items.length) : posterRoles;
     const {prepared,ids,brandRulesHash,brandRuleCount,doc}=await preparePosterDrafts(tx,workspaceId,projectId,userId,row,view,roles,confirmation,true);
     return {briefId:row.id,documentRevision:doc.revision,brandRulesHash,brandRuleCount,previouslyAccepted:ids,
-      drafts:prepared.map(({role,label,composition,sizeSelection,prompt,audit})=>({role,title:label,direction:composition,
+      drafts:prepared.map(({role,label,composition,sizeSelection,requestedSize,prompt,audit})=>({role,title:label,direction:composition,size:sizeSelection,requestedSize,
         ratio:sizeSelection.ratioKey,prompt,...audit}))};
   },{isolationLevel:"RepeatableRead"});
 }
@@ -1024,7 +1028,7 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
     const jobs:{id:string;job:GenerateJobData}[]=[];
     const confirmedAt=new Date().toISOString();
     const newAudits:GenerationInputAudit[]=[];
-    for(const {role,label,composition,sizeSelection,prompt,audit} of prepared){
+    for(const {role,label,composition,sizeSelection,requestedSize,prompt,audit} of prepared){
       const request = StudioGenerationInput.parse({ projectId, mutationId: randomUUID(), prompt, sizeSelection,
         documentRevision: doc.revision, workflowRevision: workflow?.workflowRevision ?? 0 });
       const native = await acceptStudioGeneration(tx, { workspaceId, userId, projectId, mutationId: request.mutationId }, request,
@@ -1035,7 +1039,7 @@ async function confirmPosterImages(workspaceId:string, projectId:string, userId:
             width: material.width, height: material.height, purpose: "ADAPTIVE" },
             ...(style ? [{referenceId: style.assetId, assetId: style.assetId, assetSha256: style.assetSha256, name: style.name,
               width: style.width, height: style.height, ...(style.versionId && {versionId: style.versionId}), purpose: "REFERENCE" as const}] : [])],
-          intent: { action: "generate", referenceIds: style ? [assetId, style.assetId] : [assetId], targetReferenceId: null, requestedSize: null,
+          intent: { action: "generate", referenceIds: style ? [assetId, style.assetId] : [assetId], targetReferenceId: null, requestedSize,
             prompt, clarification: null, sizeSource: "default", sizeSelection, parser: "safe-rules-v1" } });
       ids[role]=native.id;
       newAudits.push({version:1,requestId:native.id,role,title:label,ratio:sizeSelection.ratioKey,direction:composition,

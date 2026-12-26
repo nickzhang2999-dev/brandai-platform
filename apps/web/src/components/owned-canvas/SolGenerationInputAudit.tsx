@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { SolPosterReceipt } from "@brandai/contracts";
+import { StudioGenerationSizeSelection, type SolPosterReceipt } from "@brandai/contracts";
+import { plannedPixelLabel } from "../../lib/sol-generation-size";
 import type { inspectPosterDrafts } from "../../lib/sol-poster-brief";
 
 type AuditResponse=Awaited<ReturnType<typeof inspectPosterDrafts>>;
@@ -39,16 +40,25 @@ export function SolGenerationInputAudit({endpoint,userId,row,mode}:{endpoint:str
       if(!request.signal.aborted)setBusy(false);
     }
   }
-  const rows=data?.accepted?.map((r,i)=>({
-    title:r.audit?.title ?? row.design?.items[i]?.title ?? roleNames[i],prompt:r.acceptedPrompt,
-    hash:r.acceptedPromptSha256,brandRuleCount:r.audit?.brandRuleCount,brandRulesHash:r.audit?.brandRulesHash,audit:r.audit,requestId:r.requestId,archives:r.archives,
-  })) ?? data?.drafts?.map(r=>({title:r.title,prompt:r.prompt,hash:r.promptSha256,brandRuleCount:data?.brandRuleCount,brandRulesHash:data?.brandRulesHash,audit:r,requestId:null,archives:[]}));
+  const rows=data?.accepted?.map((r,i)=>{
+    // Never apply today's default to an old or incomplete receipt.
+    const selection=StudioGenerationSizeSelection.safeParse(r.size);
+    return {
+      sizeLabel:selection.success ? "受理档位 "+selection.data.resolutionTier+" · "+selection.data.ratioKey : "受理档位未记录",
+      title:r.audit?.title ?? row.design?.items[i]?.title ?? roleNames[i],prompt:r.acceptedPrompt,
+      hash:r.acceptedPromptSha256,brandRuleCount:r.audit?.brandRuleCount,brandRulesHash:r.audit?.brandRulesHash,audit:r.audit,requestId:r.requestId,archives:r.archives,
+    };
+  }) ?? data?.drafts?.map(r=>({
+    title:r.title,prompt:r.prompt,hash:r.promptSha256,brandRuleCount:data?.brandRuleCount,brandRulesHash:data?.brandRulesHash,audit:r,requestId:null,archives:[],
+    sizeLabel:r.requestedSize && r.size ? plannedPixelLabel(r.requestedSize,r.size.resolutionTier) : "预计归档尺寸未记录",
+  }));
   return <details className="my-1" onToggle={e=>{if(e.target===e.currentTarget){if(e.currentTarget.open)void read();else close();}}}>
     <summary>{mode==="accepted"?"核对归档稿生成输入":"预览逐稿生成输入（不调用模型）"}</summary>
     {busy && <p role="status">正在读取逐稿输入…</p>}
     {error && <p role="alert">{error} <button type="button" className="underline" onClick={()=>void read()}>重试</button></p>}
     {rows?.map((r,i)=><section key={r.requestId??i} className="mt-2 break-words border-l pl-2">
       <h4>第 {i+1} 稿 · {r.title}</h4>
+      <p>{r.sizeLabel}</p>
       {r.requestId && <p>生成请求 · {r.requestId}</p>}
       <p>输入 SHA-256 · {r.hash}</p>
       {r.brandRulesHash && <p>确认的品牌规则 {r.brandRuleCount} 条 · 快照 SHA-256 {r.brandRulesHash}</p>}
@@ -60,7 +70,7 @@ export function SolGenerationInputAudit({endpoint,userId,row,mode}:{endpoint:str
           {c.claims.map((claim,j)=><span key={j}> · {claim.imageId??"案例说明"} / {claim.claimId} {statuses[claim.status]}</span>)}</p>)}</>
         : <p>{r.prompt===null?"当前权限仅能核对历史请求、摘要和归档。":"旧请求没有逐图手法绑定和降级记录。"}</p>}
       {r.prompt!==null && <details><summary>{mode==="planned"?"待确认生成输入全文":"当时受理的生成输入全文"}</summary><pre className="whitespace-pre-wrap">{r.prompt}</pre></details>}
-      {r.archives.map(a=><p key={a.versionId}>归档版本 {a.versionId} · 图片 SHA-256 {a.sha256??"未知"} · 归档记录的生图规则数 {a.appliedBrandRuleCount??"未知"} ·
+      {r.archives.map(a=><p key={a.versionId}>归档版本 {a.versionId} · {a.width && a.height ? "实际归档 "+a.width+" × "+a.height+" 像素" : "归档尺寸未记录"} · 图片 SHA-256 {a.sha256??"未知"} · 归档记录的生图规则数 {a.appliedBrandRuleCount??"未知"} ·
         {a.provider ? a.provider.matchesAccepted?"供应商出站记录保留了完整受理简报":"供应商出站记录未能证实完整保留简报" : "未记录供应商最终输入"}</p>)}
     </section>)}
   </details>;

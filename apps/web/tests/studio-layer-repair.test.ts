@@ -65,4 +65,10 @@ describe("bounded pixel protection evidence", () => {
     const fullMask = { ...evidence, protectedPixelCount: 0, editedPixelCount: 96 * 64 };
     expect(studioImageToolPixelEvidence("inpaint", fullMask, 96, 64)).toEqual({ imageToolPixelEvidence: fullMask });
   });
+  it.each([[608,608,true],[816,800,true],[800,796,true],[800,795,false],[607,607,false]])(
+    "accepts a review return matching the original or aligned ratio within 0.5%% (%i × %i)", (returnedWidth,returnedHeight,valid) => {
+      const sample = { ...evidence, protectedPixelCount: 912710, editedPixelCount: 8890, changedPixelCount: 8886,
+        editFrame: { x:0, y:88, inputWidth:608, inputHeight:608, requestedWidth:816, requestedHeight:800, returnedWidth, returnedHeight } };
+      expect(studioImageToolPixelEvidence("inpaint", sample, 1280, 720)).toEqual(valid ? { imageToolPixelEvidence: sample } : {});
+    });
 });

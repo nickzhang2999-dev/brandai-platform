@@ -9,6 +9,7 @@ import { deliveryCorrection, deliveryInstructions, modelDelivery, modelDeliveryO
 import { applyDeliveryRequest, deliveryMismatch, deliveryRequest } from "./sol-delivery-request";
 import { SOL_CANVAS_OUTPUT_ERRORS } from "./sol-canvas-output-errors";
 import { isImageEditRequest } from "./sol-image-edit-intent";
+import { solGenerationSizeInstructions } from "./sol-generation-size";
 import { z } from "zod";
 import { bindOmniProposals, type SessionMethods } from "./sol-method-proposal";
 import { methodResearchTurn } from "./sol-method-research";
@@ -344,6 +345,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       (liveTools.directionGoal.revise.length===1 ? "在 directions.items 中只返回修改后的一项。" : "按原序返回 groupSize 项，保留位置可用“沿用原稿”占位。"),
     "按目标选择和组合技能。已提供的品牌、商品和项目快照可以直接使用，专业场景资料按需读取。用 primarySkill 标出实际加载的主技能。独立工具可以并行。",
     designStep,
+    designStep && solGenerationSizeInstructions,
     !liveTools?.inspiration && !reviewOnly && !liveTools?.previewObjects && "design.rationale 是供设计师阅读的自由创意说明。design.items 只写逐稿执行内容，所用技法与来源关联写入 techniques。稿件确认后，服务端加入已核准的文案、素材和品牌约束。",
     !liveTools?.inspiration && !reviewOnly && !liveTools?.previewObjects && "多张图会按逐稿方案独立生成。每项 direction 写清本稿构图、适用的用户要求和实际采用的项目经验，不引用其他稿的布置。title 是交付清单上的名称。工作区名、文件名和参考标题均为资料标识；画面新增文字以已确认文案为准。",
     liveTools?.previousTextSkill && "可沿用本会话有回执的技能 "+liveTools.previousTextSkill.name+"，仅梳理上一轮建议或修订已有文字方向。新方案、图像观察、引用资料或准备执行时请加载并使用本轮技能。",

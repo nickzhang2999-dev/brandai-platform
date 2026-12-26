@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/studio-conversation-image-size", () => ({ sizeStudioConversationImage: vi.fn() }));
 const f = vi.hoisted(() => ({ transaction: vi.fn(), query: vi.fn(), gate: vi.fn(), read: vi.fn(), update: vi.fn(), updateMany: vi.fn(), output: vi.fn(), clearOutputs: vi.fn(), pending: vi.fn(), missing: vi.fn(), ensure: vi.fn(), enqueue: vi.fn(), settings: vi.fn(), bytes: vi.fn(), inspect: vi.fn(), process: vi.fn(), upload: vi.fn(), priorAsset: vi.fn(), logo: vi.fn(), asset: vi.fn(), version: vi.fn(), existingVersion: vi.fn(), link: vi.fn(), check: vi.fn(), enqueueCheck: vi.fn(), exact: vi.fn(), base: vi.fn(), editLock: vi.fn(), psd: vi.fn(), alpha: vi.fn(), contextGuard: vi.fn() }));
 vi.mock("@/lib/studio-project-context", () => ({ assertStudioProjectContextSources: f.contextGuard }));
-vi.mock("../../../packages/db/src/index", () => ({ Prisma: {}, prisma: { $transaction: f.transaction,
+vi.mock("@brandai/db", () => ({ Prisma: {}, prisma: { $transaction: f.transaction,
   studioGeneratedMaterial: { updateMany: f.updateMany, findMany: f.pending }, studioGenerationOutput: { updateMany: f.clearOutputs }, studioGenerationRequest: { findMany: f.missing }, asset: { findUnique: f.priorAsset, findFirst: f.logo } } }));
 vi.mock("@/lib/queue", () => ({ connection: {}, queuePrefix: "test" }));
 vi.mock("@/lib/api", () => ({ ApiException: class extends Error { constructor(public status: number, message: string) { super(message); } } }));
@@ -101,17 +101,19 @@ describe("generation archive worker (unit fixtures; no provider or remote storag
     row.output.params.solLayerAlphaVerified=true; await runStudioGenerationArtifactJob(job());
     expect(row.status).toBe("SUCCEEDED");expect(f.version.mock.calls[0][0].create.params).not.toHaveProperty("solLayerAlphaVerified");
   });
-  it.each(["valid","out-of-frame","no-change","mismatched-size","missing"])("binds the review patch to its dimensions and changed pixels: %s",async scenario=>{
+  it.each(["valid","out-of-frame","no-change","mismatched-size","missing","undersized-request","wrong-aspect"])("binds the review patch to its dimensions and changed pixels: %s",async scenario=>{
     const source={assetId:"source",sha256:sha,width:48,height:32,shapeId:"shape:source",recipeHash:"b".repeat(64)};
     row.request.jobData={studioEdit:source,studioImageTool:{operation:"inpaint"},studioInpaintContext:"review-region",
       studioReviewOrigin:{taskId:"sco_"+sha,area:2,revision:1},targets:[{width:48,height:32}]};
     const editFrame={x:scenario==="out-of-frame"?17:6,y:0,inputWidth:32,inputHeight:32,requestedWidth:816,requestedHeight:816,returnedWidth:816,returnedHeight:816};
+    if(scenario==="undersized-request")editFrame.requestedWidth=editFrame.requestedHeight=16;
+    if(scenario==="wrong-aspect")editFrame.returnedHeight=720;
     const evidence={sourcePixelProtection:"outside-mask",protectedPixelCount:1500,editedPixelCount:36,maskSha256:"c".repeat(64),
       changedPixelCount:scenario==="no-change"?0:16, independentQuality:"not-reviewed",...(scenario!=="missing" && {editFrame})};
     row.output.params.studioPostprocess.imageTool="inpaint";
     row.output.params.studioPostprocess.editSource=source;
     row.output.params.imageToolPixelEvidence=evidence;
-    row.output.params.imageToolProviderSize={width:scenario==="mismatched-size"?512:816,height:816};
+    row.output.params.imageToolProviderSize={width:scenario==="mismatched-size"?512:816,height:editFrame.returnedHeight};
     await runStudioGenerationArtifactJob(job());
     if(scenario==="valid"){
       expect(row.status).toBe("SUCCEEDED");

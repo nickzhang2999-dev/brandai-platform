@@ -96,12 +96,34 @@ withBrowser("opens and saves just the selected detail heading from its delivery 
     }});
 },30_000);
 
+withBrowser("shows exact Sol draft pixels and stops a conflicting size before confirmation, including on reopen",async()=>{
+  const design={items:[
+    {title:"方稿",direction:"近景居中",ratio:"1:1" as const},
+    {title:"横幅",direction:"远观展台",ratio:"16:9" as const},
+  ]};
+  const brief=receipt({result:null,design});
+  await panel([brief],async(page,requests,view)=>{
+    const confirm=page.getByRole("button",{name:"确认生成这 2 张图"});
+    await confirm.waitFor();
+    expect(await confirm.isEnabled()).toBe(true);
+    expect(await page.getByText("预计归档 1024 × 1024 像素 · 1K",{exact:true}).count()).toBe(1);
+    expect(await page.getByText("预计归档 1280 × 720 像素 · 1K",{exact:true}).count()).toBe(1);
+    view.rows=[{...brief,design:{...design,rationale:"方稿 2048 × 2048，横稿 2560 × 1440"}}];
+    await page.reload();await page.locator("summary").first().click();
+    await confirm.waitFor();
+    expect(await confirm.isDisabled()).toBe(true);
+    expect(await page.getByText(/方案.*尺寸.*不一致/).count()).toBe(1);
+    expect(requests).toEqual([]);
+  });
+});
+
 withBrowser("reads each planned input and its archived receipt without dispatching a generation",async()=>{
   const brief=receipt(), hash="b".repeat(64), instruction="标题留白，风扇保留底座";
   await panel([brief],async(page,requests,view)=>{
     await page.getByText("预览逐稿生成输入（不调用模型）",{exact:true}).click();
     await page.getByText("待确认生成输入全文",{exact:true}).click();
     expect(await page.getByText(instruction,{exact:true}).isVisible()).toBe(true);
+    expect(await page.getByText("预计归档 1280 × 720 像素 · 1K",{exact:true}).isVisible()).toBe(true);
     view.rows=[{...brief,imageRequestId:archived}];
     view.pilot=false;
     await page.reload();
@@ -110,12 +132,16 @@ withBrowser("reads each planned input and its archived receipt without dispatchi
     await page.getByText("当前权限仅能核对历史请求、摘要和归档。",{exact:true}).waitFor();
     expect(await page.getByText(instruction,{exact:true}).count()).toBe(0);
     expect(await page.getByText("生成请求 · "+archived,{exact:true}).isVisible()).toBe(true);
+    expect(await page.getByText(/实际归档 1279 × 720 像素/).isVisible()).toBe(true);
+    expect(await page.getByText("受理档位 2K · 16:9",{exact:true}).isVisible()).toBe(true);
     expect(requests).toEqual(["planned","accepted"].map(mode=>({
       action:"audit-generation-inputs",mode,briefId:first,...scope,
     })));
   },{inputAudit:mode=>Response.json(mode==="planned"
-    ? {drafts:[{title:"场景",prompt:instruction,promptSha256:hash,consulted:[],techniques:[],optionalGrounding:"no-research"}]}
-    : {accepted:[{requestId:archived,audit:null,acceptedPrompt:null,acceptedPromptSha256:hash,archives:[]}]})});
+    ? {drafts:[{title:"场景",prompt:instruction,promptSha256:hash,consulted:[],techniques:[],optionalGrounding:"no-research",
+      requestedSize:{width:1280,height:720},size:{resolutionTier:"1K",ratioKey:"16:9"}}]}
+    : {accepted:[{requestId:archived,audit:null,acceptedPrompt:null,acceptedPromptSha256:hash,size:{resolutionTier:"2K",ratioKey:"16:9"},
+      archives:[{versionId:"v1",width:1279,height:720}]}]})});
 });
 
 withBrowser.each([false,true])("paints and submits one frozen Sol mask after a separate confirmation (soft=%s)",async soft=>{

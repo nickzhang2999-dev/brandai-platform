@@ -2,6 +2,7 @@ import { describe,expect,it } from "vitest";
 import type {SolResearchCase} from "@brandai/contracts";
 import { SolDesignPlan } from "@brandai/contracts";
 import {checkArchivedBrief,prepareSolGenerationPrompt,promptSha256,readGenerationInputAudit} from "../src/lib/sol-generation-input";
+import {solGenerationSize,solGenerationSizeInstructions,solGenerationSizeIssue} from "../src/lib/sol-generation-size";
 import {referenceHandle} from "../src/lib/sol-reference-tool";
 import {renderResearchGrounding} from "../src/lib/inspiration/sol-case-knowledge";
 
@@ -20,6 +21,24 @@ const draft={title:"横稿",ratio:"16:9" as const,direction,techniques:[adopted]
 const constraints={audience:"",visualRequirements:"",approvedCopy:"",excludedCopy:[],
   singleDraftNotes:"",styleReference:false,referenceStyle:null,legacyPurpose:false};
 const noteLength=(n:number)=>"\n已查阅的设计证据，仅作视觉参考：".length+renderResearchGrounding(cases.slice(0,n)).length;
+
+describe("Sol generation output sizes",()=>{
+  it("uses one fixed tier in the model instructions and in the service for every supported ratio",()=>{
+    const sizes=[["1:1",1024,1024],["4:5",1024,1280],["3:4",960,1280],["16:9",1280,720],["9:16",720,1280]] as const;
+    for(const [ratioKey,width,height] of sizes){
+      expect(solGenerationSize(ratioKey)).toEqual({sizeSelection:{ratioKey,resolutionTier:"1K"},requestedSize:{width,height}});
+      expect(solGenerationSizeInstructions).toContain(ratioKey+" 对应 "+width+"×"+height);
+    }
+  });
+  it("separates requested output from source metadata, layout, physical units, and quoted copy",()=>{
+    const plan={items:[{...draft,direction:"原图 2560×1440，图标 64×64，商品规格 200×120 mm。标题为「4K 电视」。"}]};
+    expect(solGenerationSizeIssue(plan,"输出 1280×720，文案为 2048×2048")).toBeUndefined();
+    expect(solGenerationSizeIssue(plan,"不要 2K，横版 1280×720")).toBeUndefined();
+    expect(solGenerationSizeIssue(plan,"输出 2560 × 1440 px")).toContain("本轮要求");
+    expect(solGenerationSizeIssue(plan,"输出 ２Ｋ")).toContain("本轮要求");
+    expect(solGenerationSizeIssue({items:[{...draft,techniques:[{...adopted,application:"横稿用 2560×1440"}]}]})).toContain("第 1 稿");
+  });
+});
 
 describe("per-draft research input",()=>{
   it("retains an adopted observation from the second case through both optional downgrades",()=>{

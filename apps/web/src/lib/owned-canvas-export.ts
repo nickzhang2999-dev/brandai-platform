@@ -9,6 +9,9 @@ export type OwnedExportScene = { document: OwnedCanvasDocument; bounds: ExportBo
 const MAX_PIXELS = 16_000_000, MAX_SIDE = 8192, MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_EXPORT_BYTES = 32 * 1024 * 1024;
 const exportTooLarge = () => new Error("导出内容超过 32 MiB 安全上限，请减少图片或压缩素材后重试。");
+// A placement scale and its inverse can land a few ulps above an integer.
+// Still round actual fractional extents outwards so no content is clipped.
+const rasterExtent = (n: number) => Math.max(1, Math.ceil(n * (1 - Number.EPSILON * 4)));
 const escape = (value: string) => value.replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[character]!);
 
 /** Bounds use the same top-left rotation origin as the owned renderer. */
@@ -71,7 +74,7 @@ export function selectOwnedExportScene(doc: OwnedCanvasDocument, scope: OwnedExp
     .map(item => ({ ...item, ...(item.points ? { points: item.points.map(point => ({ ...point })) } : {}), ...(item.crop ? { crop: { ...item.crop } } : {}) }));
   if (scope.itemIds !== undefined && !items.length) throw new Error("当前选区没有可导出的可见对象。");
   const document = { ...doc, items };
-  const bounds = frame ? { x: 0, y: 0, w: Math.ceil(frame.w), h: Math.ceil(frame.h) } : boundsForItems(items);
+  const bounds = frame ? { x: 0, y: 0, w: rasterExtent(frame.w), h: rasterExtent(frame.h) } : boundsForItems(items);
   return { document, bounds, ...(frame ? { frame: { ...frame } } : {}) };
 }
 
@@ -261,9 +264,7 @@ export async function singleImageRasterScene(scene: OwnedExportScene, images: Re
   if (scene.frame || items.length !== 1 || item?.kind !== "image" || item.rotation !== 0) return;
   checkSize(item); // Fail before fetching an asset if even the layout size is over budget.
   const scale = resolution === "source" ? sourceScale(item, await images.read(item, MAX_EXPORT_BYTES)) : resolution;
-  // Dividing by a placement scale and multiplying back may land just above an integer.
-  const pixels = (n: number) => Math.max(1, Math.ceil(n * (1 - Number.EPSILON * 4)));
-  const bounds = { x: 0, y: 0, w: pixels(item.w * scale), h: pixels(item.h * scale) };
+  const bounds = { x: 0, y: 0, w: rasterExtent(item.w * scale), h: rasterExtent(item.h * scale) };
   return { bounds, document: { ...scene.document, items: [{ ...item, ...bounds }] } };
 }
 
@@ -292,7 +293,7 @@ async function renderOwnedSvg(scene: OwnedExportScene,
     if (raster.resolution === "source") for (const item of doc.items) if (item.kind === "image") {
       scale = Math.max(scale, sourceScale(item, sizes.get(item.url!)!));
     }
-    raster.w = Math.ceil(bounds.w * scale); raster.h = Math.ceil(bounds.h * scale);
+    raster.w = rasterExtent(bounds.w * scale); raster.h = rasterExtent(bounds.h * scale);
     safeDimensions(raster);
   }
   let content = doc.items.map((item, index) => shapeMarkup(item, index, item.url ? images.get(item.url) : undefined)).join("");

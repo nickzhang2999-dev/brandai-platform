@@ -36,7 +36,18 @@ export async function inspectStudioLayerRepair(db: Db, workspaceId: string, proj
 }
 
 const offset = z.number().int().min(0).max(8191);
-const reviewFrame = EditSizeEvidence.extend({ x: offset, y: offset });
+// Mirror studio_image_tools.py for a review patch. The service may return
+// either the original crop's ratio or the aligned request's ratio (±0.5%).
+const reviewFrame = EditSizeEvidence.extend({ x: offset, y: offset }).refine(frame => {
+  const { inputWidth, inputHeight, requestedWidth, requestedHeight, returnedWidth, returnedHeight } = frame;
+  if (requestedWidth < inputWidth || requestedHeight < inputHeight ||
+      returnedWidth < inputWidth || returnedHeight < inputHeight) return false;
+  const matches = (w: number, h: number) => {
+    const left = returnedWidth * h, right = returnedHeight * w;
+    return Math.abs(left - right) * 200 <= Math.max(left, right);
+  };
+  return matches(inputWidth, inputHeight) || matches(requestedWidth, requestedHeight);
+});
 
 /** Internal AI-service evidence only. Do not copy arbitrary provider params or
  * treat pixel preservation as visual/semantic approval. Old AI responses have
@@ -63,8 +74,7 @@ export function studioImageToolPixelEvidence(operation: unknown, raw: Record<str
   const frame = raw.editFrame === undefined ? undefined : reviewFrame.safeParse(raw.editFrame);
   if (frame && (!frame.success || raw.changedPixelCount === undefined
     || frame.data.x + frame.data.inputWidth > width || frame.data.y + frame.data.inputHeight > height
-    || frame.data.inputWidth * frame.data.inputHeight < Number(raw.editedPixelCount)
-    || frame.data.returnedWidth < frame.data.inputWidth || frame.data.returnedHeight < frame.data.inputHeight)) return {};
+    || frame.data.inputWidth * frame.data.inputHeight < Number(raw.editedPixelCount))) return {};
   return { imageToolPixelEvidence: { sourcePixelProtection: "outside-mask", protectedPixelCount: Number(raw.protectedPixelCount),
     ...(raw.changedPixelCount !== undefined && {changedPixelCount:Number(raw.changedPixelCount)}),
     ...(frame?.success && {editFrame:frame.data}),

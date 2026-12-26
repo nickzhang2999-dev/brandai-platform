@@ -73,6 +73,24 @@ let browser,server;
     assert.ok(row.exact && row.unchanged); assert.equal(row.layers, 1); assert.equal(row.reads, 2);
   }
   console.log(JSON.stringify({solo}));
+  // A 1.1x source is exactly 1408 x 792. In binary floating point,
+  // 720 * 1.1 is 792.0000000000001, which must not create a 793rd row.
+  const framePixels = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas'); canvas.width = 1408; canvas.height = 792;
+    const ctx = canvas.getContext('2d', { willReadFrequently:true });
+    ctx.fillStyle = '#134e65'; ctx.fillRect(0, 0, 1408, 792);
+    ctx.fillStyle = '#ff0000'; ctx.fillRect(1407, 791, 1, 1);
+    const bytes = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    const frame = { id:'shape:wide',kind:'frame',x:0,y:0,w:1280,h:720,rotation:0,opacity:0 };
+    const photo = { ...frame, id:'shape:photo', kind:'image', url:'/asset.png', frameId:frame.id, opacity:1 };
+    const doc = { ...window.emptyOwnedDocument(),items:[frame,photo] };
+    const fetcher = async () => new Response(bytes,{headers:{'content-type':'image/png'}});
+    const png = await createImageBitmap(await window.exportOwnedPng(doc, {frameId:frame.id, pngResolution:'source',fetcher}));
+    ctx.clearRect(0, 0, 1408, 792); ctx.drawImage(png, 0, 0);
+    const result = [png.width,png.height,...ctx.getImageData(1407, 791, 1, 1).data];
+    png.close(); return result;
+  });
+  assert.deepEqual(framePixels, [1408,792,255,0,0,255]);
   const layers = await page.evaluate(async () => {
     const frame = { id: 'shape:paper', kind: 'frame', x: 120, y: 20, w: 240, h: 160, opacity: 1, rotation: Math.PI / 2, fill: '#ffffee' };
     const base = { x: 110, y: 30, rotation: frame.rotation, frameId: frame.id, opacity: 1, w: 100, h: 70 };

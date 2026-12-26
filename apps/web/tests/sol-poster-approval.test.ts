@@ -512,6 +512,24 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     await confirmPosterSet("ws","project","author",command);
     expect(f.read.mock.calls.map(c=>c[2].requestId)).toEqual(saved);expect(f.accept).not.toHaveBeenCalled();
   });
+  it.each([
+    {rationale:"方稿 2048 × 2048，横稿 2560 × 1440",direction:"远观展台"},
+    {rationale:"",direction:"输出为 2560px × 1440px 的横幅"},
+    {rationale:"",direction:"横版成品 2K"},
+    {rationale:"",direction:"输出 1024×1024"},
+  ])("blocks conflicting Sol output dimensions before the first reservation but never redispatches accepted work ($direction)",async({rationale,direction})=>{
+    const {row}=await completedBrief();
+    row.resultJson={model:"fixture",design:{...(rationale && {rationale}),items:[
+      {title:"方稿",direction:"近景居中",ratio:"1:1"},{title:"横稿",direction,ratio:"16:9"}]}};
+    const command={action:"confirm-set",briefId:row.id,target:input.target,contextRevision:1,documentRevision:1};
+    await expect(confirmPosterSet("ws","project","author",command)).rejects.toMatchObject({status:422,message:expect.stringContaining("1K")});
+    expect(f.accept).not.toHaveBeenCalled();expect(f.enqueue).not.toHaveBeenCalled();expect(f.update).not.toHaveBeenCalled();
+    const saved=["1","2"].map(n=>"sgr_"+n.repeat(32));
+    row.resultJson.deliveries=saved;
+    await confirmPosterSet("ws","project","author",command);
+    expect(f.read.mock.calls.map(c=>c[2].requestId)).toEqual(saved);
+    expect(f.accept).not.toHaveBeenCalled();expect(f.enqueue).not.toHaveBeenCalled();
+  });
   it("uses each confirmed composition and common visual constraints without forwarding the batch brief or internal labels",async()=>{
     const memory="项目经验（审稿经验，第 1 版） 局部改墙色时，把桌面单列为保护区域，审稿时与原图对照桌面色温";
     const combined="设计方稿和横稿。横稿用竖向分割线，另交一张方稿。";
@@ -532,6 +550,7 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     expect(f.project).toHaveBeenCalledTimes(1);
     expect(f.accept).not.toHaveBeenCalled();
     expect(audit.drafts?.map(d=>d.ratio)).toEqual(["1:1","16:9"]);
+    expect(audit.drafts?.map(d=>d.requestedSize)).toEqual([{width:1024,height:1024},{width:1280,height:720}]);
     expect(audit.drafts?.map(d=>d.title)).toEqual(["内部验收方稿","内部验收横稿"]);
     expect(audit.drafts?.[0]?.prompt).toMatch(/^只输出一张 1:1 成品。/);
     expect(audit.drafts?.[1]?.prompt).toMatch(/^只输出一张 16:9 成品。/);
@@ -551,6 +570,10 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     await confirmPosterSet("ws","project","author",{...command,action:"confirm-set"});
     expect(f.project).toHaveBeenCalledTimes(1);
     expect(f.accept.mock.calls.map(call=>call[2].prompt)).toEqual(audit.drafts!.map(d=>d.prompt));
+    expect(f.accept.mock.calls.map(call=>call[2].sizeSelection)).toEqual([
+      {ratioKey:"1:1",resolutionTier:"1K"},{ratioKey:"16:9",resolutionTier:"1K"},
+    ]);
+    expect(f.accept.mock.calls.map(call=>call[4].intent.requestedSize)).toEqual(audit.drafts!.map(d=>d.requestedSize));
   });
   it("preserves light and composition vocabulary and explicit negative instructions",async()=>{
     const {row,confirm}=await completedBrief();
@@ -605,7 +628,7 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     delete row.resultJson.generationInputs;
     vi.stubEnv("SOL_PILOT_BINDING_ID","");
     f.history.mockResolvedValueOnce(ids.map((id,i)=>({id,prompt:drafts[i].prompt,sizeSelection:{ratioKey:"1:1"},
-      artifacts:[{versionId:"v"+i,sha256:"a".repeat(64),version:{params:{}}}]})));
+      artifacts:[{versionId:"v"+i,sha256:"a".repeat(64),version:{params:{},...(i===1 && {width:1279,height:720})}}]})));
     const history=await POST(new Request("http://localhost/api/audit",{method:"POST",headers:{
       Origin:"http://localhost","Content-Type":"application/json","X-Novart-User":"author"},
       body:JSON.stringify({...command,action:"audit-generation-inputs",mode:"accepted"}),
@@ -613,7 +636,8 @@ describe("Sol approval binds the full rule set before reserving a generation", (
     expect(history.status).toBe(200);
     const {accepted}=await history.json();
     expect(accepted[1]).toMatchObject({requestId:ids[1],audit:null,acceptedPromptSha256:drafts[1].promptSha256,
-      archives:[{versionId:"v1",sha256:"a".repeat(64),provider:null}]});
+      archives:[{versionId:"v1",sha256:"a".repeat(64),provider:null,width:1279,height:720}]});
+    expect(accepted[0].archives[0]).toMatchObject({width:null,height:null});
     expect(f.accept).toHaveBeenCalledTimes(3);
 
   });

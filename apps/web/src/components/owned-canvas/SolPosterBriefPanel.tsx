@@ -11,6 +11,7 @@ import { z } from "zod";
 import { SolCanvasCommand, solDetailPageIssueText, type SolDetailPageCheck } from "./sol-design-placement";
 import { SolDesignMemory, SolMemoryEvidence } from "./SolDesignMemory";
 import { SolGenerationInputAudit } from "./SolGenerationInputAudit";
+import { plannedPixelLabel, solGenerationSize, solGenerationSizeIssue } from "../../lib/sol-generation-size";
 import { SolMethodReview } from "./SolMethodReview";
 import { ResearchStatus, researchLabel, type ResearchSettings } from "./SolResearchMode";
 import type { DraftResearch } from "./sol-desk-draft";
@@ -838,6 +839,7 @@ export function SolPosterBriefPanel(input: Props) {
   }
   function canProduce(row:SolPosterReceipt,set:boolean){
     if(!canGenerate || !productionReady(row) || !canConfirm(row) || latest?.id!==row.id)return false;
+    if(row.design && solGenerationSizeIssue(row.design,row.conversation?.message))return false;
     const count=set?(row.design?.items.length??3):1;
     const alreadyQueued=row.deliveries?.length??(row.imageSet?3:row.imageRequestId?1:0);
     const newImages=count-alreadyQueued;
@@ -1057,6 +1059,7 @@ export function SolPosterBriefPanel(input: Props) {
           {row.planningRecord.lastSequence!==null && <p>会话事件序号 {row.planningRecord.lastSequence} · 模型主动读取工具 {row.planningRecord.toolReads.length} 次</p>}
         </details>}
     </>;
+    const sizeIssue=row.design && !row.deliveries && solGenerationSizeIssue(row.design,row.conversation?.message);
     const header=desk ? <div className="sol-answer">
       <SolMark prefs={desk.prefs} size={18}/>
       <div className="min-w-0 flex-1 text-xs text-muted-foreground">
@@ -1139,7 +1142,12 @@ export function SolPosterBriefPanel(input: Props) {
           {row.planningRecord?.omittedDesignFields && <p>有 {row.planningRecord.omittedDesignFields} 项额外文字未纳入出图参数，请核对下方各稿。</p>}
           {row.design.rationale && <p className="whitespace-pre-line">{row.design.rationale}</p>}<ol className="list-inside list-decimal space-y-2 marker:font-semibold marker:text-accent-deep">{row.design.items.map((item,i)=>{
           const id=row.deliveries?.[i], task=props.generations.find(t=>t.requestId===id);
-          return <li key={i} className="space-y-1 rounded-xl bg-muted/60 p-2.5"><strong>{item.title}</strong> · {item.ratio}<p>{item.direction}</p>{item.techniques && <p>{item.techniques.length
+          const planned=!id && solGenerationSize(item.ratio);
+          const result=task?.resultState==="READY" && task.results.length===1 && task.results[0];
+          return <li key={i} className="space-y-1 rounded-xl bg-muted/60 p-2.5"><strong>{item.title}</strong> · {item.ratio}
+            {planned && <p>{plannedPixelLabel(planned.requestedSize,planned.sizeSelection.resolutionTier)}</p>}
+            {result && <p>实际归档 {result.width} × {result.height} 像素</p>}
+            <p>{item.direction}</p>{item.techniques && <p>{item.techniques.length
             ? item.techniques.map(t=>t.ref+" · "+t.imageId+" / "+t.claimId+" · "+t.application).join("；")
             : "本稿没有采用逐图观察。"}</p>}{id && <>
             {posterTaskLabel(task)} · <button type="button" className="underline" onClick={()=>props.onOpenTask(id)}>查看作品</button>
@@ -1147,6 +1155,7 @@ export function SolPosterBriefPanel(input: Props) {
             {!props.readOnly && task?.status==="PENDING" && <button type="button" className="ml-2 underline" disabled={busy}
               onClick={()=>void stop({action:"cancel-queued-image",briefId:row.id,role:posterRoles[i]!})}>取消排队</button>}</>}</li>;
           })}</ol>
+          {sizeIssue && <p role="alert">{sizeIssue}</p>}
           {detailPageControls(row)}
           {row.deliveries ? <button type="button" className="underline" onClick={()=>void props.onReadTasks(row.deliveries!).catch(e=>setError(errorText(e)))}>读取作品进度</button>
             : canGenerate && row.id===rows[0]?.id && productionReady(row) && <button type="button" className={solAction} disabled={!canProduce(row,true)} onClick={()=>void confirmAppearance(row,true)}>确认生成这 {row.design.items.length} 张图</button>}
