@@ -32,6 +32,11 @@ function conflicts(text: string, targets: Pixels[]) {
   for (const claim of prose.matchAll(claims)) {
     const before = prose.slice(0, claim.index).trimEnd();
     const after = prose.slice(claim.index! + claim[0].length).trimStart();
+    // A model identifier, product feature or internal layout measurement
+    // is not a promise about the dimensions of the delivered file.
+    if (/[a-z_]$/iu.test(prose.slice(0, claim.index)) ||
+        (claim[3] && /^(?:金|电影质感|影像风格|拍摄|摄影)/u.test(after)) ||
+        (!claim[3] && /^(?:(?:px|像素)\s*)?(?:的\s*)?(?:网格|栅格|方格|点阵|二维码|图标|缩略图)/iu.test(after))) continue;
     if (/^(?:cm|mm|inch|厘米|毫米|英寸|显示器|屏幕|电视|摄像头|色温|质感|字样|改为|改成)/iu.test(after) ||
         /(?:素材|参考图|原图|输入图|选区|蒙版|图标|留白区|无需|不要|不支持)(?:尺寸|分辨率)?\s*(?:为|是|:)?\s*$/u.test(before)) continue;
     if (claim[3] ? claim[3] + "K" !== tier :

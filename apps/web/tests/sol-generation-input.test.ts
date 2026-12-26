@@ -34,6 +34,12 @@ describe("Sol generation output sizes",()=>{
     const plan={items:[{...draft,direction:"原图 2560×1440，图标 64×64，商品规格 200×120 mm。标题为「4K 电视」。"}]};
     expect(solGenerationSizeIssue(plan,"输出 1280×720，文案为 2048×2048")).toBeUndefined();
     expect(solGenerationSizeIssue(plan,"不要 2K，横版 1280×720")).toBeUndefined();
+    for (const style of ["用 12×12 网格排版", "拍摄 X2K 型号", "突出 24K 金饰", "画面有 4K 电影质感", "留一个 140×140 px 的二维码"]) {
+      expect(solGenerationSizeIssue(plan, style), style).toBeUndefined();
+      expect(solGenerationSizeIssue({items:[{...draft, direction:style}]}), style).toBeUndefined();
+    }
+    expect(solGenerationSizeIssue(plan,"12×12 网格，成品输出 80×80 像素")).toContain("本轮要求");
+    expect(solGenerationSizeIssue(plan,"X2K 型号，成图 2K")).toContain("本轮要求");
     expect(solGenerationSizeIssue(plan,"输出 2560 × 1440 px")).toContain("本轮要求");
     expect(solGenerationSizeIssue(plan,"输出 ２Ｋ")).toContain("本轮要求");
     expect(solGenerationSizeIssue({items:[{...draft,techniques:[{...adopted,application:"横稿用 2560×1440"}]}]})).toContain("第 1 稿");
