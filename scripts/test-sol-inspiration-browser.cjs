@@ -350,7 +350,9 @@ async function run(browser,assets) {
     rows=[receipt];
     await enter();
     await notes.getByText(review.recommendation,{exact:true}).waitFor();
-    await notes.getByText('待试验 · v4',{exact:true}).waitFor();
+    await notes.getByText('待试验 · 方法 v4',{exact:true}).waitFor();
+    await notes.getByText('仅引用方法，未指定具体观察。',{exact:true}).waitFor();
+    assert.equal(await notes.getByText(/依据\s*观察/u).count(),0);
     for(const value of [method.application,method.check])assert.ok((await notes.innerText()).includes(value));
     assert.equal(methodCalls.length,2);
     assert.equal(await notes.locator('a,img,video,canvas').count(),0);
