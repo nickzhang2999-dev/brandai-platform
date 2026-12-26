@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { OmniReceptionPreferences, OmniReceptionStop } from './omni-center';
+import { OmniReceptionPreferences, OmniReceptionStop, OmniTransferProgress } from './omni-center';
 
 export const InspirationId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
 export const InspirationSourceLibrary = z.object({ id: InspirationId, kind: z.enum(['SHARED', 'WORKSPACE']) });
@@ -72,6 +72,7 @@ export const InspirationReceiveStatus = z.object({
   task: z.object({
     stopReason: OmniReceptionStop.optional(),
     progressMessage: z.string().min(1).max(160).optional(),
+    progress: OmniTransferProgress.optional(),
     receipt: InspirationReceiveReceipt.nullable().optional(),
     id: z.string(), status: z.enum(['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED']), error: z.string().nullable(),
     createdAt: z.string().datetime(), updatedAt: z.string().datetime(), expiresAt: z.string().datetime().nullable(),
@@ -95,6 +96,14 @@ export type InspirationListResponse = z.infer<typeof InspirationListResponse>;
 export const InspirationSelectedImage = z.object({libraryId:InspirationId.optional(),caseId:InspirationId,imageId:InspirationId,revision:z.number().int().positive()}).strict();
 export const InspirationChatInput = z.object({ libraryId: InspirationId.optional(), requestId: z.string().uuid(), question: z.string().trim().min(1).max(3000), conversationId: z.string().uuid().optional(), caseIds: z.array(InspirationId).max(8).optional(),selectedImages:z.array(InspirationSelectedImage).max(2).optional() }).strict();
 export type InspirationChatInput = z.infer<typeof InspirationChatInput>;
+// Read-only lookup of an accepted question. Answers and citations are still
+// read through conversation history, including the current withdrawal checks.
+export const InspirationChatReceipt = z.object({
+  requestId: InspirationChatInput.shape.requestId, id: InspirationId, conversationId: z.string().uuid(),
+}).strict();
+export type InspirationChatReceipt = z.infer<typeof InspirationChatReceipt>;
+// The persisted cancellation reason also identifies older cancelled turns.
+export const INSPIRATION_CHAT_CANCELLED = "用户取消了本轮回答。";
 export const InspirationChatState = z.object({
   sourceLibrary: InspirationSourceLibrary.nullable().optional(), id: z.string(), conversationId: z.string(),
   status: z.enum(['PENDING','RUNNING','SUCCEEDED','FAILED']),

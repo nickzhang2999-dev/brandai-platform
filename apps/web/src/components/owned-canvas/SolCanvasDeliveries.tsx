@@ -8,6 +8,7 @@ import { posterRoleLabels, posterRoles, posterTaskLabel } from "./sol-poster-wor
 type Props = {
   brief: SolPosterReceipt;
   generations: readonly GenerationTask[];
+  compact?: boolean;
   onOpenTask: (id: string) => void;
 };
 
@@ -53,14 +54,14 @@ function deliveryStatus(task: GenerationTask | undefined, expectedVersion?: stri
   return label === "未完成" ? (task.mode === "modify" ? "修改失败" : "生成失败") : label;
 }
 
-export function SolCanvasDeliveries({ brief, generations, onOpenTask }: Props) {
+export function SolCanvasDeliveries({ brief, generations, onOpenTask, compact }: Props) {
   if (brief.withdrawnAt || brief.sessionStopped)
     return <p className="text-xs text-muted-foreground">{brief.withdrawnAt ? "原方案已撤回。" : "原会话已停止。"}</p>;
 
   const slots = deliverySlots(brief);
   if (!slots.length) return null;
-  return <section aria-label="原对话作品" className="space-y-2 rounded-xl border border-border p-3 text-xs">
-    <h4 className="font-semibold">原对话作品</h4>
+  const works=<section aria-label="原对话作品" className="space-y-2 rounded-xl border border-border p-3 text-xs">
+    {!compact && <h4 className="font-semibold">原对话作品</h4>}
     <ol className="space-y-2">
       {slots.map(({ title, id, expectedVersion }, index) => {
         const task = id ? generations.find(item => item.requestId === id) : undefined;
@@ -78,4 +79,7 @@ export function SolCanvasDeliveries({ brief, generations, onOpenTask }: Props) {
       })}
     </ol>
   </section>;
+  return compact ? <details className="space-y-2 text-xs text-muted-foreground">
+    <summary>原对话作品 · {slots.length} 项</summary>{works}
+  </details> : works;
 }

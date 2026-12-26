@@ -9,6 +9,7 @@ import {
 import { Badge, Button, Card } from "@brandai/ui";
 import { apiFetch, ApiFetchError } from "@/lib/client";
 import { OmniReceptionControls, OmniToggle as Toggle } from "@/components/OmniReceptionControls";
+import { OmniTransferMeter } from "@/components/OmniTransferMeter";
 
 const base = "/api/admin/inspiration/omni";
 const status = { PENDING: "排队中", RUNNING: "执行中", SUCCEEDED: "已完成", FAILED: "未完成" };
@@ -145,7 +146,7 @@ function TaskNote({ name, task }: { name: string; task: OmniCenterTask | null })
   if (!task) return null;
   return <p className={task.status === "FAILED" && !task.stopReason ? "text-destructive" : "text-muted-foreground"}>
     {name} · {task.stopReason ? "已停止" : status[task.status]} · <time dateTime={task.at}>{date(task.at)}</time>
-    {task.message && <span className="block text-foreground">{task.message}</span>}
+    {task.message && !(active(task) && task.progress) && <span className="block text-foreground">{task.message}</span>}
   </p>;
 }
 
@@ -262,6 +263,7 @@ function CenterContent({ center, setupLibraryId }: {
         </div>)}</dl>}
       <div role="status" className="text-xs leading-5">
         <TaskNote name={archive ? "归档核对" : unresolved==="sync" ? "历史记录 · 同步任务" : "同步任务"} task={sync}/>
+        {active(sync) && sync?.progress && !error && <div className="my-2 max-w-md"><OmniTransferMeter progress={sync.progress}/></div>}
         {active(sync) && !error && <p className="text-muted-foreground">分批接收可能需要较长时间。可关闭页面，稍后返回查看。全部校验通过后更新统计。</p>}
       </div>
     </Card>

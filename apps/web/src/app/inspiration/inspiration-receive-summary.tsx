@@ -1,5 +1,6 @@
 import React from "react";
 import type { InspirationReceiveReceipt, InspirationReceiveStatus } from "@brandai/contracts";
+import { OmniTransferMeter } from "@/components/OmniTransferMeter";
 
 export function receiveTime(value: string | null) {
   return value ? new Date(value).toLocaleString("zh-CN", {
@@ -64,8 +65,11 @@ export function ReceiveSummary({ data, awaiting, needsAttention }: {
 /** A long import renews expiresAt between batches. It is not a completion ETA. */
 export function ReceiveProgress({ task }: { task: NonNullable<InspirationReceiveStatus["task"]> }) {
   const minutes = Math.floor((Date.now() - Date.parse(task.createdAt)) / 60_000);
-  return <p role="status" className="mt-2 text-xs leading-5 text-muted-foreground">
-    {task.progressMessage ?? (task.status === "PENDING" ? "等待后台处理。" : "正在接收并校验。")}
-    {minutes > 0 ? `已提交 ${minutes} 分钟。` : ""}可离开页面，稍后查看进度。
-  </p>;
+  return <div className="mt-2 space-y-1 text-xs leading-5 text-muted-foreground">
+    {task.progress && <OmniTransferMeter progress={task.progress}/>}
+    <p role="status">{task.progress ? task.progress.stage === "images" ? "整批核验通过后更新灵感库。" : "核对清单后接收图片。"
+      : task.progressMessage ?? (task.status === "PENDING" ? "等待后台处理。" : "正在接收并校验。")}
+      {minutes > 0 ? `已提交 ${minutes} 分钟。` : ""}可离开页面，稍后查看进度。
+    </p>
+  </div>;
 }

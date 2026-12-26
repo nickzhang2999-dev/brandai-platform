@@ -3,6 +3,7 @@ from typing import Literal, Annotated
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from uuid import UUID
 from datetime import datetime
+from .omni_center_schemas import OmniTransferProgress
 import re
 InspirationId = Annotated[str, Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')]
 
@@ -154,6 +155,7 @@ class InspirationSyncStatus(BaseModel):
 class InspirationReceiveTask(BaseModel):
     receipt: InspirationReceiveReceipt | None = None
     progressMessage: str | None = Field(default=None, min_length=1, max_length=160)
+    progress: OmniTransferProgress | None = None
     id: str
     status: Literal['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED']
     error: str | None
@@ -161,7 +163,7 @@ class InspirationReceiveTask(BaseModel):
     updatedAt: str
     expiresAt: str | None
 
-    @field_validator('progressMessage')
+    @field_validator('progressMessage', 'progress')
     @classmethod
     def omit_missing_progress(cls, value):
         if value is None:
@@ -259,6 +261,20 @@ class InspirationChatInput(LibraryBound):
         if isinstance(value, dict) and any(k in value and value[k] is None for k in ('conversationId', 'caseIds', 'selectedImages')):
             raise ValueError('Omit optional fields instead of null')
         return value
+
+class InspirationChatReceipt(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    requestId: str
+    id: InspirationId
+    conversationId: str
+
+    @field_validator('requestId', 'conversationId')
+    @classmethod
+    def valid_uuid(cls, value):
+        if str(UUID(value)) != value.lower():
+            raise ValueError('Expected hyphenated UUID')
+        return value
+
 
 class InspirationChatState(BaseModel):
     outcome: Literal['answered', 'no_match', 'unavailable', 'unknown'] | None = None

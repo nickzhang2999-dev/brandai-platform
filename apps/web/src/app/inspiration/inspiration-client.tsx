@@ -1,11 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "next/navigation";
 import type { InspirationCaseCard, InspirationListResponse, InspirationChatState, InspirationBookmark } from "@brandai/contracts";
 import { Button } from "@brandai/ui";
 import { apiFetch, ApiFetchError } from "@/lib/client";
+import { INSPIRATION_CHAT_CANCELLED, InspirationChatReceipt } from "@brandai/contracts";
+import { inspirationRead, useQuestionReceipt } from "./inspiration-request";
+import { InspirationThread } from "./inspiration-thread";
+import { OmniTransferMeter } from "@/components/OmniTransferMeter";
 import {
   ArrowRight, ArrowUp, Bookmark, ChevronDown, Layers, LayoutGrid, MessageCircle,
   MessageSquareText, Plus, RefreshCw, Search, SlidersHorizontal, Sparkles, X,
@@ -57,7 +61,12 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
   const [boardAction, setBoardAction] = useState<BoardAction | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
-  const [chatOpen, setChatOpen] = useState(Boolean(params.get("conversationId")));
+  const [questionId, setQuestionId] = useState(() => {
+    if (params.get("workspaceId") !== wsId || params.getAll("questionRequest").length !== 1) return null;
+    const value = InspirationChatReceipt.shape.requestId.safeParse(params.get("questionRequest"));
+    return value.success ? value.data : null;
+  });
+  const [chatOpen, setChatOpen] = useState(Boolean(questionId || params.get("conversationId")));
   const [pageError, setPageError] = useState("");
   const chatToggle = useRef<HTMLButtonElement>(null);
   const prompt = useRef<HTMLTextAreaElement>(null);
@@ -75,7 +84,15 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
   const [accessRevokedAt, setAccessRevokedAt] = useState(0);
   const [cancelling, setCancelling] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const pendingRequest = useRef<{ payloadKey: string; requestId: string } | null>(null);
+  const pendingRequest = useRef<{ requestId: string; question: string; selectedImages: SelectedImage[] } | null>(null);
+  const setUrl = useCallback((values: Record<string, string | null>) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set("workspaceId", wsId);
+    for (const [key, value] of Object.entries(values)) {
+      if (value) url.searchParams.set(key, value); else url.searchParams.delete(key);
+    }
+    window.history.replaceState(null, "", url);
+  }, [wsId]);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const key = ["inspiration", wsId, userId, applied];
@@ -83,7 +100,8 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
   // can actually see: no timer on a hidden tab, and a slower cadence once the
   // first page is on screen (the release id already gates real changes, and the
   // manual "刷新状态" button covers the impatient case).
-  const list = useQuery({ queryKey: key, queryFn: ({ signal }) => apiFetch<InspirationListResponse>(`${base}?${new URLSearchParams(applied)}`, { signal, cache: "no-store" }), placeholderData: previous => previous, retry: false, refetchInterval: 300000, refetchIntervalInBackground: false });
+  const list = useQuery({ queryKey: key, queryFn: ({ signal }) => inspirationRead<InspirationListResponse>(`${base}?${new URLSearchParams(applied)}`, signal),
+    placeholderData: keepPreviousData, retry: false, networkMode:"always", refetchOnReconnect:true, refetchInterval: 300000, refetchIntervalInBackground: false });
   // Later pages are fetched on demand from the cursor the server returned. They
   // are keyed by the same filter set state, so changing filters drops them.
   const [more, setMore] = useState<{ scope: string; cursor: string; cases: InspirationCaseCard[]; hasMore: boolean; nextCursor: string | null }[]>([]);
@@ -112,30 +130,31 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
     if (list.data?.enabled !== false && !accessDenied) return;
     setSelected(null); setSelectedImages([]); setHandoff(null); setBoardAction(null); setPageError(""); setQuestion("");
     pendingRequest.current = null; setMessage("");
+    if (questionId) { setQuestionId(null); setUrl({questionRequest:null}); }
     // Other filter keys may still hold previously enabled lists. Preserve only
     // disabled status responses, so a URL change cannot revive cached cards.
     if (!accessDenied) cache.removeQueries({ queryKey: ["inspiration", wsId], predicate: query => (query.state.data as InspirationListResponse | undefined)?.enabled !== false });
-    for (const prefix of ["inspiration-detail", "inspiration-chat", "inspiration-bookmarks", "inspiration-feedback", "inspiration-projects", "inspiration-boards", "inspiration-facets", "inspiration-receive"]) {
+    for (const prefix of ["inspiration-detail", "inspiration-chat", "inspiration-question-receipt", "inspiration-bookmarks", "inspiration-feedback", "inspiration-projects", "inspiration-boards", "inspiration-facets", "inspiration-receive"]) {
       void cache.cancelQueries({ queryKey: [prefix, wsId] });
       cache.removeQueries({ queryKey: [prefix, wsId] });
     }
-  }, [list.data?.enabled, accessDenied, cache, wsId]);
+  }, [list.data?.enabled, accessDenied, cache, wsId, questionId, setUrl]);
   const contentEpoch = list.data ? `${list.data.sourceLibrary?.id ?? "legacy"}:${list.data.activeRelease?.id ?? "empty"}:${list.data.withdrawalSequence}` : null;
   const facets = useInspirationFacets(wsId, userId, enabled && view === "cases", contentEpoch);
   const canCheckFirstSetup = !enabled && canEdit && list.error instanceof ApiFetchError && list.error.status === 503;
   const receive = useInspirationReceive(wsId, userId, enabled || canCheckFirstSetup, !enabled);
   const quota = receive.data?.chatQuota;
   const quotaExhausted = quota && (quota.userRemaining === 0 || quota.tenantRemaining === 0);
-  const bookmarks = useQuery({ queryKey: ["inspiration-bookmarks", wsId, userId, contentEpoch], queryFn: ({ signal }) => apiFetch<{ items: InspirationBookmark[] }>(`${base}/bookmarks`, { signal, cache: "no-store" }), retry: false, enabled });
+  const bookmarks = useQuery({ queryKey: ["inspiration-bookmarks", wsId, userId, contentEpoch], queryFn: ({ signal }) => inspirationRead<{ items: InspirationBookmark[] }>(`${base}/bookmarks`, signal), retry: false, networkMode:"always", refetchOnReconnect:true, enabled });
   const detail = useQuery({ queryKey: ["inspiration-detail", wsId, userId, contentEpoch, selected?.libraryId, selected?.caseId, selected?.revision], queryFn: ({ signal }) => {
     const query=new URLSearchParams();
     if(selected!.libraryId!==undefined)query.set("libraryId",selected!.libraryId);
     if(selected!.revision!==undefined)query.set("revision",selected!.revision);
-    return apiFetch<InspirationCaseCard>(`${base}/cases/${encodeURIComponent(selected!.caseId)}${query.size?"?"+query:""}`,{signal,cache:"no-store"});
-  }, enabled: enabled && Boolean(selected), retry: false });
+    return inspirationRead<InspirationCaseCard>(`${base}/cases/${encodeURIComponent(selected!.caseId)}${query.size?"?"+query:""}`, signal);
+  }, enabled: enabled && Boolean(selected), retry: false, networkMode:"always", refetchOnReconnect:true });
   const imageIndex = selected?.imageId === undefined ? 0 : detail.data?.images.findIndex(img => img.imageId === selected.imageId) ?? -1;
   const historyKey = (id:string|null) => ["inspiration-chat", wsId, userId, contentEpoch, id];
-  const history = useQuery({ queryKey: historyKey(conversationId), queryFn: ({ signal }) => apiFetch<{ items: InspirationChatState[] }>(`${base}/chat?conversationId=${encodeURIComponent(conversationId!)}`, { signal, cache: "no-store", headers: chatHeaders }), enabled: enabled && Boolean(conversationId), retry: false,
+  const history = useQuery({ queryKey: historyKey(conversationId), queryFn: ({ signal }) => inspirationRead<{ items: InspirationChatState[] }>(`${base}/chat?conversationId=${encodeURIComponent(conversationId!)}`, signal, chatHeaders), enabled: enabled && Boolean(conversationId), retry: false, networkMode:"always", refetchOnReconnect:true,
     refetchInterval: (q) => q.state.data?.items.some((item) => ["PENDING", "RUNNING"].includes(item.status)) ? 2000 : false });
   const pageScope = JSON.stringify([wsId, appliedKey, contentEpoch, enabled, accessRevokedAt]);
   const activePageScope = useRef(pageScope);
@@ -146,7 +165,7 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
     pendingPage.current?.abort(); pendingPage.current = null;
     return () => { pendingPage.current?.abort(); pendingPage.current = null; };
   }, [pageScope]);
-  const currentMore = more.filter(page => page.scope === pageScope);
+  const currentMore = useMemo(() => more.filter(page => page.scope === pageScope), [more,pageScope]);
   const previousEpoch = useRef<string | null>(null);
   useEffect(() => {
     if (!contentEpoch) return;
@@ -161,10 +180,30 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
     previousEpoch.current = contentEpoch;
   }, [contentEpoch, cache, wsId]);
   // Full case bodies and conversation history stay out of browser persistence.
-  const busy = sending || Boolean(history.data?.items.some((item) => ["PENDING", "RUNNING"].includes(item.status)));
-  const chatLibraryId = (conversationId ? history.data?.items.at(-1)?.sourceLibrary?.id : undefined) ?? list.data?.sourceLibrary?.id;
+  const lookup = useQuestionReceipt(wsId,userId,questionId,enabled && !sending);
+  const acceptQuestion = useCallback((id: string, conversation: string) => {
+    const request = pendingRequest.current;
+    if (request && request.requestId !== id) return;
+    setConversationId(conversation);
+    setQuestionId(null);
+    setUrl({conversationId:conversation,questionRequest:null});
+    if (request) {
+      setQuestion(current => current === request.question ? "" : current);
+      setSelectedImages(current => current === request.selectedImages ? [] : current);
+      pendingRequest.current = null;
+    }
+    void cache.invalidateQueries({queryKey:["inspiration-chat",wsId,userId,contentEpoch,conversation]});
+    void cache.invalidateQueries({queryKey:["inspiration-receive",wsId,userId]});
+  }, [cache,wsId,userId,contentEpoch,setUrl]);
+  const matchingReceipt = lookup.data && lookup.data.requestId === questionId &&
+    (!conversationId || lookup.data.conversationId === conversationId) ? lookup.data : undefined;
+  useEffect(() => {
+    if (enabled && !sending && matchingReceipt) acceptQuestion(matchingReceipt.requestId,matchingReceipt.conversationId);
+  }, [enabled,sending,matchingReceipt,acceptQuestion]);
+  const busy = sending || !!questionId || Boolean(history.data?.items.some((item) => ["PENDING", "RUNNING"].includes(item.status)));
+  const lastTurn = history.data?.items.at(-1);
+  const chatLibraryId = (conversationId ? lastTurn?.sourceLibrary?.id : undefined) ?? list.data?.sourceLibrary?.id;
   const historyUnconfirmed = Boolean(conversationId && (history.isPending || history.isError));
-  function setUrl(values: Record<string, string | null>) { const url = new URL(window.location.href); url.searchParams.set("workspaceId", wsId); for (const [key, value] of Object.entries(values)) { if (value) url.searchParams.set(key, value); else url.searchParams.delete(key); } window.history.replaceState(null, "", url); }
   function applyFilters(next: Filters) { const clean = { ...next, q: next.q.trim() }; setFilters(clean); setApplied(clean); setUrl(clean); }
   async function ask() {
     const text = question.trim(); if (!enabled || !canEdit || !text || busy || historyUnconfirmed || quotaExhausted) return;
@@ -173,34 +212,44 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
     }
     const images = selectedImages.map(({ caseId, imageId, revision, libraryId }) => ({ caseId, imageId, revision, ...(libraryId ? { libraryId } : {}) }));
     const payload = { question: text, ...(chatLibraryId ? { libraryId: chatLibraryId } : {}), ...(conversationId ? { conversationId } : {}), ...(images.length ? { selectedImages: images } : {}) };
-    const payloadKey = JSON.stringify(payload);
-    const previous = pendingRequest.current;
-    const request = previous?.payloadKey === payloadKey ? previous : { payloadKey, requestId: crypto.randomUUID() };
+    if (pendingRequest.current) return;
+    const request = { requestId: crypto.randomUUID(), question, selectedImages };
     pendingRequest.current = request;
+    setQuestionId(request.requestId);
+    setUrl({questionRequest:request.requestId});
     setSending(true); setMessage("");
     try {
-      const result = await apiFetch<{ id: string; conversationId: string }>(`${base}/chat`, { method: "POST", headers: chatHeaders, body: JSON.stringify({ ...payload, requestId: request.requestId }) });
+      const result = await apiFetch<{ id: string; conversationId: string; requestId?: string }>(`${base}/chat`, {
+        method: "POST", headers: chatHeaders, signal:AbortSignal.timeout(12_000), body: JSON.stringify({ ...payload, requestId: request.requestId }),
+      });
       if (!alive.current || pendingRequest.current !== request) return;
-      setConversationId(result.conversationId); setUrl({ conversationId: result.conversationId });
-      setQuestion(current => current === question ? "" : current);
-      setSelectedImages(current => current === selectedImages ? [] : current);
-      pendingRequest.current = null;
-      await cache.invalidateQueries({ queryKey: historyKey(result.conversationId) });
-    } catch (error) { if (alive.current && pendingRequest.current === request) setMessage(errorText(error)); }
-    finally {
-      if (alive.current) {
-        setSending(false);
+      // Older servers return only the task and conversation on the POST. A
+      // conflicting receipt must never select a different conversation.
+      const acknowledgement = InspirationChatReceipt.safeParse({requestId:result?.requestId===undefined ? request.requestId : result.requestId,
+        id:result?.id,conversationId:result?.conversationId});
+      if (acknowledgement.success && acknowledgement.data.requestId===request.requestId &&
+          (!conversationId || conversationId === result.conversationId))
+        acceptQuestion(request.requestId, result.conversationId);
+    } catch (error) {
+      // For an incomplete reply perform only scoped reads. A different question
+      // in the conversation cannot confirm this one, even after a reload.
+      if (alive.current && pendingRequest.current === request && error instanceof ApiFetchError &&
+          error.status >= 400 && error.status < 500 && error.status !== 408) {
+        pendingRequest.current = null;
+        setQuestionId(null); setUrl({questionRequest:null}); setMessage(errorText(error));
         void cache.invalidateQueries({ queryKey: ["inspiration-receive", wsId, userId] });
       }
+    } finally {
+      if (alive.current) setSending(false);
     }
   }
   // Every rendered card: the first page plus each explicitly loaded later page,
   // deduplicated by library+case so a case republished mid-walk cannot appear twice.
-  const items = (() => {
+  const items = useMemo(() => {
     const seen = new Set<string>();
     const all = [...(list.data?.cases ?? []), ...currentMore.flatMap(page => page.cases)];
     return all.filter(item => { const id = `${item.libraryId}:${item.caseId}`; if (seen.has(id)) return false; seen.add(id); return true; });
-  })();
+  },[list.data?.cases,currentMore]);
   const hasMore = (currentMore.length ? currentMore[currentMore.length - 1]!.hasMore : list.data?.hasMore) === true;
   async function loadMore() {
     const cursor = currentMore.length ? currentMore[currentMore.length - 1]!.nextCursor : list.data?.nextCursor;
@@ -209,7 +258,7 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
     const requestScope = pageScope;
     setAutoLoadBlocked(false); setLoadingMore(true); setPageError("");
     try {
-      const page = await apiFetch<InspirationListResponse>(`${base}?${new URLSearchParams({ ...applied, cursor })}`, { cache: "no-store", signal: controller.signal });
+      const page = await inspirationRead<InspirationListResponse>(`${base}?${new URLSearchParams({ ...applied, cursor })}`,controller.signal);
       if (!alive.current || controller.signal.aborted || activePageScope.current !== requestScope) return;
       const responseEpoch = `${page.sourceLibrary?.id ?? "legacy"}:${page.activeRelease?.id ?? "empty"}:${page.withdrawalSequence}`;
       if (!page.enabled || responseEpoch !== contentEpoch) { setMore([]); void list.refetch(); return; }
@@ -225,8 +274,8 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
   }
   async function cancel(id: string) {
     setCancelling(id); setMessage("");
-    try { await apiFetch(`${base}/chat/${encodeURIComponent(id)}/cancel`, { method: "POST", headers: chatHeaders }); await history.refetch(); }
-    catch (error) { if (alive.current) setMessage(errorText(error)); }
+    try { await apiFetch(`${base}/chat/${encodeURIComponent(id)}/cancel`, { method: "POST", headers: chatHeaders, signal:AbortSignal.timeout(12_000) }); await history.refetch(); }
+    catch (error) { if (alive.current) { setMessage(errorText(error)); void history.refetch(); } }
     finally { if (alive.current) setCancelling(null); }
   }
   // Infinite scroll: when the sentinel below the grid becomes visible, fetch the
@@ -245,10 +294,10 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
     observer.observe(node);
     return () => observer.disconnect();
   }, [view, hasMore, loadingMore, items.length, autoLoadBlocked, list.isPlaceholderData, list.isError]);
-  function openCase(target: CaseSelection) {
+  const openCase = useCallback((target: CaseSelection) => {
     setSelected(target);
     setUrl({ caseId: target.caseId, libraryId: target.libraryId ?? null, revision: target.revision ?? null, imageId: target.imageId ?? null });
-  }
+  }, [setUrl]);
   function closeCase() {
     setSelected(null);
     setBoardAction(null);
@@ -256,10 +305,10 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
     setHandoff(null);
     if (selectedImages.length) showChat();
   }
-  function addToBoard(card: InspirationCaseCard, imageId?: string) {
+  const addToBoard = useCallback((card: InspirationCaseCard, imageId?: string) => {
     const entry = boardItem(card, imageId);
     if (entry) setBoardAction({kind: "add", entry});
-  }
+  }, []);
   function showChat() {
     setChatOpen(true);
     requestAnimationFrame(() => prompt.current?.focus());
@@ -344,7 +393,7 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
         <button type="button" aria-expanded={libraryOpen} aria-controls="inspiration-library" onClick={() => setLibraryOpen(open => !open)}
           className="inline-flex min-h-8 items-center gap-1.5 rounded-md hover:text-accent-deep focus-visible:ring-2 focus-visible:ring-ring">
           <span className={hasReception ? "hidden sm:inline" : undefined}>{needsAttention ? <span className="text-destructive">更新需检查</span>
-            : receive.state === "running" ? <span className="text-accent-deep">正在接收</span>
+            : receive.state === "running" && !hasReception ? <span className="text-accent-deep">正在接收</span>
             : list.data?.sourceLibrary?.kind === "SHARED" ? "公司共享库" : list.data?.sourceLibrary ? "品牌私有库" : "灵感库"}</span>
           <span>动态</span><ChevronDown className={`size-3.5 ${libraryOpen ? "rotate-180" : ""}`} aria-hidden />
         </button>
@@ -355,6 +404,13 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
           receive={receive} needsAttention={needsAttention} />}
       </div>
     </div>}
+    {enabled && !libraryOpen && receive.running && receive.task?.progress && !receive.interrupted &&
+      receive.data?.sourceLibrary?.id === list.data?.sourceLibrary?.id &&
+      <div className="mb-3 flex max-w-xl items-center gap-3 rounded-xl bg-card px-3 py-1 ring-1 ring-inset ring-border">
+        <div className="min-w-0 flex-1"><OmniTransferMeter progress={receive.task.progress}/></div>
+        <button type="button" className="min-h-8 shrink-0 text-xs text-accent-deep hover:underline"
+          onClick={() => setLibraryOpen(true)}>查看进度</button>
+      </div>}
     {enabled && !canEdit && <p className="mb-4 text-sm text-muted-foreground">你在此品牌具有只读权限；收藏与问答需要编辑权限。你仍可整理个人灵感板。</p>}
     {enabled && !libraryOpen && needsAttention && <p className="mb-4 rounded-md bg-muted px-4 py-3 text-sm" role="status">
       {sync?.withdrawals.state === "error" || sync?.withdrawals.state === "stale"
@@ -421,11 +477,12 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
           <div className={`grid grid-cols-1 gap-x-4 gap-y-7 min-[380px]:grid-cols-2 sm:gap-x-5 ${chatOpen ? "md:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3" : "md:grid-cols-3 xl:grid-cols-4"}`}>
             {items.map(item => <CaseTile key={`${item.libraryId}:${item.caseId}:${item.revision}`} item={item}
               saved={savedCases.has(`${item.libraryId}:${item.caseId}:${item.revision}`)}
-              onAdd={userId && item.libraryId && item.analysisAllowed ? () => addToBoard(item, item.images[0]?.imageId) : undefined}
-              onOpen={() => openCase({ caseId: item.caseId, libraryId: item.libraryId, revision: String(item.revision) })} />)}
+              onAdd={userId && item.libraryId && item.analysisAllowed ? addToBoard : undefined}
+              onOpen={openCase} />)}
           </div>
           {hasMore && <div ref={sentinel} className="flex justify-center py-6" data-testid="inspiration-sentinel">
-            <Button type="button" variant="outline" className="rounded-full" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? "正在加载…" : "加载更多案例"}</Button>
+            <Button type="button" variant="outline" className="rounded-full" disabled={loadingMore || list.isPlaceholderData || list.isError}
+              onClick={() => void loadMore()}>{loadingMore ? "正在加载…" : "加载更多案例"}</Button>
           </div>}
           {pageError && <p role="alert" className="text-center text-sm text-destructive">{pageError}</p>}
         </> : view === "feedback" ? <FeedbackQueue base={base} wsId={wsId} userId={userId} epoch={contentEpoch} onOpen={openCase} /> : view === "saved" && <>
@@ -455,18 +512,18 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
           <h2 className="flex items-center gap-2 text-sm font-semibold"><MessageCircle className="size-4 text-accent-deep" aria-hidden />灵感助手</h2>
           <Button variant="ghost" size="sm" disabled={sending} className="ml-auto px-2 text-muted-foreground" onClick={() => {
             setConversationId(null); setQuestion(""); setSelectedImages([]); setMessage("");
-            pendingRequest.current = null; setUrl({ conversationId: null }); prompt.current?.focus();
+            pendingRequest.current = null; setQuestionId(null); setUrl({ conversationId: null, questionRequest:null }); prompt.current?.focus();
           }}><Plus className="size-3.5" aria-hidden />新对话</Button>
           <Button type="button" variant="ghost" size="icon" aria-label="关闭灵感助手" onClick={() => {
             setChatOpen(false); chatToggle.current?.focus();
           }}><X className="size-4" aria-hidden /></Button>
         </div>
-        {!conversationId && <p className="mb-4 text-sm leading-6 text-muted-foreground">从案例中挑一两张图，比较构图、用色或排版。也可以直接提问。</p>}
+        {!conversationId && !questionId && <p className="mb-4 text-sm leading-6 text-muted-foreground">从案例中挑一两张图，比较构图、用色或排版。也可以直接提问。</p>}
         {canEdit && quota && <p className="mb-3 text-xs leading-5 text-muted-foreground" role="status">
           今日剩余　个人 {quota.userRemaining} / {quota.userLimit} · 团队 {quota.tenantRemaining} / {quota.tenantLimit}
           {quotaExhausted && <span className="block text-accent-deep">今日额度已用完，{new Date(quota.resetAt).toLocaleString("zh-CN", {month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit"})} 恢复。</span>}
         </p>}
-        <div className="max-h-[40dvh] space-y-4 overflow-y-auto overscroll-contain [overflow-wrap:anywhere] lg:max-h-none" aria-live="polite">
+        <InspirationThread key={conversationId} lastTurn={lastTurn && lastTurn.id + ":" + lastTurn.status}>
           {history.isError && <div role="alert"><p>{errorText(history.error)}</p><button className="text-accent-deep underline" onClick={() => void history.refetch()}>重新读取对话</button></div>}
           {conversationId && history.isPending && <p role="status" className="text-sm text-muted-foreground">正在读取上次对话…</p>}
           {!accessError(history.error) && history.data?.items.map(item => <article key={item.id} className="space-y-3 pb-4">
@@ -474,7 +531,9 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
             {["PENDING", "RUNNING"].includes(item.status) ? <div>
               <p className="text-sm text-muted-foreground" role="status">正在整理证据与回答，可以离开页面后继续查看。</p>
               <button className="mt-2 text-xs text-accent-deep underline disabled:opacity-50" disabled={cancelling === item.id} onClick={() => void cancel(item.id)}>{cancelling === item.id ? "正在取消…" : "取消回答"}</button>
-            </div> : item.status === "FAILED"
+            </div> : item.status === "FAILED" && item.error === INSPIRATION_CHAT_CANCELLED
+              ? <p role="status" className="text-sm text-muted-foreground">已取消这次回答</p>
+              : item.status === "FAILED"
               ? <p role="alert" className="text-sm text-destructive">{item.error ?? "回答未完成，请稍后重试。"}</p>
               : <>
                 {item.outcome && item.outcome !== "answered" && <p className="text-sm font-medium text-muted-foreground">
@@ -487,7 +546,17 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
               onClick={() => openCase({ caseId: citation.caseId, libraryId: citation.libraryId, revision: citation.revision?.toString() })}>[{i + 1}] {citation.title}</button>)}
             {destination && !history.isError && <ResearchAction item={item} onHandoff={setHandoff} />}
           </article>)}
-        </div>
+        </InspirationThread>
+        {questionId && <div role="status" className="mb-3 rounded-xl bg-muted px-3 py-2 text-xs leading-5">
+          {sending ? "正在提交，你可以先写下一条。" : lookup.isFetching || lookup.isPending
+            ? "正在核对刚才的提问，刷新后也能继续查找。"
+            : <>
+              <p>{lookup.error instanceof ApiFetchError && [401,403,409].includes(lookup.error.status)
+                ? "当前账号无法核对这次提问，请检查登录账号。"
+                : "暂时没查到这条提问。可以再查一次，不会重复发送。"}</p>
+              <button type="button" className="min-h-8 text-accent-deep underline" onClick={() => void lookup.refetch({cancelRefetch:false})}>查找刚才的提问</button>
+            </>}
+        </div>}
         {!!selectedImages.length && <div className="mb-3 rounded-lg bg-accent-soft p-3 text-xs">
           <p>本次会发送以下图片供分析，最多 2 张。</p>
           {selectedImages.map(image => <div key={`${image.libraryId}:${image.caseId}:${image.imageId}`} className="mt-2 flex items-center justify-between gap-2">
@@ -501,7 +570,7 @@ function InspirationWorkspace({ wsId, userId, workspaceName, canEdit }: Workspac
           <div className="flex items-center justify-between gap-2">
             <span className="ml-2 text-xs tabular-nums text-muted-foreground">{question.length} / 3000</span>
             <Button type="submit" className="rounded-full px-3" disabled={!canEdit || busy || historyUnconfirmed || quotaExhausted || !question.trim() || !list.data.activeRelease}>
-              {busy ? "处理中…" : "发送"}<ArrowUp className="size-4" aria-hidden />
+              {sending ? "提交中…" : questionId ? "待核对" : busy ? "处理中…" : "发送"}<ArrowUp className="size-4" aria-hidden />
             </Button>
           </div>
         </form>

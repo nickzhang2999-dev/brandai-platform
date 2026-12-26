@@ -69,6 +69,19 @@ describe("standalone inspiration page session and workspace boundary", () => {
     expect(f.workspace).not.toHaveBeenCalled();
   });
 
+  it("keeps a valid pending question on sign-in only for an explicit brand", async () => {
+    const questionRequest="11111111-2222-4333-8abc-555555555555";
+    f.user.mockRejectedValue(new ApiException(401, "Unauthorized"));
+    for(const params of [{workspaceId:"shared-brand",questionRequest},{questionRequest},
+      {workspaceId:"shared-brand",questionRequest:"invalid"},{workspaceId:"shared-brand",questionRequest:[questionRequest,questionRequest]}]){
+      f.redirect.mockClear();
+      await expect(page(params)).rejects.toThrow("REDIRECT:");
+      const target=new URL(f.redirect.mock.calls[0][0], "https://app.invalid");
+      const callback=new URL(target.searchParams.get("callbackUrl")!, "https://app.invalid");
+      expect(callback.searchParams.get("questionRequest")).toBe(params.workspaceId && params.questionRequest===questionRequest ? questionRequest : null);
+    }
+  });
+
   it("denies a pinned inaccessible brand without rendering a fallback or exposing another brand", async () => {
     const root = await page({ workspaceId: "foreign-brand" });
     expect(client(root)).toBeUndefined();

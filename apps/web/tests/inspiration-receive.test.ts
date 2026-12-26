@@ -123,8 +123,18 @@ describe('one-click workspace-scoped inspiration reception',()=>{
     expect(JSON.stringify(status)).not.toContain('internal-path');
     const html=renderToStaticMarkup(createElement(ReceiveProgress,{task:status.task!}));
     expect(html).toContain('已核对 11 / 23 张图片');
+    expect(html).toContain('role="progressbar"');
+    expect(status.task?.progress).toEqual({stage:'images',completed:11,total:23});
     expect(html).not.toContain('等待后台处理');
+    resultJson.progress.images=24;
+    expect((await (await GET(req(),context())).json()).task.progress).toBeUndefined();
+    resultJson.progress.images=11;
+    resultJson.progress.parts=2;
+    expect((await (await GET(req(),context())).json()).task.progress).toBeUndefined();
+    resultJson.phase='VALIDATING';
+    expect((await (await GET(req(),context())).json()).task.progress).toEqual({stage:'parts',completed:2,total:4});
     resultJson.libraryId='unrelated';
+    expect((await (await GET(req(),context())).json()).task.progress).toBeUndefined();
     expect((await (await GET(req(),context())).json()).task.progressMessage).toBeUndefined();
   });
   it('rejects a stale tab on read and requires the authenticated page identity before every queue write',async()=>{

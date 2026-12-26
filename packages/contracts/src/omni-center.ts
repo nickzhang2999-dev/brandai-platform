@@ -37,8 +37,16 @@ export const OmniProbeResult = z.object({
 export type OmniProbeResult = z.infer<typeof OmniProbeResult>;
 
 export const OmniReceptionStop = z.enum(["paused", "manual"]);
+// Counts are per verified phase, not a prediction of total transfer time.
+export const OmniTransferProgress = z.object({
+  stage: z.enum(["parts", "images"]),
+  completed: z.number().int().nonnegative(),
+  total: z.number().int().positive().max(1_000_000),
+}).strict().refine(p => p.completed <= p.total && (p.stage !== "parts" || p.total <= 4096));
+export type OmniTransferProgress = z.infer<typeof OmniTransferProgress>;
 export const OmniCenterTask = z.object({
   id: z.string().min(1),
+  progress: OmniTransferProgress.optional(),
   stopReason: OmniReceptionStop.optional(),
   status: z.enum(["PENDING", "RUNNING", "SUCCEEDED", "FAILED"]),
   at: z.string().datetime(),

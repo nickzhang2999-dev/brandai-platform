@@ -55,8 +55,21 @@ class _Methods(_Strict):
     probeOnly: bool = False
 
 
+class OmniTransferProgress(_Strict):
+    stage: Literal["parts", "images"]
+    completed: Count
+    total: int = Field(gt=0, le=1_000_000)
+
+    @model_validator(mode="after")
+    def check_bounds(self):
+        if self.completed > self.total or (self.stage == "parts" and self.total > 4096):
+            raise ValueError("Invalid verified counts")
+        return self
+
+
 class _Task(_Strict):
     id: str = Field(min_length=1)
+    progress: OmniTransferProgress | None = None
     status: Literal["PENDING", "RUNNING", "SUCCEEDED", "FAILED"]
     at: Timestamp
     message: Annotated[str, Field(max_length=160)] | None
@@ -66,6 +79,8 @@ class _Task(_Strict):
 
     @model_validator(mode="after")
     def stop_reason_if_present(self):
+        if "progress" in self.model_fields_set and self.progress is None:
+            raise ValueError("Omit absent progress")
         if "stopReason" in self.model_fields_set and self.stopReason is None:
             raise ValueError("Omit an absent stop reason")
         return self

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { InspirationChatReceipt } from '../src/inspiration';
+import { OmniTransferProgress } from '../src/omni-center';
 import { InspirationBookmarkInput, InspirationCaseCard, InspirationChatInput, InspirationChatState, InspirationFeedbackInput, InspirationLibraryCreateInput, InspirationLibraryCreateResult, InspirationListResponse, InspirationReceiveStatus, InspirationSelectedImage, InspirationSourceLibrary } from '../src/inspiration';
 
 const library = { id: 'deepflare-company-inspiration', kind: 'SHARED' as const };
@@ -7,6 +9,16 @@ const image = { caseId: 'same-case', imageId: 'image-1', revision: 1 };
 const card = { caseId: 'same-case', revision: 1, title: 'Synthetic', summary: '', brandOrTeam: '', analysisAllowed: true, tags: {}, images: [], sources: [], claims: [] };
 
 describe('inspiration source library wire identity', () => {
+  it('exposes only the original question receipt and bounded single-stage progress', () => {
+    const receipt={requestId,id:'task',conversationId:requestId};
+    expect(InspirationChatReceipt.parse(receipt)).toEqual(receipt);
+    for (const bad of [{id:'../task'},{conversationId:null},{requestId:'old'},{answer:'wrong channel'}])
+      expect(InspirationChatReceipt.safeParse({...receipt,...bad}).success).toBe(false);
+    const progress={stage:'parts',completed:3,total:256};
+    expect(OmniTransferProgress.parse(progress)).toEqual(progress);
+    for(const bad of [{stage:'active'},{completed:257},{total:4097},{completed:-1},{total:0},{completed:1.1},{source:'hidden'}])
+      expect(OmniTransferProgress.safeParse({...progress,...bad}).success).toBe(false);
+  });
   it('requires explicit bounded admin input and rejects caller-provided library attributes', () => {
     const input = { libraryId: library.id, ownerId: 'synthetic-owner' };
     expect(InspirationLibraryCreateInput.parse(input)).toEqual(input);

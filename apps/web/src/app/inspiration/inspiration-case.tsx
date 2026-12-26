@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { memo, useId, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Bookmark, ChevronLeft, ChevronRight, ImageOff, Images, Layers, Plus, X } from "lucide-react";
 import type { InspirationCaseCard, InspirationBookmark, InspirationFeedbackList } from "@brandai/contracts";
@@ -34,12 +34,15 @@ function CaseImage({ url, title, cover = false, detail = false }: { url?: string
       </span>;
 }
 
-export function CaseTile({ item, saved, onOpen, onAdd }: {
-  item: InspirationCaseCard; saved: boolean; onOpen: () => void; onAdd?: () => void;
+// Keep stable cards out of the typing and receive-progress render path.
+export const CaseTile = memo(function CaseTile({ item, saved, onOpen, onAdd }: {
+  item: InspirationCaseCard; saved: boolean;
+  onOpen: (target: CaseSelection) => void; onAdd?: (card: InspirationCaseCard, imageId?: string) => void;
 }) {
   const id = useId();
   return <article className="group relative min-w-0 self-start">
-    <button type="button" onClick={onOpen} data-testid="inspiration-case" aria-labelledby={id}
+    <button type="button" onClick={() => onOpen({caseId: item.caseId, libraryId: item.libraryId, revision: String(item.revision)})}
+    data-testid="inspiration-case" aria-labelledby={id}
     className="block w-full min-w-0 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4">
     <span className="relative block aspect-[5/4] w-full overflow-hidden rounded-xl bg-muted transition-shadow group-hover:shadow-md sm:rounded-2xl">
       <CaseImage url={item.images[0]?.url} title={item.title} />
@@ -55,12 +58,12 @@ export function CaseTile({ item, saved, onOpen, onAdd }: {
       <CaseLabels item={item} compact />
     </span>
     </button>
-    {onAdd && <button type="button" onClick={onAdd} aria-label={"加入灵感板 · " + item.title} title="加入灵感板"
+    {onAdd && <button type="button" onClick={() => onAdd(item, item.images[0]?.imageId)} aria-label={"加入灵感板 · " + item.title} title="加入灵感板"
       className="absolute right-2 top-2 flex min-h-9 min-w-9 items-center justify-center rounded-full bg-card/95 px-2.5 text-sm font-medium shadow-sm hover:bg-accent-soft hover:text-accent-deep focus-visible:ring-2 focus-visible:ring-ring sm:right-3 sm:top-3">
       <Plus aria-hidden className="size-4" /><span className="hidden pl-1 text-xs sm:group-hover:inline sm:group-focus-within:inline">灵感板</span>
     </button>}
   </article>;
-}
+});
 
 function CaseGallery({ item, canEdit, selectedImages, onImages, current, setCurrent }: {
   item: InspirationCaseCard;

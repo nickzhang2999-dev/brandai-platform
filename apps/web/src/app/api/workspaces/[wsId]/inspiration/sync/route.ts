@@ -11,7 +11,7 @@ import { automaticStopped, readOmniSettings, receptionPaused, saveOmniSettings }
 import { canManageReception } from '@/lib/inspiration/omni-admin-actions';
 import { readReceiptJson } from '@/lib/inspiration/receipt-auth';
 import { queueManualSync } from '@/lib/inspiration/manual-sync';
-import { snapshotMessage, snapshotStops } from '@/lib/inspiration/snapshot-tasks';
+import { snapshotMessage, snapshotStops, verifiedProgress } from '@/lib/inspiration/snapshot-tasks';
 import { librarySchedule } from '@/lib/inspiration/sync-schedule';
 import {dailyImageLimitMessage,isDailyImageLimitMessage,IMAGE_BATCH_LIMIT_MESSAGE,receptionStopReason} from '@/lib/inspiration/sync-status';
 import { requestedLibraryId } from '@/lib/inspiration/library-query';
@@ -127,6 +127,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ wsId
       stopReason: receptionStopReason(latest.status, latest.resultJson),
       receipt: latest.status==='SUCCEEDED'&&library ? safeReceipt(latest.resultJson,library.id) : null,
       progressMessage: !expired && active.includes(latest.status) && library ? snapshotMessage(latest.resultJson,library.id) : undefined,
+      progress: !expired && active.includes(latest.status) && library ? verifiedProgress(latest.resultJson,library.id) : undefined,
       error: expired ? timeoutMessage : latest.status === 'FAILED'
         ? (library && snapshotMessage(latest.resultJson,library.id,true)) || safeFailure(latest.error, mode) : null,
       createdAt: latest.createdAt.toISOString(), updatedAt: latest.updatedAt.toISOString(), expiresAt: latest.expiresAt?.toISOString() ?? null,

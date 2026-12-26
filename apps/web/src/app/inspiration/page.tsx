@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
+import { InspirationChatReceipt } from "@brandai/contracts";
 import { ApiException } from "@/lib/api";
 import { studioSession } from "@/lib/studio-session";
 import { requireWorkspaceRole } from "@/lib/workspace";
@@ -19,6 +20,10 @@ export default async function InspirationPage({ searchParams }: {
     const value = params[key];
     if (typeof value === "string") query.set(key, value);
   }
+  // A server-side session expiry must preserve the pending request through
+  // sign-in. Never attach it to a fallback workspace or a different brand.
+  const pending = InspirationChatReceipt.shape.requestId.safeParse(params.questionRequest);
+  if (query.get("workspaceId") && pending.success) query.set("questionRequest",pending.data);
   const callback = "/inspiration" + (query.size ? "?" + query : "");
   let returnUrl = "/studio";
   try {

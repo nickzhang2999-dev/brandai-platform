@@ -71,7 +71,7 @@ export function ReceptionMenu({ receive, needsAttention }: { receive: ReceiveCon
   const automatic = automaticReception(data);
   const mode = automatic ? `每 ${config.intervalMinutes} 分钟检查一次发布源` : "采用手动接收";
   const last = config.lastReceipt?.source === data.source ? config.lastReceipt : null;
-  const label = archive ? "固定归档" : !publisher ? "未配置" : paused ? "已暂停"
+  const label = receive.interrupted ? "待核对" : archive ? "固定归档" : !publisher ? "未配置" : paused ? "已暂停"
     : submitting || running ? "正在接收" : unconfirmed ? "待确认" : needsAttention ? "需检查"
     : !config.lastSyncAt || !last ? "待接收" : automatic ? "自动接收" : "手动接收";
   const dot = label === "自动接收" ? "bg-success" : label === "手动接收" || label === "待确认" || label === "需检查"
@@ -86,10 +86,15 @@ export function ReceptionMenu({ receive, needsAttention }: { receive: ReceiveCon
   }
 
   async function save() {
-    if (!draft || stale || saving) return;
+    if (!draft || stale || saving || receive.interrupted) return;
     const saved = await receive.save(draft);
+    if (saved === "unverified") {
+      setFeedback("保存结果暂时无法确认。已保留你的修改，请核对后再保存。");
+      return;
+    }
     setDraft(undefined);
-    setFeedback(saved ? "接收设置已保存。" : "未确认保存，已重新读取当前设置。请核对后再修改。");
+    setFeedback(saved === "matches" ? "已重新核对，当前设置与你的修改一致。"
+      : saved ? "接收设置已保存。" : "未确认保存，已重新读取当前设置。请核对后再修改。");
   }
 
   return <>
@@ -116,7 +121,12 @@ export function ReceptionMenu({ receive, needsAttention }: { receive: ReceiveCon
           <Button size="icon" variant="ghost" type="button" aria-label="关闭接收设置" disabled={saving} className="-mr-2 rounded-full"
             onClick={() => setOpen(false)}><X className="size-4" aria-hidden /></Button>
         </header>
-        {running && task && <ReceiveProgress task={task} />}
+        {receive.interrupted && <div className="mt-3 rounded-xl bg-muted p-3 text-xs leading-5" role="status">
+          <p>{draft ? "暂时连不上，已保留你的修改。重新读取后可继续保存。" : "暂时连不上，以下是上次读到的设置。"}</p>
+          <button className="mt-1 min-h-8 text-accent-deep underline" type="button"
+            disabled={receive.status.isFetching} onClick={() => void receive.status.refetch({ cancelRefetch:false })}>重新读取设置</button>
+        </div>}
+        {running && task && !receive.interrupted && <ReceiveProgress task={task} />}
         {history ? <RecentReceipts history={config.history} /> : <>
           {editable ? <fieldset disabled={saving || submitting || !!stale} className="min-w-0">
             <legend className="sr-only">公司共享库接收设置</legend>
@@ -129,12 +139,12 @@ export function ReceptionMenu({ receive, needsAttention }: { receive: ReceiveCon
           </p>}
           <ReceiveSummary data={data} awaiting={submitting || running || !!unconfirmed} needsAttention={needsAttention} />
           {stale ? <p role="alert" className="mt-3 text-xs text-destructive">设置已更新，请先放弃旧修改再重新选择。</p>
-            : draft ? <p role="status" className="mt-3 text-xs text-muted-foreground">保存后将对整个公司共享库生效。</p>
+            : draft ? <p role="status" className="mt-3 text-xs text-muted-foreground">{feedback || "保存后将对整个公司共享库生效。"}</p>
             : (feedback || notice || (!task?.stopReason && task?.error)) && <p role="status" className="mt-3 text-xs leading-5 text-muted-foreground">{notice || feedback || task?.error}</p>}
           <div className="mt-4 flex items-center justify-between gap-2">
             {draft && editable ? <>
-              <Button type="button" variant="ghost" disabled={saving} onClick={() => setDraft(undefined)}>放弃修改</Button>
-              <Button type="button" className="rounded-full" disabled={saving || !!stale} onClick={() => void save()}>{saving ? "正在保存…" : "保存设置"}</Button>
+              <Button type="button" variant="ghost" disabled={saving} onClick={() => { setDraft(undefined); setFeedback(""); }}>放弃修改</Button>
+              <Button type="button" className="rounded-full" disabled={saving || !!stale || receive.interrupted} onClick={() => void save()}>{saving ? "正在保存…" : "保存设置"}</Button>
             </> : <>
               <Button type="button" variant="ghost" className="-ml-2 gap-1.5 px-2 text-xs text-muted-foreground"
                 onClick={() => setHistory(true)}><History className="size-4" aria-hidden />查看接收记录</Button>

@@ -236,14 +236,27 @@ async function noOverflow(page) {assert.equal(await page.evaluate(()=>document.d
     assert.equal(await page.getByText('已缓存的测试回答',{exact:true}).count(),0);
     assert.equal(await page.getByTestId('inspiration-case').count(),0);
     const requestsAfterDisabled=contentRequests.length;
+    const disabledRead=kind=>page.waitForResponse(response=>{
+      const url=new URL(response.url());
+      return url.pathname===base && url.searchParams.get('kind')===kind;
+    }).then(async response=>assert.equal((await response.json()).enabled,false));
+    const filteredRead=disabledRead('advertisement');
     await page.evaluate(()=>{const url=new URL(location.href);url.searchParams.set('kind','advertisement');history.replaceState(null,'',url);});
-    await page.waitForFunction(()=>location.search.includes('kind=advertisement'));
+    await filteredRead;
+    await page.getByRole('heading',{name:'灵感库尚未开放',exact:true}).waitFor();
     await page.clock.fastForward(300001); // background poll is 300s; see inspiration-client refetchInterval
     assert.equal(contentRequests.length,requestsAfterDisabled,'Disabled content queries must stop');
     assert.equal(await page.getByTestId('inspiration-case').count(),0,'Previously cached filter results must not revive disabled content');
     check(spec.name+': disabling hides an open detail, historical answer and case data, then stops content reads');
+    // Finish the filter read before advancing five minutes. Otherwise the time
+    // jump also expires a real in-flight request's 12-second network deadline.
+    const unfilteredRead=disabledRead('');
     await page.evaluate(()=>{const url=new URL(location.href);url.searchParams.delete('kind');history.replaceState(null,'',url);});
-    phase='healthy';await page.clock.fastForward(300001); // background poll is 300s; see inspiration-client refetchIntervalawait displayed(page,4);
+    await unfilteredRead;
+    await page.getByRole('heading',{name:'灵感库尚未开放',exact:true}).waitFor();
+    assert.equal(contentRequests.length,requestsAfterDisabled);
+    phase='healthy';await page.clock.fastForward(300001);
+    await displayed(page,4);
     phase='detail-error';await tea.click();await detail.getByRole('alert').waitFor();
     assert.equal(await detail.getByRole('heading',{name:'茶饮包装测试',exact:true}).count(),0,'A failed fresh detail read must not reveal a pre-disable cached detail');
     await detail.getByRole('button',{name:'关闭详情',exact:true}).click();phase='healthy';

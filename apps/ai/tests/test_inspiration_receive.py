@@ -1,6 +1,24 @@
 import pytest
 from pydantic import ValidationError
-from app.inspiration_schemas import InspirationReceiveStatus, InspirationChatState
+from app.inspiration_schemas import InspirationReceiveStatus, InspirationChatState, InspirationChatReceipt
+
+
+def test_only_scoped_receipt_fields_and_bounded_transfer_counts():
+    key = "c78bfd95-d837-47de-a13c-aae41b32ea3f"
+    row = dict(requestId=key, id="task", conversationId=key)
+    assert InspirationChatReceipt(**row).model_dump() == row
+    for bad in (dict(id="../task"), dict(requestId="old"), dict(conversationId=None), dict(answer="hidden")):
+        with pytest.raises(ValidationError):
+            InspirationChatReceipt(**{**row, **bad})
+    value = receipt()
+    progress = dict(stage="parts", completed=3, total=256)
+    value["task"]["progress"] = progress
+    assert InspirationReceiveStatus(**value).task.progress.model_dump() == progress
+    for bad in (None, dict(total=4097), dict(total=0), dict(completed=257), dict(completed=0.1),
+                dict(stage="active"), dict(source="hidden"), dict(completed=False)):
+        value["task"]["progress"] = None if bad is None else {**progress, **bad}
+        with pytest.raises(ValidationError):
+            InspirationReceiveStatus(**value)
 
 
 def receipt():

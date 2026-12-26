@@ -6,16 +6,16 @@ import { InspirationLibraryCreateResult, InspirationReceiveStatus, InspirationRe
 import { Button } from "@brandai/ui";
 import { ApiFetchError, apiFetch } from "@/lib/client";
 import { automaticReception, ReceiveProgress } from "./inspiration-receive-summary";
+import { inspirationRead } from "./inspiration-request";
 
 const active = (status?: string) => status === "PENDING" || status === "RUNNING";
 
 function useInspirationReceiveStatus(wsId: string, userId: string | undefined, enabled: boolean, setupOnly: boolean) {
   return useQuery({
     queryKey: ["inspiration-receive", wsId, userId],
-    queryFn: async ({ signal }) => InspirationReceiveStatus.parse(await apiFetch(`/api/workspaces/${encodeURIComponent(wsId)}/inspiration/sync`, {
-      cache: "no-store", headers: userId ? {"X-Novart-User":userId} : undefined, signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
-    })),
-    enabled, retry: false,
+    queryFn: async ({ signal }) => InspirationReceiveStatus.parse(await inspirationRead(
+      `/api/workspaces/${encodeURIComponent(wsId)}/inspiration/sync`, signal, userId ? {"X-Novart-User":userId} : undefined)),
+    enabled, retry: false, networkMode: "always", refetchOnReconnect: true,
     refetchInterval: query => active(query.state.data?.task?.status) ? 2000 : setupOnly ? false : 15000,
   });
 }
@@ -43,34 +43,41 @@ export function useInspirationReceive(wsId: string, userId: string | undefined, 
   const [saving, setSaving] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState<{previous?:string; id?:string} | null>(null);
   const [notice, setNotice] = useState("");
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(Date.now);
   const submittingRef = useRef(false);
   const alive = useRef(true);
   const completed = useRef<string | null>(null);
   const status = useInspirationReceiveStatus(wsId,userId,enabled,setupOnly);
-  const data = enabled && status.isSuccess ? status.data : undefined;
+  // Preserve a visible settings editor across a failed background read. A
+  // permission or identity error still drops the complete panel immediately.
+  const interrupted = status.isError && status.error instanceof ApiFetchError &&
+    (status.error.status === 0 || status.error.status === 408 || status.error.status >= 500);
+  const data = enabled && (status.isSuccess || interrupted && status.data?.reception) ? status.data : undefined;
   const task = data?.task;
   const archive = data?.source === "archive";
   const canInitialize = data?.canInitializeSharedLibrary === true;
   const paused = data?.source === "publisher" && data.reception?.receiveEnabled === false;
-  const expired = Boolean(task && active(task.status) && (!task.expiresAt || Date.parse(task.expiresAt) <= now));
+  const deadline = active(task?.status) && task?.expiresAt ? Date.parse(task.expiresAt) : 0;
+  const expired = active(task?.status) && (!deadline || deadline <= now);
   const running = Boolean(task && active(task.status) && !expired);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
     // A previous successful task cannot confirm a newer request whose response was lost.
-    if (!unconfirmed || status.isFetching || !data) return;
+    if (!unconfirmed || status.isFetching || status.isError || !data) return;
     const tracked = unconfirmed.id;
     if (tracked ? tracked === task?.id || data.reception?.history.some(row => row.id === tracked)
       : task && unconfirmed.previous !== task.id) {
       setUnconfirmed(null);
       setNotice("");
     }
-  }, [status.isFetching, data, task, unconfirmed]);
+  }, [status.isFetching, status.isError, data, task, unconfirmed]);
   useEffect(() => {
-    if (!active(task?.status)) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [task?.status]);
+    // Nothing displays elapsed seconds. Wake once at the actual deadline,
+    // even if a stalled connection delays the next server poll.
+    if (!deadline || expired) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(2_147_483_647, Math.max(0, deadline-Date.now())+1));
+    return () => clearTimeout(timer);
+  }, [deadline, expired, now]);
   useEffect(() => {
     if (task?.status !== "SUCCEEDED" || completed.current === task.id) return;
     completed.current = task.id;
@@ -90,7 +97,7 @@ export function useInspirationReceive(wsId: string, userId: string | undefined, 
   }
 
   async function save(input: InspirationReceptionUpdate) {
-    if (submittingRef.current || !userId || !data?.reception?.canManage || data.source !== "publisher" ||
+    if (submittingRef.current || !status.isSuccess || !userId || !data?.reception?.canManage || data.source !== "publisher" ||
         input.libraryId !== data.sourceLibrary?.id || input.revision !== data.reception.revision) return false;
     submittingRef.current = true;
     setSaving(true);
@@ -102,12 +109,21 @@ export function useInspirationReceive(wsId: string, userId: string | undefined, 
       }));
       const result = await status.refetch();
       const current = result.data?.reception;
-      return result.isSuccess && result.data.sourceLibrary?.id === input.libraryId &&
+      if (!result.isSuccess) return "unverified" as const;
+      return result.data.sourceLibrary?.id === input.libraryId &&
         current?.revision === receipt.revision && current.receiveEnabled === input.receiveEnabled &&
         current.autoSync === input.autoSync && current.intervalMinutes === input.intervalMinutes;
-    } catch {
+    } catch (error) {
       // Reconcile a competing administrator or a missing PUT receipt with a read only.
-      await status.refetch();
+      const result = await status.refetch();
+      if (error instanceof ApiFetchError && error.status >= 400 && error.status < 500 && error.status !== 408) return false;
+      if (!result.isSuccess) return "unverified" as const;
+      const current = result.data.reception;
+      if (current?.canManage && result.data.sourceLibrary?.id === input.libraryId) {
+        if (current.revision === input.revision) return "unverified" as const;
+        if (current.revision > input.revision && current.receiveEnabled === input.receiveEnabled &&
+            current.intervalMinutes === input.intervalMinutes && current.autoSync === input.autoSync) return "matches" as const;
+      }
       return false;
     } finally {
       submittingRef.current = false;
@@ -116,7 +132,7 @@ export function useInspirationReceive(wsId: string, userId: string | undefined, 
   }
 
   async function submit() {
-    if (submittingRef.current || running || unconfirmed || paused || (!canInitialize && !data?.canReceive)) return;
+    if (submittingRef.current || !status.isSuccess || running || unconfirmed || paused || (!canInitialize && !data?.canReceive)) return;
     const setup = canInitialize;
     let setupFailure = "";
     submittingRef.current = true; setSubmitting(true); setNotice("");
@@ -143,7 +159,7 @@ export function useInspirationReceive(wsId: string, userId: string | undefined, 
       if (setup) {
         if (error instanceof ApiFetchError && error.status >= 400 && error.status < 500) setupFailure = error.message;
       } else if (alive.current) {
-        if (error instanceof ApiFetchError && error.status >= 400 && error.status < 500) setNotice(error.message);
+        if (error instanceof ApiFetchError && error.status >= 400 && error.status < 500 && error.status !== 408) setNotice(error.message);
         else {
           setUnconfirmed({ previous: task?.id });
           setNotice("接收请求暂未确认，请核对接收记录。系统不会自动重复提交。");
@@ -166,9 +182,9 @@ export function useInspirationReceive(wsId: string, userId: string | undefined, 
       : paused ? "公司灵感库已暂停接收，已有案例仍可浏览。"
       : !status.data.canReceive ? status.data.canReceiveReason || "当前账号不能接收新灵感，请联系公司灵感库管理员；已有案例仍可浏览。" : null;
   return {
-    status, data, task, archive, canInitialize, paused, expired, running, submitting, saving, notice,
+    status, data, task, archive, canInitialize, paused, expired, running, submitting, saving, notice, interrupted,
     refreshSetup, submit, save, disabledReason, unconfirmed,
-    disabled: Boolean(disabledReason || submitting || saving || running || unconfirmed),
+    disabled: Boolean(disabledReason || !status.isSuccess || submitting || saving || running || unconfirmed),
     state: status.isError || expired || (task?.status === "FAILED" && !task.stopReason) ? "error" : running || submitting ? "running" : "idle",
   };
 }

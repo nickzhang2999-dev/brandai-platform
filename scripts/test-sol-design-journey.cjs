@@ -569,14 +569,30 @@ exports.run=async({page,origin,fixture,contracts,check,fixtureSettled,report,set
       assert.equal(choice.id,headingId(f));
       assert.equal(choice.frameId,frameId(f));
       const frameLabel=(f.w===f.h?'方形':'横向')+' · '+f.w+' × '+f.h;
-      assert.ok(content.includes(headingId(f)) && content.includes(title),content);
+      assert.equal(await choices.nth(i).getAttribute('title'),'对象编号 '+headingId(f));
+      assert.ok(content.includes(title) && !content.includes(headingId(f)),content);
       assert.ok(content.includes('画框 '+frameLabel) && content.includes('位置 ('+heading.x+', '+heading.y+')'),content);
     }
+    const originalWorks=page.locator('summary').filter({hasText:'原对话作品'});
+    await originalWorks.waitFor();
+    assert.equal(await page.getByRole('region',{name:'原对话作品'}).count(),0);
+    await originalWorks.click();
+    await page.getByRole('region',{name:'原对话作品'}).getByText(/归档版本 version-wide/).waitFor();
+    await originalWorks.click();
     await screenshot('04-clarification');
     check('pointer-drag-persists-before-current-revision-search-and-two-title-choices');
     setStage('df03-only-second-title-approved');
     await choices.nth(1).click();
-    await button(page,'准备画布操作').click();
+    await page.getByTestId('sol-composer').getByText(/已选第 2 处.*横向.*发送后先看预演/).waitFor();
+    assert.deepEqual(requests.map(r=>r.action),['plan-objects']);
+    const sendChoice=button(page,'准备画布操作');
+    assert.equal(await sendChoice.isEnabled(),true);
+    await sendChoice.evaluate(async element=>{
+      await Promise.all(element.getAnimations().filter(effect=>effect instanceof CSSTransition)
+        .map(transition=>transition.finished.catch(()=>{})));
+    });
+    await screenshot('04-selected');
+    await sendChoice.click();
     const affected=page.getByRole('region',{name:'预演影响对象'});
     const approve=button(affected,'确认并保存 1 个对象');
     await approve.scrollIntoViewIfNeeded();

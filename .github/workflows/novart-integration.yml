@@ -129,6 +129,13 @@ jobs:
               for width in (1440, 390)
               for scenario in (
                   'reception status, history and keyboard dismissal are read only',
+                  'temporary status failure retains unsaved preferences, blocks writes and recovers on read',
+                  'verified progress survives closing the drawer and leaves the library usable',
+                  'missing chat acknowledgement resolves by request after reload, one send and next draft intact',
+                  'missing PUT acknowledgement preserves edits or confirms current settings without automatic replay',
+                  'long history opens at the latest answer and respects reading older citations',
+                  'unrelated receipt never clears unknown submission and manual recheck is read only',
+                  'mismatched submission acknowledgement is resolved by original request id without replay',
                   'changes include only the shared-library scope and schedule, pause persists and blocks both manual buttons',
                   'concurrent change is reread without replaying a stale draft',
                   'historical success cannot confirm a lost POST, rapid double click and activity panel share one scoped task',

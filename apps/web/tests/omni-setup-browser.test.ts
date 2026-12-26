@@ -12,6 +12,7 @@ it.skipIf(!process.env.TEST_CHROME)("separates the manual trial from active rece
   const content = [
     "../src/app/(admin)/admin/inspiration/OmniCenterPanel.tsx",
     "../src/components/OmniReceptionControls.tsx",
+    "../src/components/OmniTransferMeter.tsx",
   ].map(path => ({ raw: raw(path), extension: "tsx" }));
   const css = await postcss([tailwind({ ...config, content })])
     .process(raw("../../../packages/ui/src/styles.css"), { from: undefined });
@@ -81,14 +82,23 @@ it.skipIf(!process.env.TEST_CHROME)("separates the manual trial from active rece
       trial.sync!.message = "正在继续分批接收。";
       await page.clock.fastForward(70_000);
       await page.getByText("正在继续分批接收。").waitFor();
+      trial.sync!.progress = {stage:"images",completed:1800,total:3730};
+      await button("刷新状态").click();
+      const meter = page.getByRole("progressbar",{name:"图片核对进度"});
+      await meter.waitFor();
+      expect(await meter.getAttribute("aria-valuenow")).toBe("1800");
+      expect(await meter.getAttribute("aria-valuemax")).toBe("3730");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       expect(await page.getByText(/任务结果仍待核对/).count()).toBe(0);
       await back.click();
       await page.getByText("固定归档", { exact: true }).waitFor();
       expect(await page.locator("dd").allTextContents()).toEqual(["0","0","0","201"]);
+      expect(await meter.count()).toBe(0);
       expect(await page.getByText("正在接收图像。").count()).toBe(0);
       finish = true;
       await enter.click();
       await page.getByText("已核对本次接收。").waitFor();
+      expect(await meter.count()).toBe(0);
       expect(await page.locator("dd").allTextContents()).toEqual(["11","1","2","7"]);
       for (const enabled of [false, true]) {
         await page.getByRole("switch", { name: "允许新库手动接收" }).click();

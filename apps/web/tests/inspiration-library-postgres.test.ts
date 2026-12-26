@@ -333,7 +333,26 @@ suite('shared inspiration real PostgreSQL boundaries',()=>{
       expect(await prisma.inspirationLibraryTask.count({where:{workspaceId:a}})).toBe(0);
       const accepted=await ask(request(body),context(a));
       expect(accepted.status).toBe(202);
-      const {id,conversationId}=await accepted.json();
+      const {id,conversationId,requestId}=await accepted.json();
+      expect(requestId).toBe(body.requestId);
+      const receiptURL=origin+'/chat?requestId='+body.requestId;
+      const lookup=(workspace=a,actor=auth.user.id,href=receiptURL)=>chatHistory(
+        new Request(href,{headers:{'X-Novart-User':actor}}),context(workspace));
+      const found=await lookup();
+      expect(found.status).toBe(200);
+      expect(found.headers.get('cache-control')).toBe('no-store');
+      expect(await found.json()).toEqual({requestId:body.requestId,id,conversationId});
+      expect((await lookup(a,owner)).status).toBe(409);
+      expect((await lookup(b)).status).toBe(404);
+      expect((await lookup(a,member,receiptURL+'&conversationId='+conversationId)).status).toBe(400);
+      expect((await lookup(a,member,receiptURL+'&requestId='+body.requestId)).status).toBe(400);
+      expect((await lookup(a,member,origin+'/chat?requestId=wrong')).status).toBe(400);
+      expect((await lookup(a,member,origin+'/chat?requestId='+randomUUID())).status).toBe(404);
+      auth.user={id:owner,email:owner+'@example.invalid'};
+      expect((await lookup()).status).toBe(404);
+      auth.user={id:member,email:member+'@example.invalid'};
+      expect(await prisma.inspirationChat.count({where:{workspaceId:a}})).toBe(1);
+      expect(await prisma.inspirationLibraryTask.count({where:{workspaceId:a}})).toBe(1);
       const url=origin+'/chat?conversationId='+conversationId;
       expect((await chatHistory(new Request(url,{headers:{'X-Novart-User':owner}}),context(a))).status).toBe(409);
       expect((await (await chatHistory(new Request(url),context(a))).json()).items[0].id).toBe(id);

@@ -4,7 +4,7 @@ import { automaticStopped, readOmniSettings, receptionPaused } from "../omni-pol
 import { DAILY_IMAGE_LIMIT_CODE, DAILY_IMAGE_LIMIT_MANUAL, IMAGE_BATCH_LIMIT_CODE, receptionStopReason } from "./sync-status";
 import { contentSyncMode, inspirationEnabled, receiveSource } from "./config";
 import { omniActionScope, probeKind } from "./omni-admin-actions";
-import { snapshotMessage, snapshotStops } from "./snapshot-tasks";
+import { snapshotMessage, snapshotStops, verifiedProgress } from "./snapshot-tasks";
 
 const taskFields = { id: true, status: true, updatedAt: true, expiresAt: true, resultJson: true } as const;
 type Task = Pick<InspirationLibraryTask, keyof typeof taskFields>;
@@ -39,7 +39,11 @@ function presentTask(row: Task | null, probe: boolean, libraryId?: string): Omni
     if (!probe && detail && typeof detail === "object" && !Array.isArray(detail)) {
       if (detail.phase === "VALIDATING") task.message = "正在核对本批清单和分片，已有灵感仍可使用。";
       if (detail.phase === "DOWNLOADING") task.message = "正在分批接收图片，全部核对后才会更新内容。";
-      if (libraryId) task.message = snapshotMessage(detail, libraryId) ?? task.message;
+      if (libraryId) {
+        task.message = snapshotMessage(detail, libraryId) ?? task.message;
+        const progress = verifiedProgress(detail, libraryId);
+        if (progress) task.progress = progress;
+      }
     }
     return task;
   }

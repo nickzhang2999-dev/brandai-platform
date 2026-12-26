@@ -4,6 +4,7 @@ import type { InspirationBoard, InspirationBoardReference, InspirationCaseCard }
 export const inputClass = "w-full rounded-xl border border-border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring";
 export const errorText = (error: unknown) => {
   if (error instanceof ApiFetchError) {
+    if (error.name === "TimeoutError") return "读取时间较长，请重新读取。";
     if (error.status === 0) return "网络连接中断，请检查网络后重试。";
     if (error.status >= 500) return "服务暂时不可用，请稍后重试。";
     return error.message;

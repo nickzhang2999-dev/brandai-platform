@@ -201,12 +201,26 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   const chooseText=useMemo(()=>!!(row && savedDocument && row.revision===revision && needsTextChoice(savedDocument,row)),
     [row,savedDocument,revision]);
   const waitingForChoice=chooseText && !candidateId && follow===row?.id && !requery;
-  // A reload can clear the editor selection. Offer the original product as
-  // an explicit reference, without silently replacing a new selection.
-  const originalProduct=desk && chooseText && candidateId && row?.sourceBriefId && row.revision===revision &&
-    receipt && row.selectedIds?.includes(receipt.target.shapeId) && !selectedIds.length
-    ? desk.items.find(item=>item.id===receipt.target.shapeId && item.kind==="image" && item.assetSha256===receipt.target.assetSha256)
-    : undefined;
+  // A model can also ask a question without a mandatory choice. Show the same
+  // selection feedback there, but do not require an answer by object ID.
+  const offeringText=!!(desk && row?.question && row.revision===revision && row.candidates?.length &&
+    row.candidates.every(item=>item.kind==="text") && !requery);
+  const choiceIndex=candidateId ? (row?.candidates?.findIndex(item=>item.id===candidateId)??-1) : -1;
+  const choice=row?.candidates?.[choiceIndex];
+  // Reloading may clear the reference, or the designer may have selected a title
+  // instead. Never silently replace a reference or widen the edit to that image.
+  const deskItems=desk?.items;
+  const originalProduct=useMemo(()=>{
+    if(!deskItems || !offeringText || !choice || !row?.sourceBriefId || !receipt ||
+      !row.selectedIds?.includes(receipt.target.shapeId))return;
+    const original=deskItems.find(item=>item.id===receipt.target.shapeId && item.kind==="image" &&
+      item.assetSha256===receipt.target.assetSha256);
+    if(!original)return;
+    const images=deskItems.filter(item=>item.kind==="image" && selectedIds.includes(item.id));
+    if(images.length && images.every(item=>item.id===original.id || (!!original.assetId &&
+      item.assetId===original.assetId && item.assetSha256===original.assetSha256)))return;
+    return original;
+  },[deskItems,offeringText,choice,row,receipt,selectedIds]);
   const consentKey=JSON.stringify([workspaceId,projectId,userId,readOnly,revision,selectedIds,frameId,activePanel,parentTaskId,candidateId,requery,desk?.reset]);
   const scopeVersion=useRef(0);
   const readGeneration=useRef(0);
@@ -534,6 +548,21 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     if(item?.kind!=="frame")return label || id;
     return (label || (item.w===item.h?"方形":item.w>item.h?"横向":"竖向"))+" · "+position(item.w)+" × "+position(item.h);
   };
+  function nextChoiceStep(){
+    if(originalProduct)return selectedIds.length ? "引用原商品会替换当前引用，只改这处文字。" : "请引用原商品，只改这处文字。";
+    if(row?.sourceBriefId && !receipt)return origin?.error ? "请重新读取原对话。" : "正在核对原商品…";
+    return blocked ? "" : "发送后先看预演，确认再保存。";
+  }
+  const choiceNotice=desk && offeringText && !sourceStale && !desk.stale && !outdated && !frozen && !working && (
+    choice ? <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <span role="status" className="min-w-0 text-pretty">
+        已选第 {choiceIndex+1} 处{choice.frameId && " · "+originLabel(choice.frameId)}
+        。{nextChoiceStep()}
+      </span>
+      {originalProduct && <button type="button" className={button} disabled={!savedDocument}
+        onClick={()=>desk.bind([originalProduct.id])}>引用原商品 · {objectName(originalProduct)}</button>}
+    </div> : waitingForChoice ? <span role="status">有多处同名文字，先选要改的那一处。可点定位图标在画布上查看。</span> : null
+  );
   const locate=(id:string,label:string)=>desk && currentRevision===revision &&
     <button type="button" className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
       aria-label={"在画布中定位"+label} onClick={()=>desk.locate(id)}><LocateFixed size={15}/></button>;
@@ -610,12 +639,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         {desk?<details className="space-y-1.5"><summary>沿用{follow?"画布任务":"原对话"}{parentRevision!==undefined && " · 版本 "+parentRevision}</summary>{continueSummary}</details>
           :<><p className="font-medium">继续{follow?"画布任务":"原对话"} · 版本 {parentRevision}</p>{continueSummary}</>}
         {!edit && <p role="alert">选区或角度与原要求冲突。请核对选择，或解除关联后重新提交。</p>}
-        {candidateId && <p>已指定 {row?.candidates?.find(item=>item.id===candidateId)?.label} · {candidateId}</p>}
-        {originalProduct && !sourceStale && <div className="space-y-1">
-          <p>续作需要原对话的商品。引用后仍只预演选定的文字。</p>
-          <button type="button" className={button} disabled={frozen || !savedDocument || !!desk?.stale}
-            onClick={()=>desk?.bind([originalProduct.id])}>引用原商品 · {objectName(originalProduct)}</button>
-        </div>}
+        {candidateId && !offeringText && <p>已指定 {choice?.label} · {candidateId}</p>}
         {requery && <p role="status">沿用原目标，在版本 {revision} 重新查找。旧候选和审批已失效。</p>}
         {outdated && <p role="status">画布已更新，旧候选和审批已失效。</p>}
       </div>}
@@ -625,7 +649,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         onClick={()=>onOpenBrief(sourceBriefId)}>查看原对话</button>}
       {origin?.error && <p className="text-xs" role="status">{origin.error}</p>}
       {sourceStale && <p className="text-xs" role="status">原对话已结束或依据已失效。请开始新任务。</p>}
-      {receipt && generations && onOpenTask && <SolCanvasDeliveries brief={receipt} generations={generations} onOpenTask={onOpenTask}/>}
+      {receipt && generations && onOpenTask && <SolCanvasDeliveries brief={receipt} generations={generations} onOpenTask={onOpenTask} compact={offeringText}/>}
       {row && canContinue && (!desk || !follow || row.question) && !pending.current && !sourceStale && <div className="space-y-2 text-xs">
         {!desk && row.question && <p className="font-semibold text-accent-deep">Sol 待确认 · {row.question}</p>}
         {currentRevision===revision ? <>
@@ -633,15 +657,15 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
             {row.candidates.map((item,i)=><li key={item.id} className="flex items-center gap-1"
               onPointerEnter={()=>desk?.highlight(item.id)} onPointerLeave={()=>desk?.highlight()}
               onFocus={()=>desk?.highlight(item.id)} onBlur={()=>desk?.highlight()}>
-              <button type="button" className="w-full break-words rounded-xl border border-border bg-card p-3 text-left leading-5 hover:bg-muted aria-pressed:border-primary aria-pressed:bg-accent-soft"
+              <button type="button" title={"对象编号 "+item.id} className="min-w-0 flex-1 break-words rounded-xl border border-border bg-card p-3 text-left leading-5 hover:bg-muted aria-pressed:border-primary aria-pressed:bg-accent-soft"
                 disabled={frozen} aria-pressed={candidateId===item.id} onClick={()=>continueFrom(row,item.id)}>
+                {desk && candidateId===item.id && <Check aria-hidden className="float-right text-accent-deep" size={16}/>}
                 {i+1}. {item.label}{!desk && " · "+item.id}
                 {item.x!==undefined && item.y!==undefined && <span className="block text-muted-foreground">
                   {item.frameId?"画框 "+originLabel(item.frameId):"父级 "+originLabel(item.parentId)} · 位置 ({position(item.x)}, {position(item.y)})
                 </span>}
-                {desk && <span className="block truncate text-muted-foreground">{item.id}</span>}
               </button>
-              {locate(item.id,item.label)}
+              {locate(item.id,item.label+" · 第 "+(i+1)+" 处")}
             </li>)}
           </ol>}
           {!follow && !chooseText && <button type="button" className={button} disabled={frozen} onClick={()=>continueFrom(row)}>
@@ -756,7 +780,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
         </div>
         :photoQuestion?<span>发送后先确认是否看这张照片。<button type="button" className="sd-link underline"
           onClick={()=>void submit(false,true)}>仅问布局（只用文字模型）</button></span>
-        :visual?<span>已允许一次{frameId?"所选画框":"整张画布"}视觉审稿</span>
+        :visual || choiceNotice ? <>{visual && <span>已允许一次{frameId?"所选画框":"整张画布"}视觉审稿</span>}{choiceNotice}</>
         :working && message.trim()?<span>保留补充内容，完成后由你发送。</span>:undefined}
       empty={empty && !readOnly}/> :
     <form className="space-y-3" onSubmit={event=>{event.preventDefault();void submit();}}>

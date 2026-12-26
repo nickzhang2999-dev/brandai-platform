@@ -29,7 +29,7 @@ async function exerciseReception(page,origin,width) {
  const previous={id:'test-4',status:'SUCCEEDED',updatedAt:now,error:null,receipt};
  const policy={revision:3,receiveEnabled:true,autoSync:true,intervalMinutes:30,automaticAllowed:true,canManage:true,
    lastSyncAt:now,lastReceipt:receipt,history:[previous]};
- let task={...previous,createdAt:now,expiresAt:null},conflict=false,source='publisher',lost=false;
+ let task={...previous,createdAt:now,expiresAt:null},conflict=false,source='publisher',lost=false,holdStatus,saveLoss;
  const settings=[],syncs=[];
  const intercept=origin+'/api/workspaces/*/inspiration/sync*';
  await page.route(intercept,async route=>{
@@ -39,11 +39,13 @@ async function exerciseReception(page,origin,width) {
    if(request.method()==='PUT'){
      const update=request.postDataJSON();
      settings.push(update);
+     if(saveLoss==='before')return route.fulfill({status:502,json:{error:'lost before commit'}});
      if(conflict){policy.intervalMinutes=60;policy.revision++;conflict=false;}
      if(!manage||update.revision!==policy.revision||update.libraryId!==library.id)
        return route.fulfill({status:409,json:{error:'接收设置已更新'}});
      const {receiveEnabled,autoSync,intervalMinutes}=update;
      Object.assign(policy,{receiveEnabled,autoSync,intervalMinutes,revision:policy.revision+1});
+     if(saveLoss==='after')return route.fulfill({status:502,json:{error:'lost after commit'}});
      return route.fulfill({json:{revision:policy.revision}});
    }
    if(request.method()==='POST'){
@@ -52,6 +54,7 @@ async function exerciseReception(page,origin,width) {
      task={id:'test-5',status:'RUNNING',createdAt:now,updatedAt:now,expiresAt:new Date(Date.now()+60000).toISOString(),error:null,receipt:null};
      return route.fulfill({status:202,json:{id:task.id,status:task.status}});
    }
+   if(holdStatus){await holdStatus;return route.fulfill({status:503,json:{error:'temporary'}});}
    return route.fulfill({json:{enabled:true,configured:true,source,sourceLibrary:library,task,
      mode:policy.autoSync&&policy.receiveEnabled&&policy.automaticAllowed?'automatic':'manual',
      canReceive:manage&&policy.receiveEnabled,reception:{...policy,canManage:manage&&source==='publisher'}}});
@@ -78,7 +81,19 @@ async function exerciseReception(page,origin,width) {
  assert.ok(await trigger.evaluate(el=>document.activeElement===el));
  assert.equal(settings.length+syncs.length,0);
  check(width+': reception status, history and keyboard dismissal are read only');
- await trigger.click();await interval.selectOption('120');
+ let releaseStatus;
+ holdStatus=new Promise(resolve=>{releaseStatus=resolve;});
+ const read=page.waitForRequest(req=>req.method()==='GET'&&req.url().endsWith('/inspiration/sync'));
+ await trigger.click();await read;await interval.selectOption('120');
+ releaseStatus();
+ await panel.getByText(/保留你的修改/).waitFor({timeout:3000});
+ assert.equal(await interval.inputValue(),'120');
+ assert.ok(await button('保存设置').isDisabled());
+ assert.equal(settings.length+syncs.length,0);
+ holdStatus=undefined;
+ await button('重新读取设置').click();await page.waitForFunction(()=>[...document.querySelectorAll('dialog button')].some(el=>el.textContent==='保存设置'&&!el.disabled));
+ assert.equal(await interval.inputValue(),'120');
+ check(width+': temporary status failure retains unsaved preferences, blocks writes and recovers on read');
  await button('保存设置').evaluate(el=>{el.click();el.click();});
  await panel.getByText('接收设置已保存。').waitFor();
  assert.deepEqual(settings,[{libraryId:library.id,revision:3,receiveEnabled:true,autoSync:true,intervalMinutes:120}]);
@@ -118,6 +133,24 @@ async function exerciseReception(page,origin,width) {
  await page.getByRole('button',{name:'正在接收…',exact:true}).waitFor();
  assert.deepEqual(syncs,[library.id,library.id]);
  check(width+': historical success cannot confirm a lost POST, rapid double click and activity panel share one scoped task');
+ task={...task,progress:{stage:'images',completed:125,total:3730},progressMessage:'已核对 125 / 3730 张图片，整批核验通过后更新灵感库。'};
+ await page.getByRole('button',{name:'刷新状态',exact:true}).click();
+ const meter=page.getByRole('progressbar',{name:'图片核对进度',exact:true});
+ await meter.waitFor({timeout:3000});
+ assert.equal(await meter.getAttribute('aria-valuenow'),'125');
+ assert.equal(await meter.getAttribute('aria-valuemax'),'3730');
+ await page.locator('button[aria-controls="inspiration-library"]').click();
+ await meter.waitFor();
+ const position=await meter.evaluate(el=>{
+   const box=el.getBoundingClientRect(),fill=el.firstElementChild.getBoundingClientRect();
+   return {offset:Math.abs(box.left-fill.left),ratio:fill.width/box.width,height:box.height};
+ });
+ assert.ok(position.offset<1&&Math.abs(position.ratio-125/3730)<0.002&&position.height>=4);
+ assert.ok(await page.getByTestId('inspiration-case').first().isVisible());
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ await capture('progress');
+ assert.equal(syncs.length,2);
+ check(width+': verified progress survives closing the drawer and leaves the library usable');
  task=null;policy.automaticAllowed=false;await enter();
  assert.equal(await panel.getByRole('radio',{name:'自动接收'}).isDisabled(),true);
  await panel.getByText('当前服务只允许手动接收。').waitFor();
@@ -136,9 +169,104 @@ async function exerciseReception(page,origin,width) {
  await capture('archive');
  assert.equal(settings.length,5);assert.equal(syncs.length,2);
  check(width+': deployment ceilings, viewers and fixed archives cannot grant automatic reception');
+ source='publisher';policy.automaticAllowed=true;
+ await enter();
+ await interval.selectOption('15');
+ saveLoss='before';await button('保存设置').click();
+ await panel.getByText(/保存结果暂时无法确认/).waitFor();
+ assert.equal(await interval.inputValue(),'15');assert.equal(policy.intervalMinutes,60);
+ assert.equal(settings.length,6);
+ saveLoss='after';await button('保存设置').click();
+ await panel.getByText(/当前设置与你的修改一致/).waitFor();
+ assert.equal(policy.intervalMinutes,15);assert.equal(settings.length,7);
+ check(width+': missing PUT acknowledgement preserves edits or confirms current settings without automatic replay');
  await page.unroute(intercept);
 }
 
+async function exerciseLostQuestion(page,origin,width){
+ const entry=origin+'/inspiration?workspaceId=brand-a';
+ const pattern=origin+'/api/workspaces/brand-a/inspiration/chat*';
+ const follow='请比较构图和光线',next='我的下一条问题';
+ const ask=page.getByRole('textbox',{name:'向灵感助手提问'});
+ const send=page.getByRole('button',{name:'发送',exact:true});
+ let writes=0,lookups=0,ready=false,id,round=0;
+ await page.route(pattern,async route=>{
+  const r=route.request(),url=new URL(r.url());
+  assert.equal(r.headers()['x-novart-user'],'fixture-user');
+  if(r.method()==='POST'){
+   writes++;id=r.postDataJSON().requestId;
+   if(writes===2)return route.fulfill({status:202,json:{id:'unrelated-task',requestId:uuid,conversationId:'22222222-2222-4222-8222-222222222222'}});
+   return route.fulfill({status:502,json:{error:'no acknowledgement'}});
+  }
+  if(url.searchParams.has('requestId')){
+   lookups++;assert.equal(url.searchParams.get('requestId'),id);
+   assert.equal(url.searchParams.size,1);
+   if(!ready)return route.fulfill({status:404,json:{error:'not visible yet'}});
+   return route.fulfill({json:{requestId:ready==='mismatch'?uuid:id,id:'question-1',conversationId:uuid}});
+  }
+  assert.equal(url.searchParams.get('conversationId'),uuid);
+  const item={id:'question-1',conversationId:uuid,status:'SUCCEEDED',question:follow,answer:'本次提问已找回',citations:[],error:null,createdAt:new Date().toISOString()};
+  const earlier=Array.from({length:24},(_,i)=>({...item,id:'history-'+i,question:'前一轮的设计问题 '+i,answer:'参考要点 '+i}));
+ Object.assign(earlier[0],{status:'FAILED',answer:null,error:'用户取消了本轮回答。'});
+ Object.assign(earlier[1],{status:'FAILED',answer:null,error:'任务已超时，请重试。'});
+  return route.fulfill({json:{items:[...earlier,item,...(round?[{...item,id:'latest',question:'后来的一条',answer:'新答复'}]:[])]}});
+ });
+ await page.goto(entry);await page.getByRole('button',{name:'灵感助手',exact:true}).click();
+ const firstRead=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('/chat?requestId='));
+ await ask.fill(follow);await send.evaluate(b=>{b.click();b.click();});
+ await page.waitForURL(url=>url.searchParams.has('questionRequest'),{timeout:3000});
+ await page.getByText(/正在核对刚才的提问/).waitFor();
+ await ask.fill(next);
+ assert.ok(!decodeURI(page.url()).includes(follow));
+ await firstRead;
+ ready=true;
+ await page.getByText('本次提问已找回',{exact:true}).waitFor();
+ assert.equal(await ask.inputValue(),next);
+ assert.equal(writes,1);assert.ok(lookups>=2);
+ assert.equal(new URL(page.url()).searchParams.has('questionRequest'),false);
+ // Repeat only a read after refreshing a tab which had not received the acknowledgement.
+ await page.goto(entry+'&questionRequest='+id);
+ await page.getByText('本次提问已找回',{exact:true}).waitFor();
+ assert.equal(new URL(page.url()).searchParams.get('conversationId'),uuid);
+ assert.equal(writes,1);
+ check(width+': missing chat acknowledgement resolves by request after reload, one send and next draft intact');
+ const log=page.getByRole('log',{name:'灵感对话记录'});
+ assert.equal(await log.getByRole('status').filter({hasText:'已取消这次回答'}).count(),1);
+ assert.equal(await log.getByRole('alert').count(),1);
+ assert.equal(await log.getByRole('alert').innerText(),'任务已超时，请重试。');
+ const stuck=()=>log.evaluate(e=>e.scrollHeight>e.clientHeight&&e.scrollHeight-e.scrollTop-e.clientHeight<3);
+ assert.ok(await stuck());
+ await log.evaluate(el=>{el.scrollTop=0;});
+ const jump=page.getByRole('button',{name:'回到最新'});
+ await jump.waitFor();
+ round=1;await page.getByRole('button',{name:'刷新状态',exact:true}).click();
+ await page.getByText('新答复',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await log.evaluate(el=>el.scrollTop),0);
+ await jump.click();assert.ok(await stuck());
+ check(width+': long history opens at the latest answer and respects reading older citations');
+ ready='mismatch';
+ await page.goto(entry+'&questionRequest='+id);
+ const recheck=page.getByRole('button',{name:'查找刚才的提问'});
+ await recheck.waitFor();
+ assert.equal(await page.getByText('本次提问已找回',{exact:true}).count(),0);
+ assert.equal(new URL(page.url()).searchParams.get('questionRequest'),id);
+ await ask.fill('不要自动发送草稿');
+ assert.ok(await page.getByRole('button',{name:'待核对',exact:true}).isDisabled());
+ ready=true;
+ await recheck.click();
+ await page.getByText('本次提问已找回',{exact:true}).waitFor();
+ assert.equal(await ask.inputValue(),'不要自动发送草稿');
+ assert.equal(writes,1);
+ check(width+': unrelated receipt never clears unknown submission and manual recheck is read only');
+ await page.getByRole('button',{name:'新对话',exact:true}).click();
+ const readsBefore=lookups;
+ await ask.fill(follow);await send.click();
+ await page.getByText('本次提问已找回',{exact:true}).waitFor();
+ assert.equal(new URL(page.url()).searchParams.get('conversationId'),uuid);
+ assert.equal(lookups,readsBefore+1);assert.equal(writes,2);
+ check(width+': mismatched submission acknowledgement is resolved by original request id without replay');
+ await page.unroute(pattern);
+}
 async function start(){
  const pkg=fs.readdirSync(path.join(repo,'node_modules/.pnpm')).find(n=>/^esbuild@/.test(n)),esbuild=require(path.join(repo,'node_modules/.pnpm',pkg,'node_modules/esbuild'));
  const entry=path.join(directory,'entry.tsx'),nav=path.join(directory,'navigation.ts');
@@ -151,7 +279,7 @@ if(location.pathname==='/studio-editor'){
  readSolInspiration(params.get('inspiration')!,scope,new AbortController().signal,true).then(result=>root.render(<p>{result}</p>),error=>root.render(<p role="alert">{error.message}</p>));
 } else root.render(<QueryClientProvider client={cache}><main className="mx-auto max-w-7xl px-5 py-6 sm:px-8"><BrandContext workspaceId={brand.id} workspaceName={brand.name} workspaces={brands} query={location.search}/><Client wsId={brand.id} userId="fixture-user" workspaceName={brand.name} canEdit={brand.role!=='VIEWER'}/></main></QueryClientProvider>);`);
  await esbuild.build({entryPoints:[entry],outfile:path.join(directory,'app.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',tsconfig:path.join(repo,'apps/web/tsconfig.json'),nodePaths:[path.join(repo,'apps/web/node_modules')],define:{'process.env.NODE_ENV':'"development"','process.env':'{}'},logLevel:'silent',plugins:[{name:'local-nav',setup(build){build.onResolve({filter:/^next\/navigation$/},()=>({path:nav}));}}]});
- const css=spawnSync(process.execPath,[path.join(repo,'apps/web/node_modules/tailwindcss/lib/cli.js'),'-i',path.join(repo,'packages/ui/src/styles.css'),'-o',path.join(directory,'tokens.css'),'-c',path.join(repo,'apps/web/tailwind.config.ts'),'--content',['apps/web/src/app/inspiration/*.tsx','apps/web/src/components/OmniReceptionControls.tsx','apps/web/src/app/(brandai)/_ui.tsx','packages/ui/src/**/*.{ts,tsx}'].map(v=>path.join(repo,v)).join(',')],{cwd:repo,encoding:'utf8',timeout:60000});assert.equal(css.status,0,css.stderr);
+ const css=spawnSync(process.execPath,[path.join(repo,'apps/web/node_modules/tailwindcss/lib/cli.js'),'-i',path.join(repo,'packages/ui/src/styles.css'),'-o',path.join(directory,'tokens.css'),'-c',path.join(repo,'apps/web/tailwind.config.ts'),'--content',['apps/web/src/app/inspiration/*.tsx','apps/web/src/components/OmniReceptionControls.tsx','apps/web/src/components/OmniTransferMeter.tsx','apps/web/src/app/(brandai)/_ui.tsx','packages/ui/src/**/*.{ts,tsx}'].map(v=>path.join(repo,v)).join(',')],{cwd:repo,encoding:'utf8',timeout:60000});assert.equal(css.status,0,css.stderr);
  server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://127.0.0.1');
   if(url.pathname==='/inspiration'||url.pathname==='/studio-editor'){res.writeHead(200,{'Content-Type':'text/html'});return res.end('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/tokens.css"></head><body><div id="root"></div><script src="/app.js"></script></body></html>');}
@@ -459,6 +587,7 @@ async function exerciseBoardsAndResearch(page,origin,width) {
   const context=await browser.newContext({viewport,locale:'zh-CN',reducedMotion:'reduce',serviceWorkers:'block'});
   await context.route('**/*',route=>{if(new URL(route.request().url()).origin!==origin){report.externalRequests.push(route.request().url());return route.abort();}return route.continue();});
   const page=await context.newPage();page.setDefaultTimeout(10000);page.on('pageerror',e=>report.errors.push(e.message));
+  await exerciseLostQuestion(page,origin,viewport.width);
   await exerciseReception(page,origin,viewport.width);
   await page.goto(origin+'/inspiration?workspaceId=brand-a&caseId=same-case&libraryId='+library.id+'&revision=2');
   await page.getByRole('dialog',{name:'案例详情'}).getByRole('alert').getByText(/案例已撤回、版本已更新或不可访问/).waitFor();
