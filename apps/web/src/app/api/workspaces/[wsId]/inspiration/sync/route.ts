@@ -11,6 +11,7 @@ import { automaticStopped, readOmniSettings, receptionPaused, saveOmniSettings }
 import { canManageReception } from '@/lib/inspiration/omni-admin-actions';
 import { readReceiptJson } from '@/lib/inspiration/receipt-auth';
 import { queueManualSync } from '@/lib/inspiration/manual-sync';
+import { snapshotMessage, snapshotStops } from '@/lib/inspiration/snapshot-tasks';
 import { librarySchedule } from '@/lib/inspiration/sync-schedule';
 import {dailyImageLimitMessage,isDailyImageLimitMessage,IMAGE_BATCH_LIMIT_MESSAGE,receptionStopReason} from '@/lib/inspiration/sync-status';
 import { requestedLibraryId } from '@/lib/inspiration/library-query';
@@ -20,7 +21,7 @@ import { InspirationLibraryNotReady, type LibraryScope } from '@/lib/inspiration
 const timeoutMessage = '接收任务已超时，可重新接收；已接收的内容保留。';
 const failureMessage = '接收未完成，请重试或联系管理员检查发布连接。已接收的内容保留。';
 const active = ['PENDING', 'RUNNING'];
-const safeMessages = new Set([receptionPaused, automaticStopped, IMAGE_BATCH_LIMIT_MESSAGE, '发布包与当前灵感库的接收范围不一致，请联系管理员检查库配置。',
+const safeMessages = new Set([...Object.values(snapshotStops),receptionPaused, automaticStopped, IMAGE_BATCH_LIMIT_MESSAGE, '发布包与当前灵感库的接收范围不一致，请联系管理员检查库配置。',
   '接收权限已变化，请由当前灵感库管理员重新确认。','灵感接收超时，已有内容保留。','灵感库存储容量不足，已保存接收进度，已有内容保留。']);
 function safeReceipt(value:unknown, libraryId:string) {
   if (!value || typeof value!=='object' || !('libraryId' in value) || value.libraryId!==libraryId || !('receipt' in value)) return null;
@@ -125,7 +126,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ wsId
       id: latest.id, status: expired ? 'FAILED' : latest.status,
       stopReason: receptionStopReason(latest.status, latest.resultJson),
       receipt: latest.status==='SUCCEEDED'&&library ? safeReceipt(latest.resultJson,library.id) : null,
-      error: expired ? timeoutMessage : latest.status === 'FAILED' ? safeFailure(latest.error, mode) : null,
+      progressMessage: !expired && active.includes(latest.status) && library ? snapshotMessage(latest.resultJson,library.id) : undefined,
+      error: expired ? timeoutMessage : latest.status === 'FAILED'
+        ? (library && snapshotMessage(latest.resultJson,library.id,true)) || safeFailure(latest.error, mode) : null,
       createdAt: latest.createdAt.toISOString(), updatedAt: latest.updatedAt.toISOString(), expiresAt: latest.expiresAt?.toISOString() ?? null,
     } : null;
     // A failed advisory quota read must not hide durable reception state.

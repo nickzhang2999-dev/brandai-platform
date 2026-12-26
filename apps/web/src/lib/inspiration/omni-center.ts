@@ -4,6 +4,7 @@ import { automaticStopped, readOmniSettings, receptionPaused } from "../omni-pol
 import { DAILY_IMAGE_LIMIT_CODE, DAILY_IMAGE_LIMIT_MANUAL, IMAGE_BATCH_LIMIT_CODE, receptionStopReason } from "./sync-status";
 import { contentSyncMode, inspirationEnabled, receiveSource } from "./config";
 import { omniActionScope, probeKind } from "./omni-admin-actions";
+import { snapshotMessage, snapshotStops } from "./snapshot-tasks";
 
 const taskFields = { id: true, status: true, updatedAt: true, expiresAt: true, resultJson: true } as const;
 type Task = Pick<InspirationLibraryTask, keyof typeof taskFields>;
@@ -11,6 +12,9 @@ type Task = Pick<InspirationLibraryTask, keyof typeof taskFields>;
 function receiveFailure(result: Task["resultJson"]) {
   const code = result && typeof result === "object" && !Array.isArray(result) ? result.failureCode : null;
   switch (code) {
+    case "SNAPSHOT_INITIALIZATION":
+    case "SNAPSHOT_REPLACED":
+      return snapshotStops[code];
     case "SNAPSHOT_CAPACITY":
       return "本批所需的暂存空间不足。请核对暂存上限和数据库可用空间，再继续接收。已有内容保留。";
     case DAILY_IMAGE_LIMIT_CODE:
@@ -22,7 +26,7 @@ function receiveFailure(result: Task["resultJson"]) {
   }
 }
 
-function presentTask(row: Task | null, probe: boolean): OmniCenterTask | null {
+function presentTask(row: Task | null, probe: boolean, libraryId?: string): OmniCenterTask | null {
   if (!row) return null;
   const expired = (row.status === "PENDING" || row.status === "RUNNING") &&
     (!row.expiresAt || +row.expiresAt <= Date.now());
@@ -35,6 +39,7 @@ function presentTask(row: Task | null, probe: boolean): OmniCenterTask | null {
     if (!probe && detail && typeof detail === "object" && !Array.isArray(detail)) {
       if (detail.phase === "VALIDATING") task.message = "正在核对本批清单和分片，已有灵感仍可使用。";
       if (detail.phase === "DOWNLOADING") task.message = "正在分批接收图片，全部核对后才会更新内容。";
+      if (libraryId) task.message = snapshotMessage(detail, libraryId) ?? task.message;
     }
     return task;
   }
@@ -42,7 +47,8 @@ function presentTask(row: Task | null, probe: boolean): OmniCenterTask | null {
   if (!probe) {
     const stopReason = receptionStopReason(row.status, row.resultJson);
     if (stopReason) return { ...task, stopReason, message: stopReason === "paused" ? receptionPaused : automaticStopped };
-    return { ...task, message: task.status === "FAILED" ? receiveFailure(row.resultJson) : null };
+    return { ...task, message: task.status === "FAILED" ?
+      (libraryId && snapshotMessage(row.resultJson, libraryId, true)) || receiveFailure(row.resultJson) : null };
   }
   const result = OmniProbeResult.safeParse(row.resultJson);
   if (!result.success) return { ...task, status: "FAILED", message: "连接测试没有可核实的结果。" };
@@ -113,6 +119,6 @@ export async function getOmniCenter(userId: string, saved?: OmniSettings, setup 
     methods: { configured: !!scope?.methodsConfigured, ...(scope?.probeOnly && {probeOnly:true}) },
     canProbe: !!shared && !!scope?.canProbe,
     probe: presentTask(probe, true),
-    sync: presentTask(sync, false),
+    sync: presentTask(sync, false, shared ?? undefined),
   });
 }

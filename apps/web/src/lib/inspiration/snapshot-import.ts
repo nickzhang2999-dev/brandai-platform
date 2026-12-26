@@ -3,6 +3,7 @@ import { Prisma, prisma } from '@brandai/db';
 import { receiverOrigin } from './config';
 import { catalogMetadata, catalogSearchText } from './catalog';
 import type { LibraryScope } from './library-scope';
+import type { SnapshotProgress } from './snapshot-tasks';
 import { canonical, sha256 } from './protocol';
 import { beginDailyReceipt, dailyReceiptsEnabled, DailyReceiptLimit, recordSnapshotDailyReceipt } from './daily-receipts';
 import { validateSnapshotManifest, validateSnapshotPart, validateSnapshotObject, type SnapshotManifest, type SnapshotPart, type SnapshotPartDescriptor, type SnapshotObjectDescriptor } from './snapshot-protocol';
@@ -23,7 +24,7 @@ const bound=(value:number|undefined,fallback:number,max:number)=>{
   const n=value??fallback;if(!Number.isSafeInteger(n)||n<1||n>max)throw new Error('snapshot_invalid_budget');return n;
 };
 function stagingLimit(){const n=Number(process.env.INSPIRATION_SNAPSHOT_STAGING_BYTES??2*1024*MiB);return bound(n,2*1024*MiB,100*1024*MiB);}
-class CapacityLimit extends Error {constructor(){super('snapshot_staging_capacity_exceeded');}}
+class CapacityLimit extends Error {constructor(readonly required?:number){super('snapshot_staging_capacity_exceeded');}}
 class InvalidSnapshot extends Error {constructor(){super('snapshot_validation_failed');}}
 export class SnapshotLeaseLost extends Error {constructor(){super('snapshot_import_lease_lost');}}
 async function occupiedBytes(tx:Pick<Tx,'inspirationSnapshotObject'|'inspirationSnapshotCatalogPart'>,libraryId:string){
@@ -106,7 +107,10 @@ async function checkInventory(tx:Tx,sessionId:string,manifest:SnapshotManifest){
   if(!counts||Number(counts.records)!==manifest.records_count||counts.records!==counts.uniqueCases||Number(counts.images)!==manifest.image_count||Number(counts.imageBytes)!==manifest.image_bytes||counts.conflicts!==0n)throw new Error('snapshot_inventory_mismatch');
   // All parts are staged. Include other releases' footprint, but never count
   // a shared image or an already downloaded part twice when resuming.
-  if(counts.missingBytes>0n && await occupiedBytes(tx,manifest.recipient.library_id)+Number(counts.missingBytes)>stagingLimit())throw new CapacityLimit();
+  if(counts.missingBytes>0n) {
+    const required = await occupiedBytes(tx,manifest.recipient.library_id) + Number(counts.missingBytes);
+    if (required > stagingLimit()) throw new CapacityLimit(required);
+  }
   return Number(counts.missing);
 }
 
@@ -163,7 +167,10 @@ async function activate(library:LibraryScope,lease:Lease,manifest:SnapshotManife
   },{timeout:20000,maxWait:5000});
 }
 
-export type SnapshotTickOptions={sessionId:string;workerId:string;fetchPart:(hash:string,maxBytes:number)=>Promise<Buffer>;fetchObject:(hash:string,maxBytes:number)=>Promise<Buffer>;beforeActivate:(tx:Tx)=>Promise<void>;signal?:AbortSignal;maxBytes?:number;maxObjects?:number;maxMs?:number};
+type FetchPinned = (hash:string, size:number, heartbeat:()=>Promise<void>)=>Promise<Buffer>;
+export type SnapshotTickOptions={sessionId:string;workerId:string;fetchPart:FetchPinned;fetchObject:FetchPinned;beforeActivate:(tx:Tx)=>Promise<void>;signal?:AbortSignal;maxBytes?:number;maxObjects?:number;maxMs?:number;
+  onProgress?:(progress:SnapshotProgress)=>Promise<void>;
+  verifySource?:()=>Promise<void>};
 export async function syncSnapshotTick(library:LibraryScope,options:SnapshotTickOptions){
   enabled();const maxBytes=bound(options.maxBytes,256*MiB,256*MiB),maxObjects=bound(options.maxObjects,8,64),maxMs=bound(options.maxMs,20000,30000),started=Date.now();
   const claimed=await prisma.$transaction(async tx=>{
@@ -175,14 +182,30 @@ export async function syncSnapshotTick(library:LibraryScope,options:SnapshotTick
     return tx.inspirationSnapshotImport.update({where:{id:row.id},data:{leaseOwner:options.workerId,leaseEpoch:{increment:1},leaseUntil:new Date(Date.now()+90000),status:row.nextPart===0?'VALIDATING':'DOWNLOADING',lastError:null}});
   });
   let bytes=0,objects=0;
-  const result=(status:string)=>({sessionId:claimed.id,status,complete:status==='ACTIVE',bytes,objects});
-  if(['ACTIVE','CANCELLED','FAILED_VALIDATION'].includes(claimed.status))return result(claimed.status);
   const lease:Lease={id:claimed.id,libraryId:library.id,workerId:options.workerId,epoch:claimed.leaseEpoch},manifest=claimed.manifest as unknown as SnapshotManifest;
+  // Telemetry is scoped to this fixed root. Count only durable, verified rows,
+  // including reused objects. A complete inventory still needs activation.
+  const progress:SnapshotProgress={parts:claimed.nextPart,totalParts:manifest.parts.length,totalImages:manifest.image_count};
+  const result=(status:string)=>({sessionId:claimed.id,status,complete:status==='ACTIVE',bytes,objects,progress});
+  if(['ACTIVE','CANCELLED','FAILED_VALIDATION'].includes(claimed.status))return result(claimed.status);
+  const heartbeat=async()=>{
+    options.signal?.throwIfAborted();
+    const now = new Date();
+    const renewed=await prisma.inspirationSnapshotImport.updateMany({
+      where:{id:lease.id,libraryId:lease.libraryId,leaseOwner:lease.workerId,leaseEpoch:lease.epoch,
+        leaseUntil:{gt:now},status:{in:['VALIDATING','DOWNLOADING']}},
+      data:{leaseUntil:new Date(now.getTime()+90_000)},
+    });
+    if (renewed.count!==1) throw new SnapshotLeaseLost();
+    await options.onProgress?.({...progress});
+    options.signal?.throwIfAborted();
+  };
   const canTake=(size:number)=>objects<maxObjects&&bytes+size<=maxBytes&&Date.now()-started<maxMs;
   try{
     // The signed inventory alone is a lower bound, even on an empty library.
     // Reject an impossible import before reading any part or image payload.
-    if(manifest.parts.reduce((total,part)=>total+part.size,manifest.image_bytes)>stagingLimit())throw new CapacityLimit();
+    const declared=manifest.parts.reduce((total,part)=>total+part.size,manifest.image_bytes);
+    if(declared>stagingLimit())throw new CapacityLimit(declared);
     for(let ordinal=claimed.nextPart;ordinal<manifest.parts.length;ordinal++){
       options.signal?.throwIfAborted();const descriptor=manifest.parts[ordinal]!;if(!canTake(descriptor.size))break;
       const cached=await prisma.inspirationSnapshotCatalogPart.findUnique({where:{libraryId_sha256:{libraryId:library.id,sha256:descriptor.sha256}}});
@@ -191,15 +214,18 @@ export async function syncSnapshotTick(library:LibraryScope,options:SnapshotTick
         await prisma.$transaction(async tx=>{const session=await fenced(tx,lease);if(session.nextPart!==ordinal)throw new Error('snapshot_progress_conflict');
           if(cached.prefix!==descriptor.prefix||cached.size!==descriptor.size||cached.recordCount!==descriptor.records_count)throw new Error('snapshot_part_identity_conflict');
           await tx.inspirationSnapshotImportPart.create({data:{importId:lease.id,ordinal,libraryId:library.id,partHash:descriptor.sha256}});
-          await tx.inspirationSnapshotImport.update({where:{id:lease.id},data:{nextPart:ordinal+1}});});objects++;continue;
+          await tx.inspirationSnapshotImport.update({where:{id:lease.id},data:{nextPart:ordinal+1}});});progress.parts=ordinal+1;objects++;continue;
       }
-      const raw=await options.fetchPart(descriptor.sha256,descriptor.size);bytes+=raw.length;objects++;
+      const raw=await options.fetchPart(descriptor.sha256,descriptor.size,heartbeat);bytes+=raw.length;objects++;
+      options.signal?.throwIfAborted();
       let part:SnapshotPart;try{part=validateSnapshotPart(raw,descriptor,manifest);}catch{throw new InvalidSnapshot();}
       await stagePart(lease,descriptor,part,ordinal,manifest.release_id);
+      progress.parts=ordinal+1;
     }
     let current=await prisma.inspirationSnapshotImport.findUniqueOrThrow({where:{id:lease.id}});
     if(current.nextPart===manifest.parts.length){
-      await prisma.$transaction(async tx=>{await fenced(tx,lease);await checkInventory(tx,lease.id,manifest);});
+      const initialMissing=await prisma.$transaction(async tx=>{await fenced(tx,lease);return checkInventory(tx,lease.id,manifest);});
+      progress.images=manifest.image_count-initialMissing;
       while(objects<maxObjects&&Date.now()-started<maxMs){
         options.signal?.throwIfAborted();
         const [object]=await prisma.$queryRaw<SnapshotObjectDescriptor[]>`SELECT DISTINCT o.path,o.sha256,o.size,o.mime,o.width,o.height
@@ -208,7 +234,7 @@ export async function syncSnapshotTick(library:LibraryScope,options:SnapshotTick
           WHERE p."importId"=${lease.id} AND c.sha256 IS NULL ORDER BY o.sha256 LIMIT 1`;
         if(!object||!canTake(object.size))break;
         if(await occupiedBytes(prisma,library.id)+object.size>stagingLimit())throw new CapacityLimit();
-        const raw=await options.fetchObject(object.sha256,object.size);bytes+=raw.length;objects++;
+        const raw=await options.fetchObject(object.sha256,object.size,heartbeat);bytes+=raw.length;objects++;
         try{await validateSnapshotObject(raw,object);}catch{throw new InvalidSnapshot();}options.signal?.throwIfAborted();
         await prisma.$transaction(async tx=>{await fenced(tx,lease);
           const occupied=await occupiedBytes(tx,library.id);
@@ -216,9 +242,17 @@ export async function syncSnapshotTick(library:LibraryScope,options:SnapshotTick
           if(!existing){if(occupied+object.size>stagingLimit())throw new CapacityLimit();
             const {path:_,...meta}=object;await tx.inspirationSnapshotObject.create({data:{...meta,libraryId:library.id,bytes:new Uint8Array(raw)}});}
         });
+        progress.images++;
       }
       const missing=await prisma.$transaction(async tx=>{await fenced(tx,lease);return checkInventory(tx,lease.id,manifest);});
-      if(missing===0){options.signal?.throwIfAborted();return result(await activate(library,lease,manifest,options.beforeActivate));}
+      progress.images=manifest.image_count-missing;
+      if(missing===0){
+        // The final network check must run outside the activation transaction.
+        options.signal?.throwIfAborted();
+        await options.verifySource?.();
+        options.signal?.throwIfAborted();
+        return result(await activate(library,lease,manifest,options.beforeActivate));
+      }
     }
     current=await prisma.inspirationSnapshotImport.findUniqueOrThrow({where:{id:lease.id}});
     const status=current.nextPart===manifest.parts.length?'DOWNLOADING':'VALIDATING';
@@ -226,6 +260,7 @@ export async function syncSnapshotTick(library:LibraryScope,options:SnapshotTick
     return result(status);
   }catch(error){
     if(error instanceof SnapshotLeaseLost)throw error;
+    if(error instanceof CapacityLimit && error.required)progress.capacity={required:error.required,limit:stagingLimit()};
     const permanent=error instanceof InvalidSnapshot||(error instanceof Error&&['snapshot_inventory_mismatch','snapshot_part_identity_conflict','snapshot_recipient_changed','snapshot_library_scope_changed','Case revision conflict','Release rollback','snapshot_progress_conflict'].includes(error.message));
     const oversize=error instanceof DailyReceiptLimit&&error.exceedsDay;
     const status=oversize?'BLOCKED_DAILY_CAPACITY':error instanceof CapacityLimit?'WAITING_CAPACITY':error instanceof DailyReceiptLimit?'WAITING_DAILY_QUOTA':permanent?'FAILED_VALIDATION':'DOWNLOADING';

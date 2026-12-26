@@ -153,12 +153,20 @@ class InspirationSyncStatus(BaseModel):
 
 class InspirationReceiveTask(BaseModel):
     receipt: InspirationReceiveReceipt | None = None
+    progressMessage: str | None = Field(default=None, min_length=1, max_length=160)
     id: str
     status: Literal['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED']
     error: str | None
     createdAt: str
     updatedAt: str
     expiresAt: str | None
+
+    @field_validator('progressMessage')
+    @classmethod
+    def omit_missing_progress(cls, value):
+        if value is None:
+            raise ValueError('Omit optional fields instead of null')
+        return value
 
     @field_validator('createdAt', 'updatedAt', 'expiresAt')
     @classmethod

@@ -1,5 +1,36 @@
 import type { ReceiptBase } from './snapshot-receipt';
 export const SNAPSHOT_INTENT_MS=24*60*60_000;
+export const snapshotStops={
+  SNAPSHOT_INITIALIZATION:'请管理员核对首批接收的公司、灵感库、版本、图片数和接收额度。已有内容保留。',
+  SNAPSHOT_REPLACED:'本批已变化或暂时不可用，未启用。请核对最新清单后重新接收。已有内容保留。',
+} as const;
+export class SnapshotStopped extends Error {
+  constructor(readonly code:keyof typeof snapshotStops){super(snapshotStops[code]);}
+}
+export type SnapshotProgress = {
+  parts:number; totalParts:number; images?:number; totalImages:number;
+  capacity?:{required:number;limit:number};
+};
+
+// The task result is internal JSON. Never copy arbitrary provider text, IDs
+// or byte buffers into either the user view or the administrator dashboard.
+export function snapshotMessage(result:unknown, libraryId:string, failed=false) {
+  if (!result || typeof result!=='object' || !('libraryId' in result) || result.libraryId!==libraryId ||
+      !('progress' in result) || !result.progress || typeof result.progress!=='object' || !('phase' in result)) return;
+  const p=result.progress as Partial<SnapshotProgress>;
+  const count=(n:unknown,max:number):n is number=>typeof n==='number' && Number.isSafeInteger(n) && n>=0 && n<=max;
+  if (failed) {
+    const c=p.capacity;
+    if (result.phase!=='WAITING_CAPACITY' || !('failureCode' in result) || result.failureCode!=='SNAPSHOT_CAPACITY' ||
+        !c || !count(c.required,Number.MAX_SAFE_INTEGER) || !count(c.limit,Number.MAX_SAFE_INTEGER) ||
+        c.limit===0 || c.required<=c.limit) return;
+    return '本批至少需要 '+Math.ceil(c.required/1048576)+' MiB 暂存空间，当前上限 '+Math.floor(c.limit/1048576)+' MiB。请管理员核对数据库空间和上限后继续接收。';
+  }
+  if (!count(p.totalParts,4096) || !count(p.parts,p.totalParts) || !count(p.totalImages,1_000_000)) return;
+  if (result.phase==='VALIDATING' && p.totalParts) return '已核对 '+p.parts+' / '+p.totalParts+' 份清单。';
+  if (result.phase==='DOWNLOADING' && p.parts===p.totalParts && count(p.images,p.totalImages))
+    return '已核对 '+p.images+' / '+p.totalImages+' 张图片，整批核验通过后更新灵感库。';
+}
 export type SnapshotTaskInput={trigger?:string;userId?:string;workspaceId?:string;fromOmniCenter?:boolean;snapshotSessionId?:string;snapshotStartedAt?:string;snapshotChunks?:number;syncClaimId?:string;receiptBase?:ReceiptBase|null};
 export class InspirationSyncClaimLost extends Error {constructor(){super('inspiration_sync_claim_lost');}}
 export function continueSnapshotInput(input:SnapshotTaskInput,sessionId:string,now=new Date()):SnapshotTaskInput {

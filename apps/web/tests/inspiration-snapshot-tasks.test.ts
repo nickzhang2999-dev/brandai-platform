@@ -46,6 +46,42 @@ function configurePreview(active: boolean) {
   })) vi.stubEnv(key,value);
 }
 describe('fixed-root bounded worker continuation', () => {
+  it('renews the same live claim on progress while chat and withdrawal checks keep running', async()=>{
+    configurePreview(false);
+    const current=task();
+    const active={...current,status:'PENDING',inspirationLibraryId:LIVE_LIBRARY,inputJson:{...current.inputJson,fromOmniCenter:true}};
+    f.taskFind.mockResolvedValueOnce(structuredClone(active));
+    f.taskCurrent.mockImplementation(async()=>structuredClone(active));
+    f.taskUpdate.mockImplementation(async({where,data})=>{
+      if(where.id!==active.id)return {count:0};
+      if(where.status!==active.status || +where.expiresAt!==+active.expiresAt)return {count:0};
+      Object.assign(active,structuredClone(data));return {count:1};
+    });
+    f.library.mockResolvedValueOnce({id:LIVE_LIBRARY,kind:'SHARED',ownerId:'synthetic-owner',legacyWorkspaceId:null});
+    f.states.mockResolvedValue([{libraryId:LIVE_LIBRARY,library:{id:LIVE_LIBRARY,kind:'SHARED'}}]);
+    let finish!:()=>void;
+    const pending=new Promise<void>(resolve=>{finish=resolve;});
+    f.sync.mockImplementationOnce(async(_library,_signal,_recheck,continuation)=>{
+      await continuation.onSession('fixed-session');
+      await pending;
+    });
+    worker=createInspirationWorker();
+    await vi.advanceTimersByTimeAsync(60001);
+    expect(f.sync).toHaveBeenCalledOnce();
+    const [,,recheck,continuation]=f.sync.mock.calls[0]!;
+    const progress={parts:1,totalParts:1,images:0,totalImages:1};
+    await continuation.onProgress(progress);
+    expect(active.expiresAt.getTime()).toBeGreaterThan(current.expiresAt.getTime());
+    expect(active).toMatchObject({status:'RUNNING',resultJson:{phase:'DOWNLOADING',progress}});
+    await expect(recheck()).resolves.toBeUndefined();
+    expect(f.chatFind.mock.calls.length).toBeGreaterThan(1);
+    expect(f.withdrawals).toHaveBeenCalledTimes(2);
+    // A pause or replacement cannot be undone by the old transfer.
+    active.status='FAILED';
+    await expect(continuation.onProgress(progress)).rejects.toBeInstanceOf(InspirationSyncClaimLost);
+    finish();await vi.advanceTimersByTimeAsync(1);
+    expect(active.status).toBe('FAILED');
+  });
   it.each([false,true])('restricts staging imports to the admin center at execution (fromCenter=%s)', async fromOmniCenter => {
     configurePreview(false);
     const current=task();

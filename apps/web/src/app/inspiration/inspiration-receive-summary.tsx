@@ -65,7 +65,7 @@ export function ReceiveSummary({ data, awaiting, needsAttention }: {
 export function ReceiveProgress({ task }: { task: NonNullable<InspirationReceiveStatus["task"]> }) {
   const minutes = Math.floor((Date.now() - Date.parse(task.createdAt)) / 60_000);
   return <p role="status" className="mt-2 text-xs leading-5 text-muted-foreground">
-    {task.status === "PENDING" ? "等待后台处理" : "正在接收并校验"}
-    {minutes > 0 ? `，已提交 ${minutes} 分钟` : ""}。可离开页面，稍后查看进度。
+    {task.progressMessage ?? (task.status === "PENDING" ? "等待后台处理。" : "正在接收并校验。")}
+    {minutes > 0 ? `已提交 ${minutes} 分钟。` : ""}可离开页面，稍后查看进度。
   </p>;
 }

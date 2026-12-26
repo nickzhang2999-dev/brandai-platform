@@ -180,7 +180,8 @@ suite('snapshot v3 isolated PostgreSQL persistence',()=>{
     const f=await setup();
     const total=f.manifest.parts.reduce((n,p)=>n+p.size,f.manifest.image_bytes);
     vi.stubEnv('INSPIRATION_SNAPSHOT_STAGING_BYTES',String(total-1));
-    expect(await syncSnapshotTick(library,f.options)).toMatchObject({status:'WAITING_CAPACITY',objects:0,bytes:0});
+    expect(await syncSnapshotTick(library,f.options)).toMatchObject({status:'WAITING_CAPACITY',objects:0,bytes:0,
+      progress:{parts:0,capacity:{required:total,limit:total-1}}});
     expect(f.options.fetchPart).not.toHaveBeenCalled();
     expect(f.options.fetchObject).not.toHaveBeenCalled();
     expect(await prisma.inspirationRelease.count({where:{libraryId:library.id}})).toBe(0);
@@ -200,6 +201,37 @@ suite('snapshot v3 isolated PostgreSQL persistence',()=>{
     expect((await syncSnapshotTick(library,f.options)).complete).toBe(true);
     expect(await prisma.inspirationImageReceipt.count({where:{ownerId:owner}})).toBe(0);
     expect(await getSnapshotCatalogCount(library.id,f.manifest.release_id,{excludedCaseIds:['synthetic-000000']})).toBe(0);
+  });
+  it('renews only a live epoch during a long object read and reports durable inventory before activation', async()=>{
+    const f=await setup(1);
+    const onProgress=vi.fn(async()=>{});
+    let stale!:()=>Promise<void>;
+    const result=await syncSnapshotTick(library,{...f.options,onProgress,fetchObject:async(_,size,pulse)=>{
+      stale=pulse;
+      expect(size).toBe(f.image.length);
+      await prisma.inspirationSnapshotImport.update({where:{id:f.session.id},data:{leaseUntil:new Date(Date.now()+30_000)}});
+      await pulse();
+      expect(onProgress).toHaveBeenCalledWith({parts:1,totalParts:1,images:0,totalImages:1});
+      expect((await prisma.inspirationSnapshotImport.findUniqueOrThrow({where:{id:f.session.id}})).leaseUntil!.getTime()).toBeGreaterThan(Date.now()+60_000);
+      await expect(syncSnapshotTick(library,{...f.options,workerId:'concurrent'})).rejects.toBeInstanceOf(SnapshotLeaseLost);
+      expect(await prisma.inspirationRelease.count({where:{libraryId:library.id}})).toBe(0);
+      return f.image;
+    }});
+    expect(result).toMatchObject({complete:true,progress:{parts:1,images:1,totalImages:1}});
+    await expect(stale()).rejects.toBeInstanceOf(SnapshotLeaseLost);
+    expect(await prisma.inspirationImageReceipt.count({where:{ownerId:owner}})).toBe(1);
+  });
+  it('does not revive an expired transfer, and a fresh claim reuses staged parts',async()=>{
+    const f=await setup(1);
+    await expect(syncSnapshotTick(library,{...f.options,fetchObject:async(_,__,pulse)=>{
+      await prisma.inspirationSnapshotImport.update({where:{id:f.session.id},data:{leaseUntil:new Date(0)}});
+      await pulse();
+      return f.image;
+    }})).rejects.toBeInstanceOf(SnapshotLeaseLost);
+    expect(await prisma.inspirationSnapshotObject.count({where:{libraryId:library.id}})).toBe(0);
+    expect(await prisma.inspirationImageReceipt.count({where:{ownerId:owner}})).toBe(0);
+    expect((await syncSnapshotTick(library,{...f.options,workerId:'successor'})).complete).toBe(true);
+    expect(f.options.fetchPart).toHaveBeenCalledOnce();
   });
   it('fences an expired worker after another worker resumes the same root',async()=>{
     const f=await setup(1);let release!:(raw:Buffer)=>void;let entered!:()=>void;

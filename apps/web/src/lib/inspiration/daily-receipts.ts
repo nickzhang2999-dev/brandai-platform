@@ -79,10 +79,7 @@ export async function recordDailyReceipt(tx: Tx, input: ReceiptInput, now = new 
   for(let start=0;start<fresh.length;start+=1000)await tx.inspirationImageReceipt.createMany({data:fresh.slice(start,start+1000).map(sha256=>({ownerId:input.ownerId,sha256,receivedDay:day,receivedAt:now,libraryId:input.libraryId,releaseId:input.releaseId}))});
   return {day, newly_received:fresh.length, received:received+fresh.length, remaining:remaining-fresh.length};
 }
-/** Only an explicitly named, bounded first import may be recorded separately
- * from daily gains. Pending CAS bytes never qualify as historical baseline. */
-export async function recordSnapshotDailyReceipt(tx:Tx,input:ReceiptInput & {signedImageCount:number},now=new Date()) {
-  if(!RECEIPT_TARGETS.includes(input.target as typeof RECEIPT_TARGETS[number]))throw new Error('invalid_daily_receipt_target');
+export function snapshotInitializationPolicy(){
   const raw=process.env.INSPIRATION_SNAPSHOT_BOOTSTRAP?.trim();
   if(raw) {
     let policy:unknown;try {policy=JSON.parse(raw);}catch{throw new Error('invalid_snapshot_initialization_policy');}
@@ -90,7 +87,15 @@ export async function recordSnapshotDailyReceipt(tx:Tx,input:ReceiptInput & {sig
     if(!p||Array.isArray(p)||Object.keys(p).sort().join(',')!=='libraryId,maxImages,ownerId,releaseId'
       ||![p.ownerId,p.libraryId,p.releaseId].every(value=>typeof value==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value))
       ||!Number.isInteger(p.maxImages)||Number(p.maxImages)<1||Number(p.maxImages)>1_000_000)throw new Error('invalid_snapshot_initialization_policy');
-    if(p.ownerId===input.ownerId&&p.libraryId===input.libraryId&&p.releaseId===input.releaseId) {
+    return p as {ownerId:string;libraryId:string;releaseId:string;maxImages:number};
+  }
+}
+/** Only an explicitly named, bounded first import may be recorded separately
+ * from daily gains. Pending CAS bytes never qualify as historical baseline. */
+export async function recordSnapshotDailyReceipt(tx:Tx,input:ReceiptInput & {signedImageCount:number},now=new Date()) {
+  if(!RECEIPT_TARGETS.includes(input.target as typeof RECEIPT_TARGETS[number]))throw new Error('invalid_daily_receipt_target');
+  const p=snapshotInitializationPolicy();
+  if(p && p.ownerId===input.ownerId&&p.libraryId===input.libraryId&&p.releaseId===input.releaseId) {
       const state=await tx.inspirationState.findUnique({where:{libraryId:input.libraryId},select:{activeRelease:true}});
       if(!state?.activeRelease) {
         // Explicit first-import provenance applies even below today's allowance.
@@ -104,7 +109,6 @@ export async function recordSnapshotDailyReceipt(tx:Tx,input:ReceiptInput & {sig
         const received=await tx.inspirationImageReceipt.count({where:{ownerId:input.ownerId,receivedDay:chinaDay(now)}});
         return {day:chinaDay(now),newly_received:0,received,remaining:Math.max(0,input.target-received),initialized:fresh.length};
       }
-    }
   }
   return recordDailyReceipt(tx,input,now);
 }

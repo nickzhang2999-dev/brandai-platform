@@ -2,7 +2,7 @@ import {PublisherReadError} from './publisher-fetch';
 import { imageResearchDisabled, receptionPaused } from '../omni-policy';
 import { ApiException } from '../api-exception';
 import { requireManualReception } from './manual-sync';
-import { hasLivePublisherSettings } from './preview-libraries';
+import { hasLivePublisherSettings, LIVE_LIBRARY, previewLiveStage } from './preview-libraries';
 import { randomUUID } from 'node:crypto';
 import { Prisma,prisma } from '@brandai/db';
 import { InspirationSelectedImage } from '@brandai/contracts';
@@ -17,7 +17,7 @@ import { retrieveInspirationCases } from './retrieval';
 import { inspirationFailureDiagnostic } from './failure';
 import { chinaDay, DailyReceiptLimit } from './daily-receipts';
 import { DAILY_IMAGE_LIMIT_CODE,dailyImageLimitMessage, IMAGE_BATCH_LIMIT_CODE, IMAGE_BATCH_LIMIT_MESSAGE } from './sync-status';
-import {continueSnapshotInput,InspirationSyncClaimLost,type SnapshotTaskInput} from './snapshot-tasks';
+import {continueSnapshotInput,InspirationSyncClaimLost,SNAPSHOT_INTENT_MS,SnapshotStopped,type SnapshotTaskInput} from './snapshot-tasks';
 import { startReceipt, finishReceipt } from './snapshot-receipt';
 import { automaticSyncAllowed, librarySchedule, queueDueCompanySync } from './sync-schedule';
 
@@ -148,14 +148,20 @@ export async function runInspirationChat(id:string,stopSignal?:AbortSignal) {
   finally {clearInterval(cancellationTimer);await prisma.inspirationChat.updateMany({where:{id},data:{latencyMs:Date.now()-startedAt}});const current=await prisma.inspirationChat.findUnique({where:{id}});if(current)await prisma.inspirationLibraryTask.updateMany({where:{id,kind:'INSPIRATION_CHAT',status:{in:['PENDING','RUNNING']}},data:{status:current.status,progress:current.status==='SUCCEEDED'?100:10,error:current.error}});}
 }
 export function createInspirationWorker() {
-  let stopped=false,busy=false,withdrawalBusy=false;const abort=new AbortController(),attempted=new Map<string,number>();
+  let stopped=false,busy=false,chatBusy=false,withdrawalBusy=false;const abort=new AbortController(),attempted=new Map<string,number>();
   let nextCompanyCheck=0;
-  async function tick() {
-    if(stopped || busy || !inspirationEnabled())return;busy=true;
+  // The chat queue must keep draining during a long signed image transfer.
+  async function chatTick() {
+    if(stopped || chatBusy || !inspirationEnabled())return;chatBusy=true;
     try {
       await prisma.inspirationChat.updateMany({where:{status:{in:['PENDING','RUNNING']},expiresAt:{lte:new Date()}},data:{status:'FAILED',error:'任务已超时，请重试。'}});
       await prisma.inspirationLibraryTask.updateMany({where:{kind:'INSPIRATION_CHAT',status:{in:['PENDING','RUNNING']},expiresAt:{lte:new Date()}},data:{status:'FAILED',error:'任务已超时，请重试。'}});
       const pending=await prisma.inspirationChat.findFirst({where:{status:'PENDING',expiresAt:{gt:new Date()}},orderBy:{createdAt:'asc'}});if(pending)await runInspirationChat(pending.id,abort.signal);
+    } finally {chatBusy=false;}
+  }
+  async function tick() {
+    if(stopped || busy || !inspirationEnabled())return;busy=true;
+    try {
       if(process.env.INSPIRATION_SNAPSHOT_V3_ENABLED==='true') {
         // A crashed bounded chunk may resume the same fixed-root intent. Legacy
         // jobs and expired 24h intents retain their existing timeout behavior.
@@ -187,9 +193,13 @@ export function createInspirationWorker() {
         try {
           const library=task.inspirationLibraryId?await prisma.inspirationLibrary.findUnique({where:{id:task.inspirationLibraryId}}):null;
           if(!library)throw new Error('Publication recipient mismatch');
+          const stage=previewLiveStage();
+          const live=library.kind==='SHARED'&&library.id===LIVE_LIBRARY&&(stage==='active'||stage==='staging');
           mode=(await librarySchedule(library)).mode;
           const recheck=async()=>{
             await assertClaim();
+            if(live && input.snapshotStartedAt && !(Date.now()<Date.parse(input.snapshotStartedAt)+SNAPSHOT_INTENT_MS))
+              throw new DOMException('snapshot_intent_expired','TimeoutError');
             if(!inspirationEnabled()||!syncConfigured(library.kind,library.id))throw new Error('Library receiver access changed');
             if(input?.trigger==='manual') {
               if(!input.userId)throw new Error('Library receiver access changed');
@@ -205,11 +215,27 @@ export function createInspirationWorker() {
           // Never reconstruct an older or interrupted task's baseline from a
           // partially installed release. Missing telemetry means unknown.
           if(!input.snapshotSessionId) input={...input,receiptBase:await startReceipt(library).catch(()=>null)};
-          const outcome=await syncReplica(library,AbortSignal.any([abort.signal,AbortSignal.timeout(Math.max(1,Math.min(240000,task.expiresAt!.getTime()-Date.now())))]),recheck,{sessionId:input?.snapshotSessionId,beforeFetch:library.kind==='SHARED'?assertClaim:undefined,onSession:async sessionId=>{
-            input=continueSnapshotInput(input??{},sessionId);
-            const saved=await prisma.inspirationLibraryTask.updateMany({where:claimWhere(),data:{inputJson:input}});
-            if(!saved.count)throw new InspirationSyncClaimLost();
-          }});
+          // A 20 MiB signed object at 16 KiB/s fits within one live tick.
+          // An advancing body renews both short leases, never the 24h intent.
+          const budget=live ? 24*60_000 : Math.min(240000,task.expiresAt!.getTime()-Date.now());
+          const transferSignal=AbortSignal.any([abort.signal,AbortSignal.timeout(Math.max(1,budget))]);
+          const outcome=await syncReplica(library,transferSignal,recheck,{
+            sessionId:input.snapshotSessionId,beforeFetch:live?recheck:library.kind==='SHARED'?assertClaim:undefined,
+            onSession:async sessionId=>{
+              input=continueSnapshotInput(input,sessionId);
+              const saved=await prisma.inspirationLibraryTask.updateMany({where:claimWhere(),data:{inputJson:input}});
+              if(!saved.count)throw new InspirationSyncClaimLost();
+            },
+            onProgress:live ? async progress=>{
+              transferSignal.throwIfAborted();
+              const expiresAt=new Date(Math.min(Date.now()+6*60_000,Date.parse(input.snapshotStartedAt!)+SNAPSHOT_INTENT_MS));
+              const saved=await prisma.inspirationLibraryTask.updateMany({where:claimWhere(),data:{expiresAt,
+                resultJson:{libraryId:library.id,snapshotSessionId:input.snapshotSessionId,progress,
+                  phase:progress.images===undefined?'VALIDATING':'DOWNLOADING'}}});
+              if(!saved.count)throw new InspirationSyncClaimLost();
+              task.expiresAt=expiresAt;
+            } : undefined,
+          });
           if(outcome && outcome.complete!==(outcome.status==='ACTIVE'))throw new Error('snapshot_completion_mismatch');
           if(outcome&&!outcome.complete) {
             // Only an unfinished transfer can progress on the next tick.
@@ -225,7 +251,7 @@ export function createInspirationWorker() {
             await prisma.inspirationLibraryTask.updateMany({where:claimWhere(),data:{
               status:stop?'FAILED':'PENDING',expiresAt:new Date(Date.now()+6*60000),error:stop?.message??null,
               resultJson:{libraryId:library.id,snapshotSessionId:outcome.sessionId,phase:outcome.status,
-                bytesThisTick:outcome.bytes,objectsThisTick:outcome.objects,...(stop?{failureCode:stop.code}:{})},
+                progress:outcome.progress,bytesThisTick:outcome.bytes,objectsThisTick:outcome.objects,...(stop?{failureCode:stop.code}:{})},
             }});
           }else {
             const receipt=input.receiptBase ? await finishReceipt(library,input.receiptBase).catch(()=>null) : null;
@@ -233,6 +259,10 @@ export function createInspirationWorker() {
           }
         } catch(error) {
           if(error instanceof InspirationSyncClaimLost)return;
+          if(error instanceof SnapshotStopped) {
+            await prisma.inspirationLibraryTask.updateMany({where:claimWhere(),data:{status:'FAILED',error:error.message,resultJson:{failureCode:error.code}}});
+            return;
+          }
           if(error instanceof Error && error.message===receptionPaused) {
             await prisma.inspirationLibraryTask.updateMany({where:claimWhere(), data:{status:'FAILED',error:receptionPaused,resultJson:{failureCode:'RECEPTION_PAUSED'}}});
             return;
@@ -276,10 +306,14 @@ export function createInspirationWorker() {
       }
     } finally {busy=false;}
   }
-  const timer=setInterval(()=>{void tick().catch(()=>console.error('[inspiration] background dispatcher failed'));},5000);timer.unref();
+  function dispatch(){
+    void chatTick().catch(()=>console.error('[inspiration] chat dispatcher failed'));
+    void tick().catch(()=>console.error('[inspiration] background dispatcher failed'));
+  }
+  const timer=setInterval(dispatch,5000);timer.unref();
   async function withdrawals(){if(stopped||withdrawalBusy||!inspirationEnabled())return;withdrawalBusy=true;
     try{const states=await prisma.inspirationState.findMany({take:200,include:{library:true}});for(const state of states){if(stopped)break;if(!syncConfigured(state.library.kind,state.libraryId))continue;try{await syncWithdrawals(state.library,AbortSignal.any([abort.signal,AbortSignal.timeout(15000)]));}catch{console.warn('[inspiration] withdrawal check failed');}}}finally{withdrawalBusy=false;}}
   const withdrawalTimer=setInterval(()=>{void withdrawals().catch(()=>console.error('[inspiration] withdrawal check failed'));},60000);withdrawalTimer.unref();void withdrawals().catch(()=>undefined);
-  void tick().catch(()=>undefined);
+  dispatch();
   return {close:async()=>{stopped=true;abort.abort();clearInterval(timer);clearInterval(withdrawalTimer);}};
 }

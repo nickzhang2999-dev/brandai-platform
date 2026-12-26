@@ -113,6 +113,20 @@ describe('gallery reception evidence', () => {
 });
 
 describe('one-click workspace-scoped inspiration reception',()=>{
+  it('renders library-bound verified progress on reopen, without implying the release is visible',async()=>{
+    await POST(req(),context());
+    const resultJson={libraryId:task!.inspirationLibraryId,phase:'DOWNLOADING',secret:'internal-path',
+      progress:{parts:4,totalParts:4,images:11,totalImages:23}};
+    Object.assign(task!,{resultJson});
+    const status=InspirationReceiveStatus.parse(await (await GET(req(),context())).json());
+    expect(status.task?.status).toBe('PENDING');
+    expect(JSON.stringify(status)).not.toContain('internal-path');
+    const html=renderToStaticMarkup(createElement(ReceiveProgress,{task:status.task!}));
+    expect(html).toContain('已核对 11 / 23 张图片');
+    expect(html).not.toContain('等待后台处理');
+    resultJson.libraryId='unrelated';
+    expect((await (await GET(req(),context())).json()).task.progressMessage).toBeUndefined();
+  });
   it('rejects a stale tab on read and requires the authenticated page identity before every queue write',async()=>{
     const url=req().url;
     for(const headers of [{},{'X-Novart-User':'someone-else'}] as HeadersInit[]) {

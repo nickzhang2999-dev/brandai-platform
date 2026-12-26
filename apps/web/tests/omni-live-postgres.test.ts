@@ -34,6 +34,8 @@ it.skipIf(!db)('stages a signed V3 feed in the admin worker, preserves the archi
   const previous=await prisma.appSetting.findUnique({where:{id:'singleton'}});
   const sample=await liveFixture();
   const calls:string[]=[];
+  const ranges:(string|null)[]=[];
+  let replaceAfterDownload=false;
   let worker: ReturnType<typeof createInspirationWorker>;
   try {
     previewEnvironment(owner,workspaceId);
@@ -43,6 +45,17 @@ it.skipIf(!db)('stages a signed V3 feed in the admin worker, preserves the archi
       const path=url.slice(endpoint.length);
       calls.push(path);
       const body=sample.files.get(path);
+      if(body && replaceAfterDownload && ranges.length && path==='/snapshots/latest') {
+        const stale=JSON.parse(body.toString());
+        stale.release.manifest_sha256='d'.repeat(64);
+        return Response.json(stale);
+      }
+      if(body && path.includes('/objects/')) {
+        ranges.push(new Headers(options.headers).get('Range'));
+        // The first transfer ends early. This publisher ignores Range, so
+        // the worker must replace the prefix, then verify the complete file.
+        if(ranges.length===1)return new Response(new Uint8Array(body.subarray(0,16)));
+      }
       return body ? new Response(new Uint8Array(body)) : new Response(null,{status:404});
     }));
     await prisma.user.createMany({data:[owner,outside].map(id=>({id,email:id+'@example.invalid',isAdmin:true}))});
@@ -68,7 +81,29 @@ it.skipIf(!db)('stages a signed V3 feed in the admin worker, preserves the archi
     expect((await getOmniCenter(owner)).probe).toBeNull();
     expect(calls).toEqual(['/snapshots/latest','/snapshots/releases/'+sample.manifest.release_id+'/manifest']);
     expect(await prisma.inspirationRelease.count({where:{libraryId:LIVE_LIBRARY}})).toBe(0);
-    vi.stubEnv('INSPIRATION_SNAPSHOT_BOOTSTRAP',JSON.stringify({ownerId:owner,libraryId:LIVE_LIBRARY,releaseId:sample.manifest.release_id,maxImages:1}));
+    const grant={ownerId:owner,libraryId:LIVE_LIBRARY,releaseId:sample.manifest.release_id,maxImages:1};
+    const stopped=async(reason:string)=>{
+      const {id}=await queueOmniAction(owner,'sync',revision,true);
+      worker=createInspirationWorker();
+      await vi.waitFor(async()=>expect((await view()).sync).toMatchObject({id,status:'FAILED',message:expect.stringContaining(reason)}),{timeout:5000});
+      await worker.close();
+      expect(await prisma.inspirationRelease.count({where:{libraryId:LIVE_LIBRARY}})).toBe(0);
+      expect(await prisma.inspirationImageReceipt.count({where:{ownerId:owner}})).toBe(0);
+    };
+    vi.stubEnv('INSPIRATION_SNAPSHOT_BOOTSTRAP',JSON.stringify({...grant,libraryId:ARCHIVE_LIBRARY}));
+    await stopped('首批接收');
+    expect(calls.some(x=>x.includes('/parts/') || x.includes('/objects/'))).toBe(false);
+    vi.stubEnv('INSPIRATION_SNAPSHOT_BOOTSTRAP',JSON.stringify(grant));
+    vi.stubEnv('INSPIRATION_SNAPSHOT_STAGING_BYTES','1024');
+    await stopped('MiB');
+    expect(calls.some(x=>x.includes('/parts/') || x.includes('/objects/'))).toBe(false);
+    vi.stubEnv('INSPIRATION_SNAPSHOT_STAGING_BYTES',String(2**31));
+    replaceAfterDownload=true;
+    await stopped('最新清单');
+    replaceAfterDownload=false;
+    expect(ranges).toEqual([null,'bytes=16-']);
+    // Fully checked objects survive an aborted activation. A new task
+    // re-verifies discovery and activates the same root without a third GET.
     const run=async()=>{
       const {id}=await queueOmniAction(owner,'sync',revision,true);
       worker=createInspirationWorker();
@@ -79,7 +114,8 @@ it.skipIf(!db)('stages a signed V3 feed in the admin worker, preserves the archi
     expect(await run()).toEqual({added:2,unchanged:0,updated:0,removed:0});
     vi.stubEnv('INSPIRATION_SNAPSHOT_BOOTSTRAP','');
     expect(await run()).toEqual({added:0,unchanged:2,updated:0,removed:0});
-    expect(calls.filter(x=>x.includes('/objects/'))).toHaveLength(1);
+    expect(ranges).toEqual([null,'bytes=16-']);
+    expect(new Set(calls.filter(x=>x.includes('/objects/'))).size).toBe(1);
     expect(await prisma.inspirationImageReceipt.count({where:{ownerId:owner,receivedDay:null}})).toBe(1);
     expect((await resolveLibrary(workspaceId)).id).toBe(ARCHIVE_LIBRARY);
     expect((await getOmniCenter(owner)).sync).toBeNull();

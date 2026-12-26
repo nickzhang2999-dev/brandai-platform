@@ -71,6 +71,7 @@ export const InspirationReceiveStatus = z.object({
   canInitializeSharedLibrary: z.boolean().optional(),
   task: z.object({
     stopReason: OmniReceptionStop.optional(),
+    progressMessage: z.string().min(1).max(160).optional(),
     receipt: InspirationReceiveReceipt.nullable().optional(),
     id: z.string(), status: z.enum(['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED']), error: z.string().nullable(),
     createdAt: z.string().datetime(), updatedAt: z.string().datetime(), expiresAt: z.string().datetime().nullable(),
