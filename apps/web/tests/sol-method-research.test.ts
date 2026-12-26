@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { OmniPolicy, SolDesignPlan, SolPosterInput } from "@brandai/contracts";
+import { OmniPolicy, SolDesignPlan, SolMethodProposal, SolMethodUse, SolPosterInput } from "@brandai/contracts";
 import { asksForMethods, allowsMethodPlanning, methodDraftsAsText, methodOutcome, methodResearchTurn, requireMethodAttributions, requiresMethodResearch } from "@/lib/sol-method-research";
 import { bindOmniProposals } from "@/lib/sol-method-proposal";
 import type { OmniMethodKey } from "@/lib/sol-omni-methods";
@@ -52,6 +52,16 @@ describe("Omni method intake",()=>{
     ])expect(()=>bindOmniProposals(input,tools)).toThrow();
     expect(()=>bindOmniProposals({methodUses:[use]})).toThrow();
     expect(()=>bindOmniProposals({methodUses:[use]},{...tools,resolve:()=>({...key,detailHash:undefined})})).toThrow();
+  });
+  it("accepts a method-only record but never invents an observation for it",()=>{
+    const basis={ref:"o1.2",revision:3,reason:"保持轮廓清晰，同时避免过曝。"};
+    expect(SolMethodUse.parse(server)).toEqual(server);
+    expect(()=>bindOmniProposals({methodUses:[{...use,basis}]},tools)).toThrow("unverified");
+    for(const invalid of [null,{...basis,revision:0},{...basis,revision:"3"},{...basis,reason:" "},
+      {...basis,reason:"🟣".repeat(121)},{...basis,ref:handle},{...basis,observation:"原文"}]){
+      expect(SolMethodProposal.safeParse({...use,basis:invalid}).success).toBe(false);
+      expect(SolMethodUse.safeParse({...server,basis:invalid}).success).toBe(false);
+    }
   });
 });
 describe("explicit Sol research scopes",()=>{

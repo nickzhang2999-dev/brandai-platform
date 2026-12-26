@@ -8,7 +8,11 @@ const validation = { hypothesis:"待试验", supported_in_context:"仅在特定�
 
 function Sources({uses}:{uses?:SolMethodUse[]}) {
   return uses?.map(use=><div key={use.methodId} className="space-y-1 border-l-2 border-primary/25 pl-3 text-xs leading-5">
-    <div className="font-medium text-accent-deep">{validation[use.validation]} · v{use.version}</div>
+    <div className="font-medium text-accent-deep">{validation[use.validation]} · 方法 v{use.version}</div>
+    {use.basis ? <>
+      <p><strong>为何采用　</strong>{use.basis.reason}</p>
+      <p className="text-muted-foreground">依据　观察 {use.basis.ref} · 修订 {use.basis.revision}</p>
+    </> : <p className="text-muted-foreground">仅引用方法，未指定具体观察。</p>}
     <p><strong>怎么用　</strong>{use.application}</p>
     <p><strong>怎么验　</strong>{use.check}</p>
     <details className="text-muted-foreground"><summary className="cursor-pointer">方法编号</summary>
@@ -59,8 +63,9 @@ export function SolMethodReview({row,endpoint,userId,active,auto,independent,pre
   const [verified,setVerified]=useState<Pick<SolPosterReceipt,"review"|"researchMode"|"researchStatus">>();
   const review=verified?.review;
   const [failed,setFailed]=useState(false);
-  const {id,mutationId,documentRevision,contextRevision}=row;
-  const allowed=row.methodAccess==="check" && !row.sessionStopped && !row.withdrawnAt;
+  const {id,mutationId,documentRevision,contextRevision,researchMode,target:{shapeId,assetSha256}}=row;
+  const allowed=row.status==="SUCCEEDED" && row.methodAccess==="check" && !row.sessionStopped && !row.withdrawnAt &&
+    !row.memoryStale && !row.references?.stale;
   const showing=active && expanded && visible && allowed && !independent;
   useEffect(()=>{
     const hide=()=>{setVisible(false);setVerified(undefined);};
@@ -103,6 +108,7 @@ export function SolMethodReview({row,endpoint,userId,active,auto,independent,pre
         }
         const result=SolPosterReceipt.parse(data);
         if(!ticket || result.id!==id || result.mutationId!==mutationId || result.documentRevision!==documentRevision ||
+          result.target.shapeId!==shapeId || result.target.assetSha256!==assetSha256 || result.researchMode!==researchMode ||
           result.contextRevision!==contextRevision || result.methodAccess!=="verified" || result.status!=="SUCCEEDED" ||
           !result.review || result.memoryStale || result.references?.stale || result.withdrawnAt || result.sessionStopped)
           throw new Error();
@@ -114,7 +120,7 @@ export function SolMethodReview({row,endpoint,userId,active,auto,independent,pre
     }
     void check();
     return ()=>{control.abort();window.clearTimeout(timer);window.clearTimeout(deadline);};
-  },[showing,failed,id,mutationId,endpoint,userId,documentRevision,contextRevision]);
+  },[showing,failed,id,mutationId,endpoint,userId,documentRevision,contextRevision,shapeId,assetSha256,researchMode]);
 
   if(independent) return <p className="text-xs text-muted-foreground">独立创作期间不读取以往的 Omni 方法。</p>;
   return <section aria-label="Omni 方法研究" className="space-y-3 text-sm leading-6">

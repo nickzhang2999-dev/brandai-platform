@@ -1929,7 +1929,7 @@ export async function runPosterBrief(id: string) {
           const gap="本次没有可核验的 Omni 方法。可以更换设计问题，或仅用项目资料继续。";
           review={recommendation:gap,question:gap,editInstruction:null,evidence:[],versionId:null,checkedHash:null};
         }
-        if(knowledge.methods && hasMethodUse(review))researchStatus="applied";
+        if(knowledge.methods && hasMethodUse(review,ordinals))researchStatus="applied";
         await saveResult({review,model:pass.model,audit:pass.audit,...(sources && {sources})} as Prisma.InputJsonObject);
       }
       if(referenceTool.sources)sources=referenceTool.sources;

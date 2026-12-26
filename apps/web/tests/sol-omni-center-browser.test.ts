@@ -230,7 +230,8 @@ test("only a verified method permits an opt-in independent draft with no previou
     styleReference:{assetId:"past-style",name:"旧风格"}});
   const verified=SolPosterReceipt.parse({...row,methodAccess:"verified",researchStatus:"applied",
     review:{recommendation:"文字研究专用内容",editInstruction:null,versionId:null,checkedHash:null,evidence:[],
-      methodUses:[{methodId:"em_"+"d".repeat(32),version:1,validation:"hypothesis",application:"透过分镜安排呼吸感",check:"检查信息节奏"}]}});
+      methodUses:[{methodId:"em_"+"d".repeat(32),version:1,validation:"hypothesis",application:"透过分镜安排呼吸感",check:"检查信息节奏",
+        basis:{ref:"o3.2",revision:4,reason:"画面之间的留白能区隔不同卖点"}}]}});
   const ticket=crypto.randomUUID();
   await require("./sol-panel-browser.cjs")({...brief,
     handler:async(req:Request)=>{
@@ -244,6 +245,9 @@ test("only a verified method permits an opt-in independent draft with no previou
     exercise:async(page:Page,requests:unknown[])=>{
       const box=page.getByLabel("设计需求",{exact:true});
       await page.getByText(/文字方案已采用所列方法/).waitFor();
+      await page.getByText("待试验 · 方法 v1").waitFor();
+      await page.getByText(/观察 o3\.2 · 修订 4/).waitFor();
+      await page.getByText(/画面之间的留白能区隔不同卖点/).waitFor();
       await page.getByText("用我的设计选择准备新稿").click();
       const fill=page.getByRole("button",{name:"填入新需求，暂不发送"});
       expect(await fill.isDisabled()).toBe(true);
@@ -257,9 +261,9 @@ test("only a verified method permits an opt-in independent draft with no previou
       expect(requests).toHaveLength(2);
       const value=await box.inputValue();
       expect(value).toContain("柔和侧光、4:5");
-      expect(value).not.toMatch(/文字研究专用内容|透过分镜|检查信息|em_/);
+      expect(value).not.toMatch(/文字研究专用内容|透过分镜|检查信息|区隔不同卖点|o3\.2|em_/);
       const storage=await page.evaluate(()=>JSON.stringify(sessionStorage));
-      expect(storage).not.toMatch(/文字研究专用内容|透过分镜|检查信息|em_/);
+      expect(storage).not.toMatch(/文字研究专用内容|透过分镜|检查信息|区隔不同卖点|o3\.2|em_/);
       await page.reload();
       await page.getByText(/已填入你的选择/).waitFor();
       expect(requests).toHaveLength(2);
@@ -270,5 +274,42 @@ test("only a verified method permits an opt-in independent draft with no previou
       const sent=SolPosterInput.parse(texts[0]);
       expect(sent.conversation).toEqual({access:"suggest",researchMode:"independent",message:value});
       expect(sent.styleAssetId).toBeUndefined();
+    }});
+},30000);
+
+test("a method review rejects a different target and hides the old answer when rechecking is denied",async()=>{
+  const row=SolPosterReceipt.parse({...baseRow,methodAccess:"check",researchMode:"deep"});
+  const verified=SolPosterReceipt.parse({...row,methodAccess:"verified",researchStatus:"read",
+    review:{recommendation:"原来的边光遮住皮纹，改为提亮背景。",editInstruction:null,versionId:null,checkedHash:null,evidence:[]}});
+  let stage:"wrong"|"allowed"|"denied"="wrong";
+  let ticket="";
+  await require("./sol-panel-browser.cjs")({...brief,
+    handler:async(req:Request)=>{
+      if(req.method==="GET")return Response.json([row],{headers});
+      const body=await req.json();
+      if(!body.ticket){
+        ticket=crypto.randomUUID();
+        return Response.json({ticket},{status:202});
+      }
+      if(body.ticket!==ticket || stage==="denied")return Response.json({error:"当前来源不可用"},{status:409});
+      return Response.json(stage==="wrong" ? {...verified,target:{...target,shapeId:"shape:unrelated"}} : verified);
+    },
+    exercise:async(page:Page,requests:unknown[])=>{
+      const warning=page.getByText(/暂时无法核对来源，已隐藏相关建议/);
+      const answer=page.getByText(verified.review!.recommendation);
+      await warning.waitFor();
+      expect(await answer.count()).toBe(0);
+      stage="allowed";
+      await page.getByRole("button",{name:"重新核对",exact:true}).click();
+      await page.getByText(/已读方法详情，本轮未标注采用/).waitFor();
+      await answer.waitFor();
+      stage="denied";
+      await page.getByRole("region",{name:"Omni 方法研究"}).getByRole("button",{name:"收起",exact:true}).click();
+      await page.getByRole("button",{name:"核对并查看",exact:true}).click();
+      await warning.waitFor();
+      expect(await answer.count()).toBe(0);
+      expect(await page.getByText("用我的设计选择准备新稿").count()).toBe(0);
+      expect(await page.evaluate(()=>JSON.stringify([sessionStorage,localStorage]))).not.toContain("边光遮住皮纹");
+      expect(requests).toHaveLength(6);
     }});
 },30000);

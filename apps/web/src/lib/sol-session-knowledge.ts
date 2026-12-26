@@ -110,7 +110,8 @@ export function sessionKnowledgeTools(taskId:string,workspaceId:string,projectId
           old.validation!==key.validation || old.searchHash!==key.searchHash ||
           (old.detailHash && key.detailHash && old.detailHash!==key.detailHash)))
           throw new ApiException(409,methodUnavailable);
-        if(!old?.detailHash) byId.set(key.methodId,key);
+        // A fresh read can upgrade a legacy key without losing its original version checks.
+        if(!old?.detailHash || (!old.observationHashes && key.observationHashes)) byId.set(key.methodId,key);
       }
       const seenMethods=[...byId.values()];
       if(!seenMethods.length || seenMethods.length>24 || !omniMethodKeysBound({workspaceId,projectId,userId},seenMethods))

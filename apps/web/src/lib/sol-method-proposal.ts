@@ -1,10 +1,11 @@
 import { SolMethodProposal, SolMethodUse } from "@brandai/contracts";
 import { z } from "zod";
+import { methodBasisBound, type OmniMethodKey } from "./sol-omni-methods-protocol";
 
 export type SessionMethods = {
   search:(args:unknown)=>Promise<{status:string}>;
   read:(args:unknown)=>Promise<{status:string}>;
-  resolve:(ref:string)=>Pick<SolMethodUse,"methodId"|"version"|"validation"> & {detailHash?:string} | undefined;
+  resolve:(ref:string)=>Pick<OmniMethodKey,"methodId"|"version"|"validation"|"detailHash"|"observationHashes"> | undefined;
 };
 
 const proposals=z.array(SolMethodProposal).max(2);
@@ -22,12 +23,13 @@ export function bindOmniProposals(raw:Data, methods?:SessionMethods) {
     if (!Object.hasOwn(location,"methodUses")) return;
     const values=proposals.parse(location.methodUses);
     const seen=new Set<string>();
-    location.methodUses=values.map(({methodRef,application,check})=>{
+    location.methodUses=values.map(({methodRef,application,check,basis})=>{
       const key=methods?.resolve(methodRef);
-      if (!key?.detailHash || seen.has(key.methodId)) throw new Error("unverified method");
+      if (!key || seen.has(key.methodId) || !methodBasisBound(key,basis)) throw new Error("unverified method");
       seen.add(key.methodId);
       count++;
-      return SolMethodUse.parse({methodId:key.methodId,version:key.version,validation:key.validation,application,check});
+      return SolMethodUse.parse({methodId:key.methodId,version:key.version,validation:key.validation,application,check,
+        ...(basis && {basis})});
     });
   }
   bind(output);

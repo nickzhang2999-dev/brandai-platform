@@ -73,9 +73,15 @@ export const SolSkillName=z.enum(["brand-poster","product-imagery","product-deta
 export const SolSkillVersion=z.enum(["brand-poster/v1","product-imagery/v1","product-detail/v1","brand-campaign/v1","design-research/v1","design-critique/v1","targeted-revision/v1","brand-guidance/v1"]);
 // The model sees only a per-turn handle. The server resolves the handle to a
 // versioned attribution, scoped by its position in the accepted suggestion.
+export const SolMethodBasis = z.object({
+  ref:z.string().regex(/^o\d+(?:\.\d+)?$/).max(32),
+  revision:z.number().int().positive().safe(),
+  reason:z.string().trim().min(1).max(240),
+}).strict();
 const methodExplanation = z.object({
   application:z.string().trim().min(1).max(240),
   check:z.string().trim().min(1).max(240),
+  basis:SolMethodBasis.optional(),
 }).strict();
 export const SolMethodProposal = methodExplanation.extend({methodRef:z.string().regex(/^M-[a-f0-9]{24}$/)});
 export const SolMethodUse = methodExplanation.extend({

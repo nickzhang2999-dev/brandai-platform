@@ -131,6 +131,18 @@ it("discards unsolicited discovery when the user selected current project only",
   fixture.answer = { ...suggestion, search: query };
   await expect(plan(false)).resolves.toMatchObject({ kind: "review", search: undefined });
 });
+it("refuses a prior research context before dispatching an independent turn",async()=>{
+  const turn={message:"从商品本身重新构思",researchMode:"independent" as const};
+  fixture.frame=undefined;
+  await expect(plan(true,undefined,turn)).rejects.toThrow("独立创作不加载外部研究上下文");
+  await expect(plan(false,["上次的研究结论"],turn)).rejects.toThrow("独立创作不加载外部研究上下文");
+  expect(fixture.frame).toBeUndefined();
+  fixture.skill="brand-poster";
+  fixture.answer={recommendation:"采用正面视角。"};
+  await expect(plan(false,undefined,turn)).resolves.toMatchObject({kind:"review",search:undefined});
+  expect(fixture.frame).toMatchObject({prompt:expect.stringContaining("独立创作")});
+  expect(JSON.stringify(fixture.frame)).not.toMatch(/search_omni_methods|read_omni_method|上次的研究结论/);
+});
 
 it("accepts read-only research using the supplied project snapshot with no edit instruction", async () => {
   fixture.source = "snapshot";

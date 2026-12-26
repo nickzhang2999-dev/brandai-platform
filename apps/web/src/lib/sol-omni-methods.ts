@@ -4,7 +4,7 @@ import { boundedBody } from "./inspiration/config";
 import { pilotAccount } from "./sol-pilot-binding";
 import { isCurrentOmniReader, readOmniSecret } from "./sol-omni-reader";
 import {
-  OMNI_ORIGIN_HASH, OmniMethodKey, detailHash, methodKey, modelDetail,
+  OMNI_ORIGIN_HASH, OmniMethodKey, detailHash, methodKey, modelDetail, observationHash,
   omniDetail, omniDigest, omniHits, omniRead, omniSearch, sameMethod,
 } from "./sol-omni-methods-protocol";
 
@@ -239,7 +239,8 @@ function methodTool(options: ToolOptions, access: Access) {
     if (!sameMethod(key, detail)) return stop("stale");
     const reply = modelDetail(methodRef, detail);
     if (!reply) return stop("unavailable");
-    const complete = { ...key, detailHash: detailHash(detail) };
+    const complete = { ...key, detailHash: detailHash(detail),
+      observationHashes: reply.method.evidence.map(item => observationHash(key, item)) };
     await remember([complete]);
     await validateTask();
     if (!current()) return stop("disabled");
@@ -252,7 +253,7 @@ function methodTool(options: ToolOptions, access: Access) {
     read: (args: unknown) => enqueue(() => read(args)),
     resolve(methodRef: string) {
       const key = hits.get(methodRef);
-      return !stopped && current() && key?.detailHash ? { ...key } : undefined;
+      return !stopped && current() && key?.detailHash ? structuredClone(key) : undefined;
     },
     exposedFailed: () => hits.size > 0 && (!!stopped || !current()),
     // Only validated service responses count. The model's claims and even the

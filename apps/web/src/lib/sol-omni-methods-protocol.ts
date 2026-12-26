@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { SolMethodBasis } from "@brandai/contracts";
 import { z } from "zod";
 
 // Pin the one approved HTTPS origin separately from the recipient's own origin.
@@ -25,7 +26,8 @@ export const omniRead = z.object({ methodRef: z.string().regex(/^M-[a-f0-9]{24}$
 
 export const OmniMethodKey = z.object({
   methodId, version, validation, bindingHash: digest, searchHash: digest, detailHash: digest.optional(),
-}).strict();
+  observationHashes: z.array(digest).min(1).max(2).optional(),
+}).strict().refine(key => !key.observationHashes || !!key.detailHash);
 export type OmniMethodKey = z.infer<typeof OmniMethodKey>;
 
 // Only the read-only service projection is acceptable. A desktop response with
@@ -44,9 +46,10 @@ export const omniHits = z.object({
 }).strict().refine(({ items, has_more }) =>
   (items.length > 0 || !has_more) && new Set(items.map(i => i.method_id)).size === items.length);
 
+// Preserve canonical field order for method digests saved before observation citations.
 const observation = z.object({
   role: z.literal("observation"), claim: plain, observation: plain,
-  ref: z.string().regex(/^o\d+(?:\.\d+)?$/).max(32), revision: version, title: plain,
+  ref: SolMethodBasis.shape.ref, revision: SolMethodBasis.shape.revision, title: plain,
 }).strict();
 
 export const omniDetail = summary.extend({
@@ -59,6 +62,20 @@ export const omniDetail = summary.extend({
   application_evidence_count: z.number().int().nonnegative().safe(),
 }).strict().refine(item => item.application_evidence_count <= item.applications.length);
 export type OmniDetail = z.infer<typeof omniDetail>;
+
+// The observation number is local to a method. Keep only the identifiers'
+// digests in the task scope, never the observation or its title.
+export function observationHash(key: Pick<OmniMethodKey, "methodId" | "version">,
+  { ref, revision }: Pick<z.infer<typeof observation>, "ref" | "revision">) {
+  return omniDigest(JSON.stringify([key.methodId, key.version, ref, revision]));
+}
+
+// Legacy suggestions cite a method without a particular observation. Never
+// infer a specific observation for those, or accept one from an unread hit.
+export function methodBasisBound(key: Pick<OmniMethodKey, "methodId" | "version" | "detailHash" | "observationHashes">,
+  basis?: z.infer<typeof SolMethodBasis>) {
+  return !!key.detailHash && (!basis || !!key.observationHashes?.includes(observationHash(key, basis)));
+}
 
 // Canonical ordering comes from the schema. The query-dependent match_reason
 // isn't part of the design method and is absent from the detail endpoint.
@@ -73,7 +90,9 @@ export function sameMethod(key: OmniMethodKey, detail: OmniDetail) {
   return detail.lifecycle === "active" && !detail.superseded &&
     detail.method_id === key.methodId && detail.version === key.version && detail.current_version === key.version &&
     detail.validation === key.validation && key.searchHash === methodKey(key.bindingHash, detail).searchHash &&
-    (!key.detailHash || key.detailHash === detailHash(detail));
+    (!key.detailHash || key.detailHash === detailHash(detail)) &&
+    (!key.observationHashes || (!!key.detailHash && key.observationHashes.every(hash =>
+      detail.evidence.some(item => observationHash(key, item) === hash))));
 }
 
 // Include provenance in the digest, not in the task log. Do not bind hidden
@@ -86,16 +105,22 @@ export function detailHash(detail: OmniDetail) {
 export function modelDetail(methodRef: string, detail: OmniDetail) {
   const { version, problem, principle, new_inference, design_move, applies_when, fails_when,
     transfer_example, test, validation, application_evidence_count } = detail;
-  const evidence = detail.evidence.slice(0, 2).map(({ ref, revision, role, observation, claim }) =>
-    ({ ref, revision, role, observation, claim }));
+  const evidence: Omit<OmniDetail["evidence"][number], "title">[] = [];
   const reply = {
     status: "read" as const, methodRef,
     method: { version, problem, principle, new_inference, design_move, applies_when, fails_when,
       transfer_example, test, validation, application_evidence_count, evidence },
   };
-  // Keep all conditions even when citations must be reduced for the DSH frame.
-  while (Buffer.byteLength(JSON.stringify(reply)) > 32 * 1024) {
-    if (!evidence.pop()) return null;
+  // Keep complete conditions and observations. A short later observation
+  // can fit even when the first one is too large for the DSH frame.
+  let remaining = 32 * 1024 - Buffer.byteLength(JSON.stringify(reply));
+  for (const { ref, revision, role, observation, claim } of detail.evidence) {
+    const item = { ref, revision, role, observation, claim };
+    const bytes = Buffer.byteLength(JSON.stringify(item)) + (evidence.length ? 1 : 0);
+    if (bytes > remaining) continue;
+    evidence.push(item);
+    remaining -= bytes;
+    if (evidence.length === 2) break;
   }
-  return reply;
+  return evidence.length ? reply : null;
 }

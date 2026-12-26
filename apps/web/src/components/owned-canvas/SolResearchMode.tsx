@@ -10,7 +10,7 @@ const outcome: Record<SolResearchStatus, string> = {
   skipped: "本轮未检索实时方法",
   empty: "未找到匹配的 Omni 方法",
   searched: "已找到方法候选，未核实详情",
-  read: "已读方法详情，未标注采用",
+  read: "已读方法详情，本轮未标注采用",
   applied: "文字方案已采用所列方法",
 };
 

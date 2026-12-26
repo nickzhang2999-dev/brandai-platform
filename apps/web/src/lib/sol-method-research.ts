@@ -1,5 +1,6 @@
 import { SolReview, type SolPosterInput, type SolDesignPlan, type SolPosterChoices, type OmniPolicy, type SolResearchStatus } from "@brandai/contracts";
 import type { OmniMethodKey, OmniMethodOutcome } from "./sol-omni-methods";
+import { methodBasisBound } from "./sol-omni-methods-protocol";
 import { ApiException } from "./api-exception";
 import type { z } from "zod";
 
@@ -22,8 +23,11 @@ export function requiresMethodResearch(turn:Turn) {
   return turn.researchMode==="deep" || (turn.researchMode!=="independent" && asksForMethods(turn.message));
 }
 
-export function hasMethodUse(review?:z.infer<typeof SolReview>) {
-  return !!(review?.methodUses?.length || review?.directions?.items.some(item=>item.methodUses?.length));
+export function hasMethodUse(review?:z.infer<typeof SolReview>, revised?: readonly number[]) {
+  // A merged response still includes the previous attributions on untouched
+  // directions. Those are not evidence that this turn adopted a method.
+  return !!(review?.methodUses?.length || review?.directions?.items.some((item,index)=>
+    (!revised || revised.includes(index+1)) && item.methodUses?.length));
 }
 
 type ResearchResult = { status: SolResearchStatus; question?: string };
@@ -64,7 +68,7 @@ export function methodDraftsAsText(draft: {design:SolDesignPlan}|{choices:z.infe
 export function requireMethodAttributions(review:z.infer<typeof SolReview>,keys:readonly OmniMethodKey[]) {
   const uses=[...(review.methodUses??[]),...(review.directions?.items.flatMap(item=>item.methodUses??[])??[])];
   if (review.editInstruction || review.layerChange || review.detailLayoutProposal ||
-      uses.some(use=>!keys.some(key=>key.detailHash && key.methodId===use.methodId &&
-        key.version===use.version && key.validation===use.validation)))
+      uses.some(use=>!keys.some(key=>key.methodId===use.methodId && key.version===use.version &&
+        key.validation===use.validation && methodBasisBound(key,use.basis))))
     throw new ApiException(409,"Omni 方法与本次文字方案不匹配，请重新研究。");
 }

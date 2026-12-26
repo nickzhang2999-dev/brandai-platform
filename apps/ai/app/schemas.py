@@ -734,10 +734,33 @@ class ComplianceReport(BaseModel):
 
 
 # Mirrors for the Web desk. These describe evidence only and are not AI execution endpoints.
+class SolMethodBasis(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ref: str = Field(pattern=r"^o[0-9]+(?:\.[0-9]+)?$", max_length=32)
+    revision: int = Field(strict=True, ge=1, le=9007199254740991)
+    reason: str
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not 1 <= len(value.encode("utf-16-le")) // 2 <= 240:
+            raise ValueError("Invalid method reason length")
+        return value
+
+
 class SolMethodExplanation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     application: str
     check: str
+    basis: SolMethodBasis | None = None
+
+    @field_validator("basis")
+    @classmethod
+    def omit_unknown_basis(cls, value):
+        if value is None:
+            raise ValueError("Omit unavailable observation")
+        return value
 
     @field_validator("application", "check")
     @classmethod

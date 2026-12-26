@@ -3,8 +3,11 @@ import { open } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SolDesignPlan } from "@brandai/contracts";
 import { bindOmniProposals } from "@/lib/sol-method-proposal";
-import { methodDraftsAsText, requireMethodAttributions } from "@/lib/sol-method-research";
-import { omniDigest } from "@/lib/sol-omni-methods-protocol";
+import { hasMethodUse, methodDraftsAsText, methodOutcome, requireMethodAttributions } from "@/lib/sol-method-research";
+import { observationHash, omniDigest } from "@/lib/sol-omni-methods-protocol";
+import { reviseDirections } from "@/lib/sol-delivery-goal";
+import { prisma } from "@brandai/db";
+import { requireSessionKnowledge, sessionKnowledgeTools } from "@/lib/sol-session-knowledge";
 import { readOmniSecret } from "@/lib/sol-omni-reader";
 import {
   createOmniMethodTool, omniMethodKeysBound, omniMethodsEnabled, omniWorkerMethodsEnabled,
@@ -19,6 +22,11 @@ vi.mock("@/lib/sol-omni-methods-protocol", async original => {
 vi.mock("node:fs/promises", async original => ({
   ...await original<typeof import("node:fs/promises")>(), open: vi.fn(),
 }));
+const db = vi.hoisted(()=>({ $executeRaw:vi.fn(), appSetting:{findUnique:vi.fn()} }));
+vi.mock("@brandai/db",()=>({prisma:db}));
+vi.mock("@/lib/sol-poster-references",()=>({}));
+vi.mock("@/lib/sol-inspiration-context",()=>({}));
+vi.mock("@/lib/sol-memory",()=>({requireBriefMemoryScope:vi.fn()}));
 
 beforeEach(() => { stubReader(); });
 afterEach(resetReader);
@@ -245,10 +253,12 @@ describe("method search, observation, and per-turn limits", () => {
     const page = await methods.search({ q: "构图", medium: "海报" });
     if (page.status !== "found") throw new Error("expected method candidates");
     const items = [
-      { title: "三色系列", ratio: "4:5", direction: "同款三色共用视觉中心。",
-        methodUses: [{ methodRef: page.items[0]!.methodRef, application: "统一标题位置", check: "窄幅裁切后重新排版" }] },
-      { title: "暗色细节", ratio: "4:5", direction: "提手两侧保留留白。",
-        methodUses: [{ methodRef: page.items[1]!.methodRef, application: "两段短边光", check: "材质消失则减弱亮度" }] },
+      { title: "三色系列", ratio: "4:5", direction: "同款三色音箱共用视觉中心。",
+        methodUses: [{ methodRef: page.items[0]!.methodRef, application: "统一标题位置", check: "窄幅裁切后重新排版",
+          basis: { ref: "o3", revision: 3, reason: "让颜色变化落在固定的版式关系上，便于辨认系列。" } }] },
+      { title: "暗色细节", ratio: "4:5", direction: "黑色提包的提手两侧保留留白。",
+        methodUses: [{ methodRef: page.items[1]!.methodRef, application: "两段短边光", check: "材质消失则撤掉边光",
+          basis: { ref: "o3", revision: 4, reason: "提手暗部容易和背景合在一起，先试局部提亮。" } }] },
     ];
     const bind = () => SolDesignPlan.parse(bindOmniProposals({ design: { items } }, methods).design);
     expect(bind).toThrow("unverified method");
@@ -260,6 +270,27 @@ describe("method search, observation, and per-turn limits", () => {
     const review = methodDraftsAsText({ design: bind() });
     const keys = page.items.map(item => methods.resolve(item.methodRef)!);
     requireMethodAttributions(review, keys);
+    const series = items[0]!.methodUses[0]!, bag = items[1]!.methodUses[0]!;
+    // Even though both methods expose "o3", they do not share a revision.
+    expect(() => bindOmniProposals({ methodUses: [{ ...series, basis: bag.basis }] }, methods)).toThrow("unverified");
+    expect(() => bindOmniProposals({ methodUses: [series] }, turn())).toThrow("unverified");
+    expect(() => requireMethodAttributions(review, [{ ...keys[0]!, observationHashes: keys[1]!.observationHashes },keys[1]!])).toThrow();
+    const original = review.directions!.items;
+    expect(original.map(item=>item.methodUses?.[0]?.basis)).toEqual([series.basis,bag.basis]);
+    // A constraint change should not reattach a discarded method or count
+    // the other, preserved draft as a new adoption.
+    for (const [ordinal, replacement] of [
+      [1,{title:"窄横幅",idea:"原有标题间距在裁切后不成立，改用同一水平轴，逐色检查标题可读性。"}],
+      [2,{title:"哑光提包",idea:"边光冲淡了皮纹，撤掉亮边，提亮背景并在缩略图检查轮廓。"}],
+    ] as const) {
+      const items = reviseDirections(original,[replacement],[ordinal])!;
+      const revised = {...review,directions:{items}};
+      expect(items[ordinal-1]?.methodUses).toBeUndefined();
+      expect(items[2-ordinal]).toEqual(original[2-ordinal]);
+      expect(hasMethodUse(revised,[ordinal])).toBe(false);
+      expect(hasMethodUse(revised,[3-ordinal])).toBe(true);
+      requireMethodAttributions(revised,keys);
+    }
     expect(review.directions?.items.map(item => item.methodUses?.[0]?.methodId)).toEqual([first.method_id, second.method_id]);
     expect(review.editInstruction).toBeNull();
     expect(review).not.toHaveProperty("design");
@@ -303,9 +334,65 @@ describe("method search, observation, and per-turn limits", () => {
     const hit = tool.remember.mock.calls[0]![0][0]!;
     expect(hit).toMatchObject({ methodId: detail.method_id, version: 1, validation: "hypothesis" });
     expect(hit.detailHash).toBeUndefined();
-    expect(tool.resolve(ref)).toEqual({ ...hit, detailHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(tool.resolve(ref)).toEqual({ ...hit, detailHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      observationHashes: [observationHash(hit,detail.evidence[0]!), observationHash(hit,extra)] });
+    const proposal={methodRef:ref,application:"保留标题间距",check:"缩小检查",basis:{ref:"o3",revision:3,reason:"尝试迁移"}};
+    // o3 was present in the provider payload but not in the frame shown to the model.
+    tool.resolve(ref)!.observationHashes!.push(observationHash(hit,proposal.basis));
+    expect(()=>bindOmniProposals({methodUses:[proposal]},tool)).toThrow("unverified method");
     expect(JSON.stringify(tool.remember.mock.calls)).not.toContain(detail.problem);
+    expect(JSON.stringify(tool.remember.mock.calls)).not.toContain(extra.observation);
     expect(tool.exposedFailed()).toBe(false);
+  });
+
+  it("turns an empty font search into a choice, without another lookup or a reusable result",async()=>{
+    const tool=turn();
+    http.mockResolvedValueOnce(response({items:[],has_more:false}));
+    expect(await tool.search({q:"字体"})).toMatchObject({status:"empty",items:[]});
+    expect(methodOutcome({message:"找适合小字号的字体做法",researchMode:"deep"},tool.outcome(),true))
+      .toMatchObject({status:"empty",question:expect.stringContaining("独立创作")});
+    expect(await tool.search({q:"排版"})).toEqual({status:"limit"});
+    expect(tool.remember).not.toHaveBeenCalled();
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it("upgrades a legacy read only after a matching detail, rechecks access, and never authorizes image execution",async()=>{
+    const tool=turn(), methodRef=await find(tool);
+    http.mockResolvedValueOnce(response(detail));
+    await tool.read({methodRef});
+    const current=tool.resolve(methodRef)!;
+    const {observationHashes,...legacy}=current;
+    expect(omniMethodKeysBound(scope,[{...current,detailHash:undefined}])).toBe(false);
+    const {applies_when,fails_when,transfer_example,application_evidence_count,evidence}=detail;
+    expect(legacy.detailHash).toBe(omniDigest(JSON.stringify({
+      applies_when,fails_when,transfer_example,application_evidence_count,evidence,
+    })));
+    const {workspaceId,projectId,userId}=scope;
+    db.$executeRaw.mockResolvedValue(1);
+    db.appSetting.findUnique.mockResolvedValue(null);
+    const knowledge=sessionKnowledgeTools("task",workspaceId,projectId,userId,{seenMethods:[legacy]},"",async()=>{});
+    http.mockResolvedValueOnce(response(detail));
+    await knowledge.verifyMethods(new AbortController().signal,Date.now()+5000);
+    await knowledge.check();
+    expect(knowledge.methods).toEqual([legacy]);
+    await expect(knowledge.rememberMethods([{...current,version:2}])).rejects.toMatchObject({status:409});
+    expect(db.$executeRaw).not.toHaveBeenCalled();
+    await knowledge.rememberMethods([current]);
+    expect(observationHashes).toHaveLength(1);
+    expect(knowledge.methods).toEqual([current]);
+    expect(db.$executeRaw.mock.calls[0]![1]).toBe(JSON.stringify({seenMethods:[current]}));
+    const authorize=()=>requireSessionKnowledge(prisma,workspaceId,projectId,userId,{seenMethods:knowledge.methods});
+    await expect(authorize()).rejects.toMatchObject({status:409});
+    http.mockResolvedValueOnce(response({},403));
+    await expect(knowledge.verifyMethods(new AbortController().signal,Date.now()+5000)).rejects.toMatchObject({status:409});
+    db.appSetting.findUnique.mockResolvedValue({omniPolicy:{revision:1,policy:{
+      receiveEnabled:true,autoSync:true,intervalMinutes:30,allowSearch:true,allowRead:true,allowPlan:false,
+      allowImages:true,independentFallback:true,
+    }}});
+    await expect(knowledge.check()).rejects.toMatchObject({status:409});
+    await expect(authorize()).rejects.toMatchObject({status:409});
+    expect(db.$executeRaw).toHaveBeenCalledOnce();
+    expect(http).toHaveBeenCalledTimes(4);
   });
 
   it("blocks client-selected identifiers, loose terms and unknown fields without consuming a request", async () => {
@@ -380,15 +467,22 @@ describe("failures and invalidation", () => {
     expect(await turn().search({ q: "系列" })).toEqual({ status: "unavailable" });
   });
 
-  it("excludes oversized observations first, never truncates a limitation", async () => {
+  it("fits a later complete observation without trimming limitations and refuses an evidence-free detail", async () => {
     const fit = turn();
     const methodRef = await find(fit);
     const conditions = Array(4).fill("宽".repeat(2250));
-    http.mockResolvedValueOnce(response({ ...detail, fails_when: conditions,
-      evidence: [{ ...detail.evidence[0], observation: "图".repeat(2350) }] }));
+    const oversized={ ...detail.evidence[0], observation: "图".repeat(2350) };
+    const compact={ ...detail.evidence[0]!,ref:"o2" };
+    http.mockResolvedValueOnce(response({ ...detail, fails_when: conditions, evidence: [oversized,compact] }));
     const reply = await fit.read({ methodRef });
-    expect(reply).toMatchObject({ status: "read", method: { fails_when: conditions, evidence: [] } });
+    expect(reply).toMatchObject({ status: "read", method: { fails_when: conditions, evidence: [{ref:"o2",observation:compact.observation}] } });
     expect(Buffer.byteLength(JSON.stringify(reply))).toBeLessThanOrEqual(32 * 1024);
+    const hidden = turn();
+    const hiddenRef = await find(hidden);
+    http.mockResolvedValueOnce(response({ ...detail, fails_when: conditions, evidence: [oversized] }));
+    expect(await hidden.read({methodRef:hiddenRef})).toEqual({status:"unavailable"});
+    expect(hidden.resolve(hiddenRef)).toBeUndefined();
+    expect(hidden.exposedFailed()).toBe(true);
     const noFit = turn();
     const otherRef = await find(noFit);
     http.mockResolvedValueOnce(response({ ...detail, applies_when: conditions, fails_when: conditions }));
