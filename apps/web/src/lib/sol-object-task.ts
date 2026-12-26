@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { SOL_CANVAS_OUTPUT_ERRORS } from "./sol-canvas-output-errors";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, type Prisma } from "@brandai/db";
 import { solWorkActivity } from "./sol-work-activity";
@@ -466,19 +467,30 @@ export async function runSolObjects(id:string){
           const inspected=await inspectSavedCanvas(workspaceId,projectId,userId,
             {revision:request.revision,inspect:request.inspect,question:request.message},signal,pilot,visualExecution,validate);
           visual=resultSchema.shape.visual.unwrap().parse(inspected);
-          await prisma.asyncTask.updateMany({where:{id,status:"RUNNING"},
+          const saved=await prisma.asyncTask.updateMany({where:{id,status:"RUNNING",expiresAt:{gt:new Date()}},
             data:{resultJson:{visual:JSON.parse(JSON.stringify(visual))}}});
+          if(!saved.count)throw new ApiException(409,"未能保存本轮视觉结果，请核对原任务。");
+          if(inspected.issue)throw new ApiException(409,inspected.issue+SOL_CANVAS_OUTPUT_ERRORS.incompleteVisual);
         }catch(error){
-          // Do not spend a text turn to cover up a missing or rejected visual grant.
-          if(error instanceof PilotBindingUnavailable ||
-            (error instanceof ApiException && visualExecution.current.state==="provider_rejected"))throw error;
-          // Keep the original receipt. A failed visual check can still allow a geometry-only answer.
+          const state=visualExecution.current.state;
+          if(error instanceof PilotBindingUnavailable || (error instanceof ApiException &&
+              (state==="provider_rejected" || state==="valid" || state==="not_sent" || visual)))throw error;
+          // An existing approved write can still be read back from its native
+          // objects. Never send a new text turn to explain failed pixel checks.
+          if(request.reviewOnly || !parent?.lastExecution || state!=="unknown"){
+            const reason=state==="unknown" ? "投递结果待核对，请勿重复发送。" :
+              state==="response_parse_failed" ? "视觉响应无法解析。" :
+              state==="transport_failed" ? "视觉传输中断。" : "";
+            throw new ApiException(409,reason+SOL_CANVAS_OUTPUT_ERRORS.incompleteVisual);
+          }
         }
         visualState=visualExecution.current.state;
-        if(request.reviewOnly && (visualState!=="valid" || visual?.scope!=="rendered_frame" ||
-          request.inspect.scope!=="rendered_frame" || visual.frameId!==request.inspect.frameId ||
-          visual.revision!==request.revision || visual.renderSha256!==visualExecution.current.inputSha256))
-          throw new ApiException(409,"未取得当前画框的有效审稿证据，画布未修改。请查看本次视觉回执。");
+        const receipt=visualExecution.current;
+        if(visual && (visualState!=="valid" || visual.scope!==request.inspect.scope || receipt.scope!==visual.scope ||
+          (visual.frameId??null)!==(request.inspect.scope==="rendered_frame" ? request.inspect.frameId : null) ||
+          visual.revision!==request.revision || visual.renderSha256!==receipt.inputSha256 || !visual.evidence.length ||
+          receipt.provider?.dispatch!=="attempted" || receipt.provider.requestId!==receipt.requestId))
+          throw new ApiException(409,SOL_CANVAS_OUTPUT_ERRORS.incompleteVisual);
       }
       await validate();
       model.dispatchWindow?.verifyBeforeDispatch();

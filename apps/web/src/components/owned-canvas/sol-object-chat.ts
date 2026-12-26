@@ -7,6 +7,10 @@ import { isImageEditRequest } from "./sol-image-handoff";
 export function canvasFailure(row: SolCanvasTaskView): { message: string; imageEdit?: boolean } | undefined {
   const { error } = row;
   if (!error) return;
+  if (row.status === "FAILED" && error === output.skillScope && !row.execution && !row.preview && !row.recoverablePreviewId &&
+      row.visualReceipt?.state === "result_unqualified" && row.visual?.scope === row.visualReceipt.scope &&
+      row.visual.revision === row.revision && row.visualReceipt.inputSha256 === row.visual.renderSha256)
+    return { message: output.incompleteVisual };
   if (error === output.legacyPreview || error === output.previewFormat || error === output.previewMismatch ||
       error === output.observation || error === output.imageEdit) {
     if (row.execution) return;

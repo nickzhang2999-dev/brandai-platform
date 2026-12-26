@@ -543,8 +543,8 @@ it.skipIf(!db || !process.env.SOL_DSH_EXECUTABLE)("uses pinned Rust/DSH, scoped 
   }
 },75_000);
 
-it.skipIf(!db).each(["discovery","reserved","disabled","stopped"] as const)(
-  "blocks a stale canvas before visual dispatch (%s) without consuming its allowance",async mode=>{
+it.skipIf(!db).each(["discovery","reserved","disabled","stopped","unqualified"] as const)(
+  "protects the text budget before dispatch on a stale canvas or missing visual evidence (%s)",async mode=>{
   if(db!==process.env.DATABASE_URL || new URL(db!).hostname!=="127.0.0.1" || new URL(db!).pathname!=="/sol_protocol_fixture")
     throw new Error("Requires the dedicated loopback sol_protocol_fixture database");
   const userId=randomUUID(),workspaceId=randomUUID(),projectId=randomUUID();
@@ -569,6 +569,16 @@ it.skipIf(!db).each(["discovery","reserved","disabled","stopped"] as const)(
     const request={action:"plan-objects",mutationId:randomUUID(),revision:saved.revision,selectedIds:[],
       message:"检查构图",inspect:{scope:"rendered_canvas"}};
     const task=await submitSolObjects(workspaceId,projectId,userId,request);
+    if(mode==="unqualified")network.mockImplementationOnce(async(_url:string,init:RequestInit)=>{
+      const requestId=new Headers(init.headers).get("X-Novart-Request-Id");
+      const sent=JSON.parse(String(init.body));
+      // Service and upstream both answered, but no item checks bind the
+      // requested overview. No model-written sentence can replace them.
+      return Response.json({results:[],report:{overall:"PASS",checkedAt:new Date().toISOString()},visualCheckPerformed:true,
+        visualProviderReceipt:{requestId,dispatch:"attempted",upstreamStatus:200,usage:{totalTokens:73}},
+        visualFidelityReport:{revision:"visual-fidelity-guard/1",inputSha256:sent.visualFidelityPlan.inputSha256,
+          outputSha256:sent.outputSha256,checkPerformed:true,overall:"unknown",checks:[],warnings:[]}});
+    });
     const invalidate=async()=>{
       if(mode==="disabled")await prisma.user.update({where:{id:userId},data:{isActive:false}});
       else if(mode==="stopped")await prisma.asyncTask.update({where:{id:task.id},data:{status:"FAILED",error:"已终止"}});
@@ -582,7 +592,7 @@ it.skipIf(!db).each(["discovery","reserved","disabled","stopped"] as const)(
       const cancel=await reserve(...args);
       // A different caller holds the other slot. Cancelling this one may not erase it.
       if(mode==="reserved")await reserve(args[0],"vision");
-      if(mode!=="discovery")await invalidate();
+      if(mode!=="discovery" && mode!=="unqualified")await invalidate();
       return cancel;
     });
     const text=vi.spyOn(await import("../src/lib/sol-brief-session"),"planSessionBrief")
@@ -591,16 +601,29 @@ it.skipIf(!db).each(["discovery","reserved","disabled","stopped"] as const)(
     await runSolObjects(task.id);
     expect(discovery).toHaveBeenCalledOnce();
     expect(charge).toHaveBeenCalledTimes(mode==="discovery"?0:1);
-    expect(network).not.toHaveBeenCalled();
+    expect(network).toHaveBeenCalledTimes(mode==="unqualified"?1:0);
     expect(text).not.toHaveBeenCalled();
     const row=await prisma.asyncTask.findUniqueOrThrow({where:{id:task.id}});
-    expect(row).toMatchObject({status:"FAILED",inputJson:{visualReceipt:{scope:"rendered_canvas",state:"not_sent",
-      serviceDispatch:"not_sent",localReservation:"unreserved",settlement:"pending"}}});
-    expect(await prisma.solVisualCheckpoint.count({where:{taskId:task.id}})).toBe(0);
+    if(mode==="unqualified"){
+      expect(row).toMatchObject({status:"FAILED",error:expect.stringContaining("审稿证据"),
+        inputJson:{modelSteps:0,textReservations:[{state:"cancelled",reserved:8,released:8}],
+          visualReceipt:{scope:"rendered_canvas",state:"result_unqualified",serviceDispatch:"attempted",serviceHttpStatus:200,
+            localReservation:"reserved",settlement:"provider_usage_reported",provider:{usage:{totalTokens:73}}}}});
+      const reopened=await submitSolObjects(workspaceId,projectId,userId,request);
+      expect(reopened.id).toBe(task.id);
+      expect(reopened.preview).toBeUndefined();
+      expect(reopened.recommendation).toBeUndefined();
+      expect((await readEditorDocument(workspaceId,projectId,userId)).revision).toBe(saved.revision);
+      expect(network).toHaveBeenCalledOnce();
+    }else{
+      expect(row).toMatchObject({status:"FAILED",inputJson:{visualReceipt:{scope:"rendered_canvas",state:"not_sent",
+        serviceDispatch:"not_sent",localReservation:"unreserved",settlement:"pending"}}});
+      expect(await prisma.solVisualCheckpoint.count({where:{taskId:task.id}})).toBe(0);
+    }
     const usage=await prisma.solPilotUsage.findMany({where:{bindingId:{in:ledgers}}});
     for(const id of ledgers){
       expect(usage.find(row=>row.bindingId===id && row.operation==="text")?.used).toBe(0);
-      expect(usage.find(row=>row.bindingId===id && row.operation==="vision")?.used??0).toBe(mode==="reserved"?1:0);
+      expect(usage.find(row=>row.bindingId===id && row.operation==="vision")?.used??0).toBe(mode==="reserved"||mode==="unqualified"?1:0);
     }
   }finally{
     vi.restoreAllMocks();

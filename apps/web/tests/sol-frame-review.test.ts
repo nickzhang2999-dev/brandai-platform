@@ -294,10 +294,14 @@ it("rejects mismatched, missing and duplicated checks instead of trusting the pr
   for (const checks of [[overview,first],[overview,first,first,second],[overview,first,{...second,id:"different"}]]) {
     const inspected=await inspectPosters(checks);
     expect(inspected.receipt.state).toBe("result_unqualified");
+    expect(inspected.issue).toContain("检查项");
+    expect(inspected.evidence).toEqual([]);
     expect(inspected.evidence.join("")).not.toMatch(/标题|提手|通过/u);
   }
   const stale=await inspectPosters([overview,first,second],undefined,{outputSha256:"f".repeat(64)});
   expect(stale.receipt.state).toBe("result_unqualified");
+  expect(stale.issue).toContain("不匹配");
+  expect(stale.evidence).toEqual([]);
   expect(stale.evidence.join("")).not.toContain("下垂带");
 });
 

@@ -549,7 +549,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     const critique=canCritique && !inherited && skill==="design-critique";
     if(reviewOnly && !critique)throw new SolSessionReplyError("本次画框仅授权只读审稿。");
     if(turn.nativeCanvasOnly && skill!=="targeted-revision" && !critique)
-      throw new SolSessionReplyError("本轮仅允许准备所选对象的原生画布操作。");
+      throw new SolSessionReplyError(SOL_CANVAS_OUTPUT_ERRORS.skillScope);
     if(expectedSkill && expectedSkill!==skill)throw new SolSessionReplyError("纠错答复更换了原技能");
     const called=(tool:z.infer<typeof SolReadTool>)=>r.reads.some(read=>read.source==="agent" && read.name===tool);
     const trace={providerCalls:r.providerCalls,libraryRevision:r.libraryRevision,skill:SolSkillVersion.parse(skill+"/v1"),skills:[...new Set(r.skills)],

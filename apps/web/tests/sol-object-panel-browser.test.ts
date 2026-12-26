@@ -132,6 +132,19 @@ it.skipIf(!process.env.TEST_CHROME)("shows every area before expanding, distingu
       await page.getByText(/整图审稿依据未核实/).waitFor();
       expect(await summary.count()).toBe(0);
       expect(await page.getByText("请核对长带。").count()).toBe(0);
+      // Reopen a legacy failed whole-canvas inspection. Its skill-scope
+      // error must not hide the earlier unusable receipt or imply a retry.
+      row.status="FAILED";
+      row.error="本轮仅允许准备所选对象的原生画布操作。";
+      delete row.recommendation;
+      row.visualReceipt!.state="result_unqualified";
+      row.visualReceipt!.inputSha256=hash;
+      row.visual!.evidence=["未收到与本次渲染相符的整体审稿证据。"];
+      await page.reload();
+      await page.getByText(/本次看图未取得有效审稿证据/).waitFor();
+      expect(await page.getByText(/仅允许准备所选对象|整图审稿依据未核实/).count()).toBe(0);
+      await page.getByText(/整张画布视觉回执/).click();
+      await page.getByText(/客户端请求/).waitFor();
       expect(requests).toHaveLength(0);
     },
   });

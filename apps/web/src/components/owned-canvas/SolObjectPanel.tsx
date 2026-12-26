@@ -721,7 +721,8 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     </details>}
     {row?.visual && !invalidReview && row.visualReceipt?.state==="valid" && row.status==="FAILED" &&
       <p className="text-xs leading-5">视觉审稿已完成，后续答复未完成。下方保留了原审稿结果，无需重复看图。</p>}
-    {frameReview ? <SolFrameReview review={frameReview} expanded={row?.status==="FAILED" || !!desk?.prefs.expanded}
+    {row?.status==="FAILED" && row.visualReceipt?.state==="result_unqualified" && failure ? null :
+      frameReview ? <SolFrameReview review={frameReview} expanded={row?.status==="FAILED" || !!desk?.prefs.expanded}
       onOpen={desk && row?.status==="SUCCEEDED" ? onReviewFrame : undefined}/> :
       row?.visual && <CanvasFindings row={row} revision={revision} expanded={!!desk?.prefs.expanded}/>}
     {row && !invalidReview && !sourceStale && !error && !desk?.stale && onRepair && savedDocument &&
