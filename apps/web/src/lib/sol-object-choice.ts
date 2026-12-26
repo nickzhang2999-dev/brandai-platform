@@ -1,4 +1,4 @@
-import type { SolCanvasTaskView } from "@brandai/contracts";
+import type { SolCanvasTaskView, SolObjectBatch } from "@brandai/contracts";
 import type { OwnedCanvasDocument } from "./owned-canvas-model";
 import { getSceneFlags } from "./owned-canvas-operations";
 
@@ -40,8 +40,37 @@ export function pendingTextChoice(doc: OwnedCanvasDocument, intent: Intent) {
 export function requestedTextCopy(message: string) {
   const changes = [...message.matchAll(quoted)].filter(match => replaced(message, match));
   if (changes.length !== 1 || /(?:字体|颜色|字号|字重|位置|样式|角度|不要|不能|无需|不必)\s*(?:改成|改为|换成|替换为|替换成)\s*$/.test(message.slice(0, changes[0]!.index))) return;
-  if (/(?:并|顺便|另外|同时|再)(?:将|把|让)?(?:标题|文字|它)?(?:加粗|放大|缩小|调整|移动|右移|左移|居中|对齐|旋转|调色)/.test(message.replace(quoted, ""))) return;
-  return literal(changes[0]!);
+  const value = literal(changes[0]!);
+  if (!value) return;
+  // A formatting request must not disable copy validation. Only recognize
+  // additional instructions outside literal text and for this same selection.
+  const extras = new Set<string>();
+  for (const clause of message.replace(quoted,"，").replace(/\s+/g,"").split(/[,，、。；;！？]|并且?|顺便|另外|同时/u)) {
+    const action = clause.replace(/^请?再?(?:将|把|让)?(?:该处|所选|选中)?(?:标题|文字|它)?/u,"");
+    if (/(?:其他|其余|另外一|另一个|全部|所有|不要|无需|不用|不许|禁止|别再|不动|保持不变)/u.test(clause)) continue;
+    if (/^(?:加粗|取消加粗|调整字重)/u.test(action)) extras.add("weight");
+    if (/^(?:放大|缩小|(?:增大|加大|调整|调大|减小|调小)字号|字号(?:改|调|增|减))/u.test(action)) extras.add("size");
+    if (/^(?:调色|加深颜色|调整颜色|改变颜色|改色|换色|(?:颜色|字色)(?:改|调|换|加深))/u.test(action)) extras.add("color");
+    if (/^(?:居中|[左中右]对齐|调整对齐)/u.test(action)) extras.add("align");
+    if (/^(?:移动|[上下左右]移|调整位置)/u.test(action)) extras.add("move");
+    if (/^(?:旋转|调整角度)/u.test(action)) extras.add("rotate");
+  }
+  return { value, extras };
+}
+
+// A clarification grants a single target. A no-op on that target must not
+// authorize another object or an implicit group move.
+export function matchesChoice({ candidateId: id }: { candidateId?: string },
+  plan: { operations: SolObjectBatch; affected: string[] }, requiredText?: ReturnType<typeof requestedTextCopy>) {
+  if (!id) return true;
+  if (plan.affected.length !== 1 || plan.affected[0] !== id || plan.operations.some(op => op.id !== id)) return false;
+  if (!requiredText) return true;
+  const { value, extras } = requiredText;
+  return plan.operations.some(op => op.action === "text") && plan.operations.every(op => {
+    if (op.action === "text") return op.value === value;
+    if (op.action !== "typography") return extras.has(op.action);
+    return Object.keys(op).every(field => field === "id" || field === "action" || extras.has(field));
+  });
 }
 
 // Other questions can be answered in prose, even if a lookup happened to

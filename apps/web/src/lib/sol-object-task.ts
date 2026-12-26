@@ -18,7 +18,7 @@ import { taskExecutionJournal } from "./sol-execution-journal";
 import { compileDelivery, deliverySource } from "./sol-delivery";
 import { applyDeliveryRequest, deliveryRequest } from "./sol-delivery-request";
 import { previewSolObjects, querySolObjects, solObjectCandidates, solObjectReadback } from "./sol-object-harness";
-import { needsTextChoice, pendingTextChoice, requestedTextCopy } from "./sol-object-choice";
+import { matchesChoice, needsTextChoice, pendingTextChoice, requestedTextCopy } from "./sol-object-choice";
 import { pilotAccount, pilotModel, pilotVisionModel, pilotScope, PilotBindingUnavailable } from "./sol-pilot-binding";
 import { SOL_FRESH_TURN_MINIMUM } from "./sol-pilot-budget";
 import { reserveSolText, settleSolText } from "./sol-text-reservation";
@@ -120,15 +120,6 @@ async function resolveParent(db:Db,scope:CanvasScope,request:CanvasRequest,doc:A
     continuation:{parentTaskId,revision,goal,...(prior && {editRequest:prior.message}),...(request.requery ? {requery:true} : {
       previousMessage:parent?.message??goal,question:parent ? parent.question : brief?.question,
       candidates:parent?.candidates,candidateId})}};
-}
-
-// A clarification grants a single target. Mentioning that target in a no-op must
-// not authorize another object or an implicit group move.
-function matchesChoice(request:CanvasRequest,plan:Extract<ReturnType<typeof previewSolObjects>,{ok:true}>,requiredText?:string) {
-  const id=request.candidateId;
-  if(!id)return true;
-  return plan.operations.every(op=>op.id===id && (requiredText===undefined || (op.action==="text" && op.value===requiredText))) &&
-    plan.affected.length===1 && plan.affected[0]===id;
 }
 
 function allowedText(operations:NonNullable<SolCanvasTaskView["preview"]>["operations"],excluded:string[]){
@@ -551,7 +542,8 @@ export async function runSolObjects(id:string){
           if(!allowedText(plan.operations,excludedCopy))return {status:"excluded_copy",ok:false};
           if(!matchesChoice(request,plan,parent?.requiredText))
             return {status:"candidate_mismatch",ok:false,candidateId:request.candidateId,
-              ...(parent?.requiredText!==undefined && {next:"只用 text 操作替换所选文字，原样使用改稿要求中的新文案。"})};
+              ...(parent?.requiredText && {next:"必须用 text 原样替换所选文字。附加调整只限同一对象和本次指定的属性。",
+                allowedAdjustments:[...parent.requiredText.extras]})};
           const before=solObjectReadback(doc,plan.affected),after=solObjectReadback(plan.document,plan.affected);
           const candidate=SolCanvasPreview.parse({previewId:randomUUID(),operations:plan.operations,
             changes:after.map((object,index)=>({before:before[index]!,after:object}))});

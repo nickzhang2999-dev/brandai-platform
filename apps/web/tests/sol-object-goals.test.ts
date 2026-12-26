@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { canvasEndState, resolveCanvasEdit, SolCanvasTaskRequest } from "@brandai/contracts";
 import { emptyOwnedDocument } from "../src/lib/owned-canvas-model";
 import { previewSolObjects, querySolObjects, solObjectReadback, solObjectCandidates } from "../src/lib/sol-object-harness";
-import { pendingTextChoice, requestedTextCopy, needsTextChoice } from "../src/lib/sol-object-choice";
+import { matchesChoice, pendingTextChoice, requestedTextCopy, needsTextChoice } from "../src/lib/sol-object-choice";
 
 const id="shape:one",other="shape:two";
 const doc=emptyOwnedDocument();
@@ -24,7 +24,7 @@ it("requires complete exact text, editable ancestors and an explicit choice befo
   const message="先列出两处「清晨日记」，由我指定后再改为「今日轻装」。商品不要移动。";
   const ids=pendingTextChoice(scene,{message})!;
   expect(ids).toEqual([id,other]);
-  expect(requestedTextCopy(message)).toBe("今日轻装");
+  expect(requestedTextCopy(message)).toEqual({value:"今日轻装",extras:new Set()});
   expect(pendingTextChoice(scene,{message:"清晨日记的同名标题让我选，选定后改为“放晴”"})).toEqual(ids);
   expect(pendingTextChoice(scene,{message:"同名标题让我选，选定后改为“放晴”"})).toBeUndefined();
   expect(pendingTextChoice(scene,{message,protectedIds:[other]})).toBeUndefined();
@@ -39,7 +39,7 @@ it("requires complete exact text, editable ancestors and an explicit choice befo
     expect(pendingTextChoice(scene,{message:ask}),ask).toBeUndefined();
     expect(needsTextChoice(scene,{...row,editIntent:{message:ask}})).toBe(false);
   }
-  for(const ask of ["字体改为「黑体」","不要改为「新标题」","改成「雨天」并加粗","改成「第一处」或改成「第二处」"])
+  for(const ask of ["字体改为「黑体」","不要改为「新标题」","改成「第一处」或改成「第二处」"])
     expect(requestedTextCopy(ask)).toBeUndefined();
   scene.items.push({...title,id:"shape:new",text:"今日轻装"},{...title,id:"shape:more",text:"今日轻装"});
   expect(pendingTextChoice(scene,{message})).toEqual(ids);
@@ -48,6 +48,28 @@ it("requires complete exact text, editable ancestors and an explicit choice befo
   const long="相同的前缀".repeat(20);
   scene.items=[{...title,text:long+"一"},{...title,id:other,text:long+"二"}];
   expect(pendingTextChoice(scene,{message:"先列出同名文字让我选择"})).toBeUndefined();
+});
+
+it("binds the exact chosen copy even when the same title also needs formatting",()=>{
+  const edit=(tail:string,operations:Parameters<typeof matchesChoice>[1]["operations"])=>matchesChoice({candidateId:id},
+    {operations,affected:[id]},requestedTextCopy("先列出两处「清晨日记」让我选择，选定后改为「晴空」"+tail));
+  const replace={id,action:"text" as const,value:"晴空"},bold={id,action:"typography" as const,weight:"bold" as const};
+  expect(edit("并加粗",[{...replace,value:"晴天"},bold])).toBe(false);
+  expect(edit("并加粗",[bold])).toBe(false);
+  expect(edit("并加粗",[replace,bold])).toBe(true);
+  expect(edit("，加大字号并加深颜色。",[replace,{id,action:"typography",size:68,color:"#432536"}])).toBe(true);
+  expect(edit("并加粗",[replace,{...bold,id:other}])).toBe(false);
+  expect(edit("并加粗",[replace,bold,move])).toBe(false);
+  expect(edit("并加粗",[replace,{...bold,color:"#432536"}])).toBe(false);
+  expect(edit("，不要加粗。",[replace,bold])).toBe(false);
+  expect(edit("，请不要再加粗。",[replace,bold])).toBe(false);
+  expect(edit("，加粗其他标题。",[replace,bold])).toBe(false);
+  expect(edit("再加粗。",[replace,bold])).toBe(true);
+  expect(edit("并加粗",[{...replace,value:"先改错"},replace,bold])).toBe(false);
+  expect(edit("并右移 6 像素",[replace,move])).toBe(true);
+  expect(edit("，不调整位置。",[replace,move])).toBe(false);
+  expect(edit("，其他对象和排版不动。",[replace])).toBe(true);
+  expect(edit("，其他对象和排版不动。",[replace,move])).toBe(false);
 });
 
 it("reports absolute degrees across reads, previews and the terminal composite, never authorizing the opposite tilt",()=>{
