@@ -580,7 +580,8 @@ export async function runSolObjects(id:string){
     if(offer && (previewTried || !delivery))throw sourceChanged();
     // A later lookup may be about a frame or a different object. Only offer
     // matches verified on this turn, in their first observed order.
-    const verifiedQuestion=result.audit.reads.some(read=>read.name==="query_objects" && read.source==="agent") ? objectQuestion() : undefined;
+    const verifiedQuestion=textChoice && result.audit.reads?.some(read=>read.name==="query_objects" && read.source==="agent")
+      ? objectQuestion() : undefined;
     const question=verifiedQuestion??(textChoice ? "还未核对全部同名文字，请缩小范围后重新查找。" : result.review.question);
     const ids=textChoice ? (verifiedQuestion ? [...observedIds].filter(id=>textChoice.includes(id)) : undefined) : candidateIds;
     const resultJson=resultSchema.parse({visual,trace,delivery,...(question
