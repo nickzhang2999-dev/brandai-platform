@@ -16,7 +16,8 @@ import { planSessionBrief, SolSessionReplyError } from "./sol-brief-session";
 import { taskExecutionJournal } from "./sol-execution-journal";
 import { compileDelivery, deliverySource } from "./sol-delivery";
 import { applyDeliveryRequest, deliveryRequest } from "./sol-delivery-request";
-import { previewSolObjects, querySolObjects, solObjectReadback } from "./sol-object-harness";
+import { previewSolObjects, querySolObjects, solObjectCandidates, solObjectReadback } from "./sol-object-harness";
+import { needsTextChoice, pendingTextChoice, requestedTextCopy } from "./sol-object-choice";
 import { pilotAccount, pilotModel, pilotVisionModel, pilotScope, PilotBindingUnavailable } from "./sol-pilot-binding";
 import { SOL_FRESH_TURN_MINIMUM } from "./sol-pilot-budget";
 import { reserveSolText, settleSolText } from "./sol-text-reservation";
@@ -89,7 +90,10 @@ async function resolveParent(db:Db,scope:CanvasScope,request:CanvasRequest,doc:A
     const priorRevision=parent.execution?.revision??parent.revision;
     if(stored?.bindingId!==bindingId || (request.requery ? priorRevision>=revision : priorRevision!==revision))throw sourceChanged();
   }
-  if(candidateId && (!parent?.question || !parent.candidates?.some(item=>item.id===candidateId)))throw sourceChanged();
+  if(candidateId && (!parent?.question || !parent.candidates?.some(item=>item.id===candidateId) ||
+    !solObjectCandidates(doc,[candidateId]).length))throw sourceChanged();
+  const chooseText=!request.requery && parent && needsTextChoice(doc,parent);
+  if(chooseText && !candidateId)throw new ApiException(409,"请先点选要修改的同名文字，再继续预演。");
   const sourceBriefId=fromCanvas ? parent?.sourceBriefId : parentTaskId;
   const brief=sourceBriefId ? await (await import("./sol-poster-brief")).requireCanvasBrief(
     db,workspaceId,projectId,userId,sourceBriefId,bindingId,revision,fromCanvas,request.requery,doc) : undefined;
@@ -110,7 +114,8 @@ async function resolveParent(db:Db,scope:CanvasScope,request:CanvasRequest,doc:A
   const prior=parent && !parent.execution && (parent.question || request.requery) ? parent.editIntent : undefined;
   const edit=resolveCanvasEdit(request,prior);
   if(!edit)throw new ApiException(409,"与原任务的目标或限制冲突，请核对选区和角度，或解除关联后重新提交。");
-  return {sourceBriefId,goal,edit,work:brief?.work,excludedCopy:stored?.excludedCopy??brief?.excludedCopy??[],lastExecution:request.requery?undefined:parent?.execution,
+  return {sourceBriefId,goal,edit,requiredText:chooseText ? requestedTextCopy(edit.intent.message) : undefined,
+    work:brief?.work,excludedCopy:stored?.excludedCopy??brief?.excludedCopy??[],lastExecution:request.requery?undefined:parent?.execution,
     continuation:{parentTaskId,revision,goal,...(prior && {editRequest:prior.message}),...(request.requery ? {requery:true} : {
       previousMessage:parent?.message??goal,question:parent ? parent.question : brief?.question,
       candidates:parent?.candidates,candidateId})}};
@@ -118,10 +123,11 @@ async function resolveParent(db:Db,scope:CanvasScope,request:CanvasRequest,doc:A
 
 // A clarification grants a single target. Mentioning that target in a no-op must
 // not authorize another object or an implicit group move.
-function matchesChoice(request:CanvasRequest,plan:Extract<ReturnType<typeof previewSolObjects>,{ok:true}>) {
+function matchesChoice(request:CanvasRequest,plan:Extract<ReturnType<typeof previewSolObjects>,{ok:true}>,requiredText?:string) {
   const id=request.candidateId;
   if(!id)return true;
-  return plan.operations.every(op=>op.id===id) && plan.affected.length===1 && plan.affected[0]===id;
+  return plan.operations.every(op=>op.id===id && (requiredText===undefined || (op.action==="text" && op.value===requiredText))) &&
+    plan.affected.length===1 && plan.affected[0]===id;
 }
 
 function allowedText(operations:NonNullable<SolCanvasTaskView["preview"]>["operations"],excluded:string[]){
@@ -324,8 +330,10 @@ async function reviewPreview(workspaceId:string,projectId:string,userId:string,
     const source=await resolveParent(tx,{workspaceId,projectId,userId,bindingId:stored.bindingId},request,doc);
     if(stored.workHash && hash(source?.work??[])!==stored.workHash)throw sourceChanged();
     if(!allowedText(preview.operations,stored.excludedCopy??[]))throw sourceChanged();
-    const plan=previewSolObjects(doc,preview.operations,(source?.edit??resolveCanvasEdit(request))?.goals);
-    if(!plan.ok || !matchesChoice(request,plan) || !matchesSolObjectImpact(doc,plan.affected,sessionKnowledge.parse(stored).memoryProduct,request.selectedIds) ||
+    const edit=source?.edit??resolveCanvasEdit(request);
+    if(!request.candidateId && !request.inspect && edit && pendingTextChoice(doc,edit.intent))throw sourceChanged();
+    const plan=previewSolObjects(doc,preview.operations,edit?.goals);
+    if(!plan.ok || !matchesChoice(request,plan,source?.requiredText) || !matchesSolObjectImpact(doc,plan.affected,sessionKnowledge.parse(stored).memoryProduct,request.selectedIds) ||
       !sameObjects(solObjectReadback(doc,plan.affected),preview.changes.map(x=>x.before)) ||
       !sameObjects(solObjectReadback(plan.document,plan.affected),preview.changes.map(x=>x.after)))
       throw new ApiException(409,"画布影响范围或预演结果已变化，请重新预演。");
@@ -339,7 +347,12 @@ async function reviewPreview(workspaceId:string,projectId:string,userId:string,
     }) : null;
     const reread=document ? await decodeOwnedCanvas(document.canvas) : doc;
     const execution={revision:document?.revision??request.revision,objects:solObjectReadback(reread,plan.affected)};
-    if(!sameObjects(execution.objects,preview.changes.map(x=>x.after)) ||
+    // Check the untouched objects (including order and manually moved images)
+    // against the original, not the preview's compact list of changed fields.
+    const choiceIntact=!request.candidateId || (reread.items.length===doc.items.length &&
+      doc.items.every((item,index)=>isDeepStrictEqual(reread.items[index],
+        item.id===request.candidateId ? plan.document.items[index] : item)));
+    if(!choiceIntact || !sameObjects(execution.objects,preview.changes.map(x=>x.after)) ||
       plan.affected.some(id=>reread.items.find(item=>item.id===id)?.text!==plan.document.items.find(item=>item.id===id)?.text))
       throw new ApiException(409,"保存回读与预演不符，已撤销本次修改。");
     const updated=await tx.asyncTask.update({where:{id:row.id},data:{resultJson:JSON.parse(JSON.stringify({...saved,execution}))}});
@@ -427,7 +440,8 @@ export async function runSolObjects(id:string){
     let visual:NonNullable<ReturnType<typeof taskView>["visual"]>|undefined;
     let visualState:string|undefined;
     const model=pilotModel(pilot,"text");
-    const goals=request.reviewOnly ? undefined : (parent?.edit??resolveCanvasEdit(request))?.goals;
+    const edit=request.reviewOnly ? undefined : parent?.edit??resolveCanvasEdit(request);
+    const goals=edit?.goals;
     const deliveryGoal=deliveryRequest(request.message);
     const sourceId=deliveryGoal.requested && !request.inspect && !request.parentTaskId && !goals
       ? deliverySource(doc,workspaceId,request.selectedIds,memoryProduct) : undefined;
@@ -474,8 +488,14 @@ export async function runSolObjects(id:string){
       throw error;
     }
     let preview:NonNullable<ReturnType<typeof taskView>["preview"]>|undefined;
-    let candidates:SolCanvasTaskView["candidates"];
+    let candidateIds:string[]|undefined;
     const observedIds=new Set<string>();
+    const textChoice=edit && !request.inspect && !request.candidateId && !sourceId
+      ? pendingTextChoice(doc,edit.intent)
+      : undefined;
+    const objectQuestion=()=>textChoice && textChoice.length<=16 && textChoice.every(id=>observedIds.has(id))
+      ? "当前画布有 "+textChoice.length+" 处同名文字。请选择要修改的一处，预演确认后再保存。"
+      : undefined;
     closeInvalidOutput=message=>prisma.$transaction(tx=>settleSolText(tx,pilot,reservation,{
       invalidOutput:message,signal,checkSource:async db=>{
         if(parent)await resolveParent(db,scope,request,doc);
@@ -488,15 +508,12 @@ export async function runSolObjects(id:string){
           ...(request.inspect && {rendered:{...request.inspect,revision:request.revision,
             width:visual?.width??0,height:visual?.height??0,receiptState:visualState}})}},budget,signal,model,undefined,journal,false,{
         reviewOnly:request.reviewOnly,deliverySource:sourceId,acceptDelivery:plan=>!!compileDelivery(plan,deliveryGoal,sourceId,readImages,excludedCopy),
-        queryObjects:async args=>{
+        objectQuestion,queryObjects:async args=>{
           await validate();
           const found=querySolObjects(readable,args,request.selectedIds);
           if(request.reviewOnly)return {revision:request.revision,...found,editable:false,capabilities:[]};
           if("items" in found && found.items){
-            candidates=found.items.map(item=>{
-              const target=doc.items.find(i=>i.id===item.id)!;
-              return {...item,x:target.x,y:target.y};
-            });
+            candidateIds=found.items.map(item=>item.id);
             for(const item of found.items)observedIds.add(item.id);
           }else if(found.status==="ok" && "id" in found && found.id)observedIds.add(found.id);
           if(found.status==="ok" && "kind" in found && found.kind==="image" && found.id) readImages.add(found.id);
@@ -506,6 +523,7 @@ export async function runSolObjects(id:string){
           preview=undefined;previewTried=true;
           await validate();
           if(sourceId)return {status:"unsupported_action",ok:false,next:"多尺寸提案不修改已有对象。请先核对用户目标。"};
+          if(textChoice)return {status:"choice_required",ok:false,next:"请先查找同名文字并询问用户选择哪一处，不能代选。"};
           const plan=previewSolObjects(doc,(args as {operations?:unknown}|null)?.operations,goals,
             {message:request.message,prior:parent?.edit.intent.message});
           if(!plan.ok && plan.code==="goal_mismatch" && request.candidateId && "field" in plan && plan.field==="onlyTargets")
@@ -519,8 +537,9 @@ export async function runSolObjects(id:string){
           if(!matchesSolObjectImpact(doc,plan.affected,memoryProduct,request.selectedIds))
             return {status:"product_mismatch",ok:false};
           if(!allowedText(plan.operations,excludedCopy))return {status:"excluded_copy",ok:false};
-          if(!matchesChoice(request,plan))
-            return {status:"candidate_mismatch",ok:false,candidateId:request.candidateId};
+          if(!matchesChoice(request,plan,parent?.requiredText))
+            return {status:"candidate_mismatch",ok:false,candidateId:request.candidateId,
+              ...(parent?.requiredText!==undefined && {next:"只用 text 操作替换所选文字，原样使用改稿要求中的新文案。"})};
           const before=solObjectReadback(doc,plan.affected),after=solObjectReadback(plan.document,plan.affected);
           const candidate=SolCanvasPreview.parse({previewId:randomUUID(),operations:plan.operations,
             changes:after.map((object,index)=>({before:before[index]!,after:object}))});
@@ -559,8 +578,13 @@ export async function runSolObjects(id:string){
     const offer="delivery" in result ? result.delivery : undefined;
     const delivery=offer && compileDelivery(offer,deliveryGoal,sourceId,readImages,excludedCopy);
     if(offer && (previewTried || !delivery))throw sourceChanged();
-    const resultJson=resultSchema.parse({visual,trace,delivery,...(result.review.question
-      ? {question:result.review.question,candidates} : proposed ? {preview:proposed} :
+    // A later lookup may be about a frame or a different object. Only offer
+    // matches verified on this turn, in their first observed order.
+    const verifiedQuestion=result.audit.reads.some(read=>read.name==="query_objects" && read.source==="agent") ? objectQuestion() : undefined;
+    const question=verifiedQuestion??(textChoice ? "还未核对全部同名文字，请缩小范围后重新查找。" : result.review.question);
+    const ids=textChoice ? (verifiedQuestion ? [...observedIds].filter(id=>textChoice.includes(id)) : undefined) : candidateIds;
+    const resultJson=resultSchema.parse({visual,trace,delivery,...(question
+      ? {question,candidates:ids && solObjectCandidates(doc,ids)} : proposed ? {preview:proposed} :
         {recommendation:request.inspect ? guardCanvasRecommendation(advice,visual?.evidence??[]) : advice})});
     await prisma.asyncTask.updateMany({where:{id,status:"RUNNING",expiresAt:{gt:new Date()}},data:{
       status:"SUCCEEDED",progress:100,resultJson:JSON.parse(JSON.stringify(resultJson)),

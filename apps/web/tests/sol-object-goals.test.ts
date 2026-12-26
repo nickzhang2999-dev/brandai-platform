@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { canvasEndState, resolveCanvasEdit, SolCanvasTaskRequest } from "@brandai/contracts";
 import { emptyOwnedDocument } from "../src/lib/owned-canvas-model";
-import { previewSolObjects, querySolObjects, solObjectReadback } from "../src/lib/sol-object-harness";
+import { previewSolObjects, querySolObjects, solObjectReadback, solObjectCandidates } from "../src/lib/sol-object-harness";
+import { pendingTextChoice, requestedTextCopy, needsTextChoice } from "../src/lib/sol-object-choice";
 
 const id="shape:one",other="shape:two";
 const doc=emptyOwnedDocument();
@@ -12,6 +13,42 @@ const request={action:"plan-objects",revision:3,mutationId:randomUUID(),selected
   message:"请观察选中台灯图层，检查它是否竖直。若有倾斜，请自主选择适当的画布工具把它扶正，保持中心、原稿和标题不动。"};
 const rotate={id,action:"rotate",degrees:0};
 const move={id,action:"move",dx:6,dy:0};
+
+it("requires complete exact text, editable ancestors and an explicit choice before narrowing a turn",()=>{
+  const scene=emptyOwnedDocument();
+  const text="清晨日记",box={x:0,y:0,w:300,h:50,opacity:1,rotation:0};
+  const title={...box,id,kind:"text" as const,text};
+  scene.items=[title,{...title,id:other,x:600},{...title,id:"shape:related",text:text+" · 第二章"},
+    {...box,id:"shape:frame",kind:"frame",hidden:true},{...title,id:"shape:hidden",frameId:"shape:frame"},
+    {...title,id:"shape:locked",locked:true}];
+  const message="先列出两处「清晨日记」，由我指定后再改为「今日轻装」。商品不要移动。";
+  const ids=pendingTextChoice(scene,{message})!;
+  expect(ids).toEqual([id,other]);
+  expect(requestedTextCopy(message)).toBe("今日轻装");
+  expect(pendingTextChoice(scene,{message:"清晨日记的同名标题让我选，选定后改为“放晴”"})).toEqual(ids);
+  expect(pendingTextChoice(scene,{message:"同名标题让我选，选定后改为“放晴”"})).toBeUndefined();
+  expect(pendingTextChoice(scene,{message,protectedIds:[other]})).toBeUndefined();
+  const candidates=solObjectCandidates(scene,[other,"shape:locked","shape:hidden",id,"shape:missing"]);
+  expect(candidates.map(item=>item.id)).toEqual([other,id]);
+  const row={id:"sco_"+"1".repeat(64),revision:1,error:null,status:"SUCCEEDED" as const,
+    question:"请选择",editIntent:{message},candidates};
+  expect(needsTextChoice(scene,row)).toBe(true);
+  expect(needsTextChoice(scene,{...row,candidates:candidates.slice(1)})).toBe(false);
+  for(const ask of ["同名标题「清晨日记」有什么问题？","先检查两处「清晨日记」的排版，不要让我选。",
+    "先问我是否把其他文案改为「清晨日记」","先列出「清晨」让我选择","「清晨日记」全部改成「同名标题让我选择」"]){
+    expect(pendingTextChoice(scene,{message:ask}),ask).toBeUndefined();
+    expect(needsTextChoice(scene,{...row,editIntent:{message:ask}})).toBe(false);
+  }
+  for(const ask of ["字体改为「黑体」","不要改为「新标题」","改成「雨天」并加粗","改成「第一处」或改成「第二处」"])
+    expect(requestedTextCopy(ask)).toBeUndefined();
+  scene.items.push({...title,id:"shape:new",text:"今日轻装"},{...title,id:"shape:more",text:"今日轻装"});
+  expect(pendingTextChoice(scene,{message})).toEqual(ids);
+  expect(pendingTextChoice(scene,{message:"找出同名文字让我选择"})).toBeUndefined();
+  expect(pendingTextChoice(scene,{message:"找出「清晨日记」和「今日轻装」让我选择"})).toBeUndefined();
+  const long="相同的前缀".repeat(20);
+  scene.items=[{...title,text:long+"一"},{...title,id:other,text:long+"二"}];
+  expect(pendingTextChoice(scene,{message:"先列出同名文字让我选择"})).toBeUndefined();
+});
 
 it("reports absolute degrees across reads, previews and the terminal composite, never authorizing the opposite tilt",()=>{
   const goals=canvasEndState(request);

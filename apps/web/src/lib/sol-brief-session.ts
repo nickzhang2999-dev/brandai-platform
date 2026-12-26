@@ -206,6 +206,7 @@ const imageEditProposal=SolReview.pick({recommendation:true,maskEdge:true}).part
 
 const objectInstructions = [
   "修改画布时使用 targeted-revision。观察画布，按需 query_objects 查找及读取对象。读取 overview.endState 的目标约束。degrees 是绝对终值，扶正用 0。",
+  '有同名文字且用户要先选择时，先用 query_objects 的 find 按原文查找 text。候选由画布根据本轮查找结果展示，不预演，不代选。只返回 {"primarySkill":"targeted-revision","question":"请选择要修改的文字。"}，不要附加候选、说明或操作字段。已有 continuation.candidateId 时按 editRequest 仅预演选定对象，替换文字用 text 并保留用户原文。',
   "仅对已有对象支持的操作使用 preview_objects。仅在可以纠正时根据回执调整参数，避免重复同一操作。最后一次预演成功且符合目标时返回 {primarySkill,previewId}，可附 recommendation。所有写入均待设计师确认。",
   "无预演时，基于本轮观察的纯建议可返回 {primarySkill,recommendation}。资料不足、预演失败或没有净变化时只返回 {primarySkill,question}，说明情况并询问。已有渲染观察时用 inspect_visual，区分几何与整体设计证据。",
   "本轮不调用 prepare_edit，不提交 editInstruction 或 layerChange。需要修改图片内部内容时只返回 {primarySkill,question}，说明请选中原图后用「对话改图」确认。禁止用移动整张图片代替图内修改，禁止声称已执行。",
@@ -214,7 +215,7 @@ const objectInstructions = [
 function objectCorrection(reads:z.infer<typeof reply>["reads"], previewSucceeded:boolean|undefined) {
   const called=(name:z.infer<typeof SolReadTool>)=>reads.some(read=>read.source==="agent" && read.name===name);
   const advice='只返回一个 JSON 对象，primarySkill 保持 "targeted-revision"。不能调用工具、改变授权或声称已执行。';
-  const ask="请只返回 {primarySkill,question}，说明缺少的条件并提问。修改图片内部内容请引导用户选择原图后用「对话改图」。";
+  const ask="请只返回 {primarySkill,question}，说明缺少的条件并提问。候选由画布展示，不要附加候选或其他字段。修改图片内部内容请引导用户选择原图后用「对话改图」。";
   if(called("preview_objects") && previewSucceeded)
     return advice+"若最后一次成功预演符合需求，只返回 {primarySkill,previewId}，原样引用最后一次 preview_objects 成功回执中的 previewId。否则"+ask;
   const canAdvise=!called("preview_objects") && !called("prepare_edit") && (called("observe_canvas") || called("query_objects"));
@@ -276,7 +277,7 @@ function researchDrafts(output:Record<string,unknown>) {
 
 export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullable<SolPosterInput["conversation"]>,
   binding:SessionBinding, timeout:number, observation:SolObservation, callBudget:number, signal:AbortSignal, pilot?:PilotModel, searchReferences?:(args:unknown)=>Promise<unknown>, journal?:ExecutionJournal, reviewingReturnedWork=false,
-  liveTools?:{inspiration?:ReturnType<typeof import("./sol-inspiration-context").inspirationContext>;omniMethods?:SessionMethods;reviewOnly?:true;deliverySource?:string;acceptDelivery?:(plan:SolCanvasDelivery)=>boolean;queryObjects?:(args:unknown)=>Promise<unknown>;previewObjects?:(args:unknown)=>Promise<unknown>;hasPreview?:(id:string)=>boolean;readReference?:(args:unknown)=>Promise<unknown>;searchMemory?:(args:unknown)=>Promise<unknown>;previousTextSkill?:SolTextSkill;directionGoal?:import("./sol-brief-goal").DirectionGoal}) {
+  liveTools?:{inspiration?:ReturnType<typeof import("./sol-inspiration-context").inspirationContext>;omniMethods?:SessionMethods;reviewOnly?:true;deliverySource?:string;acceptDelivery?:(plan:SolCanvasDelivery)=>boolean;queryObjects?:(args:unknown)=>Promise<unknown>;objectQuestion?:()=>string|undefined;previewObjects?:(args:unknown)=>Promise<unknown>;hasPreview?:(id:string)=>boolean;readReference?:(args:unknown)=>Promise<unknown>;searchMemory?:(args:unknown)=>Promise<unknown>;previousTextSkill?:SolTextSkill;directionGoal?:import("./sol-brief-goal").DirectionGoal}) {
   const exe=process.env.SOL_DSH_EXECUTABLE;
   if (!exe) throw new Error("Sol session runtime unavailable");
   // Only inspectSavedCanvas supplies a rendered receipt for this revision.
@@ -787,8 +788,18 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
     if(!(error instanceof RepairableOutputError))throw error;
     await journal?.record({kind:"invalid_output",detail:error.message},false);
     const local=error.local;
+    // A complete, read-only lookup can stand on its own even when the model
+    // returned malformed prose. Drop the whole answer. Revalidate a host
+    // question against the same skill, observations and usage receipts.
+    const read=(name:z.infer<typeof SolReadTool>)=>first.reads.some(r=>r.name===name && r.source==="agent");
+    const question=objectTurn && turn.nativeCanvasOnly && turn.access==="prepare-edit" && !rendered &&
+      (error.skill??first.skills.at(-1))==="targeted-revision" && first.skills.includes("targeted-revision") &&
+      read("query_objects") && (!observation.canvas.continuation || read("observe_canvas")) &&
+      !read("prepare_edit") && !read("prepare_generation") && !read("preview_objects") && previewSucceeded===undefined
+      ? liveTools?.objectQuestion?.() : undefined;
     const recoverLocally=()=>{
       if(error instanceof ImageEditHandoffError)throw error;
+      if(question)return validate({...first,text:JSON.stringify({primarySkill:"targeted-revision",question})},"targeted-revision");
       return local ? applyLocal(local,first,error.skill) : validate(first,error.skill,undefined,true);
     };
     if(!journal){
@@ -801,7 +812,7 @@ export async function planSessionBrief(facts:SolPosterModelInput, turn:NonNullab
       reason,used:first.providerCalls,budget:callBudget,remainingMs:Math.max(0,deadline-Date.now())},false);
     let reason:RepairDecision["reason"];
     if(signal.aborted)reason="cancelled";
-    else if(error instanceof ImageEditHandoffError || local && !local.fields.length)reason="local_only";
+    else if(question || error instanceof ImageEditHandoffError || local && !local.fields.length)reason="local_only";
     else if(first.providerCalls>=callBudget)reason="budget";
     else if(Date.now()>=deadline)reason="deadline";
     else {

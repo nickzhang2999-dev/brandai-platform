@@ -7,6 +7,7 @@ import type { z } from "zod";
 import { useCanvasBrief } from "./useCanvasBrief";
 import { variantSizes } from "../../lib/owned-canvas-variants";
 import type { OwnedCanvasDocument } from "../../lib/owned-canvas-model";
+import { needsTextChoice } from "../../lib/sol-object-choice";
 import { compareSolProofs } from "./sol-proof-scenes";
 import { SolCompareButton } from "./SolProofDesk";
 import { SolCanvasDeliveries } from "./SolCanvasDeliveries";
@@ -197,6 +198,15 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   const edit=resolveCanvasEdit({message,selectedIds,candidateId,constraints},prior);
   const goals=edit?.goals;
   const outdated=!requery && !!parentTaskId && parentRevision!==undefined && revision!==parentRevision;
+  const chooseText=useMemo(()=>!!(row && savedDocument && row.revision===revision && needsTextChoice(savedDocument,row)),
+    [row,savedDocument,revision]);
+  const waitingForChoice=chooseText && !candidateId && follow===row?.id && !requery;
+  // A reload can clear the editor selection. Offer the original product as
+  // an explicit reference, without silently replacing a new selection.
+  const originalProduct=desk && chooseText && candidateId && row?.sourceBriefId && row.revision===revision &&
+    receipt && row.selectedIds?.includes(receipt.target.shapeId) && !selectedIds.length
+    ? desk.items.find(item=>item.id===receipt.target.shapeId && item.kind==="image" && item.assetSha256===receipt.target.assetSha256)
+    : undefined;
   const consentKey=JSON.stringify([workspaceId,projectId,userId,readOnly,revision,selectedIds,frameId,activePanel,parentTaskId,candidateId,requery,desk?.reset]);
   const scopeVersion=useRef(0);
   const readGeneration=useRef(0);
@@ -334,6 +344,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
   },[base,userId,reload,linked,activePanel,desk?.reset,acceptTurn,onCanvasEmpty]);
 
   const blocked=submissionPaused || !!desk?.stale || !edit || !loaded || !activePanel || outdated || (!!parentTaskId && sourceStale) ||
+    waitingForChoice || !!originalProduct || !!(desk && candidateId && row?.sourceBriefId && !receipt) ||
     readOnly || busy || retryBlocked || !!unresolved.current || active(row) || (!pending.current && !message.trim());
   const canCritique=!!reviewEntry && !!desk && activePanel && !readOnly && !busy && !retryBlocked &&
     !submissionPaused && loaded && !active(row) && !pending.current && !unresolved.current && !desk.stale &&
@@ -517,7 +528,12 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
     {onDelivery && selectedIds.length>0 && <p>要用选中的图片做多尺寸排版，请开始新任务，一起写明标题和所需尺寸。</p>}
     <button type="button" className="underline" disabled={frozen} onClick={detach}>解除关联，开始新任务</button>
   </>;
-  const originLabel=(id:string)=>savedDocument?.items.find(item=>item.id===id)?.text?.slice(0,32) || id;
+  const originLabel=(id:string)=>{
+    const item=savedDocument?.items.find(item=>item.id===id);
+    const label=item?.text?.slice(0,32);
+    if(item?.kind!=="frame")return label || id;
+    return (label || (item.w===item.h?"方形":item.w>item.h?"横向":"竖向"))+" · "+position(item.w)+" × "+position(item.h);
+  };
   const locate=(id:string,label:string)=>desk && currentRevision===revision &&
     <button type="button" className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
       aria-label={"在画布中定位"+label} onClick={()=>desk.locate(id)}><LocateFixed size={15}/></button>;
@@ -595,6 +611,11 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
           :<><p className="font-medium">继续{follow?"画布任务":"原对话"} · 版本 {parentRevision}</p>{continueSummary}</>}
         {!edit && <p role="alert">选区或角度与原要求冲突。请核对选择，或解除关联后重新提交。</p>}
         {candidateId && <p>已指定 {row?.candidates?.find(item=>item.id===candidateId)?.label} · {candidateId}</p>}
+        {originalProduct && !sourceStale && <div className="space-y-1">
+          <p>续作需要原对话的商品。引用后仍只预演选定的文字。</p>
+          <button type="button" className={button} disabled={frozen || !savedDocument || !!desk?.stale}
+            onClick={()=>desk?.bind([originalProduct.id])}>引用原商品 · {objectName(originalProduct)}</button>
+        </div>}
         {requery && <p role="status">沿用原目标，在版本 {revision} 重新查找。旧候选和审批已失效。</p>}
         {outdated && <p role="status">画布已更新，旧候选和审批已失效。</p>}
       </div>}
@@ -623,7 +644,7 @@ export function SolObjectPanel({workspaceId,projectId,userId,readOnly,revision,s
               {locate(item.id,item.label)}
             </li>)}
           </ol>}
-          {!follow && <button type="button" className={button} disabled={frozen} onClick={()=>continueFrom(row)}>
+          {!follow && !chooseText && <button type="button" className={button} disabled={frozen} onClick={()=>continueFrom(row)}>
             {row.question?"回答上次问题":"继续这项画布任务"}</button>}
         </> : row.question && <p>画布已更新，旧候选已失效。请按当前版本重新查找。</p>}
       </div>}

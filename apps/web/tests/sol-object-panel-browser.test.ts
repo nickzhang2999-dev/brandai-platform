@@ -359,6 +359,55 @@ it.skipIf(!process.env.TEST_CHROME)("binds one visual consent to the selection a
   });
 }, 30_000);
 
+it.skipIf(!process.env.TEST_CHROME)("shows same-named text by frame and restores the brief product only by explicit choice",async()=>{
+  const {emptyOwnedDocument}=await import("../src/lib/owned-canvas-model");
+  const briefId="spb_"+"e".repeat(64),goal="双稿排版",message="先列出「夏日随行」让我选择，选定后改为「清风徐来」。";
+  const brief={id:briefId,mutationId:randomUUID(),target:{shapeId:car.id,assetSha256:car.assetSha256},
+    product:"商品原件",brand:"样本",contextRevision:1,documentRevision:3,status:"SUCCEEDED",error:null,
+    createdAt:new Date().toISOString(),result:null,
+    planningRecord:{skill:"targeted-revision/v1",planner:"dsh",parentId:null,lastSequence:1,toolReads:[]},
+    conversation:{message:goal,audience:"通勤族",question:null,resumed:false,reusedDirection:false}};
+  const box={x:0,y:0,w:800,h:800,rotation:0,opacity:1};
+  const frames=[{...box,id:"shape:square",kind:"frame"},{...box,id:"shape:wide",kind:"frame",x:900,w:1200}];
+  const titles=frames.map((frame,i)=>({...box,x:frame.x+20,y:60,w:200,h:40,frameId:frame.id,
+    id:"shape:title"+i,kind:"text",text:"夏日随行"}));
+  const listing=SolCanvasTaskView.parse({...task,status:"SUCCEEDED",message,editIntent:{message},sourceBriefId:briefId,
+    parentTaskId:briefId,goal,selectedIds:[car.id],question:"请选择要修改的一处。",
+    candidates:titles.map(item=>({...item,parentId:item.frameId,label:item.text}))});
+  let current=listing;
+  await require("./sol-panel-browser.cjs")({
+    workspaceId,projectId,userId,endpoint,objectPanel:true,objectDesk:"candidate",scope:{revision:task.revision,selectedIds:[]},
+    savedDocument:{...emptyOwnedDocument(),items:[car,...frames,...titles]},
+    handler:async(req:Request)=>{
+      if(req.method==="GET")return Response.json(new URL(req.url).searchParams.has("canvasSource")?brief:current);
+      const body=SolCanvasTaskRequest.parse(await req.json());
+      current=SolCanvasTaskView.parse({...task,id:"sco_"+"3".repeat(64),status:"SUCCEEDED",mutationId:body.mutationId,
+        parentTaskId:listing.id,sourceBriefId:briefId,goal,message:body.message,recommendation:"选定范围已核对。"});
+      return Response.json(current);
+    },
+    exercise:async(page:Page,requests:unknown[])=>{
+      const panel=page.getByRole("region",{name:"Sol 画布设计"});
+      const pick=panel.getByRole("button",{name:/2\. 夏日随行.*横向.*1200 × 800/});
+      await pick.waitFor();
+      await page.reload();
+      await panel.getByRole("button",{name:/1\. 夏日随行.*方形.*800 × 800/}).waitFor();
+      await pick.click();
+      const send=panel.getByRole("button",{name:"准备画布操作"});
+      const bind=panel.getByRole("button",{name:/引用原商品/});
+      await bind.waitFor();
+      expect(await send.isDisabled()).toBe(true);
+      expect(await pick.getAttribute("aria-pressed")).toBe("true");
+      await bind.click();
+      expect(requests).toHaveLength(0);
+      await send.click();
+      await panel.getByText("选定范围已核对。").waitFor();
+      expect(requests).toMatchObject([{parentTaskId:listing.id,candidateId:titles[1]!.id,
+        selectedIds:[car.id],revision:task.revision,message:"按原要求修改我指定的对象。"}]);
+      expect(requests[0]).not.toHaveProperty("inspect");
+    },
+  });
+},30_000);
+
 it.skipIf(!process.env.TEST_CHROME)("links an explicit conversation and reopens ordered candidates without carrying visual consent",async()=>{
   const briefId="spb_"+"b".repeat(64),goal="给通勤水杯设计两处标题";
   const id="sco_"+"a".repeat(64),question="要改哪处标题？";

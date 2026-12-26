@@ -25,7 +25,7 @@ type DeliveryTurn={unbound?:boolean;noGate?:boolean;denied?:boolean;nativeCanvas
 function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair?:boolean;correction?:unknown;budget?:number;visualSource?:string;
   message?:string;inspection?:{error:boolean;outcome:string|null};reviewOnly?:true;inspiration?:ReturnType<typeof inspirationContext>;
   deliveryTurn?:DeliveryTurn;extraTool?:string;loaded?:string;withoutObjectTools?:boolean;continuation?:boolean;skipCanvas?:boolean;
-  previewResult?:"ok"|"no_change"}={}){
+  previewResult?:"ok"|"no_change";objectQuestion?:string}={}){
   vi.stubEnv("SOL_DSH_EXECUTABLE","fixture");
   const record=vi.fn<ExecutionJournal["record"]>().mockResolvedValue(undefined);
   const claimRepair=vi.fn(async()=>true);
@@ -88,7 +88,8 @@ function replay(options:{vision?:SolObservation["vision"];answer?:unknown;repair
       vision:options.vision??(turn?{versionId:null,checkedHash:null,evidence:[]}:vision)},
     options.budget??4,new AbortController().signal,undefined,undefined,{record,claimRepair},false,
     options.withoutObjectTools?undefined:options.inspiration?{inspiration:options.inspiration}:{reviewOnly:options.reviewOnly,previewObjects,hasPreview:id=>options.previewResult!=="no_change" && id===previewId,
-      ...(turn && {queryObjects,deliverySource:turn.unbound?undefined:target.shapeId,acceptDelivery:turn.noGate?undefined:acceptDelivery})});
+      ...(turn && {queryObjects,objectQuestion:()=>readId && options.objectQuestion,
+        deliverySource:turn.unbound?undefined:target.shapeId,acceptDelivery:turn.noGate?undefined:acceptDelivery})});
   return {result,frames,record,claimRepair,previewObjects,queryObjects,acceptDelivery};
 }
 
@@ -114,6 +115,29 @@ it("presents an ordered, text-only evidence set for two same-titled references w
   expect(prompt).not.toMatch(/a-观察-one|b-观察-two|private-url|private-source|internal-a|internal-b|search_references|search_omni_methods/);
 });
 const currentPreview={primarySkill:"targeted-revision",previewId};
+const chooseTurn={message:"同名标题请先问我。",loaded:"targeted-revision",continuation:true,
+  objectQuestion:"请选择要修改的一处。",deliveryTurn:{unbound:true},
+  answer:{primarySkill:"targeted-revision",question:"错误候选",candidates:["shape:made-up"],approved:true}};
+it("keeps a host-verified question without promoting model candidates, permissions or a second dispatch",async()=>{
+  const {result,frames,record,claimRepair,previewObjects}=replay(chooseTurn);
+  const value=await result;
+  expect(value).toMatchObject({kind:"review",review:{question:chooseTurn.objectQuestion,editInstruction:null},audit:{providerCalls:3}});
+  expect(JSON.stringify(value)).not.toMatch(/made-up|错误候选|approved|objectPreviewId/);
+  expect(frames).toHaveLength(1);
+  expect(record).toHaveBeenCalledWith(expect.objectContaining({kind:"repair_outcome",result:"local",dispatchRecorded:false}),false);
+  expect(claimRepair).not.toHaveBeenCalled();
+  expect(previewObjects).not.toHaveBeenCalled();
+});
+it.each([{deliveryTurn:{unbound:true,query:"receipt-only" as const}},{deliveryTurn:{unbound:true,query:"snapshot" as const}},
+  {deliveryTurn:{unbound:true,query:"missing-receipt" as const}},{objectQuestion:undefined},{skipCanvas:true},
+  {extraTool:"preview_objects",previewResult:"no_change" as const},{extraTool:"prepare_edit"},{vision}])(
+  "never substitutes a choice for missing evidence, an attempted action or a rendered review %#",async override=>{
+    const {result,frames,record}=replay({...chooseTurn,...override});
+    await expect(result).rejects.toThrow();
+    expect(frames).toHaveLength(2);
+    expect(frames[1]).toMatchObject({repairOnly:true,callBudget:1});
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({kind:"repair_outcome",result:"invalid",dispatchRecorded:true}),true);
+  });
 const previewTurn={message:"只移动当前物体",loaded:"targeted-revision",extraTool:"preview_objects",budget:3};
 const imageTurn={message:"背景换成公路，参考越野车的宣传海报。车身颜色不好看 换一个",loaded:"targeted-revision",
   extraTool:"prepare_edit",vision:{versionId:null,checkedHash:null,evidence:[]},

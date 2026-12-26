@@ -11,6 +11,8 @@ metadata:
 
 本轮开放对象预演且没有 prepare_edit 时，只按本节操作。用 query_objects 查找和读取对象，用 lastExecution 核对上次保存的版本。用 preview_objects 预演已授权的现有对象修改。只有最后一次预演成功后才能交回该次的 previewId。遇到拒绝时根据具体原因修正，未获授权的操作不重试。预演要等设计师确认才能保存。
 
+遇到同名文字，用户要求先选择时，用 query_objects 的 find 按文字原文查找，必要时翻页。候选和画框位置由画布展示。只返回 {"primarySkill":"targeted-revision","question":"请选择要修改的文字。"}，不添加候选字段，不提前预演。收到 continuation.candidateId 后，按 editRequest 对指定对象预演。仅换文字时用 text 操作，照录新文案，保留位置和样式。
+
 替换照片里的场景、改变成品照片中某个物体的颜色等要求需要修改图像内容。不要用移动整张图或叠加色块代替。请用 question 询问是否选择原图后转到「对话改图」，不要声称已经改图，也不要返回 editInstruction、layerChange 或编造预演编号。仅需要建议时按本轮协议返回 recommendation。
 
 ## 选定作品和独立图层

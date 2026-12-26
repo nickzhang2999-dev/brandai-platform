@@ -817,6 +817,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
     let archiveTurn:"locate"|"edit"|undefined;
     let titleId="";
     const archiveReads:string[]=[],editObservations:string[]=[];
+    const titlePreviews:string[]=[];
     const canvasObservations:string[]=[];
     const operations=[{id:scope.target.shapeId,action:"move",dx:32,dy:0}];
     if(skill==="brand-guidance"){
@@ -913,7 +914,17 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         steps.length=0;
         steps.push(["skill",{name:"targeted-revision"}],["observe_canvas",{}],["read_work_result",{}],
           ["query_objects",{mode:"find",kind:"text",text:"活动标题"}]);
-        if(archiveTurn==="edit")steps.push(["preview_objects",{operations:[{id:titleId,action:"text",value:"午后清风"}]}]);
+        if(archiveTurn==="locate"){
+          // A later frame lookup must not replace the two real matches. The
+          // model cannot supply candidates, even on a text-only correction.
+          steps.push(["query_objects",{mode:"read",id:titleId}],["query_objects",{mode:"find",kind:"frame"}]);
+        }else{
+          const title={id:titleId,action:"text",value:"午后清风"};
+          steps.push(["preview_objects",{operations:[{...title,value:"自行发挥的标题"}]}],
+            ["preview_objects",{operations:[title,{id:titleId,action:"move",dx:12,dy:0}]}],
+            ["preview_objects",{operations:[title]}]);
+          if(i>=5)titlePreviews.push(toolReceipts.at(-1)!);
+        }
         if(i===2 && archiveTurn==="edit")editObservations.push(toolReceipts.at(-1)!);
         if(i===3)archiveReads.push(toolReceipts.at(-1)!);
       }
@@ -922,7 +933,7 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
         toolReceipts.some(receipt => layoutNotes.every(note => receipt.includes(note)));
       const items=[{title:"第一项",direction:"商品正面，保留标志",scene,ratio:"4:5"},{title:"第二项",direction:"细节特写",scene,ratio:"16:9"}];
       const layoutFact=toolReceipts.some(receipt=>receipt.includes("members") && receipt.includes("align-center") && receipt.includes("frame"));
-      const result=archiveTurn==="locate" ? {primarySkill:"targeted-revision",question:"两处活动标题要改哪一个？"} :
+      const result=archiveTurn==="locate" ? {primarySkill:"targeted-revision",question:"模型列出的对象",candidates:[{id:"shape:invented"}]} :
         archiveTurn==="edit" ? {primarySkill:"targeted-revision",recommendation:"只改第二稿标题。",
           previewId:toolReceipts.at(-1)?.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/)?.[0]} :
         canvasTurn ? {primarySkill:"targeted-revision",recommendation:"只移动原商品。",
@@ -1330,11 +1341,27 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
               mutationId:randomUUID(),canvas:await encodeOwnedCanvas(manual)});
             const commandBase={action:"plan-objects",revision:edited.revision,selectedIds:[scope.target.shapeId]};
             archiveTurn="locate";
-            const ask=await submitSolObjects(ws,p.id,owner,{...commandBase,message:"将活动标题改为午后清风",
+            const message="请先列出两处「活动标题」让我选择，指定后只把该处文字改为「午后清风」，其他对象和排版不动。";
+            const ask=await submitSolObjects(ws,p.id,owner,{...commandBase,message,
               mutationId:randomUUID(),parentTaskId:row.id,requery:true});
             await runSolObjects(ask.id);
             const answer=await readSolObjects(ws,p.id,owner,ask.id);
-            expect(answer,answer?.error??"archive question").toMatchObject({status:"SUCCEEDED",candidates:[{id:left},{id:titleId}]});
+            expect(answer,answer?.error??"archive question").toMatchObject({status:"SUCCEEDED",sourceBriefId:row.id,
+              editIntent:{message},question:expect.stringContaining("选择"),candidates:[{id:left},{id:titleId}]});
+            expect(answer?.preview).toBeUndefined();
+            expect(answer?.recoverablePreviewId).toBeUndefined();
+            const lookup=await prisma.asyncTask.findUniqueOrThrow({where:{id:ask.id}});
+            expect(lookup.inputJson).toMatchObject({modelSteps:7,executionEvidence:expect.arrayContaining([
+              expect.objectContaining({event:expect.objectContaining({kind:"invalid_output"})}),
+              expect.objectContaining({event:expect.objectContaining({kind:"repair_outcome",result:"local",dispatchRecorded:false})}),
+            ])});
+            const beforeChoice=modelRequests;
+            for(const candidateId of [undefined,scope.target.shapeId,"shape:invented"]){
+              await expect(submitSolObjects(ws,p.id,owner,{...commandBase,message:"第二个",
+                mutationId:randomUUID(),parentTaskId:ask.id,candidateId})).rejects.toMatchObject({status:409});
+            }
+            expect(modelRequests).toBe(beforeChoice);
+            expect((await readEditorDocument(ws,p.id,owner)).revision).toBe(edited.revision);
             archiveTurn="edit";
             const choose=await submitSolObjects(ws,p.id,owner,{...commandBase,message:"第二个",
               mutationId:randomUUID(),parentTaskId:ask.id,candidateId:titleId});
@@ -1343,7 +1370,12 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
             expect(ready,ready?.error??"archive preview").toMatchObject({status:"SUCCEEDED",sourceBriefId:row.id,
               goal:expect.stringContaining(term),preview:{changes:[{after:{id:titleId,text:"午后清风"}}]}});
             expect(editObservations).toHaveLength(1);
-            for(const required of [term,"editRequest","将活动标题改为午后清风",titleId])
+            expect(titlePreviews).toHaveLength(3);
+            for(const denied of titlePreviews.slice(0,2)){
+              expect(denied).toContain("candidate_mismatch");
+              expect(denied).not.toContain("previewId");
+            }
+            for(const required of [term,"editRequest",message,titleId])
               expect(editObservations[0]).toContain(required);
             expect(archiveReads).toHaveLength(2);
             for(const packet of archiveReads){
@@ -1355,6 +1387,17 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
               expect(packet).not.toMatch(/\/api\/workspaces|storageKey|objectKey/);
             }
             const accept=()=>approveSolObjects(ws,p.id,owner,{action:"approve-objects",id:choose.id,previewId:ready!.preview!.previewId});
+            // Even a self-consistent checkpoint from an older worker cannot
+            // replace the explicit copy or move the selected title as a side effect.
+            const savedPlan=await prisma.asyncTask.findUniqueOrThrow({where:{id:choose.id}});
+            const input=JSON.parse(JSON.stringify(savedPlan.inputJson)),result=JSON.parse(JSON.stringify(savedPlan.resultJson));
+            const drift=structuredClone(result.preview);
+            drift.operations.push({id:titleId,action:"move",dx:12,dy:0});
+            drift.changes[0].after.x+=12;
+            await prisma.asyncTask.update({where:{id:choose.id},data:{inputJson:{...input,canvasCheckpoint:drift},
+              resultJson:{...result,preview:drift}}});
+            await expect(accept()).rejects.toMatchObject({status:409});
+            await prisma.asyncTask.update({where:{id:choose.id},data:{inputJson:input,resultJson:result}});
             const secondAsset=before.modules[1]!.image.assetId;
             await prisma.asset.update({where:{id:secondAsset},data:{deprecatedAt:new Date()}});
             await expect(accept()).rejects.toMatchObject({status:409});
@@ -1366,6 +1409,8 @@ function currentDesignerTurn(messages:{role:string;content:unknown}[]) {
             const reopened=await readEditorDocument(ws,p.id,owner);
             expect(reopened.revision).toBe(edited.revision+1);
             const restored=await decodeOwnedCanvas(reopened.canvas!);
+            const baseline=await decodeOwnedCanvas(edited.canvas!);
+            expect(restored.items).toEqual(baseline.items.map(item=>item.id===titleId?{...item,text:"午后清风"}:item));
             expect(restored.items.find(i=>i.id===scope.target.shapeId)?.x).toBe(72);
             expect(restored.items.find(i=>i.id===left)?.text).toBe("活动标题");
             expect(restored.items.find(i=>i.id===titleId)?.text).toBe("午后清风");

@@ -10,6 +10,14 @@ function summary(item:OwnedCanvasItem,page:string) {
   return {id:item.id,kind:item.kind,parentId:item.groupId ?? item.frameId ?? page,frameId:item.frameId ?? null,
     label:item.text?.slice(0,80) ?? item.shape ?? (item.imageNumber ? "图片 "+item.imageNumber : item.kind)};
 }
+export function solObjectCandidates(doc:OwnedCanvasDocument,ids:readonly string[]){
+  const byId=new Map(doc.items.map(item=>[item.id,item]));
+  const flags=getSceneFlags(doc.items);
+  return ids.flatMap(id=>{
+    const item=byId.get(id),state=flags.get(id);
+    return item && state && !state.hidden && !state.locked ? [{...summary(item,doc.pageId),x:item.x,y:item.y}] : [];
+  });
+}
 function layoutParent(items:OwnedCanvasItem[],item:OwnedCanvasItem){
   if(item.rotation || item.groupId || !item.frameId || ["frame","stroke"].includes(item.kind))return;
   return items.find(i=>i.id===item.frameId && i.kind==="frame" && !i.rotation && !i.groupId);
