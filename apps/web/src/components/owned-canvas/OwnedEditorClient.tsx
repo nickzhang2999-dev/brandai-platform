@@ -2,7 +2,7 @@
 
 import { useBoundedTaskPoll, TASK_POLL_PAUSED_MESSAGE } from "../../lib/use-bounded-task-poll";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { StudioMaterial, resolveGenerationSize, type EditorDocumentView } from "@brandai/contracts";
 import { NovartApiError } from "../../lib/novart-api-client";
 import { ownedCanvasEngine } from "../../lib/owned-canvas-engine";
@@ -13,16 +13,11 @@ import { WritingWorkbench, type WritingWorkbenchHandle } from "../writing-workbe
 import writingLayout from "./owned-writing-layout.module.css";
 import { importWritingReferences } from "./owned-writing-bridge";
 import { placeWritingDocument } from "./owned-copywriting-placement";
-import { OwnedWorkflowPanel } from "./OwnedWorkflowPanel";
 import { OwnedGenerationCard } from "./OwnedGenerationCard";
-import { OwnedLayerPanel } from "./OwnedLayerPanel";
 import { OwnedConversationPanel, type OwnedConversationHandle } from "./OwnedConversationPanel";
 import { ownedConversationSelectedIds } from "./owned-conversation-decisions";
 import { selectedOwnedConversationReferences } from "./owned-conversation-references";
-import { OwnedBrandMaterialsDrawer } from "./OwnedBrandMaterialsDrawer";
 import { OwnedProjectSidebar } from "./OwnedProjectSidebar";
-import { OwnedImageResize } from "./OwnedImageResize";
-import { OwnedImageMask } from "./OwnedImageMask";
 import { OWNED_LAYER_REPAIR_INSTRUCTION, requireOwnedLayerRepairMaterial, requireOwnedLayerRepairSource } from "./owned-layer-repair";
 import { StudioImageToolInput, type StudioImageToolCapabilities } from "@brandai/contracts";
 import type { z } from "zod";
@@ -36,8 +31,14 @@ import { takeReadyGenerationImages } from "./owned-generation-autoinsert";
 import { nextOwnedImagePosition } from "./owned-image-placement";
 import { createOwnedEditorApi, type Material, type UploadTask, type GenerationTask, type PersistentImage, type GenerationInput, type WorkflowInput, type DecompositionTask } from "./owned-editor-api";
 
+const OwnedLayerPanel = lazy(() => import("./OwnedLayerPanel").then(module => ({ default: module.OwnedLayerPanel })));
+const OwnedBrandMaterialsDrawer = lazy(() => import("./OwnedBrandMaterialsDrawer").then(module => ({ default: module.OwnedBrandMaterialsDrawer })));
+const OwnedImageMask = lazy(() => import("./OwnedImageMask").then(module => ({ default: module.OwnedImageMask })));
+const OwnedImageResize = lazy(() => import("./OwnedImageResize").then(module => ({ default: module.OwnedImageResize })));
+const OwnedWorkflowPanel = lazy(() => import("./OwnedWorkflowPanel").then(module => ({ default: module.OwnedWorkflowPanel })));
+
 type InitialTask = { kind: "STUDIO_UPLOAD" | "STUDIO_GENERATION" | "STUDIO_DECOMPOSITION"; id: string };
-export type OwnedEditorClientProps = { workspaceId: string; projectId: string; userId: string; readOnly?: boolean; projectName?: string; initialTask?: InitialTask; initialSurface?: "canvas" | "writing"; writingTaskId?: string };
+export type OwnedEditorClientProps = { workspaceId: string; projectId: string; userId: string; readOnly?: boolean; initialDocument?: EditorDocumentView; projectName?: string; initialTask?: InitialTask; initialSurface?: "canvas" | "writing"; writingTaskId?: string };
 type ProductApi = ReturnType<typeof createOwnedEditorApi>;
 const { decodeDocument: decodeOwnedCanvas, encodeDocument: encodeOwnedCanvas, serializeDocument: serializeOwnedDocument,
   exportPng: exportOwnedPng, exportSvg: exportOwnedSvg, getBounds: getOwnedBounds } = ownedCanvasEngine;
@@ -48,7 +49,8 @@ const mergeTask = <T,>(items: T[], item: T, identity: (value: T) => string) => [
 const button = "rounded-full border border-border bg-card px-3 py-2 text-xs text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40";
 const headerButton = "shrink-0 whitespace-nowrap rounded-full border border-border bg-card px-2 py-2 text-xs text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40 sm:px-3";
 
-export function OwnedEditorClient({ workspaceId, projectId, userId, readOnly = false, projectName = "创作项目", initialTask, initialSurface = "canvas", writingTaskId }: OwnedEditorClientProps) {
+export function OwnedEditorClient({ workspaceId, projectId, userId, initialDocument, readOnly = false, projectName = "创作项目", initialTask, initialSurface = "canvas", writingTaskId }: OwnedEditorClientProps) {
+  const firstLoad = useRef({ userId, initialDocument });
   const [document, setDocument] = useState<OwnedCanvasDocument | null>(null);
   const [view, setView] = useState<EditorDocumentView | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("loading");
@@ -123,6 +125,11 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, readOnly = f
   const [pendingUpload, setPendingUpload] = useState(false);
   const [pollPaused, setPollPaused] = useState(false);
   const hasActiveGeneration = generations.some(activeGeneration);
+  const activeRequest = useRef<string | null>(null), quietTicks = useRef(0);
+  useEffect(() => {
+    const active = generations.filter(activeGeneration);
+    activeRequest.current = active.length === 1 ? active[0]!.requestId : null;
+  }, [generations]);
   const generationPoll = useBoundedTaskPoll({ taskKey: hasActiveGeneration ? JSON.stringify([workspaceId, userId, projectId]) : null, active: hasActiveGeneration });
   const { timedOut: generationPollTimedOut, expired: generationPollExpired, remaining: generationPollRemaining, resume: resumeGenerationPoll } = generationPoll;
   const apiRef = useRef<ProductApi | null>(null), alive = useRef(false), docRef = useRef<OwnedCanvasDocument | null>(null);
@@ -313,11 +320,31 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, readOnly = f
     })();
   }, [projectId, generations, canEdit, insertImage, changeDocument, placementRetry]);
 
-  const refresh = useCallback(async (quiet = false) => {
+  const refresh = useCallback(async (quiet = false, reconcile = false) => {
     const api = apiRef.current;
     if (!api || refreshBusy.current) return;
     refreshBusy.current = true; if (!quiet) { setRefreshing(true); resumeGenerationPoll(); setPollPaused(false); }
     try {
+      // Narrow only background ticks. Focus, recovery and completion still
+      // reconcile the full list. Never submit a job to refresh its status.
+      if (!quiet || reconcile) quietTicks.current = 0;
+      // Reconcile periodically even for a long-running task started in another tab.
+      const id = quiet && !reconcile && ++quietTicks.current % 5 !== 0 && !generationOperation.current && activeRequest.current;
+      if (id) {
+        try {
+          const task = await api.getGeneration(id);
+          if (alive.current && apiRef.current === api) {
+            setGenerations(current => current.map(row => row.requestId === id && activeGeneration(row) ? task : row));
+          }
+          return;
+        } catch (error) {
+          if (!alive.current || apiRef.current !== api) return;
+          if (!(error instanceof NovartApiError) || error.status !== 404) {
+            setNotice(messageOf(error)); setPollPaused(true); return;
+          }
+          // If a single receipt disappeared, reconcile via the normal list.
+        }
+      }
       const values = await Promise.allSettled([quiet ? undefined : api.listMaterials(), quiet ? undefined : api.listUploads(), api.listGenerations()]);
       if (!alive.current || apiRef.current !== api) return;
       if (values[0].status === "fulfilled" && values[0].value) setMaterials(values[0].value);
@@ -366,7 +393,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, readOnly = f
       return saved.revision;
     } });
     projectContextRef.current = contextSession; const stopContext = contextSession.subscribe(setProjectContextState); setUseProjectContext(null);
-    setGenerations([]); setMaterials([]); setUploads([]); setLayerTasks([]);
+    activeRequest.current = null; setGenerations([]); setMaterials([]); setUploads([]); setLayerTasks([]);
     setSaveState("loading"); setSaveError(""); setDocument(null); setView(null); docRef.current = null; viewRef.current = null; sequence.current = 0; savedSequence.current = 0;
     pendingSave.current = null; saveBlocked.current = false;
     placementBusy.current = false; saveBusy.current = false; refreshBusy.current = false; uploadBusy.current = false; generationBusy.current = false; handoffBusy.current = false; taskFocusBusy.current = false;
@@ -391,7 +418,9 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, readOnly = f
         setNotice("上次创作的提交结果还没确认。原请求已保留，请到任务记录查看，或点“检查上次生成”；不会自动重新提交。");
       }
     } catch (error) { setGenerationRecoveryBlocked(true); setNotice(messageOf(error)); }
-    void api.session.load().then(async result => {
+    const seed = firstLoad.current.userId === userId ? firstLoad.current.initialDocument : undefined;
+    firstLoad.current.initialDocument = undefined;
+    void api.session.load(seed).then(async result => {
       const decoded = await decodeOwnedCanvas(result.canvas);
       const loaded = !readOnlyRef.current && !result.readOnly ? assignOwnedImageNames(decoded) : decoded;
       if (!alive.current || apiRef.current !== api) return;
@@ -570,7 +599,7 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, readOnly = f
     if (!hasActiveGeneration) return;
     const foreground = () => {
       if (window.document.hidden) return;
-      resumeGenerationPoll(); setPollPaused(false); void refresh(true);
+      resumeGenerationPoll(); setPollPaused(false); void refresh(true, true);
     };
     window.document.addEventListener("visibilitychange", foreground);
     window.addEventListener("online", foreground);
@@ -970,12 +999,12 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, readOnly = f
         onInsert={material => insertImage(material)} onNotice={setNotice} onBrandRules={() => { setPanel("settings"); if (!workflowRef.current?.snapshot().dirty) void refreshWorkflow(); }} />}
       <main className="relative min-h-0 min-w-0 flex-1">
         {document ? <OwnedCanvas key={projectId} document={document} focusImageId={focusImageId} clipboardScope={`${userId}:${workspaceId}:${projectId}`} onChange={changeDocument} readOnly={!canEdit} onUploadFiles={uploadFiles} onOpenMaterials={() => setPanel("materials")} onReplaceImage={replaceImage} pngExportControl={pngExportControl} originalDownloadUrl={item => item.assetId ? `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(item.assetId)}/raw` : undefined} onExport={(format, scope) => exportDocument(format, scope)} onSelectionChange={ids => { if (ids.length !== 1) { targetChoice.current++; setTargetResolving(false); } setSelectedIds(ids); }} onImageSelect={id => void chooseCanvasTarget(id)} onImageAction={(action, ids) => void imageAction(action, ids)} imageTools={imageTools} /> : <div className="grid h-full place-content-center text-sm text-muted-foreground">{saveError ? "画布未能打开，原数据没有被修改。" : "正在读取项目…"}</div>}
-        {resizingImage && document && <OwnedImageResize document={document} item={resizingImage} readOnly={!canEdit} onClose={() => setResizingImage(null)} onStore={async (file, sourceShapeId) => { if (!writableRef.current || uploadOperation.current || uploadBusy.current) throw new Error("请先确认正在上传的图片。"); uploadOperation.current = { file, sourceShapeId, mutationId: crypto.randomUUID() }; setPendingUpload(true); const completed = await runUpload(); if (!completed) throw new Error("上传结果尚未确认，图片文件仍保留，请在任务中继续读取。"); }} />}
-        {maskingImage && <OwnedImageMask key={`${maskingImage.item.id}:${maskingImage.material.assetSha256}:${maskingImage.decompositionRequestId ?? "general"}`} source={maskingImage.material} name={`图片${maskingImage.item.imageNumber ?? ""}`} readOnly={!canEdit}
+        {resizingImage && document && <Suspense fallback={null}><OwnedImageResize document={document} item={resizingImage} readOnly={!canEdit} onClose={() => setResizingImage(null)} onStore={async (file, sourceShapeId) => { if (!writableRef.current || uploadOperation.current || uploadBusy.current) throw new Error("请先确认正在上传的图片。"); uploadOperation.current = { file, sourceShapeId, mutationId: crypto.randomUUID() }; setPendingUpload(true); const completed = await runUpload(); if (!completed) throw new Error("上传结果尚未确认，图片文件仍保留，请在任务中继续读取。"); }} /></Suspense>}
+        {maskingImage && <Suspense fallback={null}><OwnedImageMask key={`${maskingImage.item.id}:${maskingImage.material.assetSha256}:${maskingImage.decompositionRequestId ?? "general"}`} source={maskingImage.material} name={`图片${maskingImage.item.imageNumber ?? ""}`} readOnly={!canEdit}
           {...(maskingImage.decompositionRequestId ? { title: "修复分层原图背景", initialInstruction: OWNED_LAYER_REPAIR_INSTRUCTION,
             description: "请涂抹需要移除的主体和投影，未涂抹区域保持原始像素。遮挡处依据周围内容推断，需核对纹理与结构；结果另存新版本，原图与现有图层保留。" } : {})}
           onClose={() => setMaskingImage(null)} onSubmit={(mask, instruction) => submitImageTool("inpaint", maskingImage.item.id, mask, instruction,
-            { assetId: maskingImage.material.assetId, assetSha256: maskingImage.material.assetSha256, decompositionRequestId: maskingImage.decompositionRequestId })} />}
+            { assetId: maskingImage.material.assetId, assetSha256: maskingImage.material.assetSha256, decompositionRequestId: maskingImage.decompositionRequestId })} /></Suspense>}
       </main>
       <aside aria-label="创作面板" hidden={!panel || surface === "writing"} className={(panel && surface !== "writing" ? "flex " : "hidden ") + "absolute inset-y-0 right-0 z-20 w-[min(380px,92vw)] flex-col border-l border-border bg-card shadow-lg md:relative md:w-[360px] md:shrink-0 md:shadow-none"}>
         <div className="flex items-center border-b border-border px-2" role="tablist" aria-label="创作方式">
@@ -999,15 +1028,15 @@ export function OwnedEditorClient({ workspaceId, projectId, userId, readOnly = f
           <header className="flex shrink-0 items-center justify-between border-b border-border p-4"><h2 className="text-sm font-semibold">{panel === "layers" ? "图片分层" : panel === "materials" ? "品牌素材" : panel === "settings" ? "素材与画框" : "任务记录"}</h2><button aria-label="关闭工具窗口" onClick={() => setPanel("generate")}>×</button></header>
           <div className="min-h-0 space-y-3 overflow-y-auto p-4">
             {!!notice && panel && panel !== "generate" && <p role="status" className="text-xs leading-6" data-testid="owned-notice">{notice}</p>}
-            {<div hidden={panel !== "layers"}><OwnedLayerPanel key={projectId} api={apiRef.current} workspaceId={workspaceId} projectId={projectId} userId={userId} document={document} selectedIds={selectedIds} readOnly={!canEdit} onPrepare={prepareLayers} onPlace={insertLayers} onTasks={setLayerTasks}
-              backgroundRepair={{ available: imageTools?.inpaint.available ?? false, reason: imageTools?.inpaint.reason ?? (!imageTools ? "正在确认背景修复能力…" : null), pending: pendingImageTool || pendingGeneration || submitting || generationRecoveryBlocked, onRepair: repairLayerBackground }} /></div>}
+            {<div hidden={panel !== "layers"}><Suspense fallback={null}><OwnedLayerPanel key={projectId} api={apiRef.current} workspaceId={workspaceId} projectId={projectId} userId={userId} document={document} selectedIds={selectedIds} readOnly={!canEdit} onPrepare={prepareLayers} onPlace={insertLayers} onTasks={setLayerTasks}
+              backgroundRepair={{ available: imageTools?.inpaint.available ?? false, reason: imageTools?.inpaint.reason ?? (!imageTools ? "正在确认背景修复能力…" : null), pending: pendingImageTool || pendingGeneration || submitting || generationRecoveryBlocked, onRepair: repairLayerBackground }} /></Suspense></div>}
             <span className="sr-only" data-testid="owned-draft-status" data-draft-state={draft.state}>{draft.error || draft.state}</span>
             {draft.blocked && <p role="alert" className="text-xs">{draft.error || "旧需求正在恢复。"}<button className="ml-2 underline" disabled={!canEdit} onClick={() => void draft.retry().catch(error => setNotice(messageOf(error)))}>检查需求保存</button></p>}
             {panel === "settings" && <>
-              <OwnedWorkflowPanel conversationOnly key={projectId} state={workflowState} document={document} selectedIds={selectedIds} readOnly={!canEdit} frozen={workflowCompleting || pendingGeneration || submitting || generationRecoveryBlocked || !draft.ready || draft.blocked} outputFrameId={outputFrameId} onOutputFrameChange={setOutputFrameId} onCreateOutputFrame={() => { try { createOutputFrame(); } catch (error) { setNotice(messageOf(error)); } }} onChange={changeWorkflow} onSave={() => void workflowRef.current?.save().catch(error => setNotice(messageOf(error)))} onComplete={() => void applyWorkflowToConversation().catch(error => setNotice(messageOf(error)))} onRefresh={() => void refreshWorkflow()} onResolveConflict={choice => { try { workflowRef.current?.resolveConflict(choice); } catch (error) { setNotice(messageOf(error)); } }} />
+              <Suspense fallback={null}><OwnedWorkflowPanel conversationOnly key={projectId} state={workflowState} document={document} selectedIds={selectedIds} readOnly={!canEdit} frozen={workflowCompleting || pendingGeneration || submitting || generationRecoveryBlocked || !draft.ready || draft.blocked} outputFrameId={outputFrameId} onOutputFrameChange={setOutputFrameId} onCreateOutputFrame={() => { try { createOutputFrame(); } catch (error) { setNotice(messageOf(error)); } }} onChange={changeWorkflow} onSave={() => void workflowRef.current?.save().catch(error => setNotice(messageOf(error)))} onComplete={() => void applyWorkflowToConversation().catch(error => setNotice(messageOf(error)))} onRefresh={() => void refreshWorkflow()} onResolveConflict={choice => { try { workflowRef.current?.resolveConflict(choice); } catch (error) { setNotice(messageOf(error)); } }} /></Suspense>
               {prompt && <details><summary className="text-xs">旧版未发送需求</summary><p className="whitespace-pre-wrap text-sm">{prompt}</p><button className={button} disabled={!canEdit} onClick={() => { try { conversationRef.current?.restoreText(prompt); setPanel("generate"); } catch (error) { setNotice(messageOf(error)); } }}>复制到对话</button></details>}
             </>}
-            {panel === "materials" && <OwnedBrandMaterialsDrawer workspaceId={workspaceId} projectId={projectId} userId={userId} readOnly={!canEdit} onClose={() => setPanel("generate")} onInsert={material => insertImage(material)} onReference={addMaterialReference} />}
+            {panel === "materials" && <Suspense fallback={null}><OwnedBrandMaterialsDrawer workspaceId={workspaceId} projectId={projectId} userId={userId} readOnly={!canEdit} onClose={() => setPanel("generate")} onInsert={material => insertImage(material)} onReference={addMaterialReference} /></Suspense>}
 
           </div>
         </section>

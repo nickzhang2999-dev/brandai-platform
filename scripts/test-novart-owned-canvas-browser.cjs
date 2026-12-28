@@ -256,14 +256,34 @@ async function fixtureSettled(condition) {const deadline=Date.now()+10000;while(
   await page.getByTestId('owned-canvas').waitFor();
   const surface=page.getByTestId('owned-canvas');
   if(process.env.NOVART_OWNED_FOREGROUND_ONLY === '1') {
-    stage='generation-foreground-recovery';
+    const single = process.env.NOVART_OWNED_SINGLE_ACTIVE === '1';
+    stage=single?'generation-single-active':'generation-foreground-recovery';
     for (const id of ['one','two']) generations.set(id,{mode:'generate',requestId:id,mutationId:crypto.randomUUID(),projectId:fixture.projectId,generationId:'gen-'+id,status:'RUNNING',progress:null,expiresAt:'2099-01-01T00:00:00.000Z',archiveExpiresAt:null,archiveProcessingExpiresAt:null,displayText:'fixture '+id,resultState:'NOT_REQUESTED',results:[],error:null,archiveError:null,canRetryArchive:false});
+    if (single) Object.assign(generations.get('one'), {status:'FAILED',error:'fixture earlier task'});
     await page.reload(); await page.getByRole('tab',{name:/任务记录/}).click(); await page.locator('[data-task-id="two"]').waitFor();
     await page.clock.install();
     const posts=generationPosts, materialsBefore=materialReads;
     let read=page.waitForResponse(r=>new URL(r.url()).pathname==='/studio/generation');
-    await page.clock.fastForward(4000); await read;
+    await page.clock.fastForward(4000);
+    const firstTick = new URL((await read).url());
+    assert.equal(firstTick.searchParams.get('requestId'), single ? 'two' : null);
     assert.equal(materialReads,materialsBefore,'automatic refresh should not reload materials');
+    if (single) {
+      Object.assign(generations.get('two'), {status:'FAILED',error:'fixture just finished'});
+      const reconciliation = page.waitForResponse(r => {
+        const u = new URL(r.url());
+        return u.pathname === '/studio/generation' && !u.searchParams.has('requestId');
+      });
+      await page.waitForTimeout(120);
+      await page.clock.fastForward(4000); await reconciliation;
+      for (const [id, message] of [['two','fixture just finished'],['one','fixture earlier task']]) {
+        const card=page.locator('[data-task-id="'+id+'"]');
+        await card.getByText('查看详情',{exact:true}).click();
+        await card.getByText(message,{exact:true}).waitFor();
+      }
+      assert.equal(generationPosts,posts); assert.deepEqual(report.errors,[]); assert.deepEqual(report.externalRequests,[]);
+      check('single-active-receipt-then-reconcile-without-resubmit');report.passed=true;return;
+    }
     await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
     await page.clock.fastForward(7*60_000);
     for (const task of generations.values()) Object.assign(task,{status:'FAILED',error:'fixture completed while hidden'});

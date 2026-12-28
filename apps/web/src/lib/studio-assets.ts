@@ -21,8 +21,18 @@ export async function studioAsset(urlPath: string, allowHtml = false) {
   if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("Invalid studio asset path");
   const bytes = await readFile(filename);
   if (bytes.length !== entry.bytes || createHash("sha256").update(bytes).digest("hex") !== entry.sha256) throw new Error("Studio asset checksum mismatch");
-  return { bytes, mime: entry.mime };
+  return { bytes, mime: entry.mime, sha256: entry.sha256 };
 }
+
+// Only called for checksum-verified, public manifest entries. A stale version
+// may resolve to different bytes during a rolling update. Never pin that reply.
+export function studioAssetCacheControl(url: URL, digest: string) {
+  const key = url.pathname === "/novart-product-bootstrap.js" ? "v" : "novart_sha256";
+  return url.search === "?" + key + "=" + digest
+    ? "public, max-age=31536000, immutable"
+    : "no-store";
+}
+
 export function studioHtml(html: string, data: unknown, bootstrapSha256: string) {
   if (typeof bootstrapSha256 !== "string" || !/^[a-f0-9]{64}$/.test(bootstrapSha256)) throw new Error("Invalid studio bootstrap checksum");
   // Delay owned shell scripts until the authenticated bootstrap has installed the

@@ -1,6 +1,6 @@
 import { decodeOwnedCanvas, encodeOwnedCanvas } from "../owned-canvas-codec";
 import { serializeOwnedDocument, type OwnedCanvasDocument } from "../owned-canvas-model";
-import { exportOwnedPng, exportOwnedSvg, getOwnedBounds } from "../owned-canvas-export";
+import { getOwnedBounds, type OwnedExportOptions } from "../owned-canvas-export-scene";
 
 /** Product adapter: the existing native document and export paths remain the
  * sole persistence boundary. Authentication, revisions, uploads and model jobs
@@ -12,8 +12,10 @@ export const ownedCanvasEngine = Object.freeze({
   decodeDocument: decodeOwnedCanvas,
   encodeDocument: encodeOwnedCanvas,
   serializeDocument: serializeOwnedDocument,
-  exportPng: exportOwnedPng,
-  exportSvg: exportOwnedSvg,
+  exportPng: async (doc: OwnedCanvasDocument, options?: OwnedExportOptions) =>
+    (await import("../owned-canvas-export")).exportOwnedPng(doc, options),
+  exportSvg: async (doc: OwnedCanvasDocument, options?: OwnedExportOptions) =>
+    (await import("../owned-canvas-export")).exportOwnedSvg(doc, options),
   getBounds: getOwnedBounds,
   canEdit: (document: OwnedCanvasDocument, readOnly = false) => !readOnly && document.warnings.length === 0,
 });

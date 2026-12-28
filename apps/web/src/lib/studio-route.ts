@@ -2,7 +2,7 @@ import { ZodError } from "zod";
 import { ApiException } from "./api";
 import { studioSession } from "./studio-session";
 import { studioTaskIntent } from "./studio-task-intent";
-import { studioAsset, studioHtml, studioManifest } from "./studio-assets";
+import { studioAsset, studioAssetCacheControl, studioHtml, studioManifest } from "./studio-assets";
 import { readWorkbenchJson } from "./workbench-request";
 import { isWorkbenchSameOrigin } from "./workbench-origin";
 import { EditorDocumentError } from "./editor-document-codec";
@@ -22,7 +22,7 @@ export async function studioRoute(req: Request) {
     // Only immutable manifest-listed scripts/styles/fonts/images are public.
     if (req.method === "GET" && /\.(js|css|png|svg|woff2?|ttf|jpg|webp|json|wasm|wav)$/.test(pathname)) {
       const file = await studioAsset(pathname);
-      return file ? new Response(new Uint8Array(file.bytes), { headers: { ...headers, "Content-Type": file.mime } }) : json({ error: "Not found" }, 404);
+      return file ? new Response(new Uint8Array(file.bytes), { headers: { ...headers, "Content-Type": file.mime, "Cache-Control": studioAssetCacheControl(url, file.sha256) } }) : json({ error: "Not found" }, 404);
     }
     const identity = await studioSession(req, !["/studio", "/studio/", "/compare"].includes(pathname));
     const { user, workspaceId, session } = identity;

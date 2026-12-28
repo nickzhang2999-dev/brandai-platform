@@ -41,19 +41,27 @@ let server,browser,stage='bundle';
   for(const spec of [{name:'desktop-light',width:1440,height:960,fontSize:24},{name:'desktop-dark',width:1440,height:960,fontSize:24,dark:true},{name:'mobile-390',width:390,height:844,fontSize:21}]){
     stage=spec.name;const ctx=await browser.newContext({viewport:{width:spec.width,height:spec.height},locale:'zh-CN',reducedMotion:'reduce'});
     await ctx.route('**/*',route=>{if(new URL(route.request().url()).origin!==origin){report.externalRequests.push(route.request().url());return route.abort();}return route.continue();});
-    const page=await ctx.newPage();page.setDefaultTimeout(10000);page.on('pageerror',error=>report.errors.push({stage,message:error.message}));
+    const page=await ctx.newPage();const logos=[];page.on("request",r=>{if(new URL(r.url()).pathname.startsWith("/brand/"))logos.push(new URL(r.url()).pathname);});page.setDefaultTimeout(10000);page.on('pageerror',error=>report.errors.push({stage,message:error.message}));
     await page.goto(origin+'/login?callbackUrl=%2Fstudio');await page.getByRole('heading',{name:'进入你的品牌视觉工作台',exact:true}).waitFor();
     if(spec.dark)await page.evaluate(()=>document.documentElement.classList.add('dark'));
     assert.equal(await page.getByRole('heading').count(),1);assert.equal(await page.getByText('登录 DeepFlare',{exact:true}).count(),0);
     const view=await page.getByRole('heading').evaluate(n=>({text:n.textContent,fontSize:parseFloat(getComputedStyle(n).fontSize),align:getComputedStyle(n).textAlign,cardWidth:n.parentElement.getBoundingClientRect().width,overflow:document.documentElement.scrollWidth>innerWidth}));
     assert.equal(view.text,'进入你的品牌视觉工作台');assert.equal(view.fontSize,spec.fontSize);assert.equal(view.align,'center');assert.equal(view.overflow,false);assert.ok(view.cardWidth<=436);
     assert.ok(await page.getByRole('button',{name:'登录',exact:true}).isVisible());assert.ok(await page.getByLabel('邮箱',{exact:true}).isVisible());assert.ok(await page.getByLabel('密码',{exact:true}).isVisible());
-    const logo=page.locator(spec.dark?'img[src="/brand/deepflare-logo-dark.svg"]':'img[src="/brand/deepflare-logo.svg"]');assert.ok(await logo.isVisible());assert.ok(await logo.evaluate(n=>n.complete&&n.naturalWidth>0));
+    const logo=page.locator(spec.dark?'img[src="/brand/deepflare-logo-dark.svg"]':'img[src="/brand/deepflare-logo.svg"]');assert.ok(await logo.isVisible());await logo.evaluate(n=>n.decode());assert.ok(await logo.evaluate(n=>n.complete&&n.naturalWidth>0));
     const password=page.getByLabel('密码',{exact:true});assert.equal(await password.getAttribute('autocomplete'),'current-password');assert.equal(await page.getByLabel('邮箱',{exact:true}).getAttribute('autocomplete'),'username');
     await password.fill('Local-visual-123!');await password.focus();await page.getByRole('button',{name:'显示密码',exact:true}).click();assert.equal(await password.getAttribute('type'),'text');assert.equal(await password.inputValue(),'Local-visual-123!');assert.equal(await page.evaluate(()=>document.activeElement.id),'login-password');assert.equal(await page.getByRole('button',{name:'隐藏密码',exact:true}).getAttribute('aria-pressed'),'true');
     await page.getByRole('button',{name:'隐藏密码',exact:true}).focus();await page.keyboard.press('Space');assert.equal(await password.getAttribute('type'),'password');assert.equal(await password.inputValue(),'Local-visual-123!');await page.getByRole('button',{name:'显示密码',exact:true}).click();
-    await page.getByRole('button',{name:'没有账号?去注册',exact:true}).click();await page.getByRole('heading',{name:'创建账号',exact:true}).waitFor();assert.ok(await page.getByText('用邮箱开始建立品牌视觉系统（密码至少 8 位）',{exact:true}).isVisible());assert.equal(await password.getAttribute('type'),'password');assert.equal(await password.getAttribute('autocomplete'),'new-password');assert.equal(await password.inputValue(),'Local-visual-123!');await page.getByRole('button',{name:'已有账号?去登录',exact:true}).click();assert.equal(await password.getAttribute('autocomplete'),'current-password');await password.fill('');
-    const screenshot=reportPath.replace(/\.json$/,'')+'-'+spec.name+'.png';await page.screenshot({path:screenshot});report.checks.push({name:spec.name,status:'PASS',viewport:spec,view,screenshot});await ctx.close();
+    // The current login page is sign-in only. Do not submit credentials in this fixture.
+    await page.getByRole('button',{name:'隐藏密码',exact:true}).click();
+    assert.equal(await password.getAttribute('type'),'password');
+    assert.equal(await password.getAttribute('autocomplete'),'current-password');
+    assert.equal(await password.inputValue(),'Local-visual-123!');
+    assert.equal(await page.getByRole('button',{name:/注册|创建账号/}).count(),0);
+    assert.ok(await page.getByRole('button',{name:'登录',exact:true}).isEnabled());
+    await password.fill('');
+    await page.getByLabel('邮箱',{exact:true}).focus();
+    const screenshot=reportPath.replace(/\.json$/,'')+'-'+spec.name+'.png';await page.screenshot({path:screenshot,animations:'disabled'});report.checks.push({name:spec.name,status:'PASS',viewport:spec,view,logos,screenshot});await ctx.close();
   }
   assert.deepEqual(report.externalRequests,[]);assert.deepEqual(report.errors,[]);assert.equal(report.writeRequests,0);report.passed=true;
 })().catch(error=>{report.fatal={stage,message:error.message,stack:error.stack};process.exitCode=1;}).finally(async()=>{

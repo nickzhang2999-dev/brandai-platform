@@ -20,18 +20,43 @@ export function generatedMaterialWhere(workspaceId: string, projectId: string) {
     asset: { workspaceId, deprecatedAt: null, availableForGeneration: true, projectLinks: { some: { projectId, project: { workspaceId } } } } };
 }
 
-/** Internal receipt projection: caller must already authorize the request row. */
-export async function readStudioGenerationResults(request: StudioArtifactRequest, db: Db = prisma) {
-  const [outputs, recoverableOutputs, artifacts, project] = await Promise.all([
-    db.studioGenerationOutput.findMany({ where: { requestId: request.id, workspaceId: request.workspaceId, projectId: request.projectId },
-      select: { id: true, expiresAt: true, params: true }, orderBy: { index: "asc" } }),
-    db.studioGenerationOutput.findMany({ where: { requestId: request.id, workspaceId: request.workspaceId, projectId: request.projectId, imageUrl: { not: null }, expiresAt: { gt: new Date() } }, select: { id: true } }),
-    db.studioGeneratedMaterial.findMany({ where: { requestId: request.id, workspaceId: request.workspaceId, projectId: request.projectId },
-      select: studioArtifactViewSelect, orderBy: { createdAt: "asc" } }),
-    db.project.findFirst({ where: { id: request.projectId, workspaceId: request.workspaceId }, select: { archivedAt: true } }),
+function byRequest<T extends { requestId: string }>(items: T[]) {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const group = groups.get(item.requestId);
+    if (group) group.push(item);
+    else groups.set(item.requestId, [item]);
+  }
+  return groups;
+}
+
+/** Call only after authorizing the request rows. No provider image bodies are read. */
+export async function readStudioGenerationResultBatch(requests: StudioArtifactRequest[], db: Db = prisma) {
+  if (!requests.length) return [];
+  const { workspaceId, projectId, userId } = requests[0]!;
+  if (requests.some(row => row.workspaceId !== workspaceId || row.projectId !== projectId || row.userId !== userId)) {
+    throw new Error("Mixed generation receipt scope");
+  }
+  const where = { workspaceId, projectId, requestId: { in: requests.map(row => row.id) } };
+  const [outputs, recoverable, artifacts, project] = await Promise.all([
+    db.studioGenerationOutput.findMany({ where, select: { requestId: true, id: true, expiresAt: true, params: true }, orderBy: { index: "asc" } }),
+    db.studioGenerationOutput.findMany({ where: { ...where, imageUrl: { not: null }, expiresAt: { gt: new Date() } }, select: { requestId: true, id: true } }),
+    db.studioGeneratedMaterial.findMany({ where, select: { ...studioArtifactViewSelect, requestId: true }, orderBy: { createdAt: "asc" } }),
+    db.project.findFirst({ where: { id: projectId, workspaceId }, select: { archivedAt: true } }),
   ]);
-  return { ...projectStudioGenerationResults(request, { outputs, recoverableOutputs, artifacts, project }), appliedBrandRuleCount: appliedBrandRuleCount(outputs),
-    brandRuleReceipts: outputs.map(output => projectBrandRuleReceipt(output, request.workspaceId)) };
+  const published = byRequest(artifacts), all = byRequest(outputs), retryable = byRequest(recoverable);
+  return requests.map(request => {
+    const rows = all.get(request.id) ?? [];
+    const results = projectStudioGenerationResults(request, {
+      outputs: rows, recoverableOutputs: retryable.get(request.id), artifacts: published.get(request.id) ?? [], project,
+    });
+    return { ...results, appliedBrandRuleCount: appliedBrandRuleCount(rows),
+      brandRuleReceipts: rows.map(output => projectBrandRuleReceipt(output, workspaceId)) };
+  });
+}
+
+export async function readStudioGenerationResults(request: StudioArtifactRequest, db: Db = prisma) {
+  return (await readStudioGenerationResultBatch([request], db))[0]!;
 }
 
 // Written by the worker from the rules actually sent to the provider; older

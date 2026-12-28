@@ -10,6 +10,26 @@ const setup = () => {
 };
 
 describe("product document client", () => {
+  it("uses the first authorized view once and saves with its revision", async () => {
+    const { api, session } = setup();
+    expect(await session.load(saved)).toEqual(saved);
+    expect(api.readDocument).not.toHaveBeenCalled();
+    await session.save(canvas);
+    expect(api.saveDocument).toHaveBeenCalledWith("w", "p", expect.objectContaining({ revision: 1 }));
+    expect(await session.load(saved)).toEqual(empty);
+    expect(api.readDocument).toHaveBeenCalledTimes(1);
+  });
+  it("rejects writes to initial read-only views and fetches on scope mismatch", async () => {
+    const { session, api } = setup();
+    await session.load({ ...saved, readOnly: true });
+    await expect(session.save(canvas)).rejects.toMatchObject({ status: 403 });
+    expect(api.saveDocument).not.toHaveBeenCalled();
+    for (const mismatch of [{ projectId: "q" }, { workspaceId: "v" }]) {
+      const fresh = setup();
+      expect(await fresh.session.load({ ...saved, ...mismatch })).toEqual(empty);
+      expect(fresh.api.readDocument).toHaveBeenCalledOnce();
+    }
+  });
   it("does not overlap restores or save while a reload is still pending", async () => {
     const { api, session } = setup(); await session.load();
     let finish!: (value: typeof empty) => void;

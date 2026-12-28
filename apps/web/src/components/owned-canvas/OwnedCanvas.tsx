@@ -1,5 +1,6 @@
 "use client";
 
+import { useActiveCanvas, useCanvasImage } from "./OwnedImagePreview";
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 import type { OwnedCanvasDocument, OwnedCanvasItem } from "@/lib/owned-canvas-model";
 import { assignOwnedImageNames, ownedImageName } from "@/lib/owned-canvas-model";
@@ -56,14 +57,33 @@ const itemName = (item: OwnedCanvasItem) => item.kind === "image" ? ownedImageNa
 const inputTarget = (target: EventTarget | null) => target instanceof HTMLElement && Boolean(target.closest("input,textarea,select,[contenteditable=true]"));
 function pointSegmentDistance(point: Point, a: Point, b: Point) { const length = (b.x - a.x) ** 2 + (b.y - a.y) ** 2, t = length ? clamp(((point.x - a.x) * (b.x - a.x) + (point.y - a.y) * (b.y - a.y)) / length, 0, 1) : 0; return Math.hypot(point.x - a.x - t * (b.x - a.x), point.y - a.y - t * (b.y - a.y)); }
 function withinFrame(item: OwnedCanvasItem, frame: OwnedCanvasItem) { return corners(item).every(p => { const local = rotate({ x: p.x - frame.x, y: p.y - frame.y }, -frame.rotation); return local.x >= -0.01 && local.y >= -0.01 && local.x <= frame.w + 0.01 && local.y <= frame.h + 0.01; }); }
-function CanvasImage({ item }: { item: OwnedCanvasItem }) { const image = getOwnedImageLayout(item); return <svg className="oc-image-content" width="100%" height="100%" viewBox={`0 0 ${item.w} ${item.h}`} overflow="hidden" aria-hidden="true"><g transform={image.flipTransform}><image href={item.url} x={image.x} y={image.y} width={image.w} height={image.h} preserveAspectRatio="none" onError={event => { event.currentTarget.closest(".oc-item")?.setAttribute("data-image-error", "true"); }} onLoad={event => { event.currentTarget.closest(".oc-item")?.removeAttribute("data-image-error"); }} /></g></svg>; }
+function CanvasImage({ item, visible, original, selected }: {
+  item: OwnedCanvasItem; visible: boolean; original: boolean; selected: boolean;
+}) {
+  const image = getOwnedImageLayout(item);
+  const source = useCanvasImage(item.url, visible, original || selected, selected);
+  return <svg className="oc-image-content" width="100%" height="100%" viewBox={`0 0 ${item.w} ${item.h}`} overflow="hidden" aria-hidden="true">
+    <g transform={image.flipTransform}>
+      <image href={source.href} x={image.x} y={image.y} width={image.w} height={image.h} preserveAspectRatio="none"
+        onError={event => { if (source.failed()) event.currentTarget.closest(".oc-item")?.setAttribute("data-image-error", "true"); }}
+        onLoad={event => { source.loaded(); event.currentTarget.closest(".oc-item")?.removeAttribute("data-image-error"); }} />
+    </g>
+  </svg>;
+}
+
 function CanvasText({ item }: { item: OwnedCanvasItem }) { const layout = getOwnedTextLayout(item); return <svg width="100%" height="100%" viewBox={`0 0 ${item.w} ${item.h}`} aria-hidden="true"><text fontFamily={layout.fontFamily} fontSize={layout.fontSize} fontWeight={layout.fontWeight} fontStyle={layout.fontStyle} textAnchor={layout.anchor} fill={item.fill ?? "#202027"} xmlSpace="preserve">{layout.lines.map((line, index) => <tspan key={index} x={line.x} y={line.y}>{line.text}</tspan>)}</text></svg>; }
-/** One item per memo boundary. Camera movement never rerenders its SVG/image content. */
-const CanvasNode = memo(function CanvasNode({ item, selected, locked, culled, zIndex, editingContent }: {
-  item: OwnedCanvasItem; selected: boolean; locked: boolean; culled: boolean; zIndex: number; editingContent: ReactNode;
+function needsOriginal(item: OwnedCanvasItem, zoom: number) {
+  if (item.kind !== "image") return false;
+  const { w, h } = getOwnedImageLayout(item);
+  return Math.max(w, h) * zoom * (typeof window === "undefined" ? 1 : window.devicePixelRatio || 1) > 768;
+}
+
+/** One item per memo boundary. Only pass visibility and resolution thresholds, not the camera. */
+const CanvasNode = memo(function CanvasNode({ item, selected, locked, culled, imageVisible, original, zIndex, editingContent }: {
+  item: OwnedCanvasItem; selected: boolean; locked: boolean; culled: boolean; imageVisible: boolean; original: boolean; zIndex: number; editingContent: ReactNode;
 }) {
   return <div data-testid="owned-canvas-item" data-owned-id={item.id} data-kind={item.kind} data-shape={item.shape} data-frame-id={item.frameId} data-group-id={item.groupId} data-locked={locked || undefined} data-selected={selected || undefined} data-owned-culled={culled || undefined} className={`oc-item oc-${item.kind}`} aria-label={itemName(item)} style={{ left: item.x, top: item.y, width: item.w, height: item.h, transform: `rotate(${item.rotation}rad)`, opacity: item.opacity, pointerEvents: locked ? "none" : undefined, display: culled ? "none" : undefined, zIndex }}>
-    {item.kind === "image" ? <CanvasImage item={item} /> : item.kind === "text" ? editingContent ?? <CanvasText item={item} /> : item.kind === "frame" ? <div className="oc-frame-fill"><Shape item={item} /><small>画框</small></div> : <Shape item={item} />}
+    {item.kind === "image" ? <CanvasImage item={item} visible={imageVisible} original={original} selected={selected} /> : item.kind === "text" ? editingContent ?? <CanvasText item={item} /> : item.kind === "frame" ? <div className="oc-frame-fill"><Shape item={item} /><small>画框</small></div> : <Shape item={item} />}
   </div>;
 });
 function textStyle(item: OwnedCanvasItem) { const layout = getOwnedTextLayout(item); return { color: item.fill ?? "#202027", fontFamily: layout.fontFamily, fontSize: layout.fontSize, fontWeight: layout.fontWeight, fontStyle: layout.fontStyle, textAlign: layout.textAlign, lineHeight: layout.lineHeight }; }
@@ -433,6 +453,7 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
   scene.current.update(view.items);
   const selectedIds = new Set(selected);
   const protectedIds = new Set([...selected, ...(editing ? [editing] : []), ...(cropDraft ? [cropDraft.id] : [])]);
+  const imagesActive = useActiveCanvas() && viewport.width > 0 && viewport.height > 0;
   const culled = scene.current.cull(view.camera, viewport, protectedIds);
   const renderEntries = scene.current.renderEntries;
 
@@ -462,7 +483,9 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
     <div ref={grid} className="oc-grid" style={{ backgroundSize: `${24 * view.camera.zoom}px ${24 * view.camera.zoom}px`, backgroundPosition: `${view.camera.x}px ${view.camera.y}px` }} />
     {!view.items.length && <div className="oc-empty"><span>从一个想法开始</span><small>{locked ? "当前画布为只读" : "拖入图片，或用上方工具开始创作"}</small></div>}
     <div ref={world} className="oc-world" style={{ transform: cameraTransform(view.camera) }}>
-      {renderEntries.filter(({ item }) => !viewFlags.get(item.id)?.hidden).map(({ item, zIndex }) => <CanvasNode key={item.id} item={cropDraft?.id === item.id ? { ...item, crop: cropDraft.crop } : item} selected={selectedIds.has(item.id)} locked={!!viewFlags.get(item.id)?.locked} culled={culled.has(item.id)} zIndex={zIndex} editingContent={editing === item.id ? <textarea ref={editor} className="oc-text-edit" data-owned-ui aria-label="编辑画布文字" value={text} style={textStyle(item)} onChange={event => setText(event.target.value)} onPointerDown={stop} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; if (finishRequested.current) setTimeout(finishText, 0); }} onBlur={finishText} onKeyDown={event => { event.stopPropagation(); if (!composing.current && !event.nativeEvent.isComposing && (event.key === "Escape" || event.key === "Enter" && (event.ctrlKey || event.metaKey))) { event.preventDefault(); finishText(); root.current?.focus(); } }} /> : null} />)}
+      {renderEntries.filter(({ item }) => !viewFlags.get(item.id)?.hidden).map(({ item, zIndex }) => <CanvasNode key={item.id} item={cropDraft?.id === item.id ? { ...item, crop: cropDraft.crop } : item} selected={selectedIds.has(item.id)} locked={!!viewFlags.get(item.id)?.locked} culled={culled.has(item.id)}
+        imageVisible={item.kind === "image" && imagesActive && !culled.has(item.id)}
+        original={cropDraft?.id === item.id || needsOriginal(item, view.camera.zoom)} zIndex={zIndex} editingContent={editing === item.id ? <textarea ref={editor} className="oc-text-edit" data-owned-ui aria-label="编辑画布文字" value={text} style={textStyle(item)} onChange={event => setText(event.target.value)} onPointerDown={stop} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; if (finishRequested.current) setTimeout(finishText, 0); }} onBlur={finishText} onKeyDown={event => { event.stopPropagation(); if (!composing.current && !event.nativeEvent.isComposing && (event.key === "Escape" || event.key === "Enter" && (event.ctrlKey || event.metaKey))) { event.preventDefault(); finishText(); root.current?.focus(); } }} /> : null} />)}
     </div>
     {selectionBox && !editing && !cropDraft && <div className="oc-selection"><svg className="oc-selection-lines" aria-hidden="true"><polygon points={selectionCorners.map(point => { const p = displayPoint(point); return `${p.left},${p.top}`; }).join(" ")} /></svg>{canMutate && <>{selectionCorners.map((point, index) => <button key={index} tabIndex={-1} aria-label={`调整${["左上", "右上", "右下", "左下"][index]}尺寸`} className={`oc-handle oc-handle-${["nw", "ne", "se", "sw"][index]}`} style={displayPoint(point)} onPointerDown={event => startTransform(event, "resize", ["nw", "ne", "se", "sw"][index] as Corner)} />)}<button tabIndex={-1} aria-label="旋转选中元素" className="oc-rotation" style={{ ...displayPoint({ x: (selectionCorners[0]!.x + selectionCorners[1]!.x) / 2, y: (selectionCorners[0]!.y + selectionCorners[1]!.y) / 2 }), marginTop: -32 }} onPointerDown={event => startTransform(event, "rotate")}><Icon name="rotate" /></button></>}</div>}
     {marquee && <div className="oc-marquee" style={{ ...displayPoint(marquee), width: marquee.w * view.camera.zoom, height: marquee.h * view.camera.zoom }} />}

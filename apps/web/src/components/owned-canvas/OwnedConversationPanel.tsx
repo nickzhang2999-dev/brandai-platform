@@ -1,5 +1,7 @@
 "use client";
 
+import { OwnedThumbnail } from "./OwnedImagePreview";
+
 import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { GenerationAspectRatioKey, StudioConversationInput, StudioConversationMessage, type StudioConversationDraftInput, type StudioConversationReference, type StudioConversationMessage as Message } from "@brandai/contracts";
 import type { z } from "zod";
@@ -345,13 +347,13 @@ export const OwnedConversationPanel = forwardRef<OwnedConversationHandle, Props>
       <div className="overflow-hidden rounded-2xl border border-border bg-background focus-within:border-primary/50">
         <section aria-label="本轮修改对象" data-testid="conversation-target" className="px-3 pt-2.5">
           {target ? <div className="flex items-center gap-2 rounded-xl bg-muted px-2 py-1.5">
-            <img src={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(target.assetId)}/raw`} alt="" className="h-7 w-9 shrink-0 rounded object-contain" loading="lazy" />
+            <OwnedThumbnail src={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(target.assetId)}/raw`} alt="" className="h-7 w-9 shrink-0 rounded object-contain" loading="lazy" />
             <span className="min-w-0 flex-1"><span className="block truncate text-xs">{target.name}</span></span>
             <button type="button" className="shrink-0 rounded-full px-1 text-muted-foreground disabled:opacity-40" aria-label="取消修改对象" disabled={locked} onClick={() => { try { chooseCanvasTarget(null); } catch (failure) { setError(explain(failure)); } }}>×</button>
           </div> : <p className="text-[11px] leading-5 text-muted-foreground">选中画布图片，或直接描述</p>}
         </section>
         {!!referenceOnly.length && <section aria-label="仅参考图片" className="px-3 pt-2"><div className="flex gap-1.5 overflow-x-auto pb-0.5">{referenceOnly.map(value => <div key={value.referenceId} className="relative w-16 shrink-0 rounded-lg border border-border p-1">
-          <img src={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(value.assetId)}/raw`} alt="" className="h-9 w-full rounded object-contain" loading="lazy" />
+          <OwnedThumbnail src={`/api/workspaces/${encodeURIComponent(props.workspaceId)}/assets/${encodeURIComponent(value.assetId)}/raw`} alt="" className="h-9 w-full rounded object-contain" loading="lazy" />
           <button type="button" aria-label={`移除参考 ${value.name}`} className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full border border-border bg-card text-[11px] leading-none text-muted-foreground disabled:opacity-40" disabled={locked} onClick={() => edit({ references: draft.references.filter(ref => ref.referenceId !== value.referenceId) })}>×</button>
           <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">{value.name}</span>
           {value.shapeId && <button type="button" className="block truncate text-[10px] text-primary disabled:opacity-40" aria-label={`设为修改对象 ${value.name}`} title={value.purpose === "EXACT" ? "请先在素材用途中明确调整严格保留规则" : undefined} disabled={locked || value.purpose === "EXACT"} onClick={() => { try { chooseCanvasTarget(value); } catch (failure) { setError(explain(failure)); } }}>设为修改对象</button>}

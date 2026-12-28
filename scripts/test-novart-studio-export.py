@@ -87,11 +87,30 @@ class OwnedStudioExportTests(unittest.TestCase):
         for name in ('m24-studio.css', 'home-start-studio.css', 'home-start-attachments.js', 'responsive-layout.js'):
             digest = manifest['files']['/' + name]['sha256']
             self.assertIn('/' + name + '?novart_sha256=' + digest, page)
-        for parent, child in (('m24-studio.css', 'm21-studio.css'), ('m21-studio.css', 'm18-studio.css'),
+        bundle = (self.output / 'm24-studio.css').read_bytes()
+        self.assertNotIn(b'@import', bundle)
+        self.assertLess(bundle.index((exporter.SHELL / 'm8-studio.css').read_bytes()),
+                        bundle.index((exporter.SHELL / 'm13-motion.css').read_bytes()))
+        adapter = '/novart-product-task-inbox.js'
+        version = adapter + '?novart_sha256=' + manifest['files'][adapter]['sha256']
+        self.assertIn(version, page)
+        self.assertIn(version, (self.output / 'novart-product-bootstrap.js').read_text(encoding='utf-8'))
+        for parent, child in (('m21-studio.css', 'm18-studio.css'),
                               ('m9-studio.css', 'm8-studio.css')):
             self.assertIn('/' + child + '?novart_sha256=' + manifest['files']['/' + child]['sha256'],
                           (self.output / parent).read_text(encoding='utf-8'))
         self.assertEqual(before, {path: path.read_bytes() for path in paths})
+
+    def test_bundle_preserves_order_changes_on_leaf_edit_and_rejects_cycles(self):
+        files = {'m24-studio.css': b"@import url('/m8-studio.css');\n.last{}",
+                 'm8-studio.css': b'.first{}'}
+        bundle = exporter._studio_style_bundle(files, 'm24-studio.css')
+        self.assertEqual(bundle, b'.first{}\n.last{}')
+        files['m8-studio.css'] = b'.changed{}'
+        self.assertNotEqual(bundle, exporter._studio_style_bundle(files, 'm24-studio.css'))
+        files['m8-studio.css'] = b"@import url('/m24-studio.css');"
+        with self.assertRaisesRegex(RuntimeError, 'Circular shell stylesheet'):
+            exporter._studio_style_bundle(files, 'm24-studio.css')
 
     def test_leaf_change_updates_every_parent_version_and_only_the_affected_chain(self):
         source = {

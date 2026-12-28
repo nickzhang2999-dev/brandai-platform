@@ -28,11 +28,14 @@ export default async function OwnedEditorPage({ searchParams }: {
     const projectId = query.get("projectId") ?? "";
     const document = await readEditorDocument(workspaceId, projectId, user.id);
     const initialTask = studioTaskIntent(query);
-    const project = await prisma.project.findFirst({ where: { id: projectId, workspaceId }, select: { name: true } });
-    const previousWriting = !initialTask && !["canvas", "writing"].includes(query.get("surface") ?? "")
-      ? await prisma.studioWritingDocument.findUnique({ where: { workspaceId_projectId_userId: { workspaceId, projectId, userId: user.id } }, select: { id: true } }) : null;
+    const [project, previousWriting] = await Promise.all([
+      prisma.project.findFirst({ where: { id: projectId, workspaceId }, select: { name: true } }),
+      !initialTask && !["canvas", "writing"].includes(query.get("surface") ?? "")
+        ? prisma.studioWritingDocument.findUnique({ where: { workspaceId_projectId_userId: { workspaceId, projectId, userId: user.id } }, select: { id: true } }) : null,
+    ]);
     const initialSurface = !initialTask && (query.get("surface") === "writing" || previousWriting) ? "writing" : "canvas";
     return <OwnedEditorClient workspaceId={workspaceId} projectId={projectId} userId={user.id}
+      initialDocument={Buffer.byteLength(document.canvas) <= 64 * 1024 ? document : undefined}
       readOnly={document.readOnly} projectName={project?.name ?? "项目画布"} initialTask={initialTask} initialSurface={initialSurface} writingTaskId={query.get("writingTaskId") ?? undefined} />;
   } catch (error) {
     if (error instanceof ApiException || error instanceof EditorDocumentError) {

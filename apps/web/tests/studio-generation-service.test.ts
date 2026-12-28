@@ -7,7 +7,10 @@ vi.mock("../src/lib/studio-materials", () => ({ requireStudioMaterialProject: f.
 vi.mock("../src/lib/studio-generation-policy", () => ({ prepareStudioGeneration: f.prepare, requireStudioGenerationServices: f.config, hashStudioPayload: (v: unknown) => JSON.stringify(v), assertStudioGenerationCapacity: (n: number) => { if(n >=4) throw new Error("capacity"); } }));
 vi.mock("../src/lib/quota", () => ({ reserveGenerationQuotaInTransaction: f.quota }));
 vi.mock("../src/lib/studio-generation-queue", () => ({ enqueueStudioGeneration: f.enqueue }));
-vi.mock("../src/lib/studio-generation-artifacts", () => ({ readStudioGenerationResults: f.results }));
+vi.mock("../src/lib/studio-generation-artifacts", () => ({
+  readStudioGenerationResults: f.results,
+  readStudioGenerationResultBatch: (rows: unknown[]) => Promise.all(rows.map(row => f.results(row))),
+}));
 import { submitStudioGeneration, readStudioGeneration, expireStudioGenerations, dispatchStudioGenerations } from "../src/lib/studio-generation";
 const input = { projectId: "p", mutationId: "831a0280-2cf1-41ba-ac94-621053c4a4c6", prompt: "tree", sizeSelection: { ratioKey: "1:1", resolutionTier: "1K" }, workflowRevision: 0, documentRevision: 0 };
 let tx: any, row: any;

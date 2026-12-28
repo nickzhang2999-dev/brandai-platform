@@ -410,6 +410,16 @@
       if (focused) actions.querySelector('summary')?.focus({preventScroll:true});
     }
   }
+  function checkWorkspaceStartup(entry) {
+    if (frames.get(entry.id) !== entry || entry.ready || entry.startupError) return;
+    // A slow navigation or ongoing script downloads are not a startup error.
+    // Give a loading document one bounded grace period. Explicit errors still win.
+    const doc = frameDocument(entry)?.doc;
+    const navigating = entry.frame.contentDocument?.URL === 'about:blank';
+    if (navigating || (doc && doc.readyState !== 'complete')) {
+      entry.timer = setTimeout(() => workspaceStartupFailed(entry), 22000);
+    } else workspaceStartupFailed(entry);
+  }
   function workspaceStartupFailed(entry, reason = 'timeout') {
     if (frames.get(entry.id) !== entry || (entry.ready && reason !== 'native-error')) return;
     if (entry.ready) entry.failedAfterReady = true;
@@ -456,7 +466,7 @@
       }
       entry = {id, frame, slot, ready: false, pendingPanel: pendingPanels.get(id) || '', timer: 0}; frames.set(id, entry); pendingPanels.delete(id);
       const params = new URLSearchParams(location.search); if (!entry.pendingPanel && ['requirements', 'materials', 'upload'].includes(params.get('panel'))) { entry.pendingPanel = params.get('panel'); params.delete('panel'); const query = params.toString(); history.replaceState(history.state, '', '/studio' + (query ? '?' + query : '') + location.hash); }
-      entry.timer = setTimeout(() => workspaceStartupFailed(entry), 22000);
+      entry.timer = setTimeout(() => checkWorkspaceStartup(entry), 22000);
     }
     frames.forEach(item => { const active = item.id === id; item.slot.dataset.active = String(active); item.slot.style.visibility = active ? 'visible' : 'hidden'; item.slot.inert = !active; item.frame.setAttribute('aria-hidden', String(!active)); });
     updateWorkspaceNav(id);
@@ -569,6 +579,8 @@
   function clearMetaNotice() { if (!metaConflict && !metaUncertain && !draftStorageFailed) $('ns-meta-alert').hidden = true; }
   function metaControls() {
     const blocked = !metaLoaded || metaBusy || stateLoading || metaConflict || metaUncertain;
+    // State and projects can finish in either order, including a warm reload.
+    document.querySelectorAll('.ns-favorite').forEach(button => button.setAttribute('aria-disabled', String(blocked)));
     for (const [id, group, label] of [['ns-settings-save', 'profile', '保存偏好'], ['ns-brand-save', 'brand', '保存规范'], ['ns-favorites-retry', 'favorites', '保存收藏']]) {
       $(id).disabled = blocked;
       $(id).textContent = savingGroup === group ? '正在保存…' : groupErrors[group] ? '重试保存' : label;
@@ -738,6 +750,18 @@
     });
   }
   function toggleFavorite(id) { if (!metaLoaded || metaBusy || stateLoading || metaConflict || metaUncertain) return; if (favoriteDraft.includes(id)) favoriteDraft = favoriteDraft.filter(value => value !== id); else { if (favoriteDraft.length >= 100) { notify('最多收藏 100 个项目。'); return; } favoriteDraft.push(id); } favoritesDirty = true; writeDraft(); renderProjects(); saveGroup('favorites'); }
+  let coverObserver;
+  function observeCovers() {
+    if (route.page !== 'projects' || !window.IntersectionObserver) return null;
+    return new IntersectionObserver((entries, observer) => {
+      if (route.page !== 'projects' || observer !== coverObserver) return;
+      for (const {target, isIntersecting} of entries) {
+        if (!isIntersecting || !target.isConnected) continue;
+        observer.unobserve(target);
+        previewProject(target.dataset.projectId, target.querySelector('.ns-project-preview'), target.querySelector('.ns-preview-placeholder'));
+      }
+    }, {rootMargin: '200px 0px'});
+  }
   function projectCard(p) {
     const card = node('article', 'ns-project-card'); card.dataset.projectId = p.projectId;
     const open = button('', 'ns-project-open', () => openProject(p.projectId)); open.dataset.action = 'open-project'; open.setAttribute('aria-label', '打开项目：' + (p.projectName || '未命名项目'));
@@ -746,7 +770,11 @@
     const favorite = button('', 'ns-favorite', () => toggleFavorite(p.projectId)); favorite.dataset.action = 'favorite'; favorite.setAttribute('aria-label', (favoriteDraft.includes(p.projectId) ? '取消收藏：' : '收藏项目：') + (p.projectName || '未命名项目')); favorite.setAttribute('aria-pressed', String(favoriteDraft.includes(p.projectId))); favorite.setAttribute('aria-disabled', String(!metaLoaded || metaBusy || stateLoading || metaConflict || metaUncertain)); favorite.append(icon('star')); card.append(open, favorite);
     addProjectActions(card, p);
     if (p.archivedAt) { card.dataset.archived = 'true'; info.querySelector('small').textContent = '已归档 · ' + dateText(p.archivedAt); }
-    if (p.hasCanvas) previewProject(p.projectId, preview, placeholder); return card;
+    if (p.hasCanvas) {
+      if (coverObserver) coverObserver.observe(card);
+      else previewProject(p.projectId, preview, placeholder);
+    }
+    return card;
   }
   function renderProjects() {
     const focusedCard = cardFocus();
@@ -756,15 +784,23 @@
   function clearProjectFilters() { $('ns-project-search').value = ''; favoriteFilter = false; $('ns-project-favorites').setAttribute('aria-pressed', 'false'); renderProjects(); $('ns-project-search').focus({preventScroll: true}); }
   $('ns-project-clear').addEventListener('click', clearProjectFilters);
   function renderProjectLists() {
+    coverObserver?.disconnect();
+    coverObserver = observeCovers();
     if (lastWorkspaceId) updateWorkspaceNav(lastWorkspaceId);
     projectFeedback();
     ['active','archived'].forEach(scope => { const tab = $('pl-' + scope); tab.setAttribute('aria-selected', String(scope === libraryScope)); tab.tabIndex = scope === libraryScope ? 0 : -1; });
     const recent = $('ns-recent-projects'), library = $('ns-project-library'), targets = [recent, library];
     if (!projectsLoaded) { targets.forEach(target => empty(target, projectsError ? '读取项目失败：' + projectsError : '正在读取项目…', projectsError ? () => loadProjects(true) : null, '重新读取项目', target === library ? 'ns-project-retry' : 'ns-home-retry')); $('ns-project-count').textContent = projectsError ? '项目暂不可读' : '正在读取项目…'; return; }
     if (!projects.length) { targets.forEach(target => empty(target, '还没有项目。从一句需求或一张空白画布开始。', () => { go('/home'); requestAnimationFrame(() => $('ns-home-brief').focus()); }, '创建第一个项目')); $('ns-project-count').textContent = '0 个项目'; return; }
-    const activeProjects = projects.filter(p => !p.archivedAt);
-    if (!activeProjects.length) empty(recent, '使用中的项目会出现在这里。你可以开始创作，或到项目库找回已归档项目。');
-    else recent.replaceChildren(...[...activeProjects].sort((a, b) => updated(b) - updated(a)).slice(0, 4).map(projectCard));
+    if (route.page !== 'projects') {
+      library.replaceChildren();
+      if (route.page !== 'home') return;
+      const activeProjects = projects.filter(p => !p.archivedAt);
+      if (!activeProjects.length) empty(recent, '使用中的项目会出现在这里。你可以开始创作，或到项目库找回已归档项目。');
+      else recent.replaceChildren(...activeProjects.sort((a, b) => updated(b) - updated(a)).slice(0, 4).map(projectCard));
+      return;
+    }
+    recent.replaceChildren();
     const query = $('ns-project-search').value.trim().toLocaleLowerCase(), sort = $('ns-project-sort').value;
     $('ns-project-clear').hidden = !query && !favoriteFilter;
     let list = projects.filter(p => Boolean(p.archivedAt) === (libraryScope === 'archived') && (!query || (p.projectName || '未命名项目').toLocaleLowerCase().includes(query)) && (!favoriteFilter || favoriteDraft.includes(p.projectId)));
