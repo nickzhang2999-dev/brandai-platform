@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/studio-conversation-image-size", () => ({ sizeStudioConversationImage: vi.fn() }));
-const f = vi.hoisted(() => ({ transaction: vi.fn(), query: vi.fn(), gate: vi.fn(), read: vi.fn(), update: vi.fn(), updateMany: vi.fn(), output: vi.fn(), clearOutputs: vi.fn(), pending: vi.fn(), missing: vi.fn(), ensure: vi.fn(), enqueue: vi.fn(), settings: vi.fn(), bytes: vi.fn(), inspect: vi.fn(), process: vi.fn(), upload: vi.fn(), priorAsset: vi.fn(), logo: vi.fn(), asset: vi.fn(), version: vi.fn(), existingVersion: vi.fn(), link: vi.fn(), check: vi.fn(), enqueueCheck: vi.fn(), exact: vi.fn(), base: vi.fn(), editLock: vi.fn(), psd: vi.fn(), alpha: vi.fn(), contextGuard: vi.fn() }));
+const f = vi.hoisted(() => ({ preview: vi.fn(), transaction: vi.fn(), query: vi.fn(), gate: vi.fn(), read: vi.fn(), update: vi.fn(), updateMany: vi.fn(), output: vi.fn(), clearOutputs: vi.fn(), pending: vi.fn(), missing: vi.fn(), ensure: vi.fn(), enqueue: vi.fn(), settings: vi.fn(), bytes: vi.fn(), inspect: vi.fn(), process: vi.fn(), upload: vi.fn(), priorAsset: vi.fn(), logo: vi.fn(), asset: vi.fn(), version: vi.fn(), existingVersion: vi.fn(), link: vi.fn(), check: vi.fn(), enqueueCheck: vi.fn(), exact: vi.fn(), base: vi.fn(), editLock: vi.fn(), psd: vi.fn(), alpha: vi.fn(), contextGuard: vi.fn() }));
 vi.mock("@/lib/studio-project-context", () => ({ assertStudioProjectContextSources: f.contextGuard }));
 vi.mock("../../../packages/db/src/index", () => ({ Prisma: {}, prisma: { $transaction: f.transaction,
   studioGeneratedMaterial: { updateMany: f.updateMany, findMany: f.pending }, studioGenerationOutput: { updateMany: f.clearOutputs }, studioGenerationRequest: { findMany: f.missing }, asset: { findUnique: f.priorAsset, findFirst: f.logo } } }));
-vi.mock("@/lib/queue", () => ({ connection: {}, queuePrefix: "test" }));
+vi.mock("@/lib/queue", () => ({ connection: {}, queuePrefix: "test", enqueueImagePreview: f.preview }));
 vi.mock("@/lib/api", () => ({ ApiException: class extends Error { constructor(public status: number, message: string) { super(message); } } }));
 vi.mock("@/lib/s3", () => ({ uploadBuffer: f.upload }));
 vi.mock("@/lib/settings", () => ({ getEffectiveStorage: f.settings }));
@@ -30,7 +30,7 @@ let row: any, tx: any;
 const bytes = Buffer.from("unit image fixture; decoder mocked here"), sha = "a".repeat(64);
 const job = (attemptsMade = 0) => ({ data: { outputId: "output", epoch: row.expiresAt.getTime() }, attemptsMade, opts: { attempts: 3 } } as any);
 beforeEach(() => {
-  vi.resetAllMocks();
+  vi.resetAllMocks(); f.preview.mockResolvedValue(true);
   row = { outputId: "output", requestId: "request", workspaceId: "w", projectId: "p", userId: "u", versionId: null, status: "PENDING", attemptToken: null, expiresAt: new Date(Date.now() + 300_000),
     output: { id: "output", requestId: "request", workspaceId: "w", projectId: "p", imageUrl: "data:image/png;base64,AAAA", expiresAt: new Date(Date.now() + 86_400_000), index: 0, params: { studioPostprocess: { watermarkOverlays: [], automaticBrandLogoAssetId: null }, studioSourceRetention: "bytes", appliedRuleIds: ["rule"] } },
     request: { id: "request", status: "SUCCEEDED", workspaceId: "w", projectId: "p", userId: "u", generationId: "generation", generation: { workspaceId: "w", projectId: "p", sceneType: "SOCIAL_POSTER" } } };
@@ -113,6 +113,38 @@ describe("generation archive worker (unit fixtures; no provider or remote storag
     f.alpha.mockRejectedValue(new ApiException(422, "No real background alpha"));
     await runStudioGenerationArtifactJob(job()); expect(row.status).toBe("FAILED");
     expect(row.output.imageUrl).not.toBeNull(); expect(f.upload).not.toHaveBeenCalled(); expect(f.version).not.toHaveBeenCalled();
+  });
+
+  it("starts one preview for the committed asset without waiting for the preview queue", async () => {
+    f.preview.mockReturnValue(new Promise(() => {}));
+    await runStudioGenerationArtifactJob(job());
+    await runStudioGenerationArtifactJob(job());
+    expect(f.preview).toHaveBeenCalledOnce();
+    expect(f.preview).toHaveBeenCalledWith({ workspaceId: "w", assetId: "asset" });
+    expect(row.status).toBe("SUCCEEDED");
+    expect(f.enqueueCheck).toHaveBeenCalledOnce();
+  });
+
+  it("never schedules a preview on a failed commit", async () => {
+    f.check.mockRejectedValueOnce(new ApiException(409, "rollback"));
+    await runStudioGenerationArtifactJob(job());
+    expect(f.preview).not.toHaveBeenCalled();
+  });
+
+  it("skips a large source and leaves the original available", async () => {
+    const result = await f.process();
+    f.process.mockResolvedValue({ ...result, sizeBytes: 32 * 1024 * 1024 + 1 });
+    await runStudioGenerationArtifactJob(job());
+    expect(f.preview).not.toHaveBeenCalled();
+    expect(row.status).toBe("SUCCEEDED");
+  });
+
+  it("does not repeat a paid archive if the preview producer fails", async () => {
+    f.preview.mockRejectedValue(new Error("queue unavailable"));
+    await runStudioGenerationArtifactJob(job());
+    expect(row.status).toBe("SUCCEEDED");
+    expect(row.output.imageUrl).toBeNull();
+    expect(f.updateMany).not.toHaveBeenCalled();
   });
 
   it("starts an opted-in PSD only after a published original and isolates its failure from the image archive", async () => {
