@@ -9,8 +9,11 @@ export function brandKitTaskId(workspaceId: string, userId: string, kind: string
 }
 export async function brandKitImportTask(workspaceId: string, userId: string, kind: "RECOGNIZE" | "PARSE_MANUAL", mutationId: string, payload: unknown) {
   const id = brandKitTaskId(workspaceId, userId, kind, mutationId), payloadHash = hash(payload);
-  const row = await prisma.asyncTask.upsert({ where: { id }, create: { id, workspaceId, kind,
-    inputJson: { userId, mutationId, payloadHash } }, update: {} });
+  // Prisma can implement an empty-update upsert as SELECT then INSERT.
+  // Let Postgres arbitrate retries without rewriting the winner's job/status.
+  await prisma.asyncTask.createMany({ data: [{ id, workspaceId, kind,
+    inputJson: { userId, mutationId, payloadHash } }], skipDuplicates: true });
+  const row = await prisma.asyncTask.findUniqueOrThrow({ where: { id } });
   const saved = row.inputJson as { userId?: string; payloadHash?: string } | null;
   if (row.workspaceId !== workspaceId || row.kind !== kind || saved?.userId !== userId || saved.payloadHash !== payloadHash) throw new ApiException(409, "这次解析标识已用于其它内容，请重新选择素材。");
   return row;

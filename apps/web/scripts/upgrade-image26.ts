@@ -1,4 +1,4 @@
-/** One-time production model upgrade. Runs only through the versioned release contract. */
+/** One-time production model upgrade. Separate, explicitly authorized operation. Never called by routine releases. */
 import { randomUUID, createHash } from "node:crypto";
 import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
 import sharp from "sharp";

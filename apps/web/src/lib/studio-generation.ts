@@ -14,11 +14,13 @@ import { lockStudioIntake } from "./studio-intake-lock";
 import { generatedPsdLayerCount, generatedPsdLayerMode } from "./studio-generated-psd-state";
 type Receipt = Prisma.StudioGenerationRequestGetPayload<Record<string, never>>;
 export type StudioGenerationLease = { messageId: string; attemptToken: string };
-async function requireConversationLease(tx: Prisma.TransactionClient, workspaceId: string, userId: string, projectId: string, lease: StudioGenerationLease) {
+export async function requireConversationLease(tx: Prisma.TransactionClient, workspaceId: string, userId: string, projectId: string, lease: StudioGenerationLease) {
+  // Prisma writes UTC wall time into a timestamp without time zone. Keep
+  // the live database clock on that same time scale at both intake checks.
   const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT m."id" FROM "StudioConversationMessage" m
     JOIN "StudioConversation" c ON c."id" = m."conversationId"
     WHERE m."id" = ${lease.messageId} AND m."attemptToken" = ${lease.attemptToken} AND m."status" = 'RUNNING'
-      AND m."expiresAt" > clock_timestamp() AND c."workspaceId" = ${workspaceId} AND c."userId" = ${userId} AND c."projectId" = ${projectId}
+      AND m."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC') AND c."workspaceId" = ${workspaceId} AND c."userId" = ${userId} AND c."projectId" = ${projectId}
     FOR UPDATE OF m`;
   if (!rows.length) throw new ApiException(409, "消息处理租约已结束，未受理新的付费生成，请读取原任务确认。");
 }

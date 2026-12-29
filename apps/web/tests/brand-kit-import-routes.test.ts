@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const f = vi.hoisted(() => ({ user: vi.fn(), role: vi.fn(), own: vi.fn(), assets: vi.fn(), asset: vi.fn(), upsert: vi.fn(), update: vi.fn(), find: vi.fn(),
+const f = vi.hoisted(() => ({ user: vi.fn(), role: vi.fn(), own: vi.fn(), assets: vi.fn(), asset: vi.fn(), insert: vi.fn(), get: vi.fn(), update: vi.fn(), find: vi.fn(),
   add: vi.fn(), oldTask: vi.fn(), ApiException: class extends Error { constructor(public status: number, message: string) { super(message); } } }));
-vi.mock("../../../packages/db/src/index", () => ({ prisma: { asset: { findMany: f.assets, findFirst: f.asset }, asyncTask: { upsert: f.upsert, update: f.update, findFirst: f.find } } }));
+vi.mock("../../../packages/db/src/index", () => ({ prisma: { asset: { findMany: f.assets, findFirst: f.asset }, asyncTask: { createMany: f.insert, findUniqueOrThrow: f.get, update: f.update, findFirst: f.find } } }));
 vi.mock("@/lib/api", () => ({ ApiException: f.ApiException, requireUser: f.user, parse: (schema: any, input: unknown) => schema.parse(input),
   ok: (body: unknown, init?: ResponseInit) => Response.json(body, init), handleError: (error: any) => Response.json({ error: error.message }, { status: error.status ?? (error.name === "ZodError" ? 400 : 500) }) }));
 vi.mock("@/lib/workspace", () => ({ requireWorkspaceRole: f.role, requireOwnedWorkspace: f.own }));
@@ -17,13 +17,19 @@ beforeEach(() => {
   vi.resetAllMocks(); rows = new Map(); f.user.mockResolvedValue({ id: "owner" }); f.role.mockResolvedValue({}); f.own.mockResolvedValue({});
   f.assets.mockResolvedValue([{ id: "asset", url: "https://synthetic.invalid/a", source: "UPLOAD" }]);
   f.asset.mockResolvedValue({ id: "manual", url: "https://synthetic.invalid/manual" }); f.oldTask.mockResolvedValue({ id: "legacy-task" });
-  f.upsert.mockImplementation(({ where, create }) => { if (!rows.has(where.id)) rows.set(where.id, { ...create, status: "PENDING", jobId: null }); return structuredClone(rows.get(where.id)); });
+  f.insert.mockImplementation(({ data: [create], skipDuplicates }) => {
+    expect(skipDuplicates).toBe(true);
+    if (rows.has(create.id)) return { count: 0 };
+    rows.set(create.id, { ...create, status: "PENDING", jobId: null });
+    return { count: 1 };
+  });
+  f.get.mockImplementation(({ where }) => structuredClone(rows.get(where.id)));
   f.add.mockImplementation((_name, _data, options) => ({ id: options.jobId ?? "legacy-job" }));
   f.update.mockImplementation(({ where, data }) => { Object.assign(rows.get(where.id) ?? {}, data); return {}; });
 });
 describe("Brand Kit intake routes retain old calls and explicit retry identity", () => {
   it.each([[recognize, { assetIds: ["asset"] }], [manual, { assetId: "manual" }]] as const)("omitted mutation and type keep legacy intake behavior", async (post, body) => {
-    expect((await post(req(body), { params })).status).toBe(202); expect(f.oldTask).toHaveBeenCalledOnce(); expect(f.upsert).not.toHaveBeenCalled();
+    expect((await post(req(body), { params })).status).toBe(202); expect(f.oldTask).toHaveBeenCalledOnce(); expect(f.insert).not.toHaveBeenCalled();
     expect(f.add.mock.calls[0]?.[1]).not.toHaveProperty("targetType"); expect(f.add.mock.calls[0]?.[2]).not.toHaveProperty("jobId");
   });
   it.each([[recognize, { assetIds: ["asset"] }], [manual, { assetId: "manual" }]] as const)("queues selected classification and safely replays a lost enqueue response", async (post, body) => {
@@ -40,7 +46,7 @@ describe("Brand Kit intake routes retain old calls and explicit retry identity",
   });
   it.each(["layoutx", null, 0])("rejects invalid explicit classification before task/queue mutation: %s", async targetType => {
     expect((await recognize(req({ assetIds: ["asset"], targetType }), { params })).status).toBe(400);
-    expect(f.upsert).not.toHaveBeenCalled(); expect(f.add).not.toHaveBeenCalled();
+    expect(f.insert).not.toHaveBeenCalled(); expect(f.add).not.toHaveBeenCalled();
   });
   it("rejects viewer before reading body and missing/foreign assets before any queue mutation", async () => {
     f.role.mockRejectedValueOnce(new f.ApiException(403, "Forbidden")); const body = req({ assetIds: ["asset"] });
@@ -53,6 +59,6 @@ describe("Brand Kit intake routes retain old calls and explicit retry identity",
     const response = await recognizeReceipt(new Request("http://127.0.0.1/api?mutationId=" + mutationId), { params });
     expect(response.status).toBe(200); expect(await response.json()).toMatchObject({ taskId: "receipt" });
     expect(f.find.mock.calls[0]?.[0].where).toMatchObject({ workspaceId: "workspace", kind: "RECOGNIZE", inputJson: { path: ["userId"], equals: "owner" } });
-    expect(f.add).not.toHaveBeenCalled(); expect(f.upsert).not.toHaveBeenCalled();
+    expect(f.add).not.toHaveBeenCalled(); expect(f.insert).not.toHaveBeenCalled();
   });
 });

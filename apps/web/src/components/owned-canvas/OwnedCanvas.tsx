@@ -9,6 +9,7 @@ import { bounds, boxBetween, center, clamp, corners, intersects, itemCenter, res
 import { cameraTransform, screenToWorld, worldToScreen, zoomCameraAt } from "@/lib/owned-canvas-engine/camera";
 import { OwnedCanvasScene } from "@/lib/owned-canvas-engine/scene";
 import { OwnedCanvasHistory } from "@/lib/owned-canvas-engine/history";
+import { watchOriginalIntent } from "./original-intent";
 import "./owned-canvas.css";
 
 export type OwnedCanvasProps = {
@@ -92,6 +93,11 @@ export function OwnedCanvas({ document: incoming, onChange, readOnly = false, on
   const imageSequence = useRef(0), [viewport, setViewport] = useState({ width: 0, height: 0 });
   const layersElement = useRef<HTMLElement | null>(null), [layersBox, setLayersBox] = useState<Bounds | null>(null);
   const [quickEdit, setQuickEdit] = useState<{ id: string; text: string } | null>(null), [quickBusy, setQuickBusy] = useState(false), quickLock = useRef(false), quickComposing = useRef(false);
+  useEffect(() => {
+    if (!root.current || tool !== "select" || spaceDown) return;
+    return watchOriginalIntent(root.current, (id, url) =>
+      live.current.items.some(item => item.id === id && item.kind === "image" && item.url === url));
+  }, [clipboardScope, incoming.pageId, tool, spaceDown]);
   useEffect(() => { const node = root.current; if (!node) return; const observer = new ResizeObserver(() => setViewport({ width: node.clientWidth, height: node.clientHeight })); observer.observe(node); setViewport({ width: node.clientWidth, height: node.clientHeight }); return () => observer.disconnect(); }, []);
   useEffect(() => { const changed = () => setFullscreen(window.document.fullscreenElement === root.current); window.document.addEventListener("fullscreenchange", changed); return () => window.document.removeEventListener("fullscreenchange", changed); }, []);
   async function toggleFullscreen() { try { if (window.document.fullscreenElement === root.current) await window.document.exitFullscreen(); else if (root.current?.requestFullscreen) await root.current.requestFullscreen(); else setStatus("当前浏览器不支持画布全屏。"); } catch { setStatus("画布全屏未能打开，请检查浏览器的全屏权限。"); } }
