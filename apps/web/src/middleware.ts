@@ -15,6 +15,22 @@ import { legacyStudioLocation } from "./lib/studio-navigation";
  * 健康探针、Next 静态资源。
  */
 const PUBLIC_PREFIXES = ["/login", "/api/auth", "/api/health"];
+const STUDIO_CACHE_MARKER = "studio-image-cache-v2";
+
+// A previously cached image can be fresh for 24 h and never reach the route.
+// Retire those entries once per browser, including the next session poll in
+// an already open tab. Do not clear application storage or authentication.
+function studioEntryHeaders(req: NextRequest, response: NextResponse) {
+  response.headers.set("Cache-Control", "private, no-store");
+  if (req.cookies.get(STUDIO_CACHE_MARKER)?.value !== "1") {
+    response.headers.set("Clear-Site-Data", '"cache"');
+    response.cookies.set(STUDIO_CACHE_MARKER, "1", {
+      httpOnly: true, sameSite: "lax", secure: req.nextUrl.protocol === "https:",
+      path: "/", maxAge: 31536000,
+    });
+  }
+  return response;
+}
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
@@ -33,7 +49,13 @@ export function middleware(req: NextRequest) {
       (p) => pathname === p || pathname.startsWith(p + "/"),
     )
   ) {
-    return NextResponse.next();
+    const response = NextResponse.next();
+    if (pathname === "/api/auth/signout" && req.method === "POST" &&
+        req.headers.get("sec-fetch-site") === "same-origin") {
+      response.headers.set("Clear-Site-Data", '"cache"');
+      response.headers.set("Cache-Control", "private, no-store");
+    }
+    return response;
   }
 
   // The product homepage is Studio. Redirect before the legacy homepage's
@@ -51,11 +73,17 @@ export function middleware(req: NextRequest) {
     requestHeaders.delete("x-brandai-workspace-id");
     const workspaceId = req.nextUrl.searchParams.get("workspaceId");
     if (workspaceId !== null) requestHeaders.set("x-brandai-workspace-id", encodeURIComponent(workspaceId));
-    return NextResponse.next({ request: { headers: requestHeaders } });
+    const response = NextResponse.next({ request: { headers: requestHeaders } });
+    if (req.method === "GET" && ["/studio", "/studio/", "/studio-editor", "/api/workbench/session"].includes(pathname)) {
+      return studioEntryHeaders(req, response);
+    }
+    return response;
   }
 
   if (pathname.startsWith("/api/") || /^\/(studio\/|compare\/api(?:\/|$)|workflow(?:\/|$))/.test(pathname)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: "Unauthorized" }, {
+      status: 401, headers: { "Cache-Control": "private, no-store" },
+    });
   }
   const url = req.nextUrl.clone();
   url.pathname = "/login";

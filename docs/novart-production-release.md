@@ -69,6 +69,29 @@ identity, all three HTTPS origins and served-resource digests. Unit fixtures onl
 test deployment guards; they are not provider or business-data acceptance.
 
 
+## Studio cache checks
+
+Use an isolated workspace and two test accounts. Keep the HTTP cache enabled
+and avoid browser request interception for the access checks.
+
+- Check authorized originals and previews, then remove membership and sign in
+  with a different account in the same browser. A validation request must check
+  the workspace before a 304. Private data must never be served from a shared
+  cache. Only a current, strongly tagged storage object may validate a raw image.
+- Repeat with a profile warmed on the prior version. On first authenticated
+  Studio entry or the workbench session request and on a same-origin logout,
+  [Clear-Site-Data](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Clear-Site-Data)
+  requests HTTP cache clearing only. Check that saved drafts and session
+  behavior are preserved. Browsers that have not contacted the updated site
+  can retain old responses until expiry. Already downloaded files are unaffected.
+- Compare the served bytes and cache headers for a current pin, an absent pin,
+  and a stale pin through the public gateway. Only the exact manifest pin may
+  be immutable. The origin sends explicit browser and
+  [CDN policies](https://developers.cloudflare.com/cache/concepts/cdn-cache-control/).
+  Check actual gateway behavior on reload and in both directions of a
+  same-origin version change, including a request from a tab opened before
+  the change. If a proxy overrides these instructions, hold the release.
+
 ## Studio pre-release checks
 
 From an authorized production read-only channel, use the reviewed
