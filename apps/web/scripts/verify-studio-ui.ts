@@ -153,7 +153,11 @@ async function openCanvasTools(surface: Frame | Page) {
 }
 async function pinSelectedCanvasReference(frame: Frame, workspaceId: string, shapeId: string, assetId: string) {
   await frame.locator(`[data-testid="owned-layer-row"][data-layer-id="${shapeId}"] .oc-layer-select`).click();
-  await expect(frame.getByTestId("conversation-target").locator("img")).toHaveAttribute("src", `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(assetId)}/raw`);
+  const original = `/api/workspaces/${encodeURIComponent(workspaceId)}/assets/${encodeURIComponent(assetId)}/raw`;
+  const selected = frame.locator(`[data-owned-id="${shapeId}"]`);
+  await expect(selected).toHaveAttribute("data-selected", "true");
+  await assertRenderedImage(selected, original);
+  await expect(frame.getByTestId("conversation-target").locator("img")).toHaveAttribute("src", materialSource(original));
   await expect(frame.getByRole("button", { name: "取消修改对象", exact: true })).toBeEnabled();
   // A previous toast cannot acknowledge this asynchronous material readback.
   const dismiss = frame.getByRole("button", { name: "关闭提示", exact: true });
@@ -305,9 +309,22 @@ async function assertMaterial(page: Page, workspaceId: string, projectId: string
   const raw = await page.context().request.get(new URL(material.url, base).href); assert.equal(raw.status(), 200); const bytes = await raw.body(); assert.equal(digest(bytes), material.assetSha256);
   if (expected) { assert.equal(asset.source, "UPLOAD"); assert.equal(asset.sizeBytes, expected.length); assert.deepEqual(bytes, expected); } return bytes;
 }
-async function assertRenderedImage(node: Locator, url: string, dimensions?: { width: number; height: number }) {
+// The unselected canvas and conversation chip can display an authenticated
+// derivative. Scope it to this exact asset; a selected image must be the original.
+function materialSource(url: string) {
+  assert.match(url, /^\/api\/workspaces\/[\w-]+\/assets\/[\w-]+\/raw$/);
+  return new RegExp(`^${url}(?:\\?w=320)?$`);
+}
+function materialOnCanvas(frame: Frame, url: string) {
+  return frame.locator('[data-testid="owned-canvas-item"][data-kind="image"]').filter({
+    has: frame.locator(`svg image[href="${url}"], svg image[href="${url}?w=320"]`),
+  });
+}
+async function assertRenderedImage(node: Locator, url: string, dimensions?: { width: number; height: number }, mode: "original" | "display" = "original") {
   const image = node.locator("svg image");
-  await expect(image).toHaveCount(1); await expect(image).toHaveAttribute("href", url);
+  await expect(image).toHaveCount(1);
+  const expected = mode === "display" ? materialSource(url) : url;
+  await expect(image).toHaveAttribute("href", expected);
   // SVGImageElement has no complete/naturalWidth fields. Decode exactly the
   // rendered href with the browser's raster decoder, within the previous
   // default 5-second assertion window, and retain natural-size verification.
@@ -317,9 +334,11 @@ async function assertRenderedImage(node: Locator, url: string, dimensions?: { wi
     try {
       probe.src = source;
       await Promise.race([probe.decode(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Rendered image decode timed out")), 5000); })]);
-      return { complete: probe.complete, width: probe.naturalWidth, height: probe.naturalHeight };
+      return { source, complete: probe.complete, width: probe.naturalWidth, height: probe.naturalHeight };
     } finally { if (timer !== undefined) clearTimeout(timer); }
   });
+  if (mode === "original" || await node.getAttribute("data-selected") === "true") assert.equal(decoded.source, url);
+  else assert.match(decoded.source, materialSource(url));
   assert.equal(decoded.complete, true); assert.ok(decoded.width > 0 && decoded.height > 0, "Rendered image must decode real pixels");
   if (dimensions) assert.deepEqual({ width: decoded.width, height: decoded.height }, dimensions);
   await expect(node).not.toHaveAttribute("data-image-error", "true");
@@ -424,7 +443,7 @@ try {
     assert.equal(uploadRow.workspaceId, workspace.id); assert.equal(uploadRow.userId, user.id); assert.equal(uploadRow.projectId, homeProjectId);
     assert.equal(uploadRow.mutationId, attachmentId); assert.equal(uploadRow.sha256, digest(uploadFixture)); assert.equal(uploadRow.assetId, homeReceipt.material.assetId); assert.equal(uploadRow.body, null);
     const homeImageId = "shape:home-" + attachmentId, homeImage = homeFrame.locator(`[data-owned-id="${homeImageId}"][data-kind="image"]`);
-    await expect(homeImage).toHaveCount(1, { timeout: 45000 }); await assertRenderedImage(homeImage, homeReceipt.material.url, { width: 48, height: 32 });
+    await expect(homeImage).toHaveCount(1, { timeout: 45000 }); await assertRenderedImage(homeImage, homeReceipt.material.url, { width: 48, height: 32 }, "display");
     const homeSaved = await saved(homeFrame, homeProjectId, items => items.length === 1 && items[0]?.id === homeImageId && items[0]?.type === "c-image"
       && items[0]?.props.url === homeReceipt.material.url && items[0]?.meta?.novartAssetId === homeReceipt.material.assetId && items[0]?.meta?.novartAssetSha256 === homeReceipt.material.assetSha256);
     assert.ok(homeSaved.row.revision >= 1); await expect(page.locator("#hs-handoff")).toBeHidden({ timeout: 45000 });
@@ -440,6 +459,9 @@ try {
     await homeFresh.getByTestId("studio-nav-projects").click(); await homeFresh.locator(`#ns-project-library [data-project-id="${homeProjectId}"] [data-action="open-project"]`).click();
     const restoredHomeFrame = await editorFrame(homeFresh, homeProjectId);
     await expect(restoredHomeFrame.getByTestId("owned-canvas-item")).toHaveCount(1); const restoredHomeImage = restoredHomeFrame.locator(`[data-owned-id="${homeImageId}"]`);
+    await assertRenderedImage(restoredHomeImage, homeReceipt.material.url, { width: 48, height: 32 }, "display");
+    await restoredHomeImage.click();
+    await expect(restoredHomeImage).toHaveAttribute("data-selected", "true");
     await assertRenderedImage(restoredHomeImage, homeReceipt.material.url, { width: 48, height: 32 });
     await assertMaterial(homeFresh, workspace.id, homeProjectId, homeReceipt.material, uploadFixture); await expect(homeFresh.locator("#hs-handoff")).toBeHidden();
     const freshDraft = await homepageDraft(homeFresh); assert.equal(freshDraft?.items.length ?? 0, 0); assert.equal(freshDraft?.submitted ?? null, null);
@@ -560,7 +582,10 @@ try {
   if (process.env.WORKBENCH_TEST_MATERIAL_UPLOAD === "1") {
     enter("real worker upload, authenticated bytes and undoable insertion"); const task = await upload(page, frame, `owned-ui-${run}.png`); assert.equal(task.projectId, projectId);
     const receipt = await materialReceipt(page, workspace.id, projectId, task.taskId); await assertMaterial(page, workspace.id, projectId, receipt.material, uploadFixture);
-    const image = frame.locator('[data-testid="owned-canvas-item"][data-kind="image"]').filter({ has: frame.locator(`svg image[href="${receipt.material.url}"]`) }); await expect(image).toHaveCount(1, { timeout: 45000 }); await assertRenderedImage(image, receipt.material.url, { width: 48, height: 32 }); uploadedId = (await image.getAttribute("data-owned-id"))!;
+    const image = materialOnCanvas(frame, receipt.material.url);
+    await expect(image).toHaveCount(1, { timeout: 45000 });
+    await assertRenderedImage(image, receipt.material.url, { width: 48, height: 32 }, "display");
+    uploadedId = (await image.getAttribute("data-owned-id"))!;
     await frame.getByRole("button", { name: "撤销", exact: true }).click(); await expect(image).toHaveCount(0); await frame.getByRole("button", { name: "重做", exact: true }).click(); await expect(image).toHaveCount(1);
     await saved(frame, projectId, items => items.some(item => item.id === uploadedId && item.type === "c-image" && item.props.url === receipt.material.url)); check("durable upload preserves bytes, ownership and undoable persistent image");
 
@@ -569,8 +594,17 @@ try {
     await page.goto(new URL(`/studio?workspaceId=${workspace.id}#/workspace/${projectId}`, base).href); await studioReady(page); frame = await editorFrame(page, projectId);
     await openTasks(frame); await frame.getByRole("button", { name: "刷新任务", exact: true }).click(); const row = frame.locator(`section[data-task-id="${detached.taskId}"]`); await expect(row).toContainText("已存入素材库");
     // The worker may finish before unload: do not intentionally insert a second copy.
-    const existing = frame.locator('[data-kind="image"]').filter({ has: frame.locator(`svg image[href="${detachedReceipt.material.url}"]`) }); if (await existing.count() === 0) await row.getByRole("button", { name: "加入画布", exact: true }).click();
-    await expect(existing).toHaveCount(1); await assertRenderedImage(existing, detachedReceipt.material.url, { width: 48, height: 32 }); await saved(frame, projectId, items => items.some(item => item.props.url === detachedReceipt.material.url)); check("accepted upload completes without a live page and inserts without reupload");
+    const existing = materialOnCanvas(frame, detachedReceipt.material.url);
+    // Rendering is lazy. Decide whether to insert from the restored document,
+    // never from a momentary absence of a loaded SVG href.
+    const containsDetached = (item: Shape) => item.type === "c-image" && item.props.url === detachedReceipt.material.url;
+    const restored = await saved(frame, projectId);
+    if (!restored.items.some(containsDetached)) await row.getByRole("button", { name: "加入画布", exact: true }).click();
+    await expect(existing).toHaveCount(1);
+    await assertRenderedImage(existing, detachedReceipt.material.url, { width: 48, height: 32 }, "display");
+    const inserted = await saved(frame, projectId, items => items.some(containsDetached));
+    assert.equal(inserted.items.filter(containsDetached).length, 1, "The detached upload must have exactly one persisted layer");
+    check("accepted upload completes without a live page and inserts without reupload");
 
     enter("real uploaded assets become explicit ordered conversation references and clarify without fees");
     await openConversation(frame);
@@ -707,7 +741,7 @@ try {
     assert.equal(complete.results.length, 1); const result = complete.results[0], bytes = await assertMaterial(page, workspace.id, projectId, result);
     const version = await prisma.generationVersion.findUniqueOrThrow({ where: { id: result.versionId } }); assert.equal(version.generationId, complete.generationId); const gen = await prisma.generation.findUniqueOrThrow({ where: { id: complete.generationId } }); assert.equal(gen.workspaceId, workspace.id); assert.equal(gen.projectId, projectId); assert.equal(gen.status, "SUCCEEDED");
     assert.equal(await prisma.generation.count({ where: { projectId } }), 1, "Lost response must not create a second paid generation"); const dimensions = await sharp(bytes).metadata(); assert.deepEqual([dimensions.width, dimensions.height], [result.width, result.height]);
-    const image = frame.locator('[data-kind="image"]').filter({ has: frame.locator(`svg image[href="${result.url}"]`) }); await openTasks(frame); await frame.getByRole("button", { name: "刷新任务", exact: true }).click(); const row = frame.getByRole("region", { name: "项目任务记录", exact: true }).locator(`section[data-task-id="${complete.requestId}"]`);
+    const image = materialOnCanvas(frame, result.url); await openTasks(frame); await frame.getByRole("button", { name: "刷新任务", exact: true }).click(); const row = frame.getByRole("region", { name: "项目任务记录", exact: true }).locator(`section[data-task-id="${complete.requestId}"]`);
     await expect(row).toContainText("图片已生成并保存"); await expect(image).toHaveCount(1, { timeout: 45000 }); await assertRenderedImage(image, result.url); await openConversation(frame); await frame.getByRole("button", { name: "撤销", exact: true }).click(); await expect(image).toHaveCount(0); await frame.getByRole("button", { name: "重做", exact: true }).click(); await expect(image).toHaveCount(1);
     await saved(frame, projectId, items => items.some(item => item.props.url === result.url)); check("real provider, idempotent conversation receipt, persisted bytes and automatically inserted undoable result");
   } else console.log("SKIP real generation acceptance: no provider result is claimed by this run.");
@@ -730,7 +764,7 @@ try {
   await expect(fresh.locator("#ns-greeting")).toContainText(newNickname); await fresh.getByTestId("studio-nav-projects").click(); const freshCard = fresh.locator(`#ns-project-library [data-project-id="${projectId}"]`);
   await expect(freshCard.locator('[data-action="favorite"]')).toHaveAttribute("aria-pressed", "true"); await freshCard.locator('[data-action="open-project"]').click(); frame = await editorFrame(fresh, projectId); await expect(frame.getByTestId("owned-canvas-item")).toHaveCount(finalShapes.length);
   check("same-origin homepage and existing owned canvas open with service workers blocked");
-  for (const item of finalShapes) { const node = frame.locator(`[data-owned-id="${item.id}"]`); await expect(node).toHaveCount(1); if (item.type === "c-image") await assertRenderedImage(node, item.props.url); }
+  for (const item of finalShapes) { const node = frame.locator(`[data-owned-id="${item.id}"]`); await expect(node).toHaveCount(1); if (item.type === "c-image") await assertRenderedImage(node, item.props.url, undefined, "display"); }
   await restoredDraft(frame, expectedDraft); assert.equal((await persistedDraft(user.id, workspace.id, projectId, expectedDraft)).draftRevision, finalDraft.draftRevision);
   await openConversation(frame);
   await expect(frame.getByTestId("owned-conversation").locator(`[data-message-id="${verifiedConversationId}"]`)).toContainText(ambiguousText);
