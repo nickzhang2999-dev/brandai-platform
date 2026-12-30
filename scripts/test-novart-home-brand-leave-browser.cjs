@@ -3,6 +3,7 @@
  * fixtures. This verifies interaction boundaries, not real DB/auth acceptance. */
 'use strict';
 const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
@@ -21,10 +22,24 @@ function store(id) {if(!stores.has(id))stores.set(id,{revision:0,profile:{nickna
 const cookieBrand=req=>(req.headers.cookie||'').match(/(?:^|;\s*)brandai-active-brand=([^;]+)/)?.[1];
 const project=id=>({projectId:'project-'+id,projectName:'项目 · '+brands.find(b=>b.id===id)?.name,hasCanvas:true,updatedAt:'2026-10-13T08:00:00Z',archiveRevision:0,archivedAt:null});
 function json(res,value,status=200,headers={}) {res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...headers});res.end(JSON.stringify(value));}
+// Give the intentionally older interface its own valid build identity. This
+// case must reach the receipt check, independently of HTTP integrity failures.
+const attachmentBytes=fs.readFileSync(path.join(exported,'home-start-attachments.js'));
+const legacyBody=attachmentBytes.toString('utf8')+`;(()=>{const ownedFactory=window.createHomeStart;window.createHomeStart=function(host){const api=ownedFactory(host);delete api.confirmLeave;return api;};})();`;
+function legacyShell(html) {
+  const current=createHash('sha256').update(attachmentBytes).digest();
+  const legacy=createHash('sha256').update(legacyBody).digest();
+  const pin='/home-start-attachments.js?novart_sha256=';
+  assert.notDeepEqual(current,legacy);
+  assert.ok(html.includes(pin+current.toString('hex')));
+  assert.ok(html.includes('sha256-'+current.toString('base64')));
+  return html.replaceAll(pin+current.toString('hex'),pin+legacy.toString('hex'))
+    .replaceAll('sha256-'+current.toString('base64'),'sha256-'+legacy.toString('base64'));
+}
 function shell(workspaceId) {
   const context={workspaceId,workspaces:brands.map(({ownerId,...brand})=>brand),user:actor};
   const html=fs.readFileSync(path.join(exported,'studio.html'),'utf8').replace(/<script\b([^>]*)>/g,(_all,attrs)=>`<script type="application/x-novart"${attrs.replace(/\s+type=["'][^"']*["']/g,'')}>`);
-  return html.replace('</head>',`<script id="novart-product-context" type="application/json">${JSON.stringify(context)}</script><script defer src="/novart-product-bootstrap.js"></script></head>`);
+  return (legacyFactory?legacyShell(html):html).replace('</head>',`<script id="novart-product-context" type="application/json">${JSON.stringify(context)}</script><script defer src="/novart-product-bootstrap.js"></script></head>`);
 }
 async function body(req) {const chunks=[];for await(const chunk of req)chunks.push(chunk);return JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');}
 async function handle(req,res) {
@@ -64,9 +79,8 @@ async function handle(req,res) {
   // Exercise the old-interface refusal without shipping or loading the removed
   // capture adapter. Use the real owned factory, then remove only its receipt API.
   if(legacyFactory&&url.pathname==='/home-start-attachments.js') {
-    const owned=fs.readFileSync(path.join(repo,'deploy/novart/studio/novart-owned-home-start.js'),'utf8');
     res.writeHead(200,{'Content-Type':'application/javascript','Cache-Control':'no-store'});
-    return res.end(owned+`;(()=>{const ownedFactory=window.createHomeStart;window.createHomeStart=function(host){const api=ownedFactory(host);delete api.confirmLeave;return api;};})();`);
+    return res.end(legacyBody);
   }
   const file=production[url.pathname]?path.join(repo,production[url.pathname]):path.join(exported,url.pathname.slice(1));
   if(path.relative(repo,file).startsWith('..')||!fs.existsSync(file)||!fs.statSync(file).isFile())return json(res,{error:'Unavailable isolated route'},404);

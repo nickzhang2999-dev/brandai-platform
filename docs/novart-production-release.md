@@ -86,11 +86,24 @@ and avoid browser request interception for the access checks.
   can retain old responses until expiry. Already downloaded files are unaffected.
 - Compare the served bytes and cache headers for a current pin, an absent pin,
   and a stale pin through the public gateway. Only the exact manifest pin may
-  be immutable. The origin sends explicit browser and
-  [CDN policies](https://developers.cloudflare.com/cache/concepts/cdn-cache-control/).
-  Check actual gateway behavior on reload and in both directions of a
+  be immutable. A missing pin gets a 200 with `no-store`. A conflicting
+  version, including a conflicting duplicate parameter, gets a 409 JSON
+  response with `no-store` and no script or style bytes. The origin sets
+  [CDN policies](https://developers.cloudflare.com/cache/concepts/cdn-cache-control/)
+  as well as browser policies. A previously cached file under its own pin
+  must still match the requested digest.
+- Check actual gateway behavior on reload and in both directions of a
   same-origin version change, including a request from a tab opened before
   the change. If a proxy overrides these instructions, hold the release.
+  Keep the prior deployment available for comparison. Check authenticated
+  navigation separately from anonymous static file requests.
+- The exported shell and the injected bootstrap use
+  [Subresource Integrity](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Subresource_Integrity)
+  for scripts and styles. In an isolated browser with caching enabled, serve
+  mismatched bytes under a valid pin and verify they never take effect. Use
+  **重新打开** to obtain fresh URLs, then check the workspace, location and
+  draft. There is no automatic reload of an open editor. Older documents
+  without integrity metadata do not acquire this protection until reloaded.
 
 ## Studio pre-release checks
 

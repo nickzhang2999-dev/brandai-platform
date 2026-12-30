@@ -164,7 +164,16 @@
       throw error;
     } finally {clearTimeout(timeout);}
   }
-  const message = text => { startup.replaceChildren(); const p = document.createElement('p'); p.textContent = text; const retry = document.createElement('button'); retry.className='ns-primary'; retry.textContent='重新打开'; retry.onclick=() => location.reload(); startup.append(p,retry); };
+  const message = text => {
+    startup.replaceChildren();
+    const p = document.createElement('p'); p.textContent = text;
+    const retry = document.createElement('button'); retry.className='ns-primary'; retry.textContent='重新打开';
+    retry.onclick = () => {
+      const reopen = document.getElementById('novart-reopen');
+      if (reopen) reopen.click(); else location.reload();
+    };
+    startup.append(p,retry);
+  };
   async function createBrand() {
     startup.replaceChildren(); const form = document.createElement('form'), title = document.createElement('h1'), input = document.createElement('input'), submit = document.createElement('button'), status = document.createElement('p');
     title.textContent='创建你的第一个品牌'; input.required=true; input.maxLength=60; input.placeholder='品牌名称'; input.setAttribute('aria-label','品牌名称'); submit.textContent='进入工作台'; submit.className='ns-primary'; status.setAttribute('role','status'); form.append(title,input,submit,status); startup.append(form);
@@ -282,16 +291,65 @@
     document.getElementById('ns-brand-new')?.addEventListener('click',openCreateBrand);
   }
   async function start() {
+    // A deferred head script can run before WebKit finishes a later body
+    // stylesheet. Only wait for the outstanding styles, not unrelated images.
+    const styles = [...document.querySelectorAll('link[rel="stylesheet"][integrity]')];
+    const pending = styles.filter(link => !link.sheet);
+    if (pending.length && document.readyState !== 'complete') {
+      await Promise.all(pending.map(link => new Promise(resolve => {
+        const done = () => {
+          link.removeEventListener('load',done);
+          link.removeEventListener('error',done);
+          window.removeEventListener('load',done);
+          resolve();
+        };
+        link.addEventListener('load',done);
+        link.addEventListener('error',done);
+        window.addEventListener('load',done); // error before this script ran
+      })));
+    }
+    if (styles.some(link => !link.sheet)) {
+      throw Error('工作台样式加载失败，请重新打开。');
+    }
+    const page = new URL(location.href);
+    const refresh = page.searchParams.get('novart_refresh');
+    if (refresh) page.searchParams.delete('novart_refresh');
+    if (refresh || context.workspaceId) history.replaceState(history.state,'',page.href);
     if (!context.workspaceId) { await createBrand(); return; }
-    history.replaceState(history.state,'',location.href);
+    // Dynamic scripts must use the same integrity metadata as their preloads.
+    const setSource = (script, source, tag) => {
+      const address = new URL(source, location.href);
+      if (tag?.integrity) script.integrity = tag.integrity;
+      else if (address.searchParams.has('novart_sha256')) throw Error('工作台资源版本不完整，请重新打开。');
+      script.src = address.href;
+    };
     const adapters = ['/novart-product-task-inbox.js'];
     for (const source of adapters) await new Promise((resolve,reject) => {
-      const script=document.createElement('script');script.src=source;script.onload=resolve;script.onerror=()=>reject(Error('创作组件加载失败，请重新打开'));document.head.append(script);
+      const address = new URL(source, location.href);
+      if (refresh && /^\d{13}$/.test(refresh)) address.searchParams.set('novart_refresh',refresh);
+      const preload = [...document.querySelectorAll('link[rel="preload"][as="script"]')].find(link => link.href === address.href);
+      const script = document.createElement('script');
+      setSource(script,address.href,preload);
+      script.onload = resolve;
+      script.onerror = () => reject(Error('创作组件加载失败，请重新打开'));
+      document.head.append(script);
     });
     // Preserve normal script/defer ordering after authenticated transport setup.
     const scripts=[...document.querySelectorAll('script[type="application/x-novart"]')];
     scripts.sort((a,b)=>Number(a.hasAttribute('defer'))-Number(b.hasAttribute('defer')));
-    for(const old of scripts) await new Promise((resolve,reject)=>{const script=document.createElement('script');script.async=false;if(old.src){script.src=old.src;script.onload=resolve;script.onerror=()=>reject(Error('工作台资源加载失败，请重试'));}else{script.textContent=old.textContent;}old.replaceWith(script);if(!script.src)resolve();});
+    for (const old of scripts) await new Promise((resolve,reject) => {
+      const script = document.createElement('script');
+      script.async = false;
+      if (old.src) {
+        setSource(script,old.src,old);
+        script.onload = resolve;
+        script.onerror = () => reject(Error('工作台资源加载失败，请重试'));
+      } else {
+        script.textContent = old.textContent;
+      }
+      old.replaceWith(script);
+      if (!script.src) resolve();
+    });
     const sidebar=document.querySelector('.ns-sidebar');
     if(sidebar) {
       installBrandSwitcher(sidebar);

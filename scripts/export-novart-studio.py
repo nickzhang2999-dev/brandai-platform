@@ -6,6 +6,7 @@ adapters. It neither starts a server nor reads project data.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import html
 from html.parser import HTMLParser
@@ -70,23 +71,26 @@ def _version_assets(original: dict[str, bytes]) -> dict[str, bytes]:
     finished: dict[str, bytes] = {}
     visiting: list[str] = []
 
-    def reference(owner: str, value: str, suffixes: set[str]) -> str:
+    def versioned(owner: str, value: str, suffixes: set[str]) -> tuple[str, str | None]:
         if not value or '\\' in value:
-            return value
+            return value, None
         parsed = urlsplit(value)
         if parsed.scheme or parsed.netloc or not parsed.path:
-            return value
+            return value, None
         route = posixpath.normpath(posixpath.join(posixpath.dirname('/' + owner), parsed.path))
         dependency = route.lstrip('/')
         if dependency not in original or Path(dependency).suffix.lower() not in suffixes:
-            return value
+            return value, None
         digest = hashlib.sha256(compile_asset(dependency)).hexdigest()
         # Keep the spelling and order of all application query parameters.
         # This one compiler-owned parameter may already exist in an input.
         query = '&'.join(part for part in parsed.query.split('&')
                          if part.split('=', 1)[0] != VERSION_PARAMETER)
         query += ('&' if query else '') + VERSION_PARAMETER + '=' + digest
-        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, parsed.fragment))
+        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, parsed.fragment)), digest
+
+    def reference(owner: str, value: str, suffixes: set[str]) -> str:
+        return versioned(owner, value, suffixes)[0]
 
     def css(owner: str, text: str) -> str:
         def replace(match: re.Match) -> str:
@@ -129,12 +133,24 @@ def _version_assets(original: dict[str, bytes]) -> dict[str, bytes]:
                     continue
                 group = next(name for name in ('double', 'single', 'bare') if match.group(name) is not None)
                 value = html.unescape(match.group(group))
-                rewritten = reference(self.owner, value, suffixes)
+                rewritten, digest = versioned(self.owner, value, suffixes)
+                if digest is None:
+                    break
+                line, column = self.getpos()
+                offset = self.line_offsets[line - 1] + column
                 if rewritten != value:
-                    line, column = self.getpos()
-                    offset = self.line_offsets[line - 1] + column
                     start, end = match.span(group)
                     self.edits.append((offset + start, offset + end, html.escape(rewritten, quote=True)))
+                # Bind executable scripts, their preloads and styles to the same final
+                # bytes as the URL. Retain identical metadata on a second export.
+                if tag == 'script' or (tag == 'link' and attributes.get('rel') != 'icon'):
+                    token = 'sha256-' + base64.b64encode(bytes.fromhex(digest)).decode('ascii')
+                    existing = [v for k, v in attrs if k == 'integrity']
+                    if existing and existing != [token]:
+                        raise RuntimeError('Invalid shell integrity metadata: ' + self.owner)
+                    if not existing:
+                        position = offset + match.end()
+                        self.edits.append((position, position, f' integrity="{token}"'))
                 break
 
         def result(self) -> str:

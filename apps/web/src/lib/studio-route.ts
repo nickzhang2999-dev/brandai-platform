@@ -2,7 +2,7 @@ import { ZodError } from "zod";
 import { ApiException } from "./api";
 import { studioSession } from "./studio-session";
 import { studioTaskIntent } from "./studio-task-intent";
-import { studioAsset, studioAssetCacheControl, studioHtml, studioManifest } from "./studio-assets";
+import { conflictsWithStudioVersion, studioAsset, studioAssetCacheControl, studioHtml, studioManifest } from "./studio-assets";
 import { readWorkbenchJson } from "./workbench-request";
 import { isWorkbenchSameOrigin } from "./workbench-origin";
 import { EditorDocumentError } from "./editor-document-codec";
@@ -24,10 +24,14 @@ export async function studioRoute(req: Request) {
       const file = await studioAsset(pathname);
       if (!file) return json({ error: "Not found" }, 404);
       const policy = studioAssetCacheControl(url, file.sha256);
-      return new Response(new Uint8Array(file.bytes), { headers: {
-        ...headers, "Content-Type": file.mime, "Cache-Control": policy,
+      const assetHeaders = {
+        ...headers, "Cache-Control": policy,
         "CDN-Cache-Control": policy, "Cloudflare-CDN-Cache-Control": policy,
-      } });
+      };
+      if (conflictsWithStudioVersion(url, file.sha256)) {
+        return Response.json({ error: "工作台版本已更新，请重新打开。" }, { status: 409, headers: assetHeaders });
+      }
+      return new Response(new Uint8Array(file.bytes), { headers: { ...assetHeaders, "Content-Type": file.mime } });
     }
     const identity = await studioSession(req, !["/studio", "/studio/", "/compare"].includes(pathname));
     const { user, workspaceId, session } = identity;
@@ -51,7 +55,7 @@ export async function studioRoute(req: Request) {
       }
       const asset = await studioAsset("/studio.html", true);
       if (!asset) throw new ApiException(503, "工作台资源尚未构建。");
-      return new Response(studioHtml(asset.bytes.toString("utf8"), { ...session, workspaceId, readOnly }, bootstrapSha256), {
+      return new Response(studioHtml(asset.bytes.toString("utf8"), { ...session, workspaceId, readOnly }, bootstrapSha256, url.searchParams.get("novart_refresh")), {
         headers: { ...headers, "Content-Type": "text/html; charset=utf-8", "X-Frame-Options": "SAMEORIGIN",
           "Content-Security-Policy": "default-src 'self' data: blob: https:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline' https:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'" },
       });

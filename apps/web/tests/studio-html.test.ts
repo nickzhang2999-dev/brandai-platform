@@ -12,7 +12,7 @@ describe("owned Studio authenticated HTML bootstrap", () => {
   });
 
   it("keeps untrusted project text inside escaped JSON before deferred owned scripts", () => {
-    const projectName = '</script><script>synthetic()</script>\u2028\u2029';
+    const projectName = '$& $$ $\' </script><script>synthetic()</script>\u2028\u2029';
     const bootstrapSha256 = "b".repeat(64);
     const html = studioHtml('<html><head><script src="/home-start-studio.js"></script></head><body></body></html>', { projectName }, bootstrapSha256);
     expect(html).not.toContain('</script><script>synthetic()');
@@ -21,6 +21,8 @@ describe("owned Studio authenticated HTML bootstrap", () => {
     expect(context).toBeDefined();
     expect(JSON.parse(context!).projectName).toBe(projectName);
     expect(html).toContain(`defer src="/novart-product-bootstrap.js?v=${bootstrapSha256}"`);
+    expect(html).toContain(`integrity="sha256-${Buffer.from(bootstrapSha256, "hex").toString("base64")}"`);
+    expect(html).toContain("novart-startup-error");
     expect(html.indexOf('id="novart-product-context"')).toBeLessThan(html.indexOf('defer src="/novart-product-bootstrap.js?v='));
   });
 
@@ -31,6 +33,20 @@ describe("owned Studio authenticated HTML bootstrap", () => {
     expect(previous).not.toBe(current);
     expect(current).toContain(`src="/novart-product-bootstrap.js?v=${"b".repeat(64)}"`);
     expect(current).not.toContain('src="/novart-product-bootstrap.js"');
+  });
+
+  it("uses fresh addresses only on explicit retry without reflecting arbitrary input", () => {
+    const hash = "c".repeat(64);
+    const source = `<html><head><link rel="stylesheet" href="/a.css?novart_sha256=${hash}"><script src="/b.js?lang=zh&amp;novart_sha256=${hash}#one"></script></head></html>`;
+    const retry = "1798633433892";
+    const rendered = studioHtml(source, {}, hash, retry);
+    expect(rendered.split("&amp;novart_refresh=" + retry)).toHaveLength(4);
+    expect(rendered).toContain(`?lang=zh&amp;novart_sha256=${hash}&amp;novart_refresh=${retry}#one`);
+    expect(rendered).toContain('integrity="sha256-' + Buffer.from(hash, "hex").toString("base64") + '"');
+    expect(studioAssetCacheControl(new URL("/a.css?novart_sha256=" + hash + "&novart_refresh=" + retry, "https://studio.example"), hash)).toBe("no-store");
+    for (const invalid of [null, "", "1234", '1798633433892" onload="x', "1798633433892\n"]) {
+      expect(studioHtml(source, {}, hash, invalid)).toBe(studioHtml(source, {}, hash));
+    }
   });
 
   it("rejects missing or malformed bootstrap hashes before emitting HTML", () => {

@@ -1,7 +1,9 @@
 """Exercise the owned shell exporter without browser, backend or provider access."""
 from __future__ import annotations
 
+import base64
 import hashlib
+from html.parser import HTMLParser
 import importlib.util
 import json
 from pathlib import Path
@@ -100,6 +102,29 @@ class OwnedStudioExportTests(unittest.TestCase):
             self.assertIn('/' + child + '?novart_sha256=' + manifest['files']['/' + child]['sha256'],
                           (self.output / parent).read_text(encoding='utf-8'))
         self.assertEqual(before, {path: path.read_bytes() for path in paths})
+
+    def test_scripts_preloads_and_styles_validate_the_final_bytes(self):
+        manifest = self.export()
+        assets = []
+
+        class Check(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                row = dict(attrs)
+                if tag == 'script' and row.get('src'):
+                    assets.append((row['src'], row.get('integrity')))
+                elif tag == 'link' and row.get('rel') in ('stylesheet', 'preload'):
+                    assets.append((row['href'], row.get('integrity')))
+
+        Check().feed((self.output / 'studio.html').read_text(encoding='utf-8'))
+        self.assertGreaterEqual(len(assets), 9)
+        for url, integrity in assets:
+            digest = bytes.fromhex(manifest['files'][urlsplit(url).path]['sha256'])
+            self.assertEqual(integrity, 'sha256-' + base64.b64encode(digest).decode(), url)
+
+    def test_rejects_stale_integrity_for_owned_scripts(self):
+        source = {'studio.html': b'<script integrity="sha256-old" src="/app.js"></script>', 'app.js': b'1'}
+        with self.assertRaisesRegex(RuntimeError, 'integrity'):
+            exporter._version_assets(source)
 
     def test_bundle_preserves_order_changes_on_leaf_edit_and_rejects_cycles(self):
         files = {'m24-studio.css': b"@import url('/m8-studio.css');\n.last{}",
