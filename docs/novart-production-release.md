@@ -79,6 +79,26 @@ No external database port, new account, file copy or credentials in logs are nee
 Record only the scope, time zone, timestamp type and boolean checks.
 Do not run the release to obtain preflight evidence.
 
+When only the CDS project channel is available, an authorized operator can
+use the [dedicated current-role check](../deploy/novart/production/check-running.sh)
+on a temporary, noncanonical inspection target in the same project. Use the
+same verified host reference, repository and public health URL. Select
+`project-script` with that file, pin the reviewed main commit, and use the
+target ID `brandai-role-check-<first 12 lowercase hex characters of the commit>`.
+Verify the preflight script digest and CI run. CDS labels the second step
+`deploy`. On this target it only checks existing container identities, image
+digests and mounted volumes, then feeds the exact reviewed database check to
+Web and Worker. It rejects the actual publishing target. Compare the running
+revision and digests with the last successful production record. Archive the
+inspection target after the check and confirm the production target is
+unchanged. Never use the inspection record as a release or rollback version.
+
+The production entry closes inherited stdin in its deploy step. CDS supplies
+its outer shell over a pipe. An interactive Compose client could otherwise
+consume the commands that record the current release after the project exits.
+Verify both the current pointer and the successful release ID after publishing.
+Use an explicitly verified release from history for recovery.
+
 The read-only transaction samples a six-minute lease and an expired lease using
 the candidate UTC comparison. A nonzero offset warrants checking the old build
 and its rollback behavior. The corrected code supports non-UTC sessions. A

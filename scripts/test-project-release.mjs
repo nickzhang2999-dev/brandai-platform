@@ -138,6 +138,103 @@ test('Compose cannot consume the next commands from the CDS parent shell', () =>
   assert.match(result.stdout, /Project release completed:/);
   assert.match(result.stdout, /CDS_PARENT_RECORDED/);
 });
+test('the dedicated current-role check cannot publish or run arbitrary container commands', t => {
+  const entry = 'deploy/novart/production/check-running.sh';
+  const root = mkdtempSync(path.join(tmpdir(), 'novart-role-check-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const trace = path.join(root, 'read-only.log');
+  const cli = String.raw`#!/usr/bin/env bash
+set -eu
+case "$1" in
+  ps)
+    case "$*" in
+      *service=web) n=1 ;;
+      *service=worker) n=2 ;;
+      *service=ai) n=3 ;;
+      *service=postgres) n=4 ;;
+      *service=redis) n=5 ;;
+      *) exit 81 ;;
+    esac
+    [[ "$*" == *"project=brandai-prod"* && "$*" == *"status=running"* ]]
+    printf '%064d\n' "$n"
+    if [[ $SCENARIO == duplicate && $n == 1 ]]; then printf '%064d\n' 6; fi ;;
+  inspect)
+    [[ $2 == --format ]]
+    case "$3" in
+      '{{.Config.Image}}')
+        kind=web; source=$CDS_COMMIT_SHA
+        if [[ $4 == *3 ]]; then kind=ai; fi
+        if [[ $4 == *2 && $SCENARIO == stale ]]; then source=other; fi
+        printf 'ghcr.io/nickzhang2999-dev/brandai-platform/novart-product-%s:sha-%s\n' "$kind" "$source" ;;
+      '{{.Image}}') printf 'sha256:%s\n' "$4" ;;
+      *'.Mounts'*)
+        if [[ $4 == *4 ]]; then
+          printf 'brandai-prod_pgdata /var/lib/postgresql/data\n'
+        elif [[ $SCENARIO != volume ]]; then
+          printf 'brandai-prod_redisdata /data\n'
+        fi ;;
+      *) exit 82 ;;
+    esac ;;
+  image)
+    [[ $2 == inspect && $3 == --format && $4 == *'.RepoDigests'* ]]
+    if [[ $SCENARIO == digest ]]; then exit 3; fi
+    kind=web; n=1
+    if [[ $5 == *3 ]]; then kind=ai; n=2; fi
+    printf 'ghcr.io/nickzhang2999-dev/brandai-platform/novart-product-%s@sha256:%064d\n' "$kind" "$n" ;;
+  exec)
+    [[ $2 == -i && "$*" == "exec -i $3 pnpm -F web exec node -" ]]
+    [[ $(sha256sum | cut -d' ' -f1) == 6c56f8f0dd9bf83c6291f98d49971730cd1b7268682ff76cb791aba9509ee5e3 ]]
+    printf '%s\n' "$3" >> "$ROLE_LOG"
+    prior=true
+    if [[ $3 == *2 && $SCENARIO == missing ]]; then prior=false; fi
+    echo 'DO_NOT_PRINT'
+    echo 'DO_NOT_PRINT' >&2
+    if [[ $SCENARIO == unavailable ]]; then exit 13; fi
+    answer='{"event":"studio-release-check","session_timezone":"UTC","utc_offset_now":true,"lease_column":"timestamp without time zone","new_lease_valid":true,"expired_lease_rejected":true,"prior_image26_success":'"$prior"'}'
+    echo "$answer"
+    if [[ $SCENARIO == repeated ]]; then echo "$answer"; fi
+    [[ $prior == true ]] ;;
+  *) printf 'UNEXPECTED_OPERATION\n' >> "$ROLE_LOG"; exit 84 ;;
+esac
+`;
+  writeFileSync(path.join(root, 'docker'), cli, { mode: 0o755 });
+  const env = { ...process.env, PATH: root + path.delimiter + process.env.PATH,
+    DOCKER_HOST: 'tcp://127.0.0.1:1', DOCKER_CONTEXT: '', ROLE_LOG: trace,
+    CDS_BRANCH_NAME: 'main', CDS_RELEASE_ID: 'rel_localtest', CDS_COMMIT_SHA: sha,
+    CDS_TARGET_ID: 'brandai-role-check-' + sha.slice(0, 12) };
+  function run(action, scenario, changes = {}) {
+    writeFileSync(trace, '');
+    const r = spawnSync('bash', [entry, action], {
+      encoding: 'utf8', timeout: 25_000, env: { ...env, SCENARIO: scenario, ...changes },
+    });
+    assert.ifError(r.error);
+    assert.doesNotMatch(r.stdout + r.stderr, /DO_NOT_PRINT/);
+    return { code: r.status, output: r.stdout + r.stderr, calls: readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean) };
+  }
+  const local = run('check', 'ok');
+  assert.equal(local.code, 0, local.output);
+  assert.deepEqual(local.calls, []);
+  for (const changes of [{ CDS_TARGET_ID: 'brandai-novartlab-local-prod' }, { CDS_BRANCH_NAME: 'other' },
+    { CDS_COMMIT_SHA: '0'.repeat(40) }, { CDS_RELEASE_ID: '' }]) {
+    const rejected = run('deploy', 'ok', changes);
+    assert.notEqual(rejected.code, 0);
+    assert.deepEqual(rejected.calls, []);
+  }
+  for (const scenario of ['duplicate', 'volume', 'stale', 'digest']) {
+    const bad = run('deploy', scenario);
+    assert.notEqual(bad.code, 0, scenario);
+    assert.deepEqual(bad.calls, []);
+  }
+  for (const scenario of ['ok', 'missing', 'repeated', 'unavailable']) {
+    const observed = run('deploy', scenario);
+    assert.deepEqual(observed.calls, ['1', '2'].map(n => n.padStart(64, '0')), observed.output);
+    assert.equal(observed.code === 0, scenario === 'ok', observed.output);
+    assert.equal(observed.output.includes('PASS two current-role checks'), scenario === 'ok');
+    if (scenario === 'missing') assert.match(observed.output, /"prior_image26_success":false/);
+    if (scenario === 'ok') assert.equal(observed.output.match(/"event":"studio-release-check"/g)?.length, 2);
+  }
+});
+
 test('both PR CI and immutable image CI execute the same project script contract', () => {
   for (const file of ['.github/workflows/ci.yml', '.github/workflows/novart-integration.yml']) {
     const source = readFileSync(file, 'utf8');
