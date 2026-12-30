@@ -42,7 +42,7 @@ describe("authenticated asset raw source selection", () => {
     expect(f.object).toHaveBeenCalledWith(asset.storageKey, expect.any(AbortSignal));
     expect(f.remote).not.toHaveBeenCalled();
     expect(response.headers.get("content-type")).toBe("image/png");
-    expect(response.headers.get("cache-control")).toContain("private");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
@@ -50,6 +50,7 @@ describe("authenticated asset raw source selection", () => {
     f.asset.mockResolvedValue({ ...asset, storageKey: "https://source.invalid/original.png", url: "https://old.invalid/other.png" });
     const response = await GET(request(), params);
     expect(await response.text()).toBe("remote-image-bytes");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(f.remote).toHaveBeenCalledWith("https://source.invalid/original.png");
     expect(f.object).not.toHaveBeenCalled();
   });

@@ -8,6 +8,33 @@ const { NextRequest } = requireWeb("next/server");
 const base = "https://novart-test.invalid";
 
 describe("studio edge authentication responses", () => {
+  it.each(["/studio", "/studio-editor", "/api/workbench/session"])("retires old private HTTP cache entries once on %s", pathname => {
+    const cookie = "authjs.session-token=boundary-test";
+    const first = middleware(new NextRequest(base + pathname, { headers: { cookie } }));
+    expect(first.headers.get("clear-site-data")).toBe('"cache"');
+    expect(first.headers.get("cache-control")).toContain("no-store");
+    const marker = first.cookies.get("studio-image-cache-v2");
+    expect(marker?.value).toBe("1");
+    expect(marker?.httpOnly).toBe(true);
+    const repeat = middleware(new NextRequest(base + pathname, { headers: { cookie: cookie + "; studio-image-cache-v2=1" } }));
+    expect(repeat.headers.get("clear-site-data")).toBeNull();
+    expect(repeat.headers.get("cache-control")).toContain("no-store");
+  });
+
+  it("clears the HTTP cache at same-origin sign-out, leaving cookies, drafts and other requests alone", () => {
+    const headers = { cookie: "authjs.session-token=boundary-test; studio-image-cache-v2=1", "sec-fetch-site": "same-origin" };
+    const logout = middleware(new NextRequest(base + "/api/auth/signout", { method: "POST", headers }));
+    expect(logout.headers.get("clear-site-data")).toBe('"cache"');
+    expect(logout.headers.get("set-cookie")).toBeNull();
+    for (const pathname of ["/api/health", "/api/auth/csrf", "/api/auth/signout", "/api/workspaces/ws/assets/a/raw"]) {
+      expect(middleware(new NextRequest(base + pathname, { headers })).headers.get("clear-site-data")).toBeNull();
+    }
+    const crossSite = middleware(new NextRequest(base + "/api/auth/signout", {
+      method: "POST", headers: { ...headers, "sec-fetch-site": "cross-site" },
+    }));
+    expect(crossSite.headers.get("clear-site-data")).toBeNull();
+  });
+
   it("allows the exact evidence endpoint to reach its bearer guard without opening adjacent internal routes", () => {
     const prefix = "/api/internal/inspiration-analysis/";
     const passed = middleware(new NextRequest(base + prefix + "jobs/job-1/workflow-evidence"));
@@ -21,6 +48,7 @@ describe("studio edge authentication responses", () => {
     "returns JSON 401 for an anonymous API request to %s", async path => {
       const response = middleware(new NextRequest(base + path + "?projectId=boundary-test"));
       expect(response.status).toBe(401);
+      expect(response.headers.get("cache-control")).toContain("no-store");
       expect(response.headers.get("location")).toBeNull();
       expect(await response.json()).toEqual({ error: "Unauthorized" });
     },

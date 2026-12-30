@@ -73,7 +73,9 @@ export async function GET(
       });
     }
 
-    const cacheControl = "private, max-age=3600";
+    // A browser profile can outlive both a login and a workspace membership.
+    // Unversioned remote images and downloads must not survive a sign-out.
+    const cacheControl = "private, no-store";
 
     if (previewWidth && asset.previewStorageKey) {
       try {
@@ -107,7 +109,7 @@ export async function GET(
         await enqueueImagePreview({ workspaceId: wsId, assetId });
         return Response.json(
           { status: "PENDING", message: "Asset preview is being prepared" },
-          { status: 202, headers: { "retry-after": "2" } },
+          { status: 202, headers: { "retry-after": "2", "cache-control": "private, no-store" } },
         );
       }
       // Inline sources cannot be consumed as S3 keys, and without configured
@@ -145,7 +147,7 @@ export async function GET(
     }
 
     if (!asset.storageKey) throw new ApiException(404, "Asset source not found");
-    const { body, contentType, contentLength } = await getObjectStream(
+    const { body, contentType, contentLength, etag } = await getObjectStream(
       asset.storageKey, AbortSignal.any([req.signal, AbortSignal.timeout(15_000)]),
     );
     // 上传端接受任意 File 并原样存 mimeType:上传 text/html 经此 /raw 会在 app 源
@@ -155,16 +157,25 @@ export async function GET(
         ? asset.mimeType
         : contentType;
     const isImg = inlineSafeImage(resolvedType || "");
+    // Use only the current object's strong validator, after checking access.
+    // Never reuse an old response solely because the asset ID is unchanged.
+    const validator = isImg && etag && /^"[\x21\x23-\x7e]+"$/.test(etag) ? etag : null;
+    if (validator && req.headers.get("if-none-match") === validator) {
+      body.destroy();
+      return new Response(null, { status: 304, headers: imagePreviewHeaders(validator) });
+    }
     const headers: Record<string, string> = {
       "content-type": isImg ? resolvedType : "application/octet-stream",
       ...(contentLength ? { "content-length": String(contentLength) } : {}),
-      "cache-control": cacheControl,
+      ...(validator ? imagePreviewHeaders(validator) : { "cache-control": cacheControl }),
       "x-content-type-options": "nosniff",
     };
     if (!isImg) headers["content-disposition"] = "attachment";
     return new Response(Readable.toWeb(body) as ReadableStream, { headers });
   } catch (err) {
-    if (isMissingStorageObject(err)) return handleError(new ApiException(404, "原图片文件暂不可用，请联系管理员恢复文件。"));
-    return handleError(err);
+    const response = handleError(isMissingStorageObject(err)
+      ? new ApiException(404, "原图片文件暂不可用，请联系管理员恢复文件。") : err);
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
   }
 }

@@ -183,6 +183,7 @@ export async function getObjectStream(key: string, signal?: AbortSignal): Promis
   body: Readable;
   contentType: string;
   contentLength?: number;
+  etag?: string;
 }> {
   const cfg = await getEffectiveStorage();
   const client = new S3Client({
@@ -202,6 +203,7 @@ export async function getObjectStream(key: string, signal?: AbortSignal): Promis
     body: res.Body as Readable,
     contentType: res.ContentType ?? "application/octet-stream",
     contentLength: res.ContentLength,
+    etag: res.ETag,
   };
 }
 

@@ -37,6 +37,20 @@ const request = (path: string, body?: unknown) => new Request(base + path, body 
 });
 
 describe("authenticated workflow and material routes", () => {
+  it.each([
+    ["", "no-store"],
+    ["?novart_sha256=" + "0".repeat(64), "no-store"],
+    ["?novart_sha256=" + sha, "public, max-age=31536000, immutable"],
+  ])("keeps the shared cache policy aligned with the verified asset %s", async (query, expected) => {
+    vi.mocked(studioAsset).mockResolvedValue({ bytes: Buffer.from("/* asset */"), mime: "text/css", sha256: sha });
+    const response = await studioRoute(request("/m24-studio.css" + query));
+    expect(response.status).toBe(200);
+    for (const header of ["cache-control", "cdn-cache-control", "cloudflare-cdn-cache-control"]) {
+      expect(response.headers.get(header)).toBe(expected);
+    }
+    expect(f.session).not.toHaveBeenCalled();
+  });
+
   it("serves the reviewed shell without a canvas SDK license", async () => {
     vi.stubEnv("NOVART_TLDRAW_LICENSE_KEY", "synthetic-not-a-real-license");
     vi.stubEnv("CDS_COMMIT_SHA", "c".repeat(40));

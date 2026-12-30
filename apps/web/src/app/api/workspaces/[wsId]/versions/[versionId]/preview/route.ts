@@ -58,7 +58,7 @@ export async function GET(
             status: 307,
             headers: {
               location: version.imageUrl,
-              "cache-control": "private, max-age=3600",
+              "cache-control": "private, no-store",
               "referrer-policy": "no-referrer",
               vary: "Cookie",
             },
@@ -68,7 +68,7 @@ export async function GET(
       await enqueueImagePreview({ workspaceId: wsId, versionId });
       return Response.json(
         { status: "PENDING", message: "Canvas preview is being prepared" },
-        { status: 202, headers: { "retry-after": "2" } },
+        { status: 202, headers: { "retry-after": "2", "cache-control": "private, no-store" } },
       );
     }
 
@@ -101,6 +101,8 @@ export async function GET(
       },
     });
   } catch (error) {
-    return handleError(error);
+    const response = handleError(error);
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
   }
 }
