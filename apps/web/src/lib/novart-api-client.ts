@@ -49,11 +49,16 @@ export function createDocumentSession(api: ReturnType<typeof createNovartApiClie
   let blocked = false;
   return {
     get pending() { return pending !== null; },
-    async load() {
+    async load(initial?: EditorDocumentView) {
       if (busy || pending) throw new NovartApiError("还有未确认的保存，请先重试保存或明确放弃当前修改。", 409);
+      const hydrate = !current && !blocked && initial?.workspaceId === workspaceId && initial.projectId === projectId;
       current = null;
       busy = true;
-      try { current = await api.readDocument(workspaceId, projectId); blocked = false; return current; }
+      try {
+        current = hydrate ? EditorDocumentView.parse(initial) : await api.readDocument(workspaceId, projectId);
+        blocked = false;
+        return current;
+      }
       finally { busy = false; }
     },
     async save(canvas: string) {

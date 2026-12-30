@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Worker, type Job } from "bullmq";
 import { prisma, Prisma } from "@brandai/db";
-import { connection, queuePrefix } from "@/lib/queue";
+import { connection, enqueueImagePreview, queuePrefix } from "@/lib/queue";
+import { IMAGE_PREVIEW_MAX_SOURCE_BYTES } from "@/lib/image-preview";
 import { uploadBuffer } from "@/lib/s3";
 import { getEffectiveStorage } from "@/lib/settings";
 import { ApiException } from "@/lib/api";
@@ -115,7 +116,7 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
     const stored = await artifactDeadline(uploadBuffer(final.body, final.mimeType, prefix, signal, objectKey), signal);
     const cleanBase = exact || processing.watermarkOverlays.length ? await storeStudioCleanBase(sized?.body ?? raw, { workspaceId: row.workspaceId, projectId: row.projectId, outputId }, signal) : null;
     signal.throwIfAborted();
-    const check = await prisma.$transaction(async tx => {
+    const { check, assetId } = await prisma.$transaction(async tx => {
       await requireArtifactWrite(tx, row.workspaceId, row.projectId, row.userId);
       if (projectContext) await assertStudioProjectContextSources(tx, row.workspaceId, row.projectId, projectContext, true);
       if (exact) await lockStudioExactPublicationSources(tx, row.workspaceId, row.projectId, exact);
@@ -164,8 +165,14 @@ export async function runStudioGenerationArtifactJob(job: Job<{ outputId: string
         ...(cleanBase ? { params: { ...params, studioPostprocess: { ...processing, cleanBase } } as Prisma.InputJsonValue } : {}) } });
       const check = await registerStudioGenerationCompliance(tx, row.workspaceId, versionId);
       signal.throwIfAborted();
-      return check;
+      return { check, assetId: asset.id };
     }, { timeout: 10_000 });
+    // Only the committed, postprocessed asset is eligible. Share the same job
+    // ID as the authenticated preview GET. Never block publication or retry
+    // archive because an optional derivative could not be scheduled.
+    if (final.sizeBytes <= IMAGE_PREVIEW_MAX_SOURCE_BYTES) {
+      void enqueueImagePreview({ workspaceId: row.workspaceId, assetId }).catch(() => undefined);
+    }
     // The committed task is the outbox. A queue outage cannot roll back a
     // published picture or cause the image provider to be called again.
     if (check.status === "PENDING" && check.jobId) await enqueueStudioCompliance(check.id, check.jobId).catch(() => false);

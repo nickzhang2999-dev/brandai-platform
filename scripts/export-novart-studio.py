@@ -53,6 +53,14 @@ HTML_ATTRIBUTE = re.compile(r'''(?P<name>[^\s=<>/]+)\s*=\s*(?:"(?P<double>[^"]*)
 CSS_ASSET_SUFFIXES = {'.css', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.woff', '.woff2', '.ttf'}
 
 
+def _studio_style_bundle(files: dict[str, bytes], name: str, parents: tuple = ()) -> bytes:
+    """Inline only the shell's unconditional, same-directory imports in cascade order."""
+    if name in parents:
+        raise RuntimeError('Circular shell stylesheet dependency: ' + ' -> '.join((*parents, name)))
+    pattern = rb"""(?m)^@import url\(['"]/(m\d+-(?:studio|motion)\.css)['"]\);[ \t]*$"""
+    return re.sub(pattern, lambda m: _studio_style_bundle(files, m[1].decode(), (*parents, name)), files[name])
+
+
 def _version_assets(original: dict[str, bytes]) -> dict[str, bytes]:
     """Version final bytes, from CSS leaves up to the HTML entrypoint.
 
@@ -105,6 +113,12 @@ def _version_assets(original: dict[str, bytes]) -> dict[str, bytes]:
             attributes = dict(attrs)
             if tag == 'link' and 'stylesheet' in (attributes.get('rel') or '').lower().split():
                 attribute, suffixes = 'href', {'.css'}
+            elif tag == 'link' and attributes.get('rel') == 'preload' and attributes.get('as') == 'script':
+                attribute, suffixes = 'href', {'.js'}
+            elif tag == 'img' and (attributes.get('src') or '').startswith('/deepflare-'):
+                attribute, suffixes = 'src', {'.svg'}
+            elif tag == 'link' and attributes.get('href') == '/deepflare-mark.svg':
+                attribute, suffixes = 'href', {'.svg'}
             elif tag == 'script':
                 attribute, suffixes = 'src', {'.js'}
             else:
@@ -140,6 +154,9 @@ def _version_assets(original: dict[str, bytes]) -> dict[str, bytes]:
         body = original[name]
         if name.endswith('.css'):
             body = css(name, body.decode('utf-8')).encode('utf-8')
+        elif name == 'novart-product-bootstrap.js':
+            adapter = '/novart-product-task-inbox.js'
+            body = body.replace(f"'{adapter}'".encode(), ("'" + reference(name, adapter, {'.js'}) + "'").encode())
         elif name.endswith('.html'):
             body = HtmlVersions(name, body.decode('utf-8')).result().encode('utf-8')
         visiting.pop()
@@ -188,6 +205,8 @@ def export_studio(output: Path = OUT) -> dict:
                 continue
             if dependency not in records:
                 raise RuntimeError('Unlisted shell asset: ' + name + ' -> ' + dependency)
+    if 'm24-studio.css' in bodies:
+        bodies['m24-studio.css'] = _studio_style_bundle(bodies, 'm24-studio.css')
     bodies = _version_assets(bodies)
     for name, body in bodies.items():
         records['/' + name].update(bytes=len(body), sha256=hashlib.sha256(body).hexdigest())

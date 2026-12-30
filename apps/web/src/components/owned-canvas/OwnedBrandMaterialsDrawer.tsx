@@ -1,5 +1,7 @@
 "use client";
 
+import { OwnedThumbnail } from "./OwnedImagePreview";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { StudioMaterial } from "@brandai/contracts";
@@ -160,7 +162,7 @@ export function OwnedBrandMaterialsDrawer({ workspaceId, projectId, userId, read
     <div className="mt-3 max-h-[55vh] min-h-0 overflow-y-auto" data-testid="owned-brand-material-list"><div className="grid grid-cols-2 gap-3">
       {items.map(item => <button key={item.assetId} type="button" aria-label={`选择素材 ${item.fileName}`} aria-pressed={chosen === item.assetId} disabled={busy}
         className={`overflow-hidden rounded-2xl border p-2 text-left ${chosen === item.assetId ? "border-primary bg-accent-soft" : "border-border bg-card"}`} onClick={() => { setChosen(item.assetId); setError(""); }}>
-        <img src={item.url} alt={item.fileName} loading="lazy" className="aspect-square w-full rounded-xl object-contain" /><span className="mt-2 block truncate text-xs" title={item.fileName}>{item.fileName}</span>
+        <OwnedThumbnail src={item.url} alt={item.fileName} loading="lazy" className="aspect-square w-full rounded-xl object-contain" /><span className="mt-2 block truncate text-xs" title={item.fileName}>{item.fileName}</span>
         <span className="text-[11px] text-muted-foreground">{item.material ? `${item.material.width} × ${item.material.height}` : "使用前校验原图"}</span>
       </button>)}
     </div>{!items.length && !loading && <p className="py-8 text-center text-xs text-muted-foreground">{search ? "没有匹配素材" : "上传第一张品牌素材，多个项目都能复用。"}</p>}

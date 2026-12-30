@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 const f = vi.hoisted(() => ({ run: vi.fn(), factories: vi.fn() }));
 vi.mock("../src/lib/studio-bounded-queue", () => ({ createStudioBoundedQueue: (name: string) => { f.factories(name); return { run: (operation: unknown) => f.run(name, operation) }; } }));
+import { enqueueStudioConversation } from "../src/lib/studio-conversation-queue";
 import { enqueueStudioMaterial } from "../src/lib/studio-materials-queue";
 import { enqueueStudioGeneration } from "../src/lib/studio-generation-queue";
 import { enqueueStudioArtifact } from "../src/lib/studio-generation-artifacts-queue";
@@ -14,8 +15,8 @@ function queueHarness(state?: "active" | "completed" | "failed") {
   return { queue, old, guard };
 }
 describe("all durable producers use bounded delivery and original job identities", () => {
-  it("registers only the four existing queue names", () => {
-    expect(f.factories.mock.calls.map(call => call[0]).sort()).toEqual(["generate", "studio-generation-artifact", "studio-generation-compliance", "studio-material-upload"]);
+  it("registers only the five tested queue names", () => {
+    expect(f.factories.mock.calls.map(call => call[0]).sort()).toEqual(["generate", "studio-conversation", "studio-generation-artifact", "studio-generation-compliance", "studio-material-upload"]);
   });
   it("keeps upload task ID, attempts and backoff", async () => {
     const { queue } = queueHarness(); expect(await enqueueStudioMaterial("smu_same")).toBe(true);
@@ -34,6 +35,13 @@ describe("all durable producers use bounded delivery and original job identities
     const { queue, old, guard } = queueHarness("completed"); guard.mockImplementationOnce(() => undefined).mockImplementationOnce(() => { throw new Error("deadline"); });
     await expect(enqueueStudioGeneration("request", {} as any)).rejects.toThrow("deadline");
     expect(old!.remove).not.toHaveBeenCalled(); expect(queue.add).not.toHaveBeenCalled();
+  });
+  it.each(["active", "completed"] as const)("stops before another command on a late %s conversation lookup", async state => {
+    const { queue, old, guard } = queueHarness(state);
+    guard.mockImplementationOnce(() => undefined).mockImplementationOnce(() => { throw new Error("deadline"); });
+    await expect(enqueueStudioConversation("message")).rejects.toThrow("deadline");
+    expect(old!.remove).not.toHaveBeenCalled();
+    expect(queue.add).not.toHaveBeenCalled();
   });
   it("retains explicit archive epoch and compliance job ID", async () => {
     const { queue } = queueHarness(), expiry = new Date("2026-10-10T00:00:00.000Z");

@@ -5,7 +5,7 @@ vi.mock("../../../packages/db/src/index", () => ({ prisma: { $transaction: f.tra
 vi.mock("../src/lib/workspace", () => ({ requireWorkspaceRole: f.gate }));
 vi.mock("../src/lib/api", () => ({ ApiException: class extends Error { constructor(public status: number, message: string) { super(message); } } }));
 vi.mock("../src/lib/studio-generation-artifacts-queue", () => ({ enqueueStudioArtifact: f.enqueue }));
-import { ensureStudioGenerationArtifacts, readStudioGenerationResults, requireArtifactWrite, retryStudioGenerationArtifacts } from "../src/lib/studio-generation-artifacts";
+import { ensureStudioGenerationArtifacts, readStudioGenerationResultBatch, readStudioGenerationResults, requireArtifactWrite, retryStudioGenerationArtifacts } from "../src/lib/studio-generation-artifacts";
 
 let request: any, outputs: any[], recoverable: any[], artifacts: any[], tx: any;
 const future = () => new Date(Date.now() + 86_400_000);
@@ -15,14 +15,43 @@ beforeEach(() => {
   vi.resetAllMocks();
   request = { id: "request", workspaceId: "w", projectId: "p", userId: "u", generationId: "generation", status: "SUCCEEDED", generation: { workspaceId: "w", projectId: "p" }, outputs: [] };
   outputs = [{ id: "output", expiresAt: future() }]; recoverable = outputs; artifacts = [];
-  f.outputs.mockImplementation(async ({ where }) => where.imageUrl ? recoverable : outputs);
-  f.artifacts.mockImplementation(async () => artifacts); f.project.mockResolvedValue({ archivedAt: null });
+  f.outputs.mockImplementation(async ({ where }) => (where.imageUrl ? recoverable : outputs).map(row => ({ requestId: request.id, ...row })));
+  f.artifacts.mockImplementation(async () => artifacts.map(row => ({ requestId: request.id, ...row }))); f.project.mockResolvedValue({ archivedAt: null });
   f.request.mockImplementation(async () => request); f.ownedRequest.mockImplementation(async () => ({ ...request, outputs: recoverable }));
   f.query.mockResolvedValue([{ archivedAt: null }]); f.workspace.mockResolvedValue({ ownerId: "u" });
   f.upsert.mockImplementation(async ({ create }) => ({ ...create, status: "PENDING" })); f.enqueue.mockResolvedValue(true);
   tx = { $queryRaw: f.query, project: { findFirst: f.project }, brandWorkspace: { findUnique: f.workspace }, membership: { findUnique: f.member },
     studioGenerationRequest: { findUnique: f.request, findFirst: f.ownedRequest }, studioGenerationOutput: { findMany: f.outputs }, studioGeneratedMaterial: { findMany: f.artifacts, upsert: f.upsert, updateMany: f.update } };
   f.transaction.mockImplementation(fn => fn(tx));
+});
+
+describe("batch generation projection", () => {
+  it("groups 50 requests in order with four scoped reads, no private bodies and independent retries", async () => {
+    const rows = Array.from({ length: 50 }, (_, i) => ({ ...request, id: "r" + i }));
+    outputs = [{ requestId: "r1", id: "failed", expiresAt: future() },
+      { requestId: "r0", id: "output", expiresAt: future(), params: { appliedBrandRuleCount: 2 } }];
+    recoverable = [outputs[0]];
+    artifacts = [{ ...ready(), requestId: "r0" }, { ...ready(), requestId: "r1", outputId: "failed", status: "FAILED" }];
+    const results = await readStudioGenerationResultBatch(rows);
+    expect(results).toHaveLength(50);
+    expect(results[0]).toMatchObject({ resultState: "READY", appliedBrandRuleCount: 2, canRetryArchive: false });
+    expect(results[1]).toMatchObject({ resultState: "FAILED", appliedBrandRuleCount: null, canRetryArchive: true, results: [] });
+    expect(results[2]).toMatchObject({ results: [], canRetryArchive: false });
+    expect(f.outputs).toHaveBeenCalledTimes(2);
+    expect(f.artifacts).toHaveBeenCalledTimes(1);
+    expect(f.project).toHaveBeenCalledTimes(1);
+    for (const [args] of [...f.outputs.mock.calls, ...f.artifacts.mock.calls]) {
+      expect(args.where).toMatchObject({ workspaceId: "w", projectId: "p", requestId: { in: rows.map(row => row.id) } });
+      expect(args.select.imageUrl).toBeUndefined();
+    }
+  });
+  it("does not query empty or mixed scopes", async () => {
+    expect(await readStudioGenerationResultBatch([])).toEqual([]);
+    for (const key of ["userId", "workspaceId", "projectId"]) {
+      await expect(readStudioGenerationResultBatch([request, { ...request, [key]: "other" }])).rejects.toThrow("scope");
+    }
+    expect(f.outputs).not.toHaveBeenCalled();
+  });
 });
 
 describe("applied brand rule count", () => {

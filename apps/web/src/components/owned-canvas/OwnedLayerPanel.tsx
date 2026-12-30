@@ -1,5 +1,7 @@
 "use client";
 
+import { OwnedThumbnail } from "./OwnedImagePreview";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OwnedCanvasDocument } from "../../lib/owned-canvas-model";
 import { requireOwnedLayerSource } from "../../lib/owned-canvas-decomposition";
@@ -213,7 +215,7 @@ export function OwnedLayerPanel({ api, workspaceId, projectId, userId, document,
   return <section className="space-y-4" aria-label="AI 分层" data-testid="owned-layer-panel">
     <div><h2 className="text-sm font-semibold">{refining ? "进一步分层" : "AI 分层"}</h2><p className="mt-1 text-xs leading-5 text-muted-foreground">拆成可分别移动、缩放的透明图片图层，原图保留。文字仍是图片，不能直接改字。{layerMode === "AUTO" ? "会额外使用内容分析与分层服务额度。" : "会使用分层服务额度。"}</p></div>
     <p className="text-xs leading-5 text-muted-foreground" data-testid="owned-layer-source">{sourceError || (refining ? `已选择${sourceLayer?.name || "已保存图层"}，只拆分这一个图层，其余图层保留。` : "已选择图片。原图和全部结果分别保存，完成后由你展开。")}</p>
-    {refineSourceId && source && <div className="flex items-center gap-3 rounded-2xl border border-border p-3"><img src={source.url} alt="进一步分层的对象" className="h-14 w-14 shrink-0 rounded-lg bg-muted object-contain" /><button type="button" className={control} disabled={pending || busy} onClick={() => setRefineSourceId(null)}>返回画布选中对象</button></div>}
+    {refineSourceId && source && <div className="flex items-center gap-3 rounded-2xl border border-border p-3"><OwnedThumbnail src={source.url} alt="进一步分层的对象" className="h-14 w-14 shrink-0 rounded-lg bg-muted object-contain" /><button type="button" className={control} disabled={pending || busy} onClick={() => setRefineSourceId(null)}>返回画布选中对象</button></div>}
     <details className="space-y-3"><summary className="cursor-pointer text-xs text-muted-foreground">精细设置 · 分层方式与说明</summary>
     <OwnedLayerOptions mode={layerMode} count={layerCount} context="分层" disabled={readOnly || busy || pending || blocked} onMode={setLayerMode} onCount={setLayerCount} />
     <textarea aria-label="分层说明" className="min-h-24 w-full rounded-2xl border border-border bg-background p-3 text-sm" placeholder="可选：优先拆分主体、文字和背景…" maxLength={500} value={intent} disabled={readOnly || busy || pending || blocked} onChange={event => setIntent(event.target.value)} />

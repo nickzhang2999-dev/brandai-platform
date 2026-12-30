@@ -45,3 +45,63 @@ describe("private source transport and public audit", () => {
     expect(result.references[0].url).toBe("data:image/png;base64,Ynl0ZXM=");
   });
 });
+
+describe("bounded private reference preparation", () => {
+  const ids = ["a", "b", "c", "d"];
+  const assets = ids.map(id => ({ id, url: "http://private/" + id, storageKey: "w/" + id, sizeBytes: 1000 }));
+  const refs = assets.map(({ id, url }) => ({ url, source: "asset:" + id, polarity: "positive" as const }));
+  const expected = Object.fromEntries(ids.map(id => [id, id.repeat(64)]));
+  const prepare = (signal = new AbortController().signal) => inlineStudioGenerationReferences("w", refs, signal, expected);
+  beforeEach(() => {
+    f.assets.mockResolvedValue(assets);
+    f.read.mockImplementation(async ({ objectKey }) => Buffer.from(objectKey.slice(-1)));
+    f.inspect.mockImplementation(async (body: Buffer) => ({ mimeType: "image/png", sha256: body.toString().repeat(64) }));
+  });
+  it("overlaps two reads, but validates and serializes the exact references in order", async () => {
+    let finishFirst!: (body: Buffer) => void;
+    f.read.mockImplementationOnce(() => new Promise<Buffer>(done => { finishFirst = done; }));
+    const result = prepare();
+    await vi.waitFor(() => expect(f.read).toHaveBeenCalledTimes(2));
+    expect(f.inspect).not.toHaveBeenCalled();
+    finishFirst(Buffer.from("a"));
+    const { references, audit } = await result;
+    expect(f.read).toHaveBeenCalledTimes(4);
+    expect(references).toEqual(refs.map((ref, i) => ({ ...ref, url: "data:image/png;base64," + Buffer.from(ids[i]!).toString("base64") })));
+    expect(audit.map(item => item.assetId)).toEqual(ids);
+  });
+  it("rejects ambiguous or out-of-scope sources before starting either read", async () => {
+    f.assets.mockResolvedValue(assets.slice(0, 3));
+    await expect(prepare()).rejects.toMatchObject({ status: 422 });
+    expect(f.read).not.toHaveBeenCalled();
+  });
+  it("cancels the second read on a digest mismatch and never starts the next pair", async () => {
+    f.inspect.mockResolvedValueOnce({ mimeType: "image/png", sha256: "f".repeat(64) });
+    let sibling: AbortSignal | undefined;
+    f.read.mockResolvedValueOnce(Buffer.from("a")).mockImplementationOnce((_, signal: AbortSignal) => {
+      sibling = signal;
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    });
+    await expect(prepare()).rejects.toMatchObject({ status: 422 });
+    expect(sibling?.aborted).toBe(true);
+    expect(f.read).toHaveBeenCalledTimes(2);
+  });
+  it("observes an early second failure without losing it or starting later reads", async () => {
+    f.read.mockResolvedValueOnce(Buffer.from("a")).mockRejectedValueOnce(new Error("second unavailable"));
+    await expect(prepare()).rejects.toThrow("second unavailable");
+    expect(f.inspect).toHaveBeenCalledOnce();
+    expect(f.read).toHaveBeenCalledTimes(2);
+  });
+  it("accounts for actual bytes even if the stored sizes are stale", async () => {
+    f.read.mockResolvedValueOnce({ length: 32 * 1024 * 1024, toString: () => "a" });
+    await expect(prepare()).rejects.toThrow("32MB");
+    expect(f.inspect).toHaveBeenCalledOnce();
+    expect(f.read).toHaveBeenCalledTimes(2);
+  });
+  it.each([{ sizeBytes: 0 }, { sizeBytes: 5 * 1024 * 1024 }, { storageKey: "https://external.invalid/source" }])(
+    "keeps non-local, large or unknown-size inputs sequential (%j)", async change => {
+      f.assets.mockResolvedValue([{ ...assets[0], ...change }, ...assets.slice(1)]);
+      f.read.mockRejectedValueOnce(new Error("first failure"));
+      await expect(prepare()).rejects.toThrow("first failure");
+      expect(f.read).toHaveBeenCalledOnce();
+    });
+});

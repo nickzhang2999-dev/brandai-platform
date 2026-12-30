@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { studioHtml } from "../src/lib/studio-assets";
+import { studioAssetCacheControl, studioHtml } from "../src/lib/studio-assets";
 
 describe("owned Studio authenticated HTML bootstrap", () => {
+  it("only reuses the exact current version of a public asset", () => {
+    const digest = "a".repeat(64);
+    const policy = (path: string) => studioAssetCacheControl(new URL(path, "https://studio.example"), digest);
+    expect(policy("/a.css?novart_sha256=" + digest)).toContain("immutable");
+    expect(policy("/novart-product-bootstrap.js?v=" + digest)).toContain("immutable");
+    for (const path of ["/a.css", "/a.css?v=" + digest, "/a.css?novart_sha256=" + "b".repeat(64),
+      "/a.css?novart_sha256=" + digest + "&projectId=other"]) expect(policy(path)).toBe("no-store");
+  });
+
   it("keeps untrusted project text inside escaped JSON before deferred owned scripts", () => {
     const projectName = '</script><script>synthetic()</script>\u2028\u2029';
     const bootstrapSha256 = "b".repeat(64);

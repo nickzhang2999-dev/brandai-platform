@@ -39,6 +39,20 @@ suite("Brand Kit real PostgreSQL receipts and worker persistence with synthetic 
   const job = (taskId: string, extra: Record<string, unknown> = {}) => ({ id: taskId, data: { taskId, workspaceId,
     assets: [{ id: sourceId, url: "https://synthetic.invalid/a.png", source: "UPLOAD" }], targetType: "logo", ...extra }, updateProgress: vi.fn() } as any);
 
+  it.each(["RECOGNIZE", "PARSE_MANUAL"] as const)("arbitrates conflicting simultaneous %s payloads without overwriting a receipt", async kind => {
+    const id = randomUUID();
+    const submit = (assetId: string) => brandKitImportTask(workspaceId, userId, kind, id, { assetId });
+    const results = await Promise.allSettled([submit("a"), submit("b"), submit("a"), submit("b")]);
+    const accepted = results.filter(r => r.status === "fulfilled");
+    expect(accepted).toHaveLength(2);
+    expect(new Set(accepted.map(r => r.value.id)).size).toBe(1);
+    for (const r of results) if (r.status === "rejected") expect(r.reason.status).toBe(409);
+    const winner = results[0].status === "fulfilled" ? "a" : "b";
+    const where = { id: accepted[0]!.value.id };
+    await prisma.asyncTask.update({ where, data: { jobId: "preserved", status: "RUNNING" } });
+    expect(await submit(winner)).toMatchObject({ jobId: "preserved", status: "RUNNING" });
+    expect(await prisma.asyncTask.count({ where: { workspaceId } })).toBe(1);
+  });
   it("concurrent retries create one receipt, reject changed payload, isolate receipt lookups", async () => {
     const input = request();
     const receipts = await Promise.all(Array.from({ length: 4 }, () => brandKitImportTask(workspaceId, userId, "RECOGNIZE", input.mutationId, input)));
@@ -49,6 +63,14 @@ suite("Brand Kit real PostgreSQL receipts and worker persistence with synthetic 
     await expect(readBrandKitImportTask(workspaceId, "other-user", "RECOGNIZE", input.mutationId)).rejects.toMatchObject({ status: 404 });
     await expect(readBrandKitImportTask("other-workspace", userId, "RECOGNIZE", input.mutationId)).rejects.toMatchObject({ status: 404 });
     await expect(readBrandKitImportTask(workspaceId, userId, "PARSE_MANUAL", input.mutationId)).rejects.toMatchObject({ status: 404 });
+    // Fresh IDs force the insert race instead of re-reading a warm receipt.
+    for (let i = 1; i < 50; i++) {
+      const mutationId = randomUUID(), kind = i % 2 ? "PARSE_MANUAL" : "RECOGNIZE";
+      const group = await Promise.all(Array.from({ length: 4 }, () =>
+        brandKitImportTask(workspaceId, userId, kind, mutationId, { mutationId, assetIds: [sourceId] })));
+      expect(new Set(group.map(row => row.id)).size).toBe(1);
+    }
+    expect(await prisma.asyncTask.count({ where: { workspaceId } })).toBe(50);
     expect(f.recognize).not.toHaveBeenCalled();
   });
   it("actual recognize worker keeps two suggestions as draft Logo rules and pays once on replay", async () => {

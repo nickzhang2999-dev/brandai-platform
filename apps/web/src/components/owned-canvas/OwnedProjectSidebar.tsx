@@ -1,5 +1,7 @@
 "use client";
 
+import { OwnedThumbnail } from "./OwnedImagePreview";
+
 import { useState } from "react";
 import { ownedImageName, type OwnedCanvasDocument } from "@/lib/owned-canvas-model";
 import { getSceneFlags } from "@/lib/owned-canvas-operations";
@@ -41,8 +43,7 @@ export function OwnedProjectSidebar(props: Props) {
           const selected = props.selectedIds.includes(item.id), locked = flags.get(item.id)?.locked;
           return <button key={item.id} data-image-id={item.id} className={"flex w-full items-center gap-3 rounded-2xl border p-2 text-left " + (selected ? "border-primary bg-accent-soft" : "border-border bg-card")} aria-label={`查看${ownedImageName(item)}`} aria-pressed={selected} onClick={() => props.onChooseImage(item.id)}>
             {/* Persisted asset URLs already passed through the canvas codec. */}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={item.url} alt="" className="h-14 w-14 shrink-0 rounded-xl object-cover" loading="lazy" />
+            <OwnedThumbnail src={item.url} alt="" className="h-14 w-14 shrink-0 rounded-xl object-cover" loading="lazy" />
             <span className="min-w-0"><strong className="block truncate text-xs">{ownedImageName(item)}</strong><span className="mt-1 block text-xs text-muted-foreground">{locked ? "已锁定 · 仅定位" : source ? `由${ownedImageName(source)}修改` : item.sourceShapeId ? "修改结果 · 原对象已移除" : item.versionId ? "生成结果" : "原始素材"}</span>{selected && <span className="mt-1 block text-xs text-primary">当前选中</span>}</span>
           </button>;
         })}
@@ -51,8 +52,7 @@ export function OwnedProjectSidebar(props: Props) {
         {!props.materials.length && <p className="text-xs leading-6 text-muted-foreground">项目素材会出现在这里，也可以从品牌素材库添加参考。</p>}
         {props.materials.map(material => <article key={material.assetId} className="space-y-2 rounded-2xl border border-border p-2">
           <div className="flex items-center gap-3">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={material.url} alt="" className="h-12 w-12 rounded-xl object-cover" loading="lazy" />
+            <OwnedThumbnail src={material.url} alt="" className="h-12 w-12 rounded-xl object-cover" loading="lazy" />
             <span className="min-w-0 truncate text-xs">{material.fileName}</span>
           </div>
           {props.projectContext?.state?.draft && <label className="flex items-center justify-between gap-2 text-xs"><span>素材职责</span><select aria-label={`素材职责 ${material.fileName}`} className="min-w-0 rounded-lg border border-border bg-background px-2 py-1" disabled={props.readOnly || props.projectContext.state.busy || ["uncertain", "conflict"].includes(props.projectContext.state.status)} value={props.projectContext.state.draft.materials.find(value => value.assetId === material.assetId)?.role ?? ""} onChange={event => {

@@ -34,7 +34,9 @@ server-owned script to bypass a checkout or platform lookup error.
    PR CI and image CI both run `bash cds-release.sh check` and
    `node --test scripts/test-project-release.mjs`. Do not skip either gate.
 2. Wait until the main preview runs that exact commit.
-3. Open CDS, select main, select NovartLab production, run preflight, then publish.
+3. Before publishing, verify both database sessions and the existing model receipt
+   as described below. Stop if the result is absent, unexpected or unavailable.
+   Then open CDS, select main, select NovartLab production, run preflight and publish.
 4. A successful release means Compose waited for Postgres/Redis, completed the
    one-shot schema migration **before** starting Worker, then waited for AI, Worker and
    Web readiness, then a one-shot check verified the served Studio manifest.
@@ -67,11 +69,35 @@ identity, all three HTTPS origins and served-resource digests. Unit fixtures onl
 test deployment guards; they are not provider or business-data acceptance.
 
 
+## Studio pre-release checks
+
+From an authorized production read-only channel, use the reviewed
+[check script](../apps/web/scripts/check-studio-release.cjs) with the same role
+and connection settings as each running service. It can be piped to
+`pnpm -F web exec node -` inside Web and Worker before upgrading either image.
+No external database port, new account, file copy or credentials in logs are needed.
+Record only the scope, time zone, timestamp type and boolean checks.
+Do not run the release to obtain preflight evidence.
+
+The read-only transaction samples a six-minute lease and an expired lease using
+the candidate UTC comparison. A nonzero offset warrants checking the old build
+and its rollback behavior. The corrected code supports non-UTC sessions. A
+wrong column type, invalid result, missing matching success or query error
+blocks acceptance. Do not synthesize a receipt or run a paid upgrade to pass.
+The script uses a new session per role, not a dump of the running pool.
+
+After Compose starts, the release entry repeats these read-only checks in both
+services before served-resource verification. A failed check here stops the
+release report, but services may already have switched. Do the pre-release
+check separately and follow the normal recovery process if necessary.
+Earlier commits can still invoke the original upgrade on rollback.
+
 ## One-time GPT Image 2.6 configuration upgrade
 
-The versioned release entry runs `apps/web/scripts/upgrade-image26.ts` inside the
-production Web container after services start. It requires the production queue,
-release identity and existing decryptable OpenAI configuration. It checks that
+The separate `apps/web/scripts/upgrade-image26.ts` operation requires explicit
+authorization for its charge and configuration write. Routine releases do not
+invoke it. It requires production queue, release identity and existing decryptable
+OpenAI configuration. It checks that
 the configured upstream advertises `gpt-image-2.6-sunburst`, then makes one actual
 1024-square low-quality generation request before changing the stored model.
 The returned PNG and JSON receipt (requested/returned model, upstream request ID,
@@ -80,7 +106,7 @@ SHA-256 and release commit) are retained in configured object storage under
 `UsageLog.kind=IMAGE_MODEL_UPGRADE`; no credentials are printed or changed.
 The database switch uses an optimistic lock against the original settings row.
 An unavailable model, failed generation/storage or concurrent settings edit
-stops the upgrade. Subsequent releases detect the completed audit and preserve
+stops the upgrade. Subsequent runs detect the completed audit and preserve
 later explicit administrator model choices without repeating a paid request.
 Code rollback remains compatible with `gpt-image-2`; changing the configured
 model back is an explicit administrator operation, not an automatic release

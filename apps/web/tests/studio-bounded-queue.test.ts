@@ -120,3 +120,79 @@ describe("bounded durable queue cold start and recovery (no network)", () => {
     h.producer.close(); expect(await h.producer.run(async () => undefined)).toBe(false); expect(h.createConnection).toHaveBeenCalledOnce();
   });
 });
+
+describe("opt-in Studio generation delivery", () => {
+  function cold(timeoutMs = 1500) {
+    const raw = new DelayedRedis();
+    const queue = { on: vi.fn(), waitUntilReady: vi.fn().mockResolvedValue(undefined), close: vi.fn().mockResolvedValue(undefined) };
+    const createQueue = vi.fn(() => queue as any);
+    const producer = createStudioBoundedQueue("test-generation", {
+      createConnection: () => raw as any, createQueue, timeoutMs, waitForColdStart: true,
+    });
+    cleanups.push(producer.close);
+    const operation = vi.fn().mockResolvedValue(undefined);
+    return { raw, producer, createQueue, operation, queue };
+  }
+
+  it("delivers a whole cold batch, sharing one handshake without issuing any early command", async () => {
+    const { producer, raw, operation, createQueue } = cold();
+    const batch = Array.from({ length: 32 }, () => producer.run(operation));
+    expect(raw.listenerCount("ready")).toBe(1);
+    expect(createQueue).not.toHaveBeenCalled();
+    raw.ready();
+    expect(await Promise.all(batch)).toEqual(Array(32).fill(true));
+    expect(createQueue).toHaveBeenCalledOnce();
+    expect(operation).toHaveBeenCalledTimes(32);
+    for (const event of ["ready", "close", "end"]) expect(raw.listenerCount(event)).toBe(0);
+  });
+
+  it("returns to the durable outbox by 250 ms, never delivering a timed-out call on a late ready", async () => {
+    vi.useFakeTimers();
+    const { producer, raw, operation, createQueue } = cold();
+    const initial = producer.run(operation);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await initial).toBe(false);
+    expect(raw.listenerCount("ready")).toBe(0);
+    raw.ready();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(createQueue).not.toHaveBeenCalled();
+    expect(operation).not.toHaveBeenCalled();
+    expect(await producer.run(operation)).toBe(true);
+    expect(operation).toHaveBeenCalledOnce();
+  });
+
+  it("charges the handshake to the existing deadline and fences a late initialization", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const { producer, raw, operation, queue } = cold(100);
+    const ready = deferred<unknown>();
+    queue.waitUntilReady.mockReturnValue(ready.promise);
+    const first = producer.run(operation);
+    await vi.advanceTimersByTimeAsync(75); raw.ready();
+    await vi.advanceTimersByTimeAsync(26);
+    expect(await first).toBe(false);
+    ready.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(operation).not.toHaveBeenCalled();
+    expect(raw.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("cancels on disconnect and allows another bounded attempt after reconnect", async () => {
+    const { producer, raw, operation } = cold();
+    const first = producer.run(operation);
+    raw.emit("close");
+    expect(await first).toBe(false);
+    raw.status = "reconnecting";
+    const next = producer.run(operation);
+    raw.ready();
+    expect(await next).toBe(true);
+    expect(operation).toHaveBeenCalledOnce();
+  });
+
+  it("does not run a queued operation after closure, even in the ready microtask gap", async () => {
+    const { producer, raw, operation } = cold();
+    const next = producer.run(operation);
+    raw.ready(); producer.close();
+    expect(await next).toBe(false);
+    expect(operation).not.toHaveBeenCalled();
+  });
+});
