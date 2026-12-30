@@ -115,6 +115,29 @@ test('deploy uses the reviewed Compose only after check and stops on a failed pr
   assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, 1);
   assert.doesNotMatch(failed.stdout, /Project release completed/);
 });
+test('Compose cannot consume the next commands from the CDS parent shell', () => {
+  // CDS pipes the parent script into Bash. Model an attached Compose stdin,
+  // including the case in which its child reads all remaining input.
+  const parent = [
+    'set -euo pipefail',
+    'docker() {',
+    '  if [[ "$1 $2" == "image inspect" ]]; then printf \'["CDS_COMMIT_SHA=%s"]\\n\' "$CDS_COMMIT_SHA"; fi',
+    '  if [[ " $* " == *" exec -T "* && " $* " != *" --interactive=false "* ]]; then cat >/dev/null; fi',
+    '}',
+    'export -f docker',
+    'bash cds-release.sh deploy',
+    'printf "CDS_PARENT_RECORDED\\n"',
+    '',
+  ].join('\n');
+  const result = spawnSync('bash', [], {
+    input: parent, encoding: 'utf8', timeout: 20_000,
+    env: { ...process.env, DOCKER_CONTEXT: '', DOCKER_HOST: 'tcp://127.0.0.1:1',
+      CDS_BRANCH_NAME: 'main', CDS_COMMIT_SHA: sha, CDS_RELEASE_ID: 'rel-test', CDS_TARGET_ID: 'brandai-novartlab-local-prod' },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Project release completed:/);
+  assert.match(result.stdout, /CDS_PARENT_RECORDED/);
+});
 test('both PR CI and immutable image CI execute the same project script contract', () => {
   for (const file of ['.github/workflows/ci.yml', '.github/workflows/novart-integration.yml']) {
     const source = readFileSync(file, 'utf8');

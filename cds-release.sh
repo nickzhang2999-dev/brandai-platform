@@ -21,6 +21,8 @@ case "${1:-}" in
     check
     ;;
   deploy)
+    # CDS streams its parent shell through stdin. Keep Compose from consuming its remaining commands.
+    exec </dev/null
     : "${CDS_COMMIT_SHA:?Full release commit required}" "${CDS_RELEASE_ID:?Release ID required}" "${CDS_TARGET_ID:?Target ID required}"
     node --input-type=module -e "import {verifyReleaseIdentity} from './deploy/novart/production/verify.mjs'; verifyReleaseIdentity()"
     test "$(git rev-parse HEAD)" = "$CDS_COMMIT_SHA" || { echo 'Release checkout does not match requested commit' >&2; exit 1; }
