@@ -12,10 +12,10 @@ const exported = path.join(repo, '.novart-build/studio');
 const reportPath = process.env.NOVART_STUDIO_LAYOUT_REPORT || path.join(repo, '.novart-build/reports/studio-layout-' + Date.now() + '.json');
 const report = {isolated:true, realBackend:false, realProvider:false, realAuthentication:false, realOwnedEditor:false, providerCalls:0,
   scope:'Exported Studio HTML and actual production bootstrap/CSS/task inbox, synthetic in-memory API and iframe protocol only',
-  platform:'Windows headless Chromium; CSS viewport and DPR emulation are not a Mac/Safari device test', checks:[], errors:[], externalRequests:[], writeRequests:0, passed:false};
+  platform:process.platform+' headless Chromium, plus WebKit for integrity if installed. Emulated viewports do not test physical devices.', checks:[], errors:[], externalRequests:[], writeRequests:0, passed:false};
 const context = {workspaceId:'layout-brand-one', workspaces:[{id:'layout-brand-one',name:'山海生活 · 自然产品品牌',role:'OWNER'},{id:'layout-brand-two',name:'第二个独立品牌',role:'OWNER'}],user:{id:'layout-actor',name:'交互检查',email:''}};
 const project = {projectId:'layout-project',projectName:'布局回归项目',hasCanvas:true,updatedAt:'2026-10-13T08:00:00Z',archiveRevision:0,archivedAt:null};
-let server, browser, stage = 'fixture', cacheScenario;
+let server, browser, stage = 'fixture', cacheScenario, staleAsset;
 fs.mkdirSync(path.dirname(reportPath),{recursive:true});
 const temporaryRoot = path.join(repo, '.novart-build/temporary');
 fs.mkdirSync(temporaryRoot,{recursive:true});
@@ -23,10 +23,12 @@ const directory = fs.mkdtempSync(path.join(temporaryRoot,'studio-layout-'));
 const priorTemp = {TEMP:process.env.TEMP,TMP:process.env.TMP};
 process.env.TEMP = directory; process.env.TMP = directory;
 function json(res,value,status=200) {res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value));}
-function shell() {
+function shell(refresh) {
   const html = fs.readFileSync(path.join(exported,'studio.html'),'utf8');
-  const deferred = html.replace(/<script\b([^>]*)>/g,(_all,attrs)=>`<script type="application/x-novart"${attrs.replace(/\s+type=["'][^"']*["']/g,'')}>`);
-  return deferred.replace('</head>',`<script id="novart-product-context" type="application/json">${JSON.stringify(context)}</script><script defer src="/novart-product-bootstrap.js"></script></head>`);
+  const manifest = JSON.parse(fs.readFileSync(path.join(exported,'manifest.json'),'utf8'));
+  const fromWeb = require('node:module').createRequire(path.join(repo,'apps/web/package.json'));
+  const {studioHtml} = fromWeb('tsx/cjs/api').require(path.join(repo,'apps/web/src/lib/studio-assets.ts'),__filename);
+  return studioHtml(html,context,manifest.files['/novart-product-bootstrap.js'].sha256,refresh);
 }
 function handle(req,res) {
   const url = new URL(req.url,'http://127.0.0.1');
@@ -35,9 +37,10 @@ function handle(req,res) {
     res.setHeader('Content-Type','text/html; charset=utf-8');res.setHeader('Cache-Control','no-store');
     // Cache verification cannot use Playwright routing (it disables the HTTP
     // cache). Keep that context isolated with a same-origin CSP instead.
-    if(cacheScenario)res.setHeader('Content-Security-Policy',"default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'");
-    const html=shell();
-    return res.end(url.pathname==='/studio-cache-prime'?html.replace(/href="\/home-start-studio\.css(?:\?[^"]*)?"/,'href="/home-start-studio.css"'):html);
+    if(cacheScenario || staleAsset)res.setHeader('Content-Security-Policy',"default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'");
+    const html=shell(url.searchParams.get('novart_refresh'));
+    // Prime the legacy stylesheet exactly as shipped before content versioning.
+    return res.end(url.pathname==='/studio-cache-prime'?html.replace(/href="\/home-start-studio\.css(?:\?[^"]*)?" integrity="[^"]+"/,'href="/home-start-studio.css"'):html);
   }
   if (url.pathname === '/studio/state') return json(res,{revision:0,profile:{nickname:'交互检查',density:'comfortable',motion:'reduce'},brand:{name:context.workspaces[0].name,colors:['#7C5CFF','#202028','#F6F4FC'],font:'sans',notes:''},favorites:[]});
   if (url.pathname === '/studio/project-library') return json(res,{projects:[project]});
@@ -50,13 +53,20 @@ function handle(req,res) {
   if (url.pathname === '/canvas') {res.writeHead(307,{Location:'/studio-editor'+url.search});return res.end();}
   if (url.pathname === '/studio-editor') {res.setHeader('Content-Type','text/html; charset=utf-8');return res.end(`<!doctype html><html data-nv-studio-canvas-ready="true"><head><meta charset="utf-8"></head><body style="margin:0;height:100vh;background:#fafafc"><div data-testid="owned-editor">布局用 iframe 协议测试件</div><section data-testid="fixture-materials" hidden>素材面板协议测试件</section><script>const projectId=${JSON.stringify(project.projectId)};window.panelReceipts=[];addEventListener('message',e=>{const d=e.data;if(e.origin!==location.origin||e.source!==parent||d.type!=='nv-studio'||d.action!=='open-panel'||d.projectId!==projectId)return;panelReceipts.push(d);if(d.panel==='materials')document.querySelector('[data-testid="fixture-materials"]').hidden=false;});parent.postMessage({type:'nv-studio',action:'ready',projectId},location.origin);</script></body></html>`);}
   if (url.pathname === '/favicon.ico') {res.writeHead(204);return res.end();}
-  const production = {
-    '/novart-product-bootstrap.js':'deploy/novart/studio/novart-product-bootstrap.js',
-    '/novart-product-task-inbox.js':'deploy/novart/studio/novart-product-task-inbox.js',
-  };
-  const file = production[url.pathname] ? path.join(repo,production[url.pathname]) : path.join(exported,url.pathname.slice(1));
-  if (path.relative(repo,file).startsWith('..') || !fs.existsSync(file) || !fs.statSync(file).isFile()) return json(res,{error:'Unavailable isolated route'},404);
+  const file = path.join(exported,url.pathname.slice(1));
+  if (path.relative(exported,file).startsWith('..') || !fs.existsSync(file) || !fs.statSync(file).isFile()) return json(res,{error:'Unavailable isolated route'},404);
   const mime = {'.js':'application/javascript','.css':'text/css','.svg':'image/svg+xml','.html':'text/html'}[path.extname(file)] || 'application/octet-stream';
+  if(staleAsset?.path===url.pathname && staleAsset.inject) {
+    staleAsset.requests++;
+    res.writeHead(200,{'Content-Type':mime,'Cache-Control':'public, max-age=14400, must-revalidate'});
+    return res.end(url.pathname.endsWith('.css')?'html{--wrong-studio-build:1}':'window.wrongStudioBuild=true;');
+  }
+  // Exercise the body stylesheet finishing after a deferred head script.
+  if(staleAsset && !staleAsset.inject && url.pathname==='/responsive-layout.css') {
+    const body=fs.readFileSync(file);
+    res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-store'});
+    return setTimeout(()=>res.end(body),150);
+  }
   if(cacheScenario && url.pathname==='/home-start-studio.css') {
     let body=fs.readFileSync(file,'utf8');
     if(!url.search) {
@@ -158,6 +168,36 @@ async function verifyFreshOldCssCache(browser,origin) {
     assert.ok(focus.active && focus.visible && focus.outline>=2 && focus.radius>=22,'Keyboard focus must remain visibly rounded: '+JSON.stringify(focus));
     report.freshOldCssCache={passed:true,...cacheScenario,appearance,keyboardFocus:focus};
   } finally {await ctx.close();cacheScenario=undefined;}
+}
+async function verifyAssetIntegrity(browser,origin) {
+  const engine = browser.browserType().name();
+  for (const file of ['/novart-product-bootstrap.js','/home-start-studio.css','/novart-product-task-inbox.js','/home-start-studio.js']) {
+    stage = engine + ' integrity ' + file;
+    const ctx = await browser.newContext({serviceWorkers:'block'});
+    try {
+      const page = await ctx.newPage();
+      page.setDefaultTimeout(10000);
+      page.on('request',request=>{if(new URL(request.url()).origin!==origin)report.externalRequests.push(request.url());});
+      page.on('pageerror',e=>report.errors.push({stage,message:e.message}));
+      staleAsset = {path:file,inject:true,requests:0};
+      // Leave the HTTP cache enabled, including for the retry in the same tab.
+      await page.goto(origin+'/studio?workspaceId='+context.workspaceId+'#/home');
+      const retry = page.getByRole('button',{name:'重新打开',exact:true});
+      await retry.waitFor({state:'visible'});
+      assert.ok(staleAsset.requests>0);
+      assert.equal(await page.evaluate(()=>Boolean(window.wrongStudioBuild ||
+        getComputedStyle(document.documentElement).getPropertyValue('--wrong-studio-build'))),false);
+      staleAsset.inject = false;
+      await Promise.all([page.waitForEvent('domcontentloaded'),retry.click()]);
+      await page.waitForFunction(()=>window.NovartStudio?.snapshot().homeStart.loaded&&!document.querySelector('.np-startup'));
+      assert.equal(await retry.isVisible(),false);
+      const restored = new URL(page.url());
+      assert.equal(restored.searchParams.get('workspaceId'),context.workspaceId);
+      assert.equal(restored.searchParams.has('novart_refresh'),false);
+      assert.equal(restored.hash,'#/home');
+      report.integrity.push({engine,file,blocked:true,recovered:true});
+    } finally {await ctx.close();staleAsset=undefined;}
+  }
 }
 async function verifyViewport(browser,spec,origin) {
   stage = spec.name;
@@ -332,6 +372,15 @@ async function verifySidebarDelete(browser, origin) {
   const specs=[{name:'desktop-1440',width:1440,height:900},{name:'retina-1280',width:1280,height:800,dpr:2},{name:'compact-1024',width:1024,height:768},{name:'tablet-768',width:768,height:1024},{name:'phone-390',width:390,height:844},{name:'effective-zoom-125',width:1152,height:720,dpr:2,equivalentDesktopZoom:1.25},{name:'effective-zoom-150',width:960,height:600,dpr:1.5,equivalentDesktopZoom:1.5},{name:'short-viewport',width:1024,height:420}];
   for (const spec of specs) await verifyViewport(browser,spec,origin);
   await verifyFreshOldCssCache(browser,origin);
+  report.integrity = [];
+  await verifyAssetIntegrity(browser,origin);
+  if (report.webkitAvailable) {
+    const secondEngine = await webkit.launch({headless:true});
+    try {
+      await verifyAssetIntegrity(secondEngine,origin);
+      report.webkitRun = true;
+    } finally {await secondEngine.close();}
+  }
   await verifyModeRecovery(browser,origin);
   await verifySidebarDelete(browser,origin);
   assert.deepEqual(report.externalRequests,[]);assert.deepEqual(report.errors,[]);assert.equal(report.writeRequests,0);report.passed=true;

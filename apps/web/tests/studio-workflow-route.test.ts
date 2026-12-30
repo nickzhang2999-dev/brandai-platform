@@ -39,7 +39,8 @@ const request = (path: string, body?: unknown) => new Request(base + path, body 
 describe("authenticated workflow and material routes", () => {
   it.each([
     ["", "no-store"],
-    ["?novart_sha256=" + "0".repeat(64), "no-store"],
+    ["?novart_sha256=" + sha + "&theme=dark", "no-store"],
+    ["?v=legacy", "no-store"],
     ["?novart_sha256=" + sha, "public, max-age=31536000, immutable"],
   ])("keeps the shared cache policy aligned with the verified asset %s", async (query, expected) => {
     vi.mocked(studioAsset).mockResolvedValue({ bytes: Buffer.from("/* asset */"), mime: "text/css", sha256: sha });
@@ -49,6 +50,33 @@ describe("authenticated workflow and material routes", () => {
       expect(response.headers.get(header)).toBe(expected);
     }
     expect(f.session).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "/home-start-studio.js?novart_sha256=" + "b".repeat(64),
+    "/novart-product-bootstrap.js?v=" + "0".repeat(64),
+    "/m24-studio.css?novart_sha256=" + sha + "&novart_sha256=" + "b".repeat(64),
+    "/m24-studio.css?novart_sha256=not-a-digest",
+    "/novart-product-bootstrap.js?v=" + "b".repeat(64) + "&v=" + sha,
+  ])("does not serve a different build at an old asset address %s", async path => {
+    vi.mocked(studioAsset).mockResolvedValue({ bytes: Buffer.from("current build bytes"), mime: "text/css", sha256: sha });
+    const response = await studioRoute(request(path));
+    expect(response.status).toBe(409);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    for (const header of ["cache-control", "cdn-cache-control", "cloudflare-cdn-cache-control"]) {
+      expect(response.headers.get(header)).toBe("no-store");
+    }
+    expect(await response.text()).not.toContain("current build bytes");
+    expect(f.session).not.toHaveBeenCalled();
+  });
+
+  it("forwards the explicit retry to the current version of the bootstrap", async () => {
+    vi.mocked(studioAsset).mockResolvedValue({ bytes: Buffer.from("<html><head></head><body></body></html>"), mime: "text/html" });
+    const response = await studioRoute(request("/studio?novart_refresh=1798633433892"));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain(`?v=${sha}&amp;novart_refresh=1798633433892"`);
+    expect(f.session).toHaveBeenCalled();
   });
 
   it("serves the reviewed shell without a canvas SDK license", async () => {

@@ -24,20 +24,37 @@ export async function studioAsset(urlPath: string, allowHtml = false) {
   return { bytes, mime: entry.mime, sha256: entry.sha256 };
 }
 
-// Only called for checksum-verified, public manifest entries. A stale version
-// may resolve to different bytes during a rolling update. Never pin that reply.
+function versionKey(url: URL) {
+  return url.pathname === "/novart-product-bootstrap.js" ? "v" : "novart_sha256";
+}
+
+// A proxy can override no-store during a rollout. Never put the current build
+// at a previous build's address, even with additional or repeated parameters.
+export function conflictsWithStudioVersion(url: URL, digest: string) {
+  return url.searchParams.getAll(versionKey(url)).some(version => version !== digest);
+}
+
+// Only canonical pins on checksum-verified public manifest entries are immutable.
 export function studioAssetCacheControl(url: URL, digest: string) {
-  const key = url.pathname === "/novart-product-bootstrap.js" ? "v" : "novart_sha256";
-  return url.search === "?" + key + "=" + digest
+  return url.search === "?" + versionKey(url) + "=" + digest
     ? "public, max-age=31536000, immutable"
     : "no-store";
 }
 
-export function studioHtml(html: string, data: unknown, bootstrapSha256: string) {
+export function studioHtml(html: string, data: unknown, bootstrapSha256: string, refresh?: string | null) {
   if (typeof bootstrapSha256 !== "string" || !/^[a-f0-9]{64}$/.test(bootstrapSha256)) throw new Error("Invalid studio bootstrap checksum");
+  // A normal reload can reuse the same fresh but incorrect HTTP response.
+  // On explicit retry, give only compiler-pinned resources a fresh, uncacheable URL.
+  const suffix = refresh && /^\d{13}$/.test(refresh) ? "&amp;novart_refresh=" + refresh : "";
+  const source = suffix
+    ? html.replace(/((?:\?|&amp;)novart_sha256=[a-f0-9]{64})(?=["'#])/g, "$1" + suffix)
+    : html;
   // Delay owned shell scripts until the authenticated bootstrap has installed the
   // transport and scoped browser state. Preserve their original source order.
-  const deferred = html.replace(/<script\b([^>]*)>/g, (_all, attrs: string) => `<script type="application/x-novart"${attrs.replace(/\s+type=["'][^"']*["']/g, "")}>`);
+  const deferred = source.replace(/<script\b([^>]*)>/g, (_all, attrs: string) => `<script type="application/x-novart"${attrs.replace(/\s+type=["'][^"']*["']/g, "")}>`);
   const json = JSON.stringify(data).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
-  return deferred.replace("</head>", `<script id="novart-product-context" type="application/json">${json}</script><script defer src="/novart-product-bootstrap.js?v=${encodeURIComponent(bootstrapSha256)}"></script></head>`);
+  const integrity = "sha256-" + Buffer.from(bootstrapSha256, "hex").toString("base64");
+  // This failure can occur before the bootstrap has installed its own retry UI.
+  const onFailure = "const show=()=>document.getElementById('novart-startup-error')?.showModal();if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',show,{once:true});else show()";
+  return deferred.replace("</head>", () => `<script id="novart-product-context" type="application/json">${json}</script><script integrity="${integrity}" onerror="${onFailure}" defer src="/novart-product-bootstrap.js?v=${bootstrapSha256}${suffix}"></script></head>`);
 }

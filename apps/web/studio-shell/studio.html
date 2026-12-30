@@ -17,6 +17,11 @@
   <script defer src="/home-start-studio.js"></script>
 </head>
 <body data-visual="m16">
+  <dialog id="novart-startup-error" aria-labelledby="novart-startup-error-title">
+    <h2 id="novart-startup-error-title">工作台资源加载失败</h2>
+    <p>请重新打开此页面，获取当前版本。</p>
+    <button type="button" id="novart-reopen" onclick="const url=new window.URL(window.location.href);url.searchParams.set('novart_refresh',String(Date.now()));window.location.replace(url.href)">重新打开</button>
+  </dialog>
   <svg class="ns-symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
     <symbol id="ns-icon-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10H3Z"/><path d="M9 20v-7h6v7"/></symbol>
     <symbol id="ns-icon-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>

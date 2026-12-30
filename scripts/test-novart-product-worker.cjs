@@ -33,6 +33,7 @@ function fixture({pathname = '/studio', workspaceId = 'fixture-workspace', mode 
   }};
   const href = origin + pathname + '?workspaceId=fixture-workspace#/home';
   const sandbox = {context: {workspaceId}, navigator, location: {pathname, href, origin}, URL,
+    document: {querySelectorAll: selector => { assert.equal(selector, 'link[rel="stylesheet"][integrity]'); return []; }},
     history: {state: null, replaceState(...args) { historyCalls.push(args); }},
     createBrand: async () => { brands++; },
   };
