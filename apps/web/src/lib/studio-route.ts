@@ -1,6 +1,7 @@
 import { ZodError } from "zod";
 import { ApiException } from "./api";
 import { studioSession } from "./studio-session";
+import { studioPublicFile } from "./studio-public-path";
 import { studioTaskIntent } from "./studio-task-intent";
 import { conflictsWithStudioVersion, studioAsset, studioAssetCacheControl, studioHtml, studioManifest } from "./studio-assets";
 import { readWorkbenchJson } from "./workbench-request";
@@ -19,9 +20,11 @@ const json = (data: unknown, status = 200) => Response.json(data, { status, head
 export async function studioRoute(req: Request) {
   const url = new URL(req.url), pathname = url.pathname;
   try {
+    const publicFile = studioPublicFile(pathname);
+    if (publicFile) url.pathname = publicFile;
     // Only immutable manifest-listed scripts/styles/fonts/images are public.
-    if (req.method === "GET" && /\.(js|css|png|svg|woff2?|ttf|jpg|webp|json|wasm|wav)$/.test(pathname)) {
-      const file = await studioAsset(pathname);
+    if (req.method === "GET" && /\.(js|css|png|svg|woff2?|ttf|jpg|webp|json|wasm|wav)$/.test(url.pathname)) {
+      const file = await studioAsset(url.pathname);
       if (!file) return json({ error: "Not found" }, 404);
       const policy = studioAssetCacheControl(url, file.sha256);
       const assetHeaders = {

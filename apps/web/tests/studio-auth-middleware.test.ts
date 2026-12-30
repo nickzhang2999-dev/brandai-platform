@@ -8,6 +8,15 @@ const { NextRequest } = requireWeb("next/server");
 const base = "https://novart-test.invalid";
 
 describe("studio edge authentication responses", () => {
+  it("only lets public Studio resource reads reach manifest validation unauthenticated", () => {
+    const resource = "/studio/assets/js/novart-product-bootstrap";
+    expect(middleware(new NextRequest(base + resource)).headers.get("x-middleware-next")).toBe("1");
+    expect(middleware(new NextRequest(base + resource, { method: "POST" })).status).toBe(401);
+    for (const path of ["/studio/assets/html/studio", "/studio/assets/js/a/b", "/studio/assets/js/%2Fsecret", "/studio/assets/json/manifest", "/studio/assets/js/with.dot", "/studio/state"]) {
+      expect(middleware(new NextRequest(base + path)).status).toBe(401);
+    }
+  });
+
   it.each(["/studio", "/studio-editor", "/api/workbench/session"])("retires old private HTTP cache entries once on %s", pathname => {
     const cookie = "authjs.session-token=boundary-test";
     const first = middleware(new NextRequest(base + pathname, { headers: { cookie } }));

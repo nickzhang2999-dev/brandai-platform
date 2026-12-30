@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { legacyStudioLocation } from "./lib/studio-navigation";
+import { studioPublicFile } from "./lib/studio-public-path";
 
 /**
  * 边缘门禁(binding · 防止公网烧 OpenAI key)。
@@ -34,6 +35,7 @@ function studioEntryHeaders(req: NextRequest, response: NextResponse) {
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
+  if (req.method === "GET" && studioPublicFile(pathname)) return NextResponse.next();
 
   // This narrow service boundary authenticates SHA256 bearer + active fixed
   // workspace editor in every route; it must not depend on browser cookies.

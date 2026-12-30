@@ -38,6 +38,35 @@ const request = (path: string, body?: unknown) => new Request(base + path, body 
 
 describe("authenticated workflow and material routes", () => {
   it.each([
+    ["/studio/assets/js/novart-product-bootstrap?v=" + sha, "/novart-product-bootstrap.js", 200, true],
+    ["/studio/assets/css/m24-studio?novart_sha256=" + sha, "/m24-studio.css", 200, true],
+    ["/studio/assets/svg/deepflare-mark", "/deepflare-mark.svg", 200, false],
+    ["/studio/assets/css/m24-studio?novart_sha256=" + sha + "&novart_refresh=1234567890123", "/m24-studio.css", 200, false],
+    ["/studio/assets/css/m24-studio?novart_sha256=" + sha + "&novart_sha256=expired", "/m24-studio.css", 409, false],
+    ["/studio/assets/js/novart-product-bootstrap?v=old", "/novart-product-bootstrap.js", 409, false],
+  ] as const)("maps the asset address %s without changing cache identity", async (path, name, code, reusable) => {
+    const file = { bytes: Buffer.from("verified asset"), mime: "text/plain", sha256: sha };
+    vi.mocked(studioAsset).mockResolvedValue(file);
+    const r = await studioRoute(request(path));
+    expect(studioAsset).toHaveBeenCalledWith(name);
+    expect(f.session).not.toHaveBeenCalled();
+    expect(r.status).toBe(code);
+    for (const header of ["cache-control", "cdn-cache-control", "cloudflare-cdn-cache-control"]) {
+      expect(r.headers.get(header)).toBe(reusable ? "public, max-age=31536000, immutable" : "no-store");
+    }
+    if (code === 409) expect(await r.text()).not.toContain("verified asset");
+    else expect(await r.text()).toBe("verified asset");
+  });
+
+  it("does not resolve unlisted Studio resources", async () => {
+    vi.mocked(studioAsset).mockResolvedValue(null);
+    const response = await studioRoute(request("/studio/assets/js/unlisted"));
+    expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(f.session).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ["", "no-store"],
     ["?novart_sha256=" + sha + "&theme=dark", "no-store"],
     ["?v=legacy", "no-store"],
